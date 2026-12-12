@@ -4,7 +4,6 @@ import { definePluginSettings } from "@api/Settings";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Flex } from "@components/Flex";
-import { HeadingSecondary } from "@components/Heading";
 import { Paragraph } from "@components/Paragraph";
 import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
@@ -66,15 +65,15 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             ]}>
             <Flex flexDirection="column" gap={12}>
                 <section>
-                    <HeadingSecondary>Community name</HeadingSecondary>
+                    <Paragraph weight="medium">Community name</Paragraph>
                     <TextInput aria-label="Community name" value={name} onChange={setName} placeholder="Retro Games" />
                 </section>
                 <section>
-                    <HeadingSecondary>Address</HeadingSecondary>
+                    <Paragraph weight="medium">Address</Paragraph>
                     <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="games.example/retro" />
                 </section>
                 <section>
-                    <HeadingSecondary>Number of Discord servers or folders above this pin</HeadingSecondary>
+                    <Paragraph weight="medium">Number of Discord servers or folders above this pin</Paragraph>
                     <TextInput aria-label="Discord entries above pin" value={position} onChange={setPosition} />
                     <Paragraph>Use 0 for the top. Each folder counts once.</Paragraph>
                 </section>
