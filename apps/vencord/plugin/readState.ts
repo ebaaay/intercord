@@ -5,6 +5,7 @@ import type { Channel } from "./chat";
 
 interface Preferences {
     seen: Map<string, string>;
+    pinned?: Set<string>;
     muted: Set<string>;
     hideMuted: boolean;
 }
@@ -18,6 +19,7 @@ interface Directory {
 export function createReadTracker(channels: Channel[]) {
     const latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
     let seen = new Map<string, string>();
+    let pinned = new Set<string>();
     let muted = new Set<string>();
     let hideMuted = false;
     let unread = new Set<string>();
@@ -50,6 +52,13 @@ export function createReadTracker(channels: Channel[]) {
                 save?.();
             });
         },
+        togglePin(channelId: string) {
+            change(() => {
+                if (!latest.has(channelId)) return;
+                if (!pinned.delete(channelId)) pinned.add(channelId);
+                save?.();
+            });
+        },
         toggleMute(channelId: string) {
             change(() => {
                 if (!latest.has(channelId)) return;
@@ -71,6 +80,7 @@ export function createReadTracker(channels: Channel[]) {
             DataStore.get<Preferences>(key).catch(() => undefined).then(stored => {
                 if (!active) return;
                 seen = stored?.seen ?? new Map();
+                pinned = stored?.pinned ?? new Set();
                 muted = stored?.muted ?? new Set();
                 hideMuted = stored?.hideMuted ?? false;
                 unread = new Set();
@@ -78,7 +88,7 @@ export function createReadTracker(channels: Channel[]) {
                     if (message && seen.get(id) !== message) unread.add(id);
                 }
                 save = () => {
-                    DataStore.set(key, { seen, muted, hideMuted }).catch(() => {});
+                    DataStore.set(key, { seen, pinned, muted, hideMuted }).catch(() => {});
                     notify();
                 };
                 for (const action of pending.splice(0)) action();
@@ -89,7 +99,7 @@ export function createReadTracker(channels: Channel[]) {
                 save = undefined;
             };
         },
-        snapshot: () => ({ ...actions, unread: new Set(unread), muted: new Set(muted), hideMuted })
+        snapshot: () => ({ ...actions, pinned: new Set(pinned), unread: new Set(unread), muted: new Set(muted), hideMuted })
     };
 }
 

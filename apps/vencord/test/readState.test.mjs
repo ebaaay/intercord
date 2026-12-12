@@ -38,6 +38,9 @@ test("tracks latest history, muted channels and visibility across visits", async
     const previous = renders;
     initial.markRead("general", "m2");
     assert.equal(renders, previous);
+    initial.togglePin("news");
+    initial.togglePin("other");
+    assert.equal(initial.pinned.size, 0);
     initial.toggleMute("news");
     initial.toggleHide();
     initial.markAll();
@@ -54,6 +57,10 @@ test("tracks latest history, muted channels and visibility across visits", async
     assert.deepEqual([...reopened.snapshot().muted], ["news"]);
     assert.equal(reopened.snapshot().hideMuted, true);
     assert.deepEqual([...other.snapshot().unread], ["general", "news"]);
+    assert.deepEqual([...reopened.snapshot().pinned], ["news"]);
+    assert.equal(other.snapshot().pinned.size, 0);
+    reopened.snapshot().togglePin("news");
+    assert.equal(reopened.snapshot().pinned.size, 0);
     assert.equal(other.snapshot().muted.size, 0);
     assert.equal(other.snapshot().hideMuted, false);
 });
