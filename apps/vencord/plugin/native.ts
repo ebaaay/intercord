@@ -54,20 +54,21 @@ function connect(address: string): Connection {
     const canSend = typeof token === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(token);
     return {
         canSend,
-        request(hostname, path, maxBytes, post) {
+        request(hostname, path, maxBytes, write) {
             if (route && hostname !== LAB_HOST) throw new Error("Unexpected lab origin");
-            if (post && (!route || !canSend)) throw new Error("Read-only community");
+            if (write && (!route || !canSend)) throw new Error("Read-only community");
             const options: https.RequestOptions = {
                 path, port: 443, agent: false, signal, rejectUnauthorized: true,
-                method: post ? "POST" : "GET",
+                method: write?.method ?? "GET",
                 ...route ? { hostname: route.ip, servername: LAB_HOST, ca: route.ca } : { hostname, lookup: publicLookup },
                 headers: {
                     Accept: "application/json",
                     ...route && { Host: LAB_HOST },
-                    ...post && { "Content-Type": "application/json", Authorization: `Bearer ${token}` }
+                    ...write && { Authorization: `Bearer ${token}` },
+                    ...write?.body && { "Content-Type": "application/json" }
                 }
             };
-            return requestJson(options, signal, maxBytes, post && JSON.stringify(post), canSend ? token : undefined);
+            return requestJson(options, signal, maxBytes, JSON.stringify(write?.body), canSend ? token : undefined);
         }
     };
 }
@@ -128,6 +129,14 @@ export async function history(_event: unknown, address: string, origin: string, 
     return chat.history(address, origin, id, channelId);
 }
 
-export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string) {
-    return chat.send(address, origin, id, channelId, content, nonce);
+export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string) {
+    return chat.send(address, origin, id, channelId, content, nonce, replyTo);
+}
+
+export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string) {
+    return chat.edit(address, origin, id, channelId, messageId, content);
+}
+
+export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string) {
+    return chat.remove(address, origin, id, channelId, messageId);
 }

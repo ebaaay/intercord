@@ -22,6 +22,8 @@ export interface Message {
     authorId: string;
     content: string;
     createdAt: string;
+    editedAt?: string;
+    replyTo?: string;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -73,28 +75,43 @@ function messageContent(value: unknown) {
     return value;
 }
 
-export function parseSend(content: unknown, nonce: unknown) {
-    return { content: messageContent(content), nonce: identifier(nonce) };
+export function parseSend(content: unknown, nonce: unknown, replyTo?: unknown) {
+    return {
+        content: messageContent(content), nonce: identifier(nonce),
+        ...replyTo !== undefined && { replyTo: identifier(replyTo) }
+    };
+}
+
+function timestamp(value: unknown) {
+    if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value) ||
+        !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z")) {
+        throw new Error("Invalid message timestamp");
+    }
+    return value;
 }
 
 export function parseMessage(doc: unknown, members: Member[]): Message {
     if (!record(doc)) throw new Error("Invalid message");
     const authorId = identifier(doc.authorId);
     if (!members.some(member => member.id === authorId)) throw new Error("Unknown message author");
-    const { createdAt } = doc;
-    if (typeof createdAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(createdAt) ||
-        !Number.isFinite(Date.parse(createdAt)) || new Date(createdAt).toISOString() !== createdAt.replace(/(\d\d:\d\d:\d\d)Z$/, "$1.000Z")) {
-        throw new Error("Invalid message timestamp");
-    }
-    return { id: identifier(doc.id), authorId, content: messageContent(doc.content), createdAt };
+    return {
+        id: identifier(doc.id), authorId, content: messageContent(doc.content), createdAt: timestamp(doc.createdAt),
+        ...doc.editedAt !== undefined && { editedAt: timestamp(doc.editedAt) },
+        ...doc.replyTo !== undefined && { replyTo: identifier(doc.replyTo) }
+    };
 }
 
 export function parseHistory(doc: unknown, members: Member[]) {
     return list(doc, 50, item => parseMessage(item, members));
 }
 
+type Write =
+    | { method: "POST"; body: ReturnType<typeof parseSend>; }
+    | { method: "PATCH"; messageId: string; body: { content: string; }; }
+    | { method: "DELETE"; messageId: string; body?: never; };
+
 export interface Connection {
-    request(hostname: string, path: string, maxBytes: number, post?: ReturnType<typeof parseSend>): Promise<unknown>;
+    request(hostname: string, path: string, maxBytes: number, write?: Write): Promise<unknown>;
     canSend: boolean;
 }
 
@@ -137,7 +154,7 @@ export function createChat(connect: (address: string) => Connection) {
         return data;
     }
 
-    async function messages(address: string, origin: string, id: string, channelId: string, post?: ReturnType<typeof parseSend>) {
+    async function messages(address: string, origin: string, id: string, channelId: string, write?: Write) {
         const session = open(address);
         const { connection } = session;
         const saved = cache.get(session.key);
@@ -145,10 +162,11 @@ export function createChat(connect: (address: string) => Connection) {
         const data = Date.now() < saved.expires ? saved.data : await load(session, saved.data);
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
-        if (post && (!connection.canSend || channel.type !== "text")) throw new Error("Read-only channel");
+        if (write && (!connection.canSend || channel.type !== "text")) throw new Error("Read-only channel");
         const host = new URL(data.origin).hostname;
-        const path = `/v1/channels/${channel.id}/messages`;
-        const doc = await connection.request(host, path, post ? 16 * 1024 : 1024 * 1024, post);
+        const suffix = write && write.method !== "POST" ? "/" + write.messageId : "";
+        const path = `/v1/channels/${channel.id}/messages${suffix}`;
+        const doc = await connection.request(host, path, write ? 16 * 1024 : 1024 * 1024, write);
         return { doc, members: data.members };
     }
 
@@ -165,11 +183,31 @@ export function createChat(connect: (address: string) => Connection) {
             const { doc, members } = await messages(address, origin, id, channelId);
             return parseHistory(doc, members);
         },
-        async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string) {
-            const { doc, members } = await messages(address, origin, id, channelId, parseSend(content, nonce));
+        async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string) {
+            const { doc, members } = await messages(address, origin, id, channelId, {
+                method: "POST", body: parseSend(content, nonce, replyTo)
+            });
             const message = parseMessage(doc, members);
-            if (message.content !== content) throw new Error("Unexpected message acknowledgement");
+            // Replaying a nonce after an edit returns the current version.
+            if (message.replyTo !== replyTo || (!message.editedAt && message.content !== content)) {
+                throw new Error("Unexpected message acknowledgement");
+            }
             return message;
+        },
+        async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string) {
+            const { doc, members } = await messages(address, origin, id, channelId, {
+                method: "PATCH", messageId: identifier(messageId), body: { content: messageContent(content) }
+            });
+            const message = parseMessage(doc, members);
+            if (message.id !== messageId || message.content !== content) throw new Error("Unexpected edit acknowledgement");
+            return message;
+        },
+        async remove(address: string, origin: string, id: string, channelId: string, messageId: string) {
+            const { doc } = await messages(address, origin, id, channelId, {
+                method: "DELETE", messageId: identifier(messageId)
+            });
+            if (!record(doc) || doc.id !== messageId) throw new Error("Unexpected deletion acknowledgement");
+            return { id: messageId };
         }
     };
 }

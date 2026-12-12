@@ -24,7 +24,7 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { discover, community, history, send } = await import("../plugin/native.ts");
+const { discover, community, history, send, edit, remove } = await import("../plugin/native.ts");
 const { parseChannels, parseHistory, parseSend } = await import("../plugin/chat.ts");
 const lab = await import("../plugin/native.ts?lab");
 const readonly = await import("../plugin/native.ts?readonly");
@@ -161,6 +161,8 @@ test("polls the verified channel anonymously without repeating discovery", async
     await assert.rejects(history(null, address, example.origin, "other", text.id), /Unverified/);
     await assert.rejects(history(null, address, example.origin, id, "../other"), /Unknown channel/);
     await assert.rejects(send(...read, "message", "nonce"), /Read-only/);
+    await assert.rejects(edit(...read, message.id, "edited"), /Read-only/);
+    await assert.rejects(remove(...read, message.id), /Read-only/);
     assert.deepEqual(await history(...read), [message]);
     assert.deepEqual(await history(...read), []);
     await assert.rejects(history(...read), /1024 KiB/);
@@ -178,7 +180,7 @@ test("polls the verified channel anonymously without repeating discovery", async
     }
 });
 
-test("only lab text POST uses the guest token, with TLS to the configured host and no redirects", async t => {
+test("only lab text writes use the guest token, with TLS to the configured host and no redirects", async t => {
     const requests = simulate(t, [
         ...opening(local), reply([]), reply(message),
         { status: 307, headers: { location: example.origin }, chunks: [] },
@@ -215,6 +217,62 @@ test("only lab text POST uses the guest token, with TLS to the configured host a
             assert.deepEqual(JSON.parse(options.body), { content: message.content, nonce: "n" });
         }
     }
+});
+
+test("sends replies, edits, and deletes through the same authenticated channel", async t => {
+    const original = { ...message, replyTo: "general-1" };
+    const edited = { ...original, content: "New text", editedAt: "2026-01-02T00:00:00Z" };
+    const requests = simulate(t, [
+        ...opening(local), reply(original), reply(edited), reply([edited]), reply(edited),
+        reply({ id: message.id, extra: "ignore" }), { status: 410, chunks: [] }, { status: 409, chunks: [] }
+    ]);
+    await lab.community(null, args[1]);
+    const post = [...args, message.content, "nonce", original.replyTo];
+    assert.deepEqual(await lab.send(...post), original);
+    assert.deepEqual(await lab.edit(...args, message.id, edited.content), edited);
+    assert.deepEqual(await lab.history(...args), [edited]);
+    assert.deepEqual(await lab.send(...post), edited);
+    assert.deepEqual(await lab.remove(...args, message.id), { id: message.id });
+    await assert.rejects(lab.send(...post), /410/);
+    await assert.rejects(lab.send(...args, "different", "nonce", original.replyTo), /409/);
+    const path = "/v1/channels/general/messages";
+    assert.deepEqual(requests.slice(3, 8).map(r => [r.method, r.path]), [
+        ["POST", path], ["PATCH", path + "/guest-1"], ["GET", path], ["POST", path], ["DELETE", path + "/guest-1"]
+    ]);
+    for (const { method, headers, hostname, servername } of requests) {
+        assert.equal(hostname, route.ip);
+        assert.equal(servername, "intercord.test");
+        assert.equal(headers.Authorization, method === "GET" ? undefined : "Bearer " + token);
+    }
+    assert.deepEqual(JSON.parse(requests[3].body), { content: message.content, nonce: "nonce", replyTo: original.replyTo });
+    assert.deepEqual(JSON.parse(requests[4].body), { content: edited.content });
+    assert.equal(requests[4].headers["Content-Type"], "application/json");
+    assert.equal(requests[7].body, undefined);
+    assert.equal(requests[7].headers["Content-Type"], undefined);
+});
+
+test("rejects invalid write targets, read-only channels and mismatched acknowledgements", async t => {
+    const requests = simulate(t, [
+        ...opening(local), reply(message), reply({ ...message, id: "other" }), reply({ id: "other" })
+    ]);
+    await lab.community(null, args[1]);
+    const announcements = [...args.slice(0, -1), news.id];
+    await assert.rejects(lab.edit(...announcements, message.id, "new"), /Read-only/);
+    await assert.rejects(lab.remove(...announcements, message.id), /Read-only/);
+    await assert.rejects(lab.edit(...args, message.id, " "), /content/);
+    for (const target of [null, "", "a/b", "../other", "a?b", "x".repeat(129)]) {
+        await assert.rejects(lab.edit(...args, target, "new"), /identifier/);
+        await assert.rejects(lab.remove(...args, target), /identifier/);
+        await assert.rejects(lab.send(...args, "new", "n", target), /identifier/);
+        assert.throws(() => parseHistory([{ ...message, replyTo: target }], directory.members));
+    }
+    for (const editedAt of [null, 1, "", "2026-02-31T02:03:04Z"]) {
+        assert.throws(() => parseHistory([{ ...message, editedAt }], directory.members));
+    }
+    assert.equal(requests.length, 3);
+    await assert.rejects(lab.send(...args, message.content, "n", "other"), /acknowledgement/);
+    await assert.rejects(lab.edit(...args, message.id, message.content), /acknowledgement/);
+    await assert.rejects(lab.remove(...args, message.id), /acknowledgement/);
 });
 
 test("an advertised lab origin never enables a public site's lab route, or vice versa", async t => {
