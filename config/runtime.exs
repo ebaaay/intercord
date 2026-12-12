@@ -21,4 +21,4 @@ unless port in 1..65_535, do: raise("PORT must be between 1 and 65535")
 
 config :gateway, Intercord.Gateway.Endpoint,
   url: [scheme: "https", host: host, port: 443],
-  http: [ip: {0, 0, 0, 0}, port: port]
+  http: [ip: {127, 0, 0, 1}, port: port]
