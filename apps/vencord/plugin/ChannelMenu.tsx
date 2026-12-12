@@ -1,0 +1,93 @@
+import ErrorBoundary from "@components/ErrorBoundary";
+import { copyWithToast, getIntlMessageFromHash as label } from "@utils/discord";
+import type { Patch } from "@utils/types";
+import { extractAndLoadChunksLazy, findByCodeLazy } from "@webpack";
+import { ContextMenuApi, Menu, useMemo } from "@webpack/common";
+import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from "react";
+
+import type { Channel } from "./chat";
+import type { useReadState } from "./readState";
+
+const loadChannelMenu = extractAndLoadChunksLazy(["testShouldSkipTutorial"],
+    /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/);
+
+type Group = "mark-as-read-or-favorite" | "channel-actions" | "notifications" | "developer-actions";
+type Renderer = (groups: Record<Group, ReactNode>) => ReactElement;
+let renderMenu: Renderer | undefined;
+export function bindChannelMenu(render: Renderer) {
+    renderMenu = render;
+}
+
+// Capture the channel list menu's JSX separately from its activity, experiment
+// and permission hooks. Keep the original renderer intact for Discord channels.
+export const channelMenuPatch: Omit<Patch, "plugin"> = {
+    find: '"mark-as-read-or-favorite"',
+    replacement: {
+        match: /;return(\(0,\i\.jsxs\)\(\i\.\i,\{"data-menu-migrated":!0,.{0,160}?navId:"channel-context",onClose:\i\.\i,"aria-label":\i\.intl\.string\(\i\.t\.\i\),)onSelect:\i,children:\[(.{1,1400}?"developer-actions"\))\]\}\)\}/,
+        replace(original, shell, children) {
+            const groups = Array.from(children.matchAll(/(\(0,[\w$]+\.jsxs?\)\([\w$]+\.[\w$]+,\{children:)[^}]+\},"(mark-as-read-or-favorite|channel-actions|notifications|developer-actions)"\)/g),
+                ([, start, key]) => `${start}ic["${key}"]},"${key}")`);
+            if (groups.length !== 4) return original;
+            const menu = shell.replace('"channel-context"', '"intercord-channel"');
+            return `${original}$self.bindChannelMenu(function(ic){return ${menu}children:[${groups.join(",")}]})});`;
+        }
+    }
+};
+
+const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
+const usePinItem = findByCodeLazy('id:"pin-channel"', ".isFavorite(");
+const useMuteItem = findByCodeLazy('id:"mute-channel"', ".isChannelMuted(");
+const useInviteItem = findByCodeLazy('id:"invite-people"', ".GroupPlusIcon");
+const useCopyLinkItem = findByCodeLazy('id:"channel-copy-link"');
+const useCopyIdItem = findByCodeLazy("devmode-copy-id-", "showWithoutDeveloperMode");
+
+interface Props {
+    address: string;
+    channel: Channel;
+    read: ReturnType<typeof useReadState>;
+    unread: boolean;
+    onInvite: () => void;
+}
+
+// Only carry presentation across the boundary. In particular, discard the
+// Discord duration submenu and every native callback, including nested actions.
+type ItemElement = ReactElement<ComponentProps<typeof Menu.MenuItem>, typeof Menu.MenuItem>;
+function localItem({ type: Item, props }: ItemElement, action: () => void, text?: string) {
+    const { id, label, color, icon, leadingAccessory } = props;
+    return <Item key={id} id={id} label={text ?? label} color={color} icon={icon} leadingAccessory={leadingAccessory} action={action} />;
+}
+
+function ChannelMenu({ channel, address, read, unread, onInvite }: Props) {
+    // The local channel and operator IDs must never enter Discord's stores.
+    const record = useMemo(() => makeChannel({ id: "0", guild_id: "0", type: 0, name: "intercord" }), []);
+    const invite = useInviteItem({});
+    const pin = usePinItem(record);
+    const link = useCopyLinkItem(record);
+    const mute = useMuteItem(record);
+    const copyId = useCopyIdItem({ id: record.id, label: label("gFHI3k") });
+    const { id, latestMessageId } = channel;
+    return renderMenu!({
+        "mark-as-read-or-favorite": <Menu.MenuItem id="mark-channel-read" label={label("e6RscS")} disabled={!unread}
+            action={() => latestMessageId && read.markRead(id, latestMessageId)} />,
+        "channel-actions": [
+            localItem(invite, onInvite),
+            localItem(pin, () => read.togglePin(id), read.pinned.has(id) ? label("M5PWSf") : undefined),
+            localItem(link, () => copyWithToast(address), "Copy community address")
+        ],
+        notifications: localItem(mute, () => read.toggleMute(id), read.muted.has(id) ? label("OYefme") : undefined),
+        "developer-actions": copyId && localItem(copyId, () => copyWithToast(id))
+    });
+}
+
+export function openChannelMenu(event: MouseEvent, props: Props) {
+    event.preventDefault();
+    event.stopPropagation();
+    ContextMenuApi.openContextMenuLazy(event, async () => {
+        const loaded = await loadChannelMenu().catch(() => false);
+        const fallback = () => <Menu.Menu navId="intercord-channel" onClose={ContextMenuApi.closeContextMenu}>
+            <Menu.MenuItem id="unavailable" label="Channel menu unavailable in this Discord build" disabled />
+        </Menu.Menu>;
+        if (!loaded || !renderMenu) return fallback;
+        return () => <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary>;
+    });
+}

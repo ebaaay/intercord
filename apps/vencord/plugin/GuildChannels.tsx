@@ -1,0 +1,83 @@
+import { classes } from "@utils/misc";
+import { findComponentByCodeLazy, findCssClassesLazy, findExportedComponentLazy } from "@webpack";
+import { useLayoutEffect, useRef, useState } from "@webpack/common";
+import type { MouseEvent, ReactNode } from "react";
+
+import { Category } from "./Category";
+import { openChannelMenu } from "./ChannelMenu";
+import type { Channel } from "./chat";
+import type { useReadState } from "./readState";
+
+const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
+const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelected");
+const TextIcon = findExportedComponentLazy("TextIcon");
+const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
+const PinIcon = findExportedComponentLazy("PinIcon");
+
+interface Props {
+    address: string;
+    onInvite: () => void;
+    read: ReturnType<typeof useReadState>;
+    channels: Channel[];
+    selected: string;
+    select: (channel: Channel) => void;
+}
+
+interface Position { section: number; row: number; }
+interface Scroller { scrollToIndex(options: Position & { animate: boolean; }): void; }
+
+// Reuse the guild list's virtualizer and its navigation/scroller composition.
+// Supply local rows in place of the Discord store and its acknowledgement callbacks.
+let renderList: (() => ReactNode) | undefined;
+export function bindList(render: () => ReactNode) {
+    renderList = render;
+}
+
+export function GuildChannels({ address, onInvite, read, channels, selected, select }: Props) {
+    const [collapsed, setCollapsed] = useState(new Set<string>());
+    const groups = Array.from(Map.groupBy(channels, channel => channel.category), ([name, items]) => ({
+        name, items: items.filter(c => c.id === selected || (!collapsed.has(name) && !(read.hideMuted && read.muted.has(c.id))))
+            .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
+    }));
+    const scroller = useRef<Scroller>(null);
+    useLayoutEffect(() => {
+        const section = groups.findIndex(g => g.items.some(c => c.id === selected));
+        if (section < 0) return;
+        const row = groups[section].items.findIndex(c => c.id === selected);
+        scroller.current?.scrollToIndex?.({ section, row, animate: false });
+    }, [selected]);
+
+    const renderSection = ({ section }: Position) => {
+        const { name } = groups[section];
+        return <Category section={section} key={name} name={name} collapsed={collapsed.has(name)} onToggle={() => {
+            setCollapsed(current => {
+                const next = new Set(current);
+                if (next.has(name)) next.delete(name);
+                else next.add(name);
+                return next;
+            });
+        }} />;
+    };
+    const renderRow = ({ section, row }: Position) => {
+        const channel = groups[section].items[row];
+        if (!channel) return null;
+        const muted = read.muted.has(channel.id);
+        const unread = read.unread.has(channel.id) && channel.id !== selected;
+        const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
+        return <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
+            text={channel.name} aria-label={channel.name} className={classes("ic-channel", muted && modes.modeMuted, unread && !muted && modes.modeUnreadImportant)}
+            showUnread={unread && !muted}
+            trailing={read.pinned.has(channel.id) && <PinIcon size="xs" color="currentColor" aria-hidden />}
+            onContextMenu={(event: MouseEvent) => openChannelMenu(event, { address, channel, read, unread, onInvite })}
+            renderIcon={(className: string) => <Icon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
+            onClick={() => select(channel)} />;
+    };
+    if (!renderList) throw new Error("Discord guild list renderer unavailable");
+    return renderList.call({
+        props: { guildChannels: { getSections: () => groups.map(g => Math.max(g.items.length, 1)) } },
+        context: {}, setListRef: scroller, renderSection, renderRow,
+        getSectionHeight: () => 40, getRowHeight: (section: number) => groups[section].items.length ? 34 : 0, getSectionFooterHeight: () => 0,
+        renderSectionFooter: () => null,
+        getAnchorId: (section: number, row?: number) => row == null ? groups[section]?.name : groups[section]?.items[row]?.id
+    });
+}
