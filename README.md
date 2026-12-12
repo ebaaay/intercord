@@ -2,7 +2,7 @@
 
 Self-hosted communities accessible from Vencord. The design lets members join by domain, sign in with Discord OAuth and use chat and forums hosted by the community operator.
 
-**Status** — Early monorepo scaffold. The code covers discovery document construction, community selection and storage configuration. The installable plugin, Phoenix HTTP and WebSocket endpoints, authentication and database drivers are still planned.
+**Status** — The [Vencord sidebar preview](apps/vencord/README.md) pins external community bookmarks among Discord servers. The code also covers discovery document construction, community selection and storage configuration. Phoenix endpoints, authentication, chat and database drivers are still planned.
 
 ## Workspaces
 
