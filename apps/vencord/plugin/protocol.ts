@@ -1,0 +1,56 @@
+// Shared by the renderer and native process. Keep this module independent of Vencord.
+const slugPattern = /^[a-z0-9-]{1,64}$/;
+const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const labelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+function domainName(host: string) {
+    // Reject URL syntax before using the platform's IDNA and IPv4 normalization.
+    if (!host || /[\s\p{Cc}\\/:@%?#\[\]]/u.test(host)) throw new Error("Invalid domain");
+    const domain = new URL(`https://${host}`).hostname;
+    if (domain.length > 253 || !domain.includes(".") || /^\d+\.\d+\.\d+\.\d+$/.test(domain)
+        || !domain.split(".").every(label => labelPattern.test(label))) {
+        throw new Error("Expected a DNS domain");
+    }
+    return domain;
+}
+
+export function parseAddress(address: string) {
+    const [host, slug, ...rest] = address.split("/");
+    if (rest.length || (slug !== undefined && !slugPattern.test(slug))) throw new Error("Invalid community slug");
+    return { domain: domainName(host), slug };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function parseDiscovery(doc: unknown, slug?: string) {
+    if (!record(doc) || doc.version !== 1 || typeof doc.origin !== "string" ||
+        typeof doc.default !== "string" || !record(doc.communities)) {
+        throw new Error("Invalid discovery document or unsupported version");
+    }
+    const { origin, communities } = doc;
+    if (!origin.startsWith("https://") || origin !== `https://${domainName(origin.slice(8))}`) {
+        throw new Error("Expected a canonical HTTPS origin on port 443");
+    }
+    for (const [key, id] of Object.entries(communities)) {
+        if (!slugPattern.test(key) || typeof id !== "string" || !idPattern.test(id)) {
+            throw new Error("Invalid community entry");
+        }
+    }
+    const selected = slug === undefined ? doc.default : slug;
+    if (typeof selected !== "string" || !Object.hasOwn(communities, doc.default) || !Object.hasOwn(communities, selected)) {
+        throw new Error("Unknown community");
+    }
+    return { origin, communityId: communities[selected] as string };
+}
+
+export function parseMetadata(doc: unknown, id: string) {
+    if (!record(doc) || doc.id !== id || typeof doc.name !== "string" ||
+        /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(doc.name)) {
+        throw new Error("Invalid community metadata");
+    }
+    const name = doc.name.trim();
+    if (!name || Array.from(name).length > 100) throw new Error("Invalid community name");
+    return name;
+}
