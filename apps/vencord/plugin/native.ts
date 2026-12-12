@@ -1,12 +1,13 @@
+import { X509Certificate } from "node:crypto";
 import dns from "node:dns";
 import https from "node:https";
-import { BlockList, isIP, type LookupFunction } from "node:net";
+import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 
-import { resolveCommunity } from "./discover";
+import { type Connection, createChat } from "./chat";
 import { lab } from "./lab";
 import { parseAddress } from "./protocol";
 
-const MAX_BYTES = 16 * 1024;
+const LAB_HOST = "intercord.test";
 const TIMEOUT_MS = 5000;
 
 // Exclude special-use IPv4 networks. For IPv6 start with allocated global
@@ -45,40 +46,60 @@ const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
-function getJson(hostname: string, path: string, signal: AbortSignal, development?: typeof lab) {
-    if (development && hostname !== "intercord.test") throw new Error("Unexpected lab origin");
+function connect(address: string): Connection {
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    const route = lab && parseAddress(address).domain === LAB_HOST ? lab : undefined;
+    if (route && (!isIPv4(route.ip) || !new X509Certificate(route.ca).ca)) throw new Error("Invalid lab route");
+    const token = route?.token;
+    const canSend = typeof token === "string" && /^[A-Za-z0-9_-]{32,128}$/.test(token);
+    return {
+        canSend,
+        request(hostname, path, maxBytes, post) {
+            if (route && hostname !== LAB_HOST) throw new Error("Unexpected lab origin");
+            if (post && (!route || !canSend)) throw new Error("Read-only community");
+            const options: https.RequestOptions = {
+                path, port: 443, agent: false, signal, rejectUnauthorized: true,
+                method: post ? "POST" : "GET",
+                ...route ? { hostname: route.ip, servername: LAB_HOST, ca: route.ca } : { hostname, lookup: publicLookup },
+                headers: {
+                    Accept: "application/json",
+                    ...route && { Host: LAB_HOST },
+                    ...post && { "Content-Type": "application/json", Authorization: `Bearer ${token}` }
+                }
+            };
+            return requestJson(options, signal, maxBytes, post && JSON.stringify(post), canSend ? token : undefined);
+        }
+    };
+}
+
+function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string) {
     return new Promise<unknown>((resolve, reject) => {
-        const fail = () => reject(new Error(signal.aborted ? "Community lookup timed out" : "Could not reach a public HTTPS host"));
-        const request = https.get({
-            path, port: 443, agent: false, signal, rejectUnauthorized: true,
-            ...development ? {
-                hostname: development.ip, servername: hostname, ca: development.ca,
-                headers: { Accept: "application/json", Host: hostname }
-            } : {
-                hostname, lookup: publicLookup, headers: { Accept: "application/json" }
-            }
-        }, response => {
+        const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
+        const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode !== 200) {
                 reject(new Error(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
             const tooLarge = () => {
-                reject(new Error("Community response exceeds 16 KiB"));
+                reject(new Error(`Community response exceeds ${maxBytes / 1024} KiB`));
                 response.destroy();
             };
-            if (Number(response.headers["content-length"]) > MAX_BYTES) return tooLarge();
+            if (Number(response.headers["content-length"]) > maxBytes) return tooLarge();
             const chunks: Buffer[] = [];
             let size = 0;
             response.on("data", (chunk: Buffer) => {
                 size += chunk.length;
-                if (size > MAX_BYTES) return tooLarge();
+                if (size > maxBytes) return tooLarge();
                 chunks.push(chunk);
             });
             response.on("end", () => {
                 try {
                     const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-                    resolve(JSON.parse(json));
+                    const doc = JSON.parse(json);
+                    // A misconfigured operator might echo authorization data.
+                    if (token && JSON.stringify(doc).includes(token)) throw new Error();
+                    resolve(doc);
                 } catch {
                     reject(new Error("Invalid JSON response"));
                 }
@@ -89,11 +110,24 @@ function getJson(hostname: string, path: string, signal: AbortSignal, developmen
             socket.destroy();
             fail();
         });
+        request.end(body);
     });
 }
 
+const chat = createChat(connect);
+
 export async function discover(_event: unknown, address: string) {
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const development = lab && parseAddress(address).domain === "intercord.test" ? lab : undefined;
-    return resolveCommunity(address, (hostname, path) => getJson(hostname, path, signal, development));
+    return chat.discover(address);
+}
+
+export async function community(_event: unknown, address: string) {
+    return chat.community(address);
+}
+
+export async function history(_event: unknown, address: string, origin: string, id: string, channelId: string) {
+    return chat.history(address, origin, id, channelId);
+}
+
+export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string) {
+    return chat.send(address, origin, id, channelId, content, nonce);
 }

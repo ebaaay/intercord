@@ -6,16 +6,29 @@ import { registerHooks } from "node:module";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { rootCertificates } from "node:tls";
 
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 
-// Match Vencord's extensionless TypeScript imports when running directly in Node.
+const token = "fake-for-local-tests-".repeat(2);
+const route = { ip: "192.0.2.42", ca: rootCertificates[0], token };
+const configs = { lab: route, readonly: { ...route, token: "short" }, invalid: { ...route, ip: "invalid" } };
+
+// Match Vencord's extensionless imports and exercise staged configurations in memory.
 const hooks = registerHooks({
     resolve(specifier, context, next) {
+        if (specifier === "./lab" && new URL(context.parentURL).search) {
+            const config = configs[new URL(context.parentURL).search.slice(1)];
+            return next("data:text/javascript," + encodeURIComponent("export const lab = " + JSON.stringify(config)));
+        }
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { discover } = await import("../plugin/native.ts");
+const { discover, community, history, send } = await import("../plugin/native.ts");
+const { parseChannels, parseHistory, parseSend } = await import("../plugin/chat.ts");
+const lab = await import("../plugin/native.ts?lab");
+const readonly = await import("../plugin/native.ts?readonly");
+const invalid = await import("../plugin/native.ts?invalid");
 hooks.deregister();
 
 const id = example.communities.retro;
@@ -32,23 +45,27 @@ function simulate(t, replies, records = []) {
         const addresses = records.shift() ?? [requests.length === 1 ? v4 : v6];
         done(null, addresses.map(address => ({ address, family: isIP(address) })));
     });
-    t.mock.method(https, "get", (options, onResponse) => {
+    t.mock.method(https, "request", (options, onResponse) => {
         const request = new EventEmitter();
-        requests.push(options);
-        queueMicrotask(() => {
+        request.end = body => {
+            requests.push({ ...options, body });
+            const reply = () => {
+                const { status = 200, headers = {}, chunks } = replies.shift();
+                const response = Readable.from(chunks);
+                response.statusCode = status;
+                response.headers = headers;
+                onResponse(response);
+            };
+            if (!options.lookup) return reply();
             const all = requests.length === 1;
             options.lookup(options.hostname, { all }, (error, result, family) => {
                 if (error) return request.emit("error", error);
                 assert.deepEqual(all ? result : [{ address: result, family }], all
                     ? [{ address: v4, family: 4 }]
                     : [{ address: v6, family: 6 }]);
-                const { status = 200, headers = {}, chunks } = replies.shift();
-                const response = Readable.from(chunks);
-                response.statusCode = status;
-                response.headers = headers;
-                onResponse(response);
+                reply();
             });
-        });
+        };
         return request;
     });
     return requests;
@@ -117,4 +134,137 @@ test("aborts a stalled lookup", async t => {
     const pending = discover(null, "games.example");
     controller.abort();
     await assert.rejects(pending, /timed out/);
+});
+
+const text = { id: "general", name: "general", category: "Games", topic: "", type: "text" };
+const news = { ...text, id: "news", name: "news", type: "announcement" };
+const member = { id: "guest", name: "Lab guest", role: "Guest", color: "#C0C5CE" };
+const directory = { channels: [text, news], members: [member] };
+const message = { id: "guest-1", authorId: "guest", content: "hola!\n🎮", createdAt: "2026-01-01T00:00:00.123Z" };
+const local = { ...example, origin: "https://intercord.test" };
+const reply = data => ({ chunks: [json(data)] });
+const opening = doc => [doc, metadata, directory].map(reply);
+const args = [null, "intercord.test/retro", local.origin, id, text.id];
+
+test("polls the verified channel anonymously without repeating discovery", async t => {
+    const requests = simulate(t, [
+        ...opening(example), reply([{ ...message, extra: "ignored" }]), reply([]),
+        { chunks: [json([]), Buffer.alloc(1024 * 1024)] }
+    ]);
+    const address = "games.example/retro";
+    const read = [null, address, example.origin, id, text.id];
+    await assert.rejects(history(...read), /Unverified/);
+    assert.deepEqual(await community(null, address), {
+        domain: "games.example", origin: example.origin, ...metadata, ...directory, canSend: false
+    });
+    await assert.rejects(history(null, address, local.origin, id, text.id), /Unverified/);
+    await assert.rejects(history(null, address, example.origin, "other", text.id), /Unverified/);
+    await assert.rejects(history(null, address, example.origin, id, "../other"), /Unknown channel/);
+    await assert.rejects(send(...read, "message", "nonce"), /Read-only/);
+    assert.deepEqual(await history(...read), [message]);
+    assert.deepEqual(await history(...read), []);
+    await assert.rejects(history(...read), /1024 KiB/);
+    assert.deepEqual(requests.map(r => r.path), [
+        "/.well-known/communities", `/v1/communities/${id}`, `/v1/communities/${id}/channels`,
+        ...Array(3).fill("/v1/channels/general/messages")
+    ]);
+    assert.equal(requests[0].signal, requests[2].signal);
+    assert.notEqual(requests[2].signal, requests[3].signal);
+    for (const request of requests) {
+        assert.equal(request.method, "GET");
+        assert.equal(request.body, undefined);
+        assert.equal(typeof request.lookup, "function");
+        assert.deepEqual(request.headers, { Accept: "application/json" });
+    }
+});
+
+test("only lab text POST uses the guest token, with TLS to the configured host and no redirects", async t => {
+    const requests = simulate(t, [
+        ...opening(local), reply([]), reply(message),
+        { status: 307, headers: { location: example.origin }, chunks: [] },
+        reply({ ...message, content: token })
+    ]);
+    const info = await lab.community(null, args[1]);
+    assert.deepEqual(info, {
+        domain: "intercord.test", origin: local.origin, ...metadata, ...directory, canSend: true
+    });
+    info.channels[1].type = "text";
+    await assert.rejects(lab.send(null, args[1], local.origin, id, news.id, "hi", "n"), /Read-only/);
+    await assert.rejects(lab.send(...args, " ", "n"), /content/);
+    await assert.rejects(lab.send(...args, "hi", "../bad"), /identifier/);
+    assert.deepEqual(await lab.history(...args), []);
+    assert.deepEqual(await lab.send(...args, message.content, "n"), message);
+    await assert.rejects(lab.send(...args, message.content, "n"), /307/);
+    await assert.rejects(lab.send(...args, message.content, "n"), /Invalid JSON/);
+    assert.equal(requests.length, 7);
+    for (const [i, options] of requests.entries()) {
+        assert.equal(options.hostname, route.ip);
+        assert.equal(options.ca, route.ca);
+        assert.equal(options.servername, "intercord.test");
+        assert.equal(options.headers.Host, options.servername);
+        assert.equal(options.rejectUnauthorized, true);
+        assert.equal(options.agent, false);
+        if (i < 4) {
+            assert.equal(options.method, "GET");
+            assert.equal(options.headers.Authorization, undefined);
+        } else {
+            assert.equal(options.method, "POST");
+            assert.equal(options.path, "/v1/channels/general/messages");
+            assert.equal(options.headers.Authorization, "Bearer " + token);
+            assert.equal(options.headers["Content-Type"], "application/json");
+            assert.deepEqual(JSON.parse(options.body), { content: message.content, nonce: "n" });
+        }
+    }
+});
+
+test("an advertised lab origin never enables a public site's lab route, or vice versa", async t => {
+    const requests = simulate(t, [...opening(local), reply(example), ...opening(local)]);
+    const publicSite = "games.example";
+    assert.equal((await lab.community(null, publicSite)).canSend, false);
+    await assert.rejects(lab.send(null, publicSite, local.origin, id, text.id, "hi", "n"), /Read-only/);
+    await assert.rejects(lab.community(null, args[1]), /Unexpected lab origin/);
+    await assert.rejects(invalid.community(null, args[1]), /Invalid lab route/);
+    assert.equal((await readonly.community(null, args[1])).canSend, false);
+    await assert.rejects(readonly.send(...args, "hi", "n"), /Read-only/);
+    assert.equal(requests.length, 7);
+    assert.ok(requests.every(r => r.headers.Authorization === undefined));
+    assert.ok(requests.slice(0, 3).every(r => r.lookup && !r.ca && r.hostname !== route.ip));
+});
+
+test("refreshes expired discovery and stops before sending to a different community", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const changed = { ...local, communities: { retro: "changed" } };
+    const requests = simulate(t, [
+        ...opening(local), ...opening(local), reply([]), reply(changed), reply({ ...metadata, id: "changed" })
+    ]);
+    await lab.community(null, args[1]);
+    now += 300_000;
+    assert.deepEqual(await lab.history(...args), []);
+    now += 300_000;
+    await assert.rejects(lab.send(...args, "hello", "nonce"), /identity changed/);
+    await assert.rejects(lab.history(...args), /Unverified/);
+    assert.equal(requests.length, 9);
+    assert.ok(requests.every(r => r.method === "GET"));
+});
+
+test("bounds directory and message fields and discards unknown properties", () => {
+    assert.deepEqual(parseChannels({ ...directory, channels: [{ ...text, extra: 1 }, news] }), directory);
+    for (const channel of [{ id: "../oops" }, { type: "voice" }, { topic: "x".repeat(1025) }, { name: "a\u202Eb" }]) {
+        assert.throws(() => parseChannels({ ...directory, channels: [{ ...text, ...channel }] }));
+    }
+    assert.throws(() => parseChannels({ ...directory, channels: [text, text] }));
+    assert.throws(() => parseChannels({ ...directory, members: [{ ...member, color: "url(x)" }] }));
+    assert.throws(() => parseChannels({ ...directory, members: [member, member] }));
+    for (const value of [null, {}, [message, message], [{ ...message, authorId: "other" }],
+        [{ ...message, createdAt: "2026-02-30T00:00:00Z" }], [{ ...message, content: " " }]]) {
+        assert.throws(() => parseHistory(value, directory.members));
+    }
+    const page = Array.from({ length: 50 }, (_, i) => ({ ...message, id: String(i), createdAt: "2026-01-01T00:00:00Z" }));
+    assert.deepEqual(parseHistory(page, directory.members), page);
+    assert.throws(() => parseHistory([...page, message], directory.members));
+    assert.equal(parseSend("🎮".repeat(2000), "n").content.length, 4000);
+    for (const content of ["🎮".repeat(2001), "\ud800", "\0", [], null, "\t "]) {
+        assert.throws(() => parseSend(content, "n"));
+    }
 });
