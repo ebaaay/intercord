@@ -1,0 +1,75 @@
+﻿# Finding and hosting external communities
+
+This is a proposed protocol for the Vencord plugin. The examples use reserved domains. No registry or DNS service is live.
+
+## Joining by name
+
+A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation.
+
+Example discovery response
+
+```json
+{
+  "version": 1,
+  "origin": "https://chat.host.example",
+  "default": "retro",
+  "communities": {
+    "retro": "0194ad36-298f-7b7a-aee5-a860e50fef23"
+  }
+}
+```
+
+1. Fetch anonymously. Use a fixed path and HTTPS on port 443, a short timeout, a 16 KiB limit and no redirects. Reject malformed hosts, credentials, IP literals and unsupported versions. Normalize international names to ASCII and display the canonical domain. Restrict connections to public addresses, including after resolution changes. Enforce the address policy where the connection is actually made. A renderer-only URL check cannot guarantee this.
+2. Validate the origin as a bare HTTPS origin under the same network rules. Derive /v1 and wss://chat.host.example/v1/gateway from that origin. Fetch public community metadata at /v1/communities/{id} and verify the ID. Show the domain, operator origin and community name before consent. Discovery never grants membership.
+3. Key local data by account, canonical discovery domain and immutable community ID. Treat the slug as mutable. Bind login assertions to the approved origin and community ID. Never forward credentials on redirects. Use separate credentials for each host. Require fresh approval on origin changes. A changed ID means a different community. For stronger continuity across domain transfers, pin a community signing key on first join and require a signed rotation or explicit trust reset.
+4. Cache discovery for up to five minutes. If lookup fails, keep the community in the sidebar as offline. Never silently switch to another directory entry.
+
+Only publish communities intended to be discoverable. For private groups, use an unlisted ID and an expiring invite secret in a link fragment. Redeem the secret through a POST body after consent. Keep it out of discovery, logs and referrers. Enforce use limits atomically. A leaked ID conveys no privileges.
+
+**Short names.** Offer an optional directory that maps a unique handle such as @retro to a verified domain and community ID. Verify control using a random DNS TXT challenge, renew periodically and protect handle transfers. Display names can collide. Direct domain joins must continue working during a directory outage. A directory is a naming service. A shared OAuth outage can still block new logins.
+
+**Hosting.** A host can serve the tiny discovery file from a static website while another provider runs the application. A project-operated subdomain can serve people without domains. Moving providers requires restoring the community database, attachments and keys, updating the discovery file and reauthorizing the new origin. Domain ownership alone does not transfer data. This design borrows [Matrix discovery](https://spec.matrix.org/latest/server-server-api/#resolving-server-names). It does not require server-to-server federation.
+
+## Service responsibilities
+
+- The TypeScript plugin renders the sidebar, channel browser and chat. It separates external content from Discord data and never loads code from a host.
+- Elixir/Phoenix handles REST, socket sessions, membership checks, moderation, rate limits and event delivery. Use supervised processes for active communities. Keep durable state out of process memory.
+- Rust owns database access behind a private interface. Only the host selects STORAGE_BACKEND=mongodb or STORAGE_BACKEND=scylladb. Avoid browser access to database credentials. Use the official [MongoDB](https://www.mongodb.com/docs/drivers/rust/current/) and [ScyllaDB](https://rust-driver.docs.scylladb.com/stable/) Rust drivers.
+- Object storage holds attachments. Issue short-lived downloads after checking access. Search and thumbnails are derived data with separate access checks.
+
+## Two storage engines, one observable contract
+
+| Operation | MongoDB | ScyllaDB |
+|---|---|---|
+| Read history | Compound index on community, channel and ordered message ID | Partition by community, channel and time bucket. Cluster by ordered message ID and walk earlier buckets as needed |
+| Retry a send | Unique index on community, channel, author and nonce. Store a payload hash | Conditional insert reserves that key with stable message ID, bucket and payload hash. Retries complete the same write after interruption |
+| Create a forum post | Transaction creates thread, starter message and event on a replica set | Reserve post ID, store starter and thread metadata together in one partition, then publish the listing asynchronously. Repair missing listings from durable creation records |
+| Deliver events | Transactional outbox on a replica set | Reconcile durable writes into projections using deterministic event IDs. Do not assume cross-partition isolation |
+
+Use a server-assigned stable ordering key and opaque cursors. Reject nonce reuse with changed content. Acknowledge only durable writes. Events may repeat, so clients deduplicate by ID. Fail closed when current membership or permission state cannot be verified. Keep permission reads authoritative even when forum lists or search results lag.
+
+MongoDB is the recommended small-host option with a replica set for [transactions](https://www.mongodb.com/docs/manual/core/transactions/). ScyllaDB suits operators prepared to manage partitioning and repair. Its [batch isolation](https://docs.scylladb.com/manual/stable/cql/dml/batch.html) is limited to one partition. Switching an existing host requires an explicit export, import and verification of IDs, counts, permissions and attachment references before cutover. Changing the setting alone does not migrate data.
+
+Run the same contract suite on both engines. Include concurrent nonce reuse, crash recovery between writes, paging across bucket boundaries, interrupted forum creation, deleted posts, revoked access during replay, and backup restore. Test capability parity before advertising both adapters as supported.
+
+## Channels and posts
+
+| Type | Behavior |
+|---|---|
+| Category | Groups channels and supplies synced permission defaults |
+| Text | Ordered messages, reactions, replies, pins and optional threads |
+| Announcement | Restrict publishing by role. Cross-host following is a later feature |
+| Forum | Searchable post list with guidelines, tags, sorting, pinned posts, locks and archiving |
+| Media | Same post model with an attachment-first gallery and previews |
+| Voice | Joinable real-time room with associated text chat |
+| Stage | Moderated voice with speakers, audience and requests to speak |
+
+Following [Discord threads](https://docs.discord.com/developers/topics/threads) and [channel fields](https://docs.discord.com/developers/resources/channel), forum and media parents contain posts. Each post is a thread with a title, starter message, applied tag IDs and replies. Keep allowed tags on the parent. Store reply count, latest activity and preview as rebuildable projections. Ordinary text threads can reference an existing message.
+
+- POST /v1/channels/{id}/posts accepts title, tags, starter content, attachments and nonce. Validate tag membership, required tags and create-post permission. Never show a post without its starter.
+- GET /v1/channels/{id}/posts supports tag filters, latest activity or creation order, and a cursor with an ID tie-breaker.
+- POST /v1/threads/{id}/messages requires reply permission and an accessible parent. Reject direct message sends to forum parents. Locked threads require moderation to reopen.
+- PATCH /v1/threads/{id} checks each requested action separately. Only authorized moderators can pin, lock or apply restricted tags.
+- Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
+
+Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

@@ -1,0 +1,14 @@
+node_modules/
+dist/
+_build/
+deps/
+target/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+*.asar
+erl_crash.dump
+.DS_Store

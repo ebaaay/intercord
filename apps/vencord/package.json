@@ -1,0 +1,8 @@
+{
+  "name": "@intercord/vencord",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@intercord/protocol": "*"
+  }
+}

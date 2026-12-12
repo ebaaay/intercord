@@ -1,0 +1,6 @@
+{
+  "name": "@intercord/protocol",
+  "private": true,
+  "type": "module",
+  "exports": "./discovery.ts"
+}

@@ -1,0 +1,15 @@
+{
+  "name": "intercord",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test apps/vencord/test/discovery.test.mjs",
+    "check:sidebar": "node tools/check-sidebar.mjs"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "origin": "https://chat.host.example",
+  "default": "retro",
+  "communities": {
+    "retro": "0194ad36-298f-7b7a-aee5-a860e50fef23"
+  }
+}
