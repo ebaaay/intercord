@@ -1,8 +1,8 @@
 # Intercord
 
-Self-hosted communities accessible from Vencord. The design lets members join by domain, sign in with Discord OAuth and use chat and forums hosted by the community operator.
+Intercord opens self-hosted communities alongside Discord servers in Vencord. Pin a domain, open its channels and browse recent messages and members. The [plugin](apps/vencord/README.md) reuses Discord's interface and talks to the community operator over HTTPS.
 
-**Status** — The [Vencord sidebar preview](apps/vencord/README.md) pins bookmarks among Discord servers and looks up public community details on request. The Phoenix gateway serves discovery, metadata for one sample community and a health check. Authentication, membership, chat and database drivers are still planned.
+**Status** — The Phoenix gateway serves one sample community, Retro Games. Desktop access is read-only by default. A [private lab build](deploy/README.md) can post, reply, edit and delete as a shared **Lab guest**. Vencord Web can read from one trusted host configured at build time. Individual accounts, Discord OAuth, membership, forums and production database drivers are planned.
 
 ## Workspaces
 
@@ -12,7 +12,7 @@ Self-hosted communities accessible from Vencord. The design lets members join by
 | [packages/protocol](packages/protocol) | Shared discovery type and [example](packages/protocol/examples/discovery.json) |
 | [services/elixir/gateway](services/elixir/gateway) | Elixir gateway in a Mix umbrella |
 | [services/storage](services/storage) | Rust storage workspace member for MongoDB and ScyllaDB |
-| [tools](tools) | Offline sidebar compatibility check for a supplied JavaScript bundle |
+| [tools](tools) | Offline sidebar compatibility check and lab build staging |
 
 ## Development
 
@@ -26,7 +26,7 @@ mix test
 cargo test --workspace
 ```
 
-The TypeScript tests use Node's built-in type stripping. No Discord account, OAuth credentials or running database is required. Start the gateway with `mix run --no-halt` and check `http://127.0.0.1:4000/.well-known/communities`. See the [Debian lab setup](deploy/README.md) for a complete Vesktop lookup over TLS.
+The TypeScript tests use Node's built-in type stripping. No Discord account, OAuth credentials or running database is required. Start the gateway with `mix run --no-halt` and check `http://127.0.0.1:4000/.well-known/communities`. See the [Debian lab setup](deploy/README.md) for a Vesktop walkthrough over TLS.
 
 ## Design notes
 

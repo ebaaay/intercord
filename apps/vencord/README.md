@@ -1,12 +1,27 @@
-# Intercord sidebar preview
+# Intercord for Vencord
 
 Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/userplugins/intercord/`. Build Vencord with `pnpm build --standalone` and point Vesktop's custom Vencord location at the resulting `dist` directory. Enable **Intercord** under Vencord → Plugins and restart the client.
 
-Open Intercord's plugin settings and choose **Pin a community**. Enter a name, a domain like `games.example/retro` and the number of native entries to show above the pin. With a value of 1, the pin appears between the first and second native entries. Click the icon to edit its position or unpin it.
+## Pin and open a community
 
-- A folder counts as one entry. Pins do not go inside folders. Positions follow the slot when native servers are reordered.
-- Equal positions preserve creation order. Positions past the last native entry move to the end.
-- The small arrow and hover text distinguish external communities. Names and addresses are ordinary Vencord settings and may sync if settings sync is enabled.
-- Choose **Look up community** to contact the domain and its advertised operator without signing in. The preview displays the verified community ID's name, canonical domain and operator origin. The operator can see your IP address. Lookup does not prove the operator's identity or trustworthiness.
-- Saving and editing bookmarks alone never contacts a host. Joining, chat, unread badges and drag-and-drop are pending. The example domains are placeholders. Use a [lab build](../../deploy/README.md) to try `intercord.test/retro` on a private network.
-- The plugin wraps the rendered list because Vencord's standard insertion hook only prepends entries. Discord updates can change that render function. Run `npm run check:sidebar -- path/to/web.js` from the monorepo root to check a supplied web bundle without executing it.
+1. Open Intercord's plugin settings and choose **Pin a community**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
+2. Choose how many Discord servers or folders appear above the pin. Zero places it at the top. Each folder counts once. Pins stay in their slots when servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
+3. Optionally choose **Look up community** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
+4. Choose **Pin**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the pin or open the community header menu to edit, move or unpin it. The invite action copies the address and grants no membership or posting rights.
+
+Saving a bookmark alone makes no request to the community. Pin names and addresses may sync through Vencord settings. Opening a community fetches its directory and recent history.
+
+## Browse channels and messages
+
+- Expand or collapse categories and switch channels in the sidebar. Right-click a channel to mute it or mark it read. The server menu can mark all channels read or hide muted channels. The plugin stores the last channel, read markers and mute preferences locally per account and community.
+- Toggle the member list from the channel header. Right-click a member to search by name or copy their name or Intercord ID.
+- Search matches text and author names in the latest 50 messages of the selected channel. Use Ctrl+F or Cmd+F from the conversation. The plugin polls that channel roughly every four seconds while the window is visible.
+- Right-click a message to copy text or its Intercord ID. In a [write-enabled desktop lab](../../deploy/README.md), use the editor to post up to 2,000 characters in text channels. Hover or right-click to reply, edit or delete. Everyone using the shared guest can edit or delete any guest post. Sample messages and announcement channels are read-only.
+
+## Desktop and web access
+
+Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. No Discord OAuth sign-in is involved.
+
+Vencord Web has no host configured by default. To enable read-only access, set `webHost` in [webHost.ts](plugin/webHost.ts) to one trusted lowercase DNS name without a scheme, port or path before building. Discovery and all operator requests must use that same host. The browser must trust its certificate and allow cross-origin requests. The sample gateway and Caddy configuration do not add CORS headers. Web requests omit credentials and reject redirects. The desktop lab's IP and CA overrides do not apply.
+
+Discord updates can break the plugin's component bindings. Run `npm run check:sidebar -- path/to/web.js` from the repository root to check the sidebar insertion point without executing the supplied bundle. This check does not exercise the community view or its actions.
