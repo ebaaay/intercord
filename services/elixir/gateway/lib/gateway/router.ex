@@ -9,4 +9,6 @@ defmodule Intercord.Gateway.Router do
   get("/v1/communities/:id/channels", ChatController, :channels)
   get("/v1/channels/:channel_id/messages", ChatController, :messages)
   post("/v1/channels/:channel_id/messages", ChatController, :create)
+  patch("/v1/channels/:channel_id/messages/:message_id", ChatController, :update)
+  delete("/v1/channels/:channel_id/messages/:message_id", ChatController, :delete)
 end

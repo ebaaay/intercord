@@ -36,14 +36,42 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   def create(conn, %{"channel_id" => channel}) do
-    with :ok <- authenticate(conn),
-         {:ok, %{type: "text"}} <- Retro.channel(channel),
-         {:ok, conn, content, nonce} <- payload(conn),
-         {:ok, message} <- LabStore.post(channel, nonce, content) do
+    with :ok <- authorize(conn, channel),
+         {:ok, conn, fields} <- payload(conn),
+         {:ok, message} <-
+           LabStore.post(channel, fields["nonce"], fields["content"], fields["replyTo"]) do
       json(conn, message)
     else
-      {:ok, _channel} -> error(conn, :forbidden)
       {:error, status} -> error(conn, status)
+    end
+  end
+
+  def update(conn, %{"channel_id" => channel, "message_id" => id}) do
+    with :ok <- authorize(conn, channel),
+         {:ok, conn, fields} <- payload(conn),
+         {:ok, message} <- LabStore.edit(channel, id, fields["content"]) do
+      json(conn, message)
+    else
+      {:error, status} -> error(conn, status)
+    end
+  end
+
+  def delete(conn, %{"channel_id" => channel, "message_id" => id}) do
+    with :ok <- authorize(conn, channel),
+         {:ok, result} <- LabStore.delete(channel, id) do
+      json(conn, result)
+    else
+      {:error, status} -> error(conn, status)
+    end
+  end
+
+  defp authorize(conn, channel) do
+    with :ok <- authenticate(conn),
+         {:ok, %{type: "text"}} <- Retro.channel(channel) do
+      :ok
+    else
+      {:ok, _channel} -> {:error, :forbidden}
+      {:error, _} = error -> error
     end
   end
 
@@ -73,17 +101,26 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   defp decode(conn, data) do
-    with {:ok, %{"content" => content, "nonce" => nonce} = fields} <- Jason.decode(data),
-         true <- map_size(fields) == 2 and is_binary(content) and is_binary(nonce),
-         true <- Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, nonce),
+    with {:ok, %{"content" => content} = fields} <- Jason.decode(data),
+         true <- is_binary(content) and valid_fields?(conn.method, fields),
          true <- String.trim(content) != "" and length(String.to_charlist(content)) <= 2000,
          false <- Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content) do
-      {:ok, conn, content, nonce}
+      {:ok, conn, fields}
     else
       {:error, _} -> {:error, :bad_request}
       _ -> {:error, 422}
     end
   end
+
+  defp valid_fields?("PATCH", fields), do: map_size(fields) == 1
+
+  defp valid_fields?("POST", fields) do
+    valid_id?(fields["nonce"]) and
+      (map_size(fields) == 2 or (map_size(fields) == 3 and valid_id?(fields["replyTo"])))
+  end
+
+  defp valid_id?(value),
+    do: is_binary(value) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)
 
   defp error(conn, status) do
     code = Plug.Conn.Status.code(status)

@@ -36,6 +36,11 @@ defmodule Intercord.Gateway.ChatTest do
   defp send_message(body, path \\ @path), do: post(client(), path, Jason.encode!(body))
   defp history(path \\ @path), do: get(build_conn(), path) |> json_response(200)
 
+  defp latest do
+    doc = get(build_conn(), @directory) |> json_response(200)
+    Enum.find(doc["channels"], &(&1["id"] == "general"))["latestMessageId"]
+  end
+
   test "public directory and sample conversations agree on channels and authors" do
     directory = get(build_conn(), @directory)
     assert get_resp_header(directory, "access-control-allow-origin") == ["*"]
@@ -119,6 +124,9 @@ defmodule Intercord.Gateway.ChatTest do
             %{@body | content: " \t\n"},
             %{@body | content: "abc\0"},
             %{@body | content: String.duplicate("😀", 2001)},
+            Map.put(@body, :replyTo, nil),
+            Map.put(@body, :replyTo, 1),
+            Map.put(@body, :replyTo, "invalid/id"),
             Map.put(@body, :authorId, "mina"),
             Map.put(@body, :channel_id, "general")
           ] do
@@ -126,6 +134,96 @@ defmodule Intercord.Gateway.ChatTest do
       end
 
       assert json_response(send_message(%{@body | content: String.duplicate("😀", 2000)}), 200)
+    end
+
+    test "only authenticated guests can change guest posts in that text channel" do
+      sent = json_response(send_message(@body), 200)
+      path = @path <> "/" <> sent["id"]
+      edit = Jason.encode!(%{content: "replacement"})
+
+      assert json_response(patch(client("bad"), path, edit), 401)
+      assert json_response(delete(build_conn(), path), 401)
+      assert json_response(patch(client(), @path <> "/general-1", edit), 403)
+      assert json_response(delete(client(), @path <> "/general-1"), 403)
+      assert json_response(delete(client(), "/v1/channels/announcements/messages/guest-1"), 403)
+      assert json_response(patch(client(), "/v1/channels/sega/messages/guest-1", edit), 404)
+      assert json_response(delete(client(), "/v1/channels/sega/messages/guest-1"), 404)
+      assert json_response(patch(client(), path, Jason.encode!(%{content: "  "})), 422)
+      assert json_response(patch(client(), path, Jason.encode!(@body)), 422)
+      assert List.last(history()) == sent
+    end
+
+    test "existing three-field lab rows remain readable, editable and replayable", %{opts: opts} do
+      original = %{
+        id: "guest-12",
+        content: @body.content,
+        authorId: "guest",
+        createdAt: "2026-01-01T12:00:00.000Z"
+      }
+
+      key = {opts[:origin], "general", @body.nonce}
+      :ok = :dets.insert(LabStore, {key, 12, original})
+      :ok = :dets.sync(LabStore)
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert latest() == original.id
+      assert json_response(send_message(@body), 200) == List.last(history())
+      path = @path <> "/" <> original.id
+      updated = patch(client(), path, Jason.encode!(%{content: "edited"})) |> json_response(200)
+      assert json_response(send_message(@body), 200) == updated
+    end
+
+    test "replies require a live target in the same channel and bind the nonce to it" do
+      assert json_response(send_message(Map.put(@body, :replyTo, "sega-1")), 404)
+      assert json_response(send_message(Map.put(@body, :replyTo, "missing")), 404)
+
+      payload = Map.put(@body, :replyTo, "general-1")
+      sent = json_response(send_message(payload), 200)
+      assert sent["replyTo"] == "general-1"
+      assert json_response(send_message(%{payload | replyTo: "general-2"}), 409)
+      assert json_response(send_message(@body), 409)
+      reply = %{payload | replyTo: sent["id"], nonce: "second"}
+      assert json_response(send_message(reply, "/v1/channels/sega/messages"), 404)
+      response = json_response(send_message(reply), 200)
+      assert response["replyTo"] == sent["id"]
+      assert List.last(history()) == response
+
+      assert json_response(delete(client(), @path <> "/" <> sent["id"]), 200)
+      assert json_response(send_message(reply), 200) == response
+      assert json_response(send_message(%{reply | nonce: "third"}), 404)
+      assert latest() == response["id"]
+    end
+
+    test "edits and tombstones survive restarts without resetting the original nonce", %{
+      opts: opts
+    } do
+      initial = latest()
+      body = Map.put(@body, :replyTo, initial)
+      sent = json_response(send_message(body), 200)
+      path = @path <> "/" <> sent["id"]
+      edit = Jason.encode!(%{content: "new version"})
+      edited = json_response(patch(client(), path, edit), 200)
+      assert {:ok, _, 0} = DateTime.from_iso8601(edited["editedAt"])
+      assert Map.delete(edited, "editedAt") == %{sent | "content" => "new version"}
+
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert List.last(history()) == edited
+      assert latest() == sent["id"]
+      assert json_response(send_message(body), 200) == edited
+      assert json_response(send_message(%{body | content: "new version"}), 409)
+      assert json_response(delete(client(), path), 200) == %{"id" => sent["id"]}
+      assert latest() == initial
+
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert latest() == initial
+      assert json_response(send_message(body), 410)
+      assert json_response(send_message(%{body | content: "another version"}), 409)
+      assert json_response(patch(client(), path, edit), 404)
+      assert json_response(delete(client(), path), 404)
+      refute Enum.any?(history(), &(&1["authorId"] == "guest"))
+      refute json_response(send_message(%{body | nonce: "fresh"}), 200)["id"] == sent["id"]
     end
 
     test "only one concurrent send commits and a changed retry conflicts" do
@@ -158,6 +256,10 @@ defmodule Intercord.Gateway.ChatTest do
       assert history() == Enum.drop(messages, 2)
       assert json_response(send_message(%{@body | nonce: "n1"}), 200) == hd(messages)
       assert json_response(send_message(%{@body | nonce: "n1", content: "changed"}), 409)
+      last = List.last(messages)
+      assert json_response(delete(client(), @path <> "/" <> last["id"]), 200)
+      assert history() == Enum.slice(messages, 1, 50)
+      assert latest() == Enum.at(messages, -2)["id"]
       refute json_response(send_message(@body), 200)["id"] in Enum.map(messages, & &1["id"])
 
       stop_supervised!(LabStore)
@@ -169,6 +271,9 @@ defmodule Intercord.Gateway.ChatTest do
     test "the shared send limit applies across channels but allows retries" do
       message = json_response(send_message(@body), 200)
       assert json_response(send_message(@body, "/v1/channels/nintendo/messages"), 429)
+      path = @path <> "/" <> message["id"]
+      assert json_response(patch(client(), path, Jason.encode!(%{content: "changed"})), 429)
+      assert json_response(delete(client(), path), 429)
       assert json_response(send_message(@body), 200) == message
     end
 
