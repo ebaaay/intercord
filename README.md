@@ -2,7 +2,7 @@
 
 Self-hosted communities accessible from Vencord. The design lets members join by domain, sign in with Discord OAuth and use chat and forums hosted by the community operator.
 
-**Status** — The [Vencord sidebar preview](apps/vencord/README.md) pins external community bookmarks among Discord servers. The code also covers discovery document construction, community selection and storage configuration. Phoenix endpoints, authentication, chat and database drivers are still planned.
+**Status** — The [Vencord sidebar preview](apps/vencord/README.md) pins bookmarks among Discord servers and looks up public community details on request. The Phoenix gateway serves discovery, metadata for one sample community and a health check. Authentication, membership, chat and database drivers are still planned.
 
 ## Workspaces
 
@@ -21,11 +21,12 @@ Run each suite from the repository root with Node.js 22.18 or newer, Elixir 1.17
 ```sh
 npm ci
 npm test
+mix deps.get --check-locked
 mix test
 cargo test --workspace
 ```
 
-The TypeScript tests use Node's built-in type stripping. No Discord account, OAuth credentials or running database is required. The discovery selector assumes validated input. Network address checks and response validation must precede real connections.
+The TypeScript tests use Node's built-in type stripping. No Discord account, OAuth credentials or running database is required. Start the gateway with `mix run --no-halt` and check `http://127.0.0.1:4000/.well-known/communities`. See the [Debian lab setup](deploy/README.md) for a complete Vesktop lookup over TLS.
 
 ## Design notes
 

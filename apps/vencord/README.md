@@ -7,5 +7,6 @@ Open Intercord's plugin settings and choose **Pin a community**. Enter a name, a
 - A folder counts as one entry. Pins do not go inside folders. Positions follow the slot when native servers are reordered.
 - Equal positions preserve creation order. Positions past the last native entry move to the end.
 - The small arrow and hover text distinguish external communities. Names and addresses are ordinary Vencord settings and may sync if settings sync is enabled.
-- This preview only saves bookmarks. It never contacts a host or changes Discord guild membership. Joining, chat, unread badges and drag-and-drop are pending.
+- Choose **Look up community** to contact the domain and its advertised operator without signing in. The preview displays the verified community ID's name, canonical domain and operator origin. The operator can see your IP address. Lookup does not prove the operator's identity or trustworthiness.
+- Saving and editing bookmarks alone never contacts a host. Joining, chat, unread badges and drag-and-drop are pending. The example domains are placeholders. Use a [lab build](../../deploy/README.md) to try `intercord.test/retro` on a private network.
 - The plugin wraps the rendered list because Vencord's standard insertion hook only prepends entries. Discord updates can change that render function. Run `npm run check:sidebar -- path/to/web.js` from the monorepo root to check a supplied web bundle without executing it.
