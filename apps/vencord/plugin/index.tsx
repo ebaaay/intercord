@@ -5,12 +5,16 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
-import definePlugin, { OptionType } from "@utils/types";
+import definePlugin, { OptionType, type PluginNative } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, TextInput, Tooltip, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-import { groupMap, interleave, type Pin, validAddress } from "./rail";
+import { parseAddress } from "./protocol";
+import { groupMap, interleave, type Pin } from "./rail";
+
+type NativeApi = PluginNative<typeof import("./native")>;
+const Native = VencordNative.pluginHelpers?.Intercord as NativeApi | undefined;
 
 const settings = definePluginSettings({
     pins: { type: OptionType.CUSTOM, default: [] as Pin[] },
@@ -36,14 +40,55 @@ function edit(pin?: Pin) {
     openModal(props => <Editor modal={props} pin={pin} />);
 }
 
+type Preview = Awaited<ReturnType<NativeApi["discover"]>>;
+
+function Lookup({ address }: { address: string; }) {
+    const [result, setResult] = useState<Preview | "pending" | "failed" | null>(null);
+    if (!Native?.discover) return <Paragraph>Community lookup requires the desktop plugin.</Paragraph>;
+
+    const lookup = async () => {
+        setResult("pending");
+        try {
+            setResult(await Native.discover(address));
+        } catch {
+            setResult("failed");
+        }
+    };
+
+    return (
+        <Flex flexDirection="column" gap={8}>
+            <Button variant="secondary" onClick={lookup} disabled={!address || result === "pending"}>
+                {result === "pending" ? "Looking up…" : "Look up community"}
+            </Button>
+            <div role="status" className="ic-preview">
+                {result === "failed" && <Paragraph>Could not verify this community. Check the address or try again later. You can still save a bookmark.</Paragraph>}
+                {result && typeof result === "object" && <>
+                    <Paragraph weight="medium"><bdi>{result.name}</bdi></Paragraph>
+                    <Paragraph>Domain <bdi>{result.domain}</bdi></Paragraph>
+                    <Paragraph>Operator <bdi>{result.origin}</bdi></Paragraph>
+                </>}
+            </div>
+        </Flex>
+    );
+}
+
+function canonicalAddress(input: string) {
+    try {
+        const { domain, slug } = parseAddress(input.trim());
+        return slug ? `${domain}/${slug}` : domain;
+    } catch {
+        return "";
+    }
+}
+
 function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [name, setName] = useState(pin?.name ?? "");
     const [input, setInput] = useState(pin?.address ?? "");
     const [position, setPosition] = useState(String(pin?.after ?? 1));
-    const address = input.trim().toLowerCase();
+    const address = canonicalAddress(input);
     const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
     const error = duplicate ? "This community is already pinned."
-        : address && !validAddress(address) ? "Use a domain with an optional community name, like games.example/retro."
+        : input.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
         : !/^\d{1,4}$/.test(position) ? "Choose a whole number from 0 to 9999."
         : name.trim().length > 48 ? "Use at most 48 characters."
         : undefined;
@@ -58,7 +103,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 
     return (
         <Modal {...modal} title={pin ? "Edit Intercord pin" : "Pin a community"}
-            subtitle="Sidebar preview only. This will not connect to the host."
+            subtitle="Lookup contacts the domain and its operator without signing in. Saving a pin does not join the community."
             notice={error ? { message: error, type: "critical" } : undefined}
             actions={[
                 { text: "Cancel", variant: "secondary", onClick: modal.onClose },
@@ -73,6 +118,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                     <Paragraph weight="medium">Address</Paragraph>
                     <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="games.example/retro" />
                 </section>
+                <Lookup key={address} address={address} />
                 <section>
                     <Paragraph weight="medium">Number of Discord servers or folders above this pin</Paragraph>
                     <TextInput aria-label="Discord entries above pin" value={position} onChange={setPosition} />

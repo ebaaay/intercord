@@ -1,3 +1,10 @@
+.ic-preview:not(:empty) {
+    padding: 12px;
+    background: var(--background-surface-higher, #34363c);
+    border-radius: var(--radius-md, 8px);
+    overflow-wrap: anywhere;
+}
+
 .ic-rail-item {
     display: flex;
     justify-content: center;

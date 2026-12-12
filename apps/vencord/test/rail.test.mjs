@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { groupMap, interleave, validAddress } from "../plugin/rail.ts";
+import { groupMap, interleave } from "../plugin/rail.ts";
 
 const pin = (after, name) => ({ name, after, address: name + ".example" });
 const render = item => item.name;
@@ -30,10 +30,4 @@ test("patch wraps only the mapped native list with or without ServerListAPI", ()
             source.replace(map, "plugin.renderRail(" + map + ")"));
     }
     assert.equal(groupMap.test("children:" + map), false);
-});
-
-test("pins store a domain and optional slug, never a complete URL or invite secret", () => {
-    for (const address of ["games.example", "games.example/retro-2"]) assert.ok(validAddress(address));
-    for (const address of ["", "example", "a..b", "https://games.example", "a.b/hi/there",
-        "a.b/x?invite=123", "a.b/#secret", "user@a.b"]) assert.equal(validAddress(address), false);
 });

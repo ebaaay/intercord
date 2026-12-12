@@ -21,10 +21,3 @@ export function interleave<T>(native: readonly T[], pins: readonly Pin[], render
     }
     return result;
 }
-
-export function validAddress(address: string) {
-    const [host, slug, ...rest] = address.split("/");
-    return !rest.length && host.length <= 253 && host.includes(".")
-        && host.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
-        && (slug === undefined || /^[a-z0-9-]{1,64}$/.test(slug));
-}
