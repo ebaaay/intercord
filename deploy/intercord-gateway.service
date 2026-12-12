@@ -7,6 +7,7 @@ User=intercord
 WorkingDirectory=/home/intercord
 Environment=MIX_ENV=prod
 Environment=INTERCORD_ORIGIN=https://intercord.test
+EnvironmentFile=-/etc/intercord/lab.env
 Environment=LANG=C.UTF-8
 ExecStart=/usr/bin/mix run --no-compile --no-deps-check --no-halt
 Restart=on-failure
