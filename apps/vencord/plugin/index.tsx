@@ -5,16 +5,27 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
-import definePlugin, { OptionType, type PluginNative } from "@utils/types";
+import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, TextInput, Tooltip, useState } from "@webpack/common";
+import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { ReactNode } from "react";
 
+import { api, configured } from "./api";
 import { parseAddress } from "./protocol";
 import { groupMap, interleave, type Pin } from "./rail";
-
-type NativeApi = PluginNative<typeof import("./native")>;
-const Native = VencordNative.pluginHelpers?.Intercord as NativeApi | undefined;
+import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
+import type { MouseEvent } from "react";
+import { captureCategory } from "./Category";
+import { bindMessageMenu, messageMenuPatches } from "./MessageMenu";
+import { bindNativeMessage, nativeMessagePatches } from "./nativeMessage";
+import { bindChannelMenu, channelMenuPatch } from "./ChannelMenu";
+import { bindMemberList, memberListPatch } from "./MemberList";
+import { bindSidebar, sidebarPatch } from "./GuildSidebar";
+import { bindChannelView, channelExperimentPatch } from "./ChannelView";
+import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
+import type { useReadState } from "./readState";
+import { bindList } from "./GuildChannels";
+import { DiscordSlot, Workspace } from "./Workspace";
 
 const settings = definePluginSettings({
     pins: { type: OptionType.CUSTOM, default: [] as Pin[] },
@@ -25,7 +36,7 @@ function ManagePins() {
     const { pins } = settings.use(["pins"]);
     return (
         <Flex flexDirection="column" gap={8}>
-            <Paragraph>Pin communities among your Discord servers. These bookmarks are saved in Vencord settings. Chat is not connected yet.</Paragraph>
+            <Paragraph>Click a pin to open its channels. Right-click to edit or unpin it. Opening a community contacts its host.</Paragraph>
             {pins.map(pin => (
                 <Button key={pin.address} variant="secondary" onClick={() => edit(pin)}>
                     {pin.name} · {pin.address}
@@ -40,16 +51,16 @@ function edit(pin?: Pin) {
     openModal(props => <Editor modal={props} pin={pin} />);
 }
 
-type Preview = Awaited<ReturnType<NativeApi["discover"]>>;
+type Preview = Awaited<ReturnType<typeof api.discover>>;
 
 function Lookup({ address }: { address: string; }) {
     const [result, setResult] = useState<Preview | "pending" | "failed" | null>(null);
-    if (!Native?.discover) return <Paragraph>Community lookup requires the desktop plugin.</Paragraph>;
+    if (!configured) return <Paragraph>Configure a trusted web host or use the desktop plugin.</Paragraph>;
 
     const lookup = async () => {
         setResult("pending");
         try {
-            setResult(await Native.discover(address));
+            setResult(await api.discover(address));
         } catch {
             setResult("failed");
         }
@@ -125,7 +136,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                     <Paragraph>Use 0 for the top. Each folder counts once.</Paragraph>
                 </section>
                 {pin && <Button variant="dangerSecondary" onClick={() => {
-                    settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+                    unpin(pin);
                     modal.onClose();
                 }}>Unpin community</Button>}
             </Flex>
@@ -133,14 +144,50 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     );
 }
 
-function Icon({ pin }: { pin: Pin; }) {
+function unpin(pin: Pin) {
+    settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+}
+
+function invite(pin: Pin) {
+    openModal(props => <Modal {...props} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name}
+        actions={[{ text: "Copy address", onClick: () => {
+            copyWithToast(pin.address);
+            props.onClose();
+        }, variant: "primary" }]}>
+        <Paragraph>Share this address with someone using Intercord. It grants no membership or posting access.</Paragraph>
+        <Paragraph weight="medium">{pin.address}</Paragraph>
+    </Modal>);
+}
+
+const reads = new Map<string, ReturnType<typeof useReadState>>();
+
+function serverMenu(event: MouseEvent, pin: Pin) {
+    openGuildMenu(event, {
+        pin, read: reads.get(pin.address),
+        invite: () => invite(pin),
+        edit: () => edit(pin),
+        move: after => {
+            settings.store.pins = settings.plain.pins.map(p => p.address === pin.address ? { ...p, after } : p);
+        },
+        unpin: () => openModal(props => <Modal {...props} title={pin.name}
+            actions={[
+                { text: "Cancel", variant: "secondary", onClick: props.onClose },
+                { text: "Unpin", variant: "critical-primary", onClick: () => { unpin(pin); props.onClose(); } }
+            ]}>
+            <Paragraph>Remove this pin from your sidebar? Your membership on the host stays unchanged.</Paragraph>
+        </Modal>)
+    });
+}
+
+function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => void; }) {
     const initials = pin.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     const label = pin.name + " · Intercord · " + pin.address;
     return (
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
-                    <button {...props} className="ic-rail-icon" aria-label={label} onClick={() => edit(pin)}>
+                    <button {...props} className="ic-rail-icon" aria-label={label} aria-pressed={active} onClick={open}
+                        onContextMenu={event => serverMenu(event, pin)}>
                         {initials}
                         <svg aria-hidden="true" viewBox="0 0 16 16">
                             <path d="M4 12 12 4M5 4h7v7" fill="none" stroke="currentColor" strokeWidth="2" />
@@ -153,19 +200,89 @@ function Icon({ pin }: { pin: Pin; }) {
 }
 
 function Rail({ entries }: { entries: ReactNode[]; }) {
+    const location = useStateFromStores([UserStore, SelectedGuildStore, SelectedChannelStore], () =>
+        [UserStore.getCurrentUser()?.id, SelectedGuildStore.getGuildId(), SelectedChannelStore.getChannelId()].join("/"));
+    const accountId = location.split("/")[0];
     const { pins } = settings.use(["pins"]);
-    return <>{interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin} />)}</>;
+    const [address, select] = useState("");
+    const close = useCallback(() => select(""), []);
+    const active = pins.find(pin => pin.address === address);
+    useLayoutEffect(close, [location, close]);
+    useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
+    return <>
+        {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
+            active={address === pin.address} open={() => select(pin.address)} />)}
+        {active && accountId && <ErrorBoundary key={address} onError={close}>
+            <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)} />
+        </ErrorBoundary>}
+    </>;
 }
 
 export default definePlugin({
     name: "Intercord",
-    description: "Pin external community bookmarks between Discord servers and folders.",
+    description: "Open self-hosted communities alongside Discord servers.",
+    dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [{
+    patches: [...nativeMessagePatches, ...messageMenuPatches, sidebarPatch, memberListPatch, channelMenuPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
+    }, {
+        find: "Resize Sidebar",
+        group: true,
+        replacement: [
+            {
+                match: /"div",\{(?=\.\.\.\i,children:\(0,\i\.jsx\)\(\i,\{\}\)\}\),.{0,90}role:"separator")/,
+                replace: '$self.DiscordSlot,{intercordSlot:"sidebar",'
+            },
+            {
+                match: /"div",\{(?=className:\i\.\i,"data-collapsed":!1,children:\(0,\i\.jsxs\)\(\i\.\i\.Provider)/,
+                replace: '$self.DiscordSlot,{intercordSlot:"page",'
+            }
+        ]
+    }, {
+        find: "testShouldSkipTutorial",
+        replacement: {
+            match: /class \i extends \i\.PureComponent\{(?=static contextType=\i\.\i;_list=null;unreadTopRef=)/,
+            replace: "$&static{$self.bindList(this.prototype.renderList)}"
+        }
+    }, {
+        find: "Missing channel in Channel.renderChat",
+        group: true,
+        replacement: [{
+            match: /class \i extends \i\.PureComponent\{(?=state=\{topicExpanded:)/,
+            replace: "$&static{$self.bindChannelView(this.prototype.render)}"
+        }, channelExperimentPatch]
+    }, {
+        find: "testShouldSkipTutorial",
+        group: true,
+        replacement: [
+            {
+                match: /(\i)(?=\(\i\.memo\(function\(\i\)\{let \i,\{channel:\i,connectChannelDragSource:\i,connectChannelDropTarget:\i,disableManageChannels:\i,position:\i,sortingPosition:\i,hideIcon:)/,
+                replace: "$self.captureCategory($1)"
+            },
+            {
+                match: /(sortingPosition:\i,hideIcon:.{0,240}?,(\i)=\(0,\i\.\i\)\(\[\i\.\i\],\(\)=>\i\.\i\.isCollapsed\(\i\.id\)\).{0,230}?;)(let \i=\i\.useCallback\(\(\)=>\{)/,
+                replace: "$1const icCategory=arguments[0].intercord;if(icCategory)$2=icCategory.collapsed;$3if(icCategory)return icCategory.onToggle();"
+            }
+        ]
+    }, {
+        find: "GuildContextMenu: user cannot be undefined",
+        replacement: {
+            match: /function (\i)\(\i\)\{(?=var \i;let .{0,100}hideSettings:.{0,250}GuildContextMenu: user cannot be undefined)/,
+            replace: "$self.bindGuildMenu($1);$&"
+        }
     }],
+    bindNativeMessage,
+    bindMessageMenu,
+    bindChannelMenu,
+    bindMemberList,
+    bindSidebar,
+    bindGuildMenu,
+    captureCategory,
+    bindChannelView,
+    bindList,
+    DiscordSlot,
     renderRail(entries: ReactNode[]) {
         return (
             <ErrorBoundary fallback={() => <>{entries}</>}>

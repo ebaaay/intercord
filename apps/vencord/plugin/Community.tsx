@@ -1,0 +1,418 @@
+import "./community.css";
+
+import * as DataStore from "@api/DataStore";
+import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
+import { classes } from "@utils/misc";
+import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy, findExportedComponentLazy, findByPropsLazy } from "@webpack";
+import type { ScrollerBaseRef } from "@vencord/discord-types";
+import { getIntlMessageFromHash as label } from "@utils/discord";
+import { AccessibilityStore, Clickable, i18n, LocaleStore, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { ChannelView } from "./ChannelView";
+import { useReadState } from "./readState";
+import { MemberList } from "./MemberList";
+import { GuildSidebar } from "./GuildSidebar";
+import { GuildChannels } from "./GuildChannels";
+import { ServerHeader } from "./ServerHeader";
+import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
+
+import { api as Native } from "./api";
+import type { Channel, Member, Message } from "./chat";
+import { DiscordMessage } from "./DiscordMessage";
+
+const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
+const TextIcon = findExportedComponentLazy("TextIcon");
+const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
+const MembersIcon = findExportedComponentLazy("GroupIcon");
+const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
+const SendIcon = findExportedComponentLazy("SendMessageIcon");
+const TextArea = findComponentByCodeLazy("editorClassName", "CHANNEL_TEXT_AREA");
+const inputTypes = findByPropsLazy("GENERIC_RICH_TEXTAREA", "USER_PROFILE_REPLY");
+const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
+
+const chat = findCssClassesLazy("chat", "chatContent", "content", "title");
+const search = findCssClassesLazy("search", "searchBar", "focused", "open");
+const DateDivider = findComponentByCodeLazy("isBeforeGroup:", "itemId:", 'role:"separator"');
+const list = findCssClassesLazy("messagesWrapper", "scrollerContent", "scrollerInner", "scroller", "scrollerSpacer");
+const replyBar = findCssClassesLazy("clipContainer", "container", "replyBar", "text", "replyLabel", "actions");
+const CloseIcon = findExportedComponentLazy("CircleXIcon");
+const startGroup = findByCodeLazy(".castChannelIdAsMessageId(", ".SUPPRESS_NOTIFICATIONS", ".isCommandType()");
+const input = findCssClassesLazy("channelTextArea", "scrollableContainer", "themedBackground");
+
+interface Props {
+    address: string;
+    accountId: string;
+    reads: Map<string, ReturnType<typeof useReadState>>;
+    sidebar: HTMLElement;
+    onMenu: (event: MouseEvent) => void;
+    onInvite: () => void;
+}
+
+type Directory = Awaited<ReturnType<typeof Native.community>>;
+type Room = { address: string; server: Directory; channel: Channel; };
+
+function navigateChannels(event: KeyboardEvent<HTMLElement>) {
+    const { key, currentTarget, target } = event;
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
+    const items = Array.from(currentTarget.querySelectorAll<HTMLElement>('button, [role="button"]'));
+    const position = items.indexOf(target as HTMLElement);
+    const next = key === "Home" ? 0 : key === "End" ? items.length - 1 : position + (key === "ArrowUp" ? -1 : 1);
+    event.preventDefault();
+    event.stopPropagation();
+    items.at(next % items.length)?.focus();
+}
+
+function useHistory({ address, server: { origin, id }, channel }: Room) {
+    const [messages, setMessages] = useState<Message[]>();
+    const [offline, setOffline] = useState(false);
+    const [attempt, retry] = useState(0);
+    const revision = useRef(0);
+    useEffect(() => {
+        let stopped = false;
+        let timer: ReturnType<typeof setTimeout>;
+        let busy = false;
+        async function poll() {
+            clearTimeout(timer);
+            if (document.hidden || busy || stopped) return;
+            busy = true;
+            try {
+                const version = revision.current;
+                const page = await Native.history(address, origin, id, channel.id);
+                if (stopped || version !== revision.current) return;
+                // The server returns a complete recent page, including edits and deletions.
+                setMessages(old => old?.length === page.length && old.every((m, i) => m.id === page[i].id &&
+                    m.editedAt === page[i].editedAt && m.content === page[i].content) ? old : page);
+                setOffline(false);
+            } catch {
+                if (!stopped) setOffline(true);
+            } finally {
+                busy = false;
+                if (!stopped) timer = setTimeout(poll, 4000);
+            }
+        }
+        poll();
+        document.addEventListener("visibilitychange", poll);
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", poll);
+        };
+    }, [address, origin, id, channel.id, attempt]);
+
+    function append(message: Message) {
+        revision.current++;
+        setMessages((old = []) => old.some(m => m.id === message.id) ? old : [...old, message].slice(-50));
+    }
+    async function edit(message: Message, content: string) {
+        const saved = await Native.edit(address, origin, id, channel.id, message.id, content);
+        revision.current++;
+        setMessages(old => old?.map(m => m.id === saved.id ? saved : m));
+    }
+    async function remove(message: Message) {
+        const deleted = await Native.remove(address, origin, id, channel.id, message.id);
+        revision.current++;
+        setMessages(old => old?.filter(m => m.id !== deleted.id));
+    }
+    return { messages, offline, append, edit, remove, refresh: () => retry(i => i + 1) };
+}
+
+function groupingRecord(message: Message) {
+    return {
+        id: message.id, timestamp: new Date(message.createdAt), author: { id: message.authorId },
+        type: message.replyTo ? 19 : 0, isCommandType: () => false, hasFlag: () => false
+    };
+}
+
+function Transcript({ messages, channel, people, filter, actions }: {
+    actions: ComponentProps<typeof DiscordMessage>["actions"];
+    messages: Message[]; channel: Channel; people: Member[]; filter: string;
+}) {
+    const viewport = useRef<ScrollerBaseRef>(null);
+    const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
+    const dateLabel = useMemo(() => new Intl.DateTimeFormat(LocaleStore.locale, { dateStyle: "long" }), []);
+    const atEnd = useRef(true);
+    const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
+    const needle = filter.trim().toLocaleLowerCase();
+    const visible = needle ? messages.filter(m => [m.content, authors.get(m.authorId)?.name].some(s => s?.toLocaleLowerCase().includes(needle))) : messages;
+
+    useLayoutEffect(() => {
+        if (atEnd.current) viewport.current?.scrollToBottom({ animate: false });
+    }, [messages, needle]);
+
+    let groupId = "";
+    return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log"
+        aria-label={`Messages in ${channel.name}`}>
+        <ScrollerAuto className={list.scroller} ref={viewport}
+            onScroll={() => atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48}>
+        <div className={list.scrollerContent}>
+        <ol className={list.scrollerInner}>
+            {needle && <div className="ic-status">{visible.length} of {messages.length} recent messages</div>}
+            {!needle && !messages.length && <div className="ic-welcome">
+                <h2>Welcome to #<bdi>{channel.name}</bdi>!</h2>
+                <bdi>{channel.topic || "This is the beginning of the channel."}</bdi>
+            </div>}
+            {visible.map((message, index) => {
+                const before = visible[index - 1];
+                const date = new Date(message.createdAt);
+                const newDay = !before || date.toDateString() !== new Date(before.createdAt).toDateString();
+                const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
+                if (!grouped) groupId = message.id;
+                const parent = message.replyTo ? messages.find(m => m.id === message.replyTo) : undefined;
+                return <div key={message.id} id={"ic-post-" + message.id}>
+                    {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
+                    {message.replyTo && <Clickable className="ic-reference" onClick={() =>
+                        document.getElementById("ic-post-" + message.replyTo)?.scrollIntoView({ block: "center" })}>
+                        {parent ? <><strong>{authors.get(parent.authorId)?.name}</strong> {parent.content}</> : "Original message unavailable"}
+                    </Clickable>}
+                    <DiscordMessage actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
+                </div>;
+            })}
+            <div className={list.scrollerSpacer} />
+        </ol>
+        </div>
+        </ScrollerAuto>
+    </div>;
+}
+
+interface Draft {
+    text: string;
+    reply?: Message;
+    plain?: boolean;
+    sending?: boolean;
+    failedNonce?: string;
+}
+
+function DiscordComposer({ name, draft, change, submit }: {
+    name: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
+}) {
+    // Use Discord's form editor. Never mount a Discord channel send action, uploads or commands.
+    const channel = useMemo(() => makeChannel({ id: "0", type: 1 }), []);
+    const type = useMemo(() => ({
+        ...inputTypes.GENERIC_RICH_TEXTAREA,
+        submit: { clearOnSubmit: true, useDisabledStylesOnSubmit: true },
+        disableAutoFocus: true
+    }), []);
+    return <TextArea className="ic-native-editor" channel={channel} type={type}
+        placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} publicly as Lab guest`}
+        maxCharacterCount={2000} textValue={draft.text}
+        onChange={(_rich: unknown, text: string) => { if (typeof text === "string" && !draft.sending) change(text); }}
+        onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
+}
+
+function Composer({ room, draft, update, sent }: {
+    room: Room; draft: Draft; update: (draft: Draft) => void; sent: (message: Message) => void;
+}) {
+    const { channel, address, server } = room;
+    const { text, sending, failedNonce, reply } = draft;
+    useEffect(() => {
+        if (reply) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
+    }, [reply]);
+    const editor = useRef<HTMLTextAreaElement>(null);
+    const footer = useRef<HTMLElement>(null);
+    const [sentCount, setSentCount] = useState(0);
+    const busy = useRef(false);
+    useLayoutEffect(() => {
+        if (sentCount) footer.current?.querySelector<HTMLElement>("[contenteditable=true]")?.focus();
+    }, [sentCount]);
+    const canSend = server.canSend && channel.type === "text";
+    const remaining = 2000 - Array.from(text).length;
+    const ready = canSend && !!text.trim() && remaining >= 0 && !sending;
+    async function submit() {
+        if (!ready || busy.current) return false;
+        busy.current = true;
+        const nonce = failedNonce ?? crypto.randomUUID();
+        update({ ...draft, sending: true });
+        try {
+            const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id);
+            update({ text: "" });
+            sent(saved);
+            // The native Slate instance retains its internal document after an external send.
+            setSentCount(count => count + 1);
+            return true;
+        } catch {
+            update({ text, reply, failedNonce: nonce });
+            return false;
+        } finally {
+            busy.current = false;
+        }
+    }
+
+    function cancelReply() { update({ text }); }
+    return <footer className="ic-composer" ref={footer} onKeyDownCapture={e => {
+        if (e.key === "Escape" && reply && !sending) {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelReply();
+        }
+    }}>
+        {reply && <div className={replyBar.clipContainer}>
+            <div className={replyBar.container}>
+                <div className={replyBar.replyBar}>
+                    <Clickable className={classes(replyBar.text, replyBar.replyLabel)} onClick={() =>
+                        document.getElementById("ic-post-" + reply.id)?.scrollIntoView({ block: "center" })}>
+                        {i18n.intl.formatToPlainString(i18n.t.EpJL4E, {
+                            username: server.members.find(m => m.id === reply.authorId)?.name ?? "Unknown"
+                        })}
+                    </Clickable>
+                    <Clickable className={replyBar.actions} aria-label={label("jSnJGT")} onClick={cancelReply}>
+                        <CloseIcon size="sm" color="currentColor" />
+                    </Clickable>
+                </div>
+            </div>
+        </div>}
+        {failedNonce && <div className="ic-status" role="alert">
+            Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
+        </div>}
+        {canSend && !draft.failedNonce && <ErrorBoundary fallback={() => null} onError={() => update({ text, reply, plain: true })}>
+            {!draft.plain && <DiscordComposer key={sentCount} name={channel.name} draft={draft} change={text => update({ text, reply })}
+                submit={submit} />}
+        </ErrorBoundary>}
+        {(!canSend || draft.plain || draft.failedNonce) && <div className={input.channelTextArea}>
+            <div className={classes("ic-editor", input.themedBackground, input.scrollableContainer)}>
+                {canSend ? <>
+                    <textarea ref={editor} rows={1} placeholder={`Message #${channel.name}`} value={text}
+                        aria-label={`Message #${channel.name} publicly as Lab guest`} readOnly={sending}
+                        onChange={e => update({ text: e.target.value, reply, plain: true })}
+                        onKeyDown={e => {
+                            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                e.preventDefault();
+                                submit();
+                            }
+                            if (e.key !== "Escape") e.stopPropagation();
+                        }} />
+                    <Tooltip text="Send message">
+                        {props => <Button {...props} variant="none" size="iconOnly" aria-label="Send message"
+                            disabled={!ready} onClick={() => { editor.current?.focus(); submit(); }}>
+                            <SendIcon color="currentColor" aria-hidden />
+                        </Button>}
+                    </Tooltip>
+                </> : <span>{channel.type === "announcement" ? "You can’t send messages in this announcement channel." : "This community is read-only."}</span>}
+            </div>
+        </div>}
+        {canSend && <div className="ic-identity">
+            <span>{sending ? "Sending" : "Posting"} publicly as <strong>Lab guest</strong> · <bdi>{server.origin}</bdi></span>
+            {remaining < 100 && <span role="status">{remaining}</span>}
+        </div>}
+    </footer>;
+}
+
+function Conversation({ markRead, room, draft, update, expanded, toggle }: {
+    markRead: (channel: string, message: string) => void;
+    room: Room; draft: Draft; update: (draft: Draft) => void; expanded: boolean; toggle: () => void;
+}) {
+    const { channel, server } = room;
+    const { messages, offline, append, refresh, edit, remove } = useHistory(room);
+    const actions = server.canSend && channel.type === "text" ? {
+        edit, remove, reply: (message: Message) => {
+            if (!draft.sending) update({ text: draft.text, reply: message });
+        }
+    } : undefined;
+    useEffect(() => {
+        const latest = messages?.at(-1);
+        if (latest) markRead(channel.id, latest.id);
+    }, [markRead, channel.id, messages]);
+    const [filter, setFilter] = useState("");
+    const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
+    const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
+            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            <label className={classes(search.searchBar, "ic-search")}>
+                <input type="search" aria-label="Search recent messages" placeholder={`Search #${channel.name}`}
+                    value={filter} onChange={e => setFilter(e.target.value)}
+                    onKeyDown={e => {
+                        if (e.key !== "Escape") e.stopPropagation();
+                        else if (filter) {
+                            e.preventDefault();
+                            setFilter("");
+                        }
+                    }} />
+                <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />
+            </label>
+        </>}>
+            <Header.ChannelIcon icon={Icon} />
+            <Header.Title wrapperClassName="ic-channel-title"><bdi className="ic-ellipsis">{channel.name}</bdi></Header.Title>
+            {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
+        </Header>;
+    return <ChannelView channel={channel} header={header} members={expanded && <MemberList channelName={channel.name} find={setFilter} people={server.members} />}
+        chat={<main className={chat.chatContent}>
+                {offline && <div className="ic-status" role="alert">
+                    Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
+                </div>}
+                {messages ? <Transcript actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
+                    : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
+                <Composer room={room} draft={draft} update={update} sent={message => {
+                    append(message);
+                    setFilter("");
+                }} />
+            </main>} />;
+}
+
+function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props) {
+    const [attempt, retry] = useState(0);
+    const [failed, setFailed] = useState(false);
+    const [server, setServer] = useState<Directory>();
+    const read = useReadState(accountId, address, server);
+    useLayoutEffect(() => {
+        if (!server) return;
+        reads.set(address, read);
+        return () => { reads.delete(address); };
+    }, [reads, address, read, server]);
+    const [channel, select] = useState<Channel>();
+    const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
+    const [drafts, setDrafts] = useState(new Map<string, Draft>());
+    const storageKey = (domain: string, id: string) => `intercord:last-channel:${accountId}:${domain}:${id}`;
+
+    useEffect(() => {
+        let stopped = false;
+        setFailed(false);
+        Native.community(address).then(async data => {
+            const key = storageKey(data.domain, data.id);
+            const saved = await DataStore.get<string>(key).catch(() => undefined);
+            if (stopped) return;
+            select(data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general") ?? data.channels[0]);
+            setServer(data);
+        }).catch(() => {
+            if (!stopped) setFailed(true);
+        });
+        return () => { stopped = true; };
+    }, [address, accountId, attempt]);
+
+    useEffect(() => {
+        if (!server || !channel) return;
+        DataStore.set(storageKey(server.domain, server.id), channel.id).catch(() => {});
+        document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
+    }, [server, channel]);
+
+    return <>
+        {ReactDOM.createPortal(<GuildSidebar name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
+            header={<ServerHeader name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
+            list={channel && server && <GuildChannels address={address} onInvite={onInvite} read={read}
+                channels={server.channels} selected={channel.id} select={select} />} />, sidebar)}
+        <div className="ic-community" onKeyDownCapture={event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
+            const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
+            if (field) {
+                event.preventDefault();
+                event.stopPropagation();
+                field.focus();
+                field.select();
+            }
+        }
+    }}>
+            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ server, address, channel }}
+                expanded={expanded} toggle={() => setExpanded(!expanded)}
+                draft={drafts.get(channel.id) ?? { text: "" }}
+                update={draft => setDrafts(old => new Map(old).set(channel.id, draft))} />
+                : <div className="ic-loading" role="status">
+                    {failed ? <>
+                        <span>Couldn’t open <bdi>{address}</bdi>.</span>
+                        <Button onClick={() => retry(i => i + 1)}>Retry</Button>
+                    </> : server ? "No channels are available." : "Opening community…"}
+                </div>}
+        </div>
+    </>;
+}
+
+export function Community(props: Props) {
+    return <Session key={props.accountId + ":" + props.address} {...props} />;
+}

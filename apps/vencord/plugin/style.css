@@ -25,9 +25,47 @@
     cursor: pointer;
 }
 
-.ic-rail-icon:is(:hover, :focus-visible) {
+.ic-rail-icon:is(:hover, :focus-visible, [aria-pressed=true]) {
     background: var(--brand-500, #5865f2);
     color: white;
+}
+
+.ic-rail-icon[aria-pressed=true]::before {
+    content: "";
+    position: absolute;
+    left: calc((100% - var(--guildbar-width, 72px)) / 2);
+    height: 100%;
+    width: 4px;
+    border-radius: 0 4px 4px 0;
+    background: var(--text-default);
+}
+
+:has(> .ic-window-title) > :not(.ic-window-title) {
+    visibility: hidden;
+}
+
+.ic-window-title {
+    color: var(--text-strong);
+    position: absolute;
+    white-space: nowrap;
+    overflow: hidden;
+    max-width: 50vw;
+    font: 600 14px var(--font-display);
+    text-overflow: ellipsis;
+}
+
+.ic-message img[class^="avatar_"]:not([src]) {
+    content: var(--ic-avatar);
+}
+
+.ic-message [class^="username_"] {
+    color: var(--ic-author);
+}
+
+.ic-message-fallback {
+    padding: 6px 16px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
 .ic-rail-icon:focus-visible {
