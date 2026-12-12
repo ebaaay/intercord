@@ -1,7 +1,7 @@
 .ic-rail-item {
     display: flex;
     justify-content: center;
-    width: 100%;
+    width: var(--guildbar-width, 72px);
 }
 
 .ic-rail-icon {

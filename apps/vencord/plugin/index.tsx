@@ -50,7 +50,8 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 
     function save() {
         const next = { name: name.trim(), address, after: Number(position) };
-        const pins = settings.store.pins;
+        // Vencord wraps stored entries in proxies that Electron cannot clone over IPC.
+        const pins = settings.plain.pins ?? [];
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
         modal.onClose();
     }
@@ -78,7 +79,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                     <Paragraph>Use 0 for the top. Each folder counts once.</Paragraph>
                 </section>
                 {pin && <Button variant="dangerSecondary" onClick={() => {
-                    settings.store.pins = settings.store.pins.filter(p => p.address !== pin.address);
+                    settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
                     modal.onClose();
                 }}>Unpin community</Button>}
             </Flex>
