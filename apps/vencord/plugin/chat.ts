@@ -7,6 +7,7 @@ export interface Channel {
     category: string;
     topic: string;
     type: "text" | "announcement";
+    latestMessageId?: string;
 }
 
 export interface Member {
@@ -49,7 +50,8 @@ function parseChannel(doc: unknown): Channel {
     if (!record(doc) || (doc.type !== "text" && doc.type !== "announcement")) throw new Error("Invalid channel");
     return {
         id: identifier(doc.id), name: label(doc.name), category: label(doc.category),
-        topic: label(doc.topic, 1024, true), type: doc.type
+        topic: label(doc.topic, 1024, true), type: doc.type,
+        ...doc.latestMessageId !== undefined && { latestMessageId: identifier(doc.latestMessageId) }
     };
 }
 

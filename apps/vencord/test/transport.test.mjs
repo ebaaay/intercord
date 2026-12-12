@@ -248,6 +248,14 @@ test("refreshes expired discovery and stops before sending to a different commun
     assert.ok(requests.every(r => r.method === "GET"));
 });
 
+test("preserves optional latest message IDs only when valid", () => {
+    const channels = [{ ...text, latestMessageId: "guest-17" }, news];
+    assert.deepEqual(parseChannels({ ...directory, channels }).channels, channels);
+    for (const latestMessageId of [null, false, "", 3, "x".repeat(129), "../msg"]) {
+        assert.throws(() => parseChannels({ ...directory, channels: [{ ...text, latestMessageId }] }));
+    }
+});
+
 test("bounds directory and message fields and discards unknown properties", () => {
     assert.deepEqual(parseChannels({ ...directory, channels: [{ ...text, extra: 1 }, news] }), directory);
     for (const channel of [{ id: "../oops" }, { type: "voice" }, { topic: "x".repeat(1025) }, { name: "a\u202Eb" }]) {
