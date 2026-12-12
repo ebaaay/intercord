@@ -10,7 +10,15 @@ defmodule Intercord.Gateway.MixProject do
       config_path: "../../../config/config.exs",
       deps_path: "../../../deps",
       lockfile: "../../../mix.lock",
-      deps: []
+      deps: [
+        {:phoenix, "~> 1.8.0"},
+        {:bandit, "~> 1.5"},
+        {:jason, "~> 1.4"}
+      ]
     ]
+  end
+
+  def application do
+    [mod: {Intercord.Gateway.Application, []}, extra_applications: [:logger]]
   end
 end
