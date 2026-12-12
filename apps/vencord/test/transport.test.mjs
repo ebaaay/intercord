@@ -2,12 +2,21 @@ import assert from "node:assert/strict";
 import dns from "node:dns";
 import { EventEmitter } from "node:events";
 import https from "node:https";
+import { registerHooks } from "node:module";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import test from "node:test";
 
-import { discover } from "../plugin/native.ts";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
+
+// Match Vencord's extensionless TypeScript imports when running directly in Node.
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+    }
+});
+const { discover } = await import("../plugin/native.ts");
+hooks.deregister();
 
 const id = example.communities.retro;
 const metadata = { id, name: "Retro Games" };

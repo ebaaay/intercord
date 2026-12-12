@@ -1,4 +1,4 @@
-import { parseAddress, parseDiscovery, parseMetadata } from "./protocol.ts";
+import { parseAddress, parseDiscovery, parseMetadata } from "./protocol";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
 

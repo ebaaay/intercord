@@ -2,7 +2,9 @@ import dns from "node:dns";
 import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 
-import { resolveCommunity } from "./discover.ts";
+import { resolveCommunity } from "./discover";
+import { lab } from "./lab";
+import { parseAddress } from "./protocol";
 
 const MAX_BYTES = 16 * 1024;
 const TIMEOUT_MS = 5000;
@@ -43,12 +45,18 @@ const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
-function getJson(hostname: string, path: string, signal: AbortSignal) {
+function getJson(hostname: string, path: string, signal: AbortSignal, development?: typeof lab) {
+    if (development && hostname !== "intercord.test") throw new Error("Unexpected lab origin");
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new Error(signal.aborted ? "Community lookup timed out" : "Could not reach a public HTTPS host"));
         const request = https.get({
-            hostname, path, port: 443, lookup: publicLookup, agent: false, signal,
-            rejectUnauthorized: true, headers: { Accept: "application/json" }
+            path, port: 443, agent: false, signal, rejectUnauthorized: true,
+            ...development ? {
+                hostname: development.ip, servername: hostname, ca: development.ca,
+                headers: { Accept: "application/json", Host: hostname }
+            } : {
+                hostname, lookup: publicLookup, headers: { Accept: "application/json" }
+            }
         }, response => {
             response.on("error", fail);
             if (response.statusCode !== 200) {
@@ -86,5 +94,6 @@ function getJson(hostname: string, path: string, signal: AbortSignal) {
 
 export async function discover(_event: unknown, address: string) {
     const signal = AbortSignal.timeout(TIMEOUT_MS);
-    return resolveCommunity(address, (hostname, path) => getJson(hostname, path, signal));
+    const development = lab && parseAddress(address).domain === "intercord.test" ? lab : undefined;
+    return resolveCommunity(address, (hostname, path) => getJson(hostname, path, signal, development));
 }
