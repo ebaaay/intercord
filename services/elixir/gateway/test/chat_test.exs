@@ -10,6 +10,7 @@ defmodule Intercord.Gateway.ChatTest do
   @endpoint Intercord.Gateway.Endpoint
   @token String.duplicate("a", 64)
   @path "/v1/channels/general/messages"
+  @directory "/v1/communities/#{Retro.id()}/channels"
   @body %{nonce: "retry-1", content: "  New high score! 🎮\n"}
 
   defp lab(%{tmp_dir: tmp} = context) do
@@ -36,8 +37,7 @@ defmodule Intercord.Gateway.ChatTest do
   defp history(path \\ @path), do: get(build_conn(), path) |> json_response(200)
 
   test "public directory and sample conversations agree on channels and authors" do
-    path = "/v1/communities/#{Retro.id()}/channels"
-    directory = get(build_conn(), path)
+    directory = get(build_conn(), @directory)
     assert get_resp_header(directory, "access-control-allow-origin") == ["*"]
     assert %{"channels" => channels, "members" => members} = json_response(directory, 200)
     assert Enum.find(channels, &(&1["id"] == "announcements"))["type"] == "announcement"
@@ -52,6 +52,7 @@ defmodule Intercord.Gateway.ChatTest do
       assert channel["category"] != "" and channel["topic"] != ""
       messages = history("/v1/channels/#{channel["id"]}/messages")
       assert length(messages) in 1..50
+      assert channel["latestMessageId"] == List.last(messages)["id"]
       assert Enum.sort_by(messages, & &1["createdAt"]) == messages
 
       for message <- messages do
@@ -71,6 +72,26 @@ defmodule Intercord.Gateway.ChatTest do
   describe "configured private lab" do
     @describetag :tmp_dir
     setup :lab
+
+    test "public directory advances only the posted channel and exposes only the message ID" do
+      before = json_response(get(build_conn(), @directory), 200)
+      sent = json_response(send_message(@body), 200)
+      directory = get(build_conn(), @directory)
+
+      assert get_resp_header(directory, "cache-control") == ["no-store"]
+      refute directory.resp_body =~ @token
+      refute directory.resp_body =~ @body.nonce
+      refute directory.resp_body =~ "New high score!"
+      assert sent["id"] == List.last(history())["id"]
+
+      general = Enum.find(before["channels"], &(&1["id"] == "general"))
+      refute general["latestMessageId"] == sent["id"]
+
+      path = ["channels", Access.filter(&(&1 == general)), "latestMessageId"]
+      expected = put_in(before, path, sent["id"])
+
+      assert json_response(directory, 200) == expected
+    end
 
     test "checks authentication and channel before accepting writes" do
       assert json_response(post(build_conn(), @path), 401)

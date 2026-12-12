@@ -6,7 +6,19 @@ defmodule Intercord.Gateway.ChatController do
   @retro_id Retro.id()
   @max_bytes 16_384
 
-  def channels(conn, %{"id" => @retro_id}), do: json(conn, Retro.directory())
+  def channels(conn, %{"id" => @retro_id}) do
+    latest =
+      if Application.get_env(:gateway, :lab), do: LabStore.latest_message_ids(), else: {:ok, %{}}
+
+    case latest do
+      {:ok, ids} ->
+        conn |> put_resp_header("cache-control", "no-store") |> json(Retro.directory(ids))
+
+      {:error, status} ->
+        error(conn, status)
+    end
+  end
+
   def channels(conn, _params), do: error(conn, :not_found)
 
   def messages(conn, %{"channel_id" => channel}) do

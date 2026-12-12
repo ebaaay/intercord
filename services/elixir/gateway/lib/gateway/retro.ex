@@ -126,8 +126,37 @@ defmodule Intercord.Gateway.Retro do
     ]
   }
 
+  @history Map.new(@conversations, fn {channel, rows} ->
+             messages =
+               Enum.with_index(rows, fn {author, content}, index ->
+                 time = DateTime.add(~U[2025-11-07 18:20:00Z], 68 * (index + 1), :second)
+
+                 %{
+                   id: "#{channel}-#{index + 1}",
+                   authorId: author,
+                   content: content,
+                   createdAt: DateTime.to_iso8601(time)
+                 }
+               end)
+
+             {channel, messages}
+           end)
+
   def id, do: "0194ad36-298f-7b7a-aee5-a860e50fef23"
-  def directory, do: @directory
+
+  def directory(latest \\ %{}) do
+    channels =
+      Enum.map(@directory.channels, fn channel ->
+        fixture = List.last(messages(channel.id))
+
+        case Map.get(latest, channel.id, fixture && fixture.id) do
+          nil -> channel
+          id -> Map.put(channel, :latestMessageId, id)
+        end
+      end)
+
+    %{@directory | channels: channels}
+  end
 
   def channel(id) do
     case Enum.find(@directory.channels, &(&1.id == id)) do
@@ -136,19 +165,5 @@ defmodule Intercord.Gateway.Retro do
     end
   end
 
-  def messages(channel) do
-    @conversations
-    |> Map.fetch!(channel)
-    |> Enum.with_index(1)
-    |> Enum.map(fn {{author, content}, index} ->
-      time = DateTime.add(~U[2025-11-07 18:20:00Z], 68 * index, :second)
-
-      %{
-        id: "#{channel}-#{index}",
-        authorId: author,
-        content: content,
-        createdAt: DateTime.to_iso8601(time)
-      }
-    end)
-  end
+  def messages(channel), do: Map.fetch!(@history, channel)
 end

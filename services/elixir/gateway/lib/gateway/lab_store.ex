@@ -12,6 +12,7 @@ defmodule Intercord.Gateway.LabStore do
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
+  def latest_message_ids, do: call(:latest_message_ids)
   def messages(channel), do: call({:messages, channel})
   def post(channel, nonce, content), do: call({:post, channel, nonce, content})
 
@@ -57,6 +58,11 @@ defmodule Intercord.Gateway.LabStore do
   def terminate(_reason, state), do: :dets.close(state.table)
 
   @impl true
+  def handle_call(:latest_message_ids, _from, state) do
+    latest = Map.new(state.recent, fn {channel, [{_, message} | _]} -> {channel, message.id} end)
+    {:reply, {:ok, latest}, state}
+  end
+
   def handle_call({:messages, channel}, _from, state) do
     messages = Map.get(state.recent, channel, []) |> Enum.reverse() |> Enum.map(&elem(&1, 1))
     {:reply, {:ok, messages}, state}
