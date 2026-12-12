@@ -1,0 +1,62 @@
+import type { Patch } from "@utils/types";
+import { ContextMenuApi } from "@webpack/common";
+import type { MouseEvent, ReactElement } from "react";
+
+interface Actions {
+    edit?: () => void;
+    reply?: () => void;
+    remove?: (event: MouseEvent) => void;
+    copy: () => void;
+    copyId: () => void;
+}
+
+type Renderer = (actions: Actions, close: () => void, remove?: Renderer) => ReactElement;
+let menu: Renderer | undefined;
+let deletion: Renderer | undefined;
+
+export function bindMessageMenu(kind: "menu" | "delete", render: Renderer) {
+    if (kind === "menu") menu = render;
+    else deletion = render;
+}
+
+// Extract only the menu's presentation expressions. Running the enclosing hook
+// would send MESSAGE_MENU_TIME_TO_CLOSE analytics even on dismissal.
+function capture(source: string, kind: "menu" | "delete") {
+    const item = (id: string, action: keyof Actions) => {
+        const start = source.indexOf('{id:"' + id + '",label:');
+        const prefix = source.slice(0, start).match(/\(0,\w+\.jsx\)\(\w+\.\w+,$/)?.[0];
+        if (!prefix) return;
+        const props = source.slice(start, source.indexOf("})", start) + 1);
+        const label = props.match(/label:\w+\.intl\.string\(\w+\.t(?:\.\w+|\["[\w+/]+"\])\)/)?.[0];
+        const icon = source.slice(start, start + 420).match(/leadingAccessory:\{type:"icon",icon:\w+\.\w+\}(?:,icon:\w+\.\w+)?/)?.[0];
+        if (!label || !icon) return;
+        return 'ic.' + action + '&&' + prefix + '{id:"' + id + '",' + label + ',' + icon +
+            (action === "remove" ? ',color:"danger"' : '') + ',action:ic.' + action + '})';
+    };
+    let body: string | undefined;
+    if (kind === "delete") body = item("delete", "remove");
+    else {
+        const shell = source.match(/\(0,\w+\.jsxs\)\(\w+\.\w+,\{"data-menu-migrated":!0,(?=.{0,150}?navId:)/)?.[0];
+        const group = source.match(/\(0,\w+\.jsxs\)\(\w+\.\w+,\{children:\[\w+,\w+,\w+,\w+\]\}/)?.[0].split("[")[0];
+        const label = source.match(/navId:"message",ariaLabel:(\w+\.intl\.string\(\w+\.t\.\w+\))/)?.[1];
+        const items = [item("edit", "edit"), item("reply", "reply"), item("copy-text", "copy"), item("copy-message-id", "copyId")];
+        if (!shell || !group || !label || items.some(i => !i)) return source;
+        const groups = [items.slice(0, 2).join(","), items[2], "ic.remove&&icDelete?.(ic)", items[3]];
+        body = shell + 'navId:"intercord-message",onClose:icClose,"aria-label":' + label + ',children:[' +
+            groups.map(children => group + '[' + children + ']})').join(",") + ']})';
+    }
+    if (!body) return source;
+    return source.slice(0, -1) + ';$self.bindMessageMenu("' + kind + '",(ic,icClose,icDelete)=>' + body + ')}';
+}
+
+export const messageMenuPatches: Omit<Patch, "plugin">[] = [
+    { find: ".MESSAGE_MENU_TIME_TO_CLOSE,{", replacement: { match: /^.+$/, replace: source => capture(source, "menu") } },
+    { find: 'id:"delete",label:', replacement: { match: /^.+$/, replace: source => capture(source, "delete") } }
+];
+
+export function openMessageMenu(event: MouseEvent, actions: Actions) {
+    event.preventDefault();
+    event.stopPropagation();
+    const render = menu;
+    if (render) ContextMenuApi.openContextMenu(event, () => render(actions, ContextMenuApi.closeContextMenu, deletion));
+}

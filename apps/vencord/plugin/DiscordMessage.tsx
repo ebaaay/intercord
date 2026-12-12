@@ -1,0 +1,246 @@
+import "./message.css";
+
+import { getUserSettingLazy } from "@api/UserSettings";
+import { Button } from "@components/Button";
+import ErrorBoundary from "@components/ErrorBoundary";
+import { copyToClipboard } from "@utils/clipboard";
+import { getIntlMessage } from "@utils/discord";
+import type { RenderModalProps } from "@vencord/discord-types";
+import { findByCodeLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
+import { Avatar, IconUtils, Modal, openModal, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
+
+import type { Member, Message } from "./chat";
+import { openMessageMenu } from "./MessageMenu";
+import { ChatMessage } from "./nativeMessage";
+
+const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
+const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
+const makeMessage = findByCodeLazy(".createFromServer(", ".isBlockedForMessage", "messageReference:");
+const compactMode = getUserSettingLazy<boolean>("textAndImages", "messageDisplayCompact")!;
+const Action = findComponentByCodeLazy("buttonClassName:", "dangerous:", "onTooltipShow:");
+const useShift = findByCodeLazy("arguments[0]:window,", ".useState(", ".delete(", ".size&&(");
+const Edit = findExportedComponentLazy("PencilIcon");
+const Reply = findExportedComponentLazy("ArrowAngleLeftUpIcon");
+const More = findExportedComponentLazy("MoreHorizontalIcon");
+const Delete = findExportedComponentLazy("TrashIcon");
+const Id = findExportedComponentLazy("IdIcon");
+
+// Local display IDs only. Never treat an operator-supplied ID as a Discord snowflake.
+function displayId(value: string) {
+    let hash = 0;
+    for (const c of value) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0;
+    return String(hash + 1);
+}
+
+function avatar(id: string) {
+    return IconUtils.getDefaultAvatarURL(String(Number(displayId(id)) * 4194304), "0");
+}
+
+export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; }) {
+    return <Avatar size={size === 32 ? "SIZE_32" : "SIZE_40"} aria-hidden
+        src={avatar(member.id)} />;
+}
+
+interface Props {
+    message: Message;
+    member?: Member;
+    groupId: string;
+    actions?: {
+        edit: (message: Message, content: string) => Promise<void>;
+        remove: (message: Message) => Promise<void>;
+        reply: (message: Message) => void;
+    };
+}
+
+function errorToast() {
+    showToast({ text: getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"), variant: "critical" });
+}
+
+async function copy(text: string) {
+    try {
+        await copyToClipboard(text);
+        showToast({ text: getIntlMessage("COPIED_TEXT"), variant: "success" });
+    } catch {
+        errorToast();
+    }
+}
+
+function InlineEdit({ message, save, close }: {
+    message: Message; save: NonNullable<Props["actions"]>["edit"]; close: () => void;
+}) {
+    const [value, setValue] = useState(message.content);
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const valid = !!value.trim() && Array.from(value).length <= 2000;
+    async function submit() {
+        if (busy || !valid) return;
+        if (value === message.content) return close();
+        setBusy(true);
+        setFailed(false);
+        try {
+            await save(message, value);
+            close();
+        } catch {
+            setBusy(false);
+            setFailed(true);
+        }
+    }
+    return <div className="ic-inline-edit" onKeyDown={e => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Escape" && !busy) {
+            e.preventDefault();
+            close();
+        } else if (e.key === "Enter" && !e.shiftKey && e.target instanceof HTMLTextAreaElement) {
+            e.preventDefault();
+            submit();
+        }
+    }}>
+        <TextArea aria-label={getIntlMessage("EDIT_MESSAGE")} value={value} onChange={setValue}
+            disabled={busy} autoFocus rows={1} autosize maxRows={10}
+            error={failed ? getIntlMessage("INLINE_NOTICE_GENERIC_ERROR") : undefined} />
+        <div className="ic-edit-actions">
+            {!valid && <span role="status">{2000 - Array.from(value).length}</span>}
+            <Button variant="secondary" size="small" onClick={close} disabled={busy}>{getIntlMessage("CANCEL")}</Button>
+            <Button size="small" onClick={submit} disabled={busy || !valid}>{getIntlMessage("SAVE")}</Button>
+        </div>
+    </div>;
+}
+
+function NativeMessage({ message, member, groupId, buttons, editor, preview }: Props & {
+    buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
+}) {
+    const compact = compactMode.useSetting();
+    const channel = useMemo(() => makeChannel({ id: "0", type: 0, guild_id: "0", name: "intercord" }), []);
+    const record = useMemo(() => {
+        const name = member?.name ?? "Unknown member";
+        return makeMessage({
+            id: displayId((preview ? "preview:" : "") + message.id), channel_id: channel.id, type: 0, flags: 0,
+            author: { id: displayId(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
+            // Break Discord mentions, custom emoji and invite/link syntax before native parsing.
+            content: message.content.replace(/<(?=[@#:/at])/g, "<\u200b").replace(/(https?:|discord\.gg)\//gi, "$1\u200b/"),
+            timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
+            mentions: [], mention_roles: [], attachments: [], embeds: []
+        });
+    }, [channel, message.id, message.authorId, message.content, message.createdAt, message.editedAt, member?.name, preview]);
+
+    // The compact preview renderer does not attach message controls.
+    if (preview || !ChatMessage) return <ChannelMessage id={"ic-preview-" + record.id} channel={channel}
+        message={record} isGroupStart={groupId === message.id} compact={compact} hideAccessories
+        inlineEditor={editor} subscribeToComponentDispatch={false} />;
+    return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
+        compact={compact} groupId={displayId(groupId)} intercord={{ buttons, editor }} />;
+}
+
+function messageStyle(message: Message, member?: Member) {
+    return {
+        "--ic-author": member?.color,
+        "--ic-avatar": `url("${avatar(message.authorId)}")`
+    } as CSSProperties;
+}
+
+function DeleteConfirmation({ message, member, actions, modal }: Props & { modal: RenderModalProps; }) {
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+    async function remove() {
+        if (busy || !actions) return;
+        setBusy(true);
+        setFailed(false);
+        try {
+            await actions.remove(message);
+            modal.onClose();
+        } catch {
+            setBusy(false);
+            setFailed(true);
+        }
+    }
+    return <Modal {...modal} role="alertdialog" title={getIntlMessage("DELETE_MESSAGE_TITLE")}
+        subtitle={getIntlMessage("DELETE_MESSAGE_BODY")}
+        notice={failed ? { message: getIntlMessage("INLINE_NOTICE_GENERIC_ERROR"), type: "critical" } : undefined}
+        actions={[
+            { text: getIntlMessage("CANCEL"), variant: "secondary", onClick: modal.onClose, disabled: busy },
+            { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
+        ]}>
+        <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
+            <NativeMessage message={message} member={member} groupId={message.id} preview />
+        </div>
+    </Modal>;
+}
+
+type MenuActions = Parameters<typeof openMessageMenu>[1];
+
+function MessageActions({ handlers, menu }: { handlers: MenuActions; menu: (event: MouseEvent) => void; }) {
+    const shift = useShift(window);
+    return <>
+        {shift && <Action label={getIntlMessage("COPY_ID_MESSAGE")} icon={Id} onClick={handlers.copyId} />}
+        {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
+        {handlers.reply && <Action label={getIntlMessage("MESSAGE_ACTION_REPLY")} icon={Reply} onClick={handlers.reply} />}
+        {shift && handlers.remove
+            ? <Action label={getIntlMessage("DELETE_MESSAGE")} icon={Delete} dangerous onClick={handlers.remove} />
+            : <Action label={getIntlMessage("MORE")} icon={More} onClick={menu} />}
+    </>;
+}
+
+export function DiscordMessage(props: Props) {
+    const { message, actions } = props;
+    const own = actions && message.authorId === "guest";
+    const [editing, setEditing] = useState(false);
+    const root = useRef<HTMLDivElement>(null);
+
+    function remove(event: MouseEvent | React.KeyboardEvent) {
+        if (!own) return;
+        if (event?.shiftKey) actions.remove(message).catch(errorToast);
+        else openModal(modal => <DeleteConfirmation {...props} modal={modal} />);
+    }
+    const handlers: MenuActions = {
+        edit: own ? () => setEditing(true) : undefined,
+        remove: own ? remove : undefined,
+        reply: actions ? () => actions.reply(message) : undefined,
+        copy: () => copy(message.content),
+        copyId: () => copy(message.id)
+    };
+    function menu(event: MouseEvent) {
+        if (editing) {
+            event.stopPropagation();
+            return;
+        }
+        openMessageMenu(event, handlers);
+    }
+
+    // The native header registers profile and mention handlers on its descendants.
+    // Only our toolbar and inline editor should receive input in this row.
+    function guard(event: MouseEvent) {
+        if ((event.target as Element).closest('[role="group"], .ic-inline-edit')) return;
+        if (event.type !== "mousedown") event.preventDefault();
+        event.stopPropagation();
+    }
+    return (
+        <div className="ic-message" ref={root} style={messageStyle(message, props.member)}
+            onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
+            onMouseDownCapture={guard} onAuxClickCapture={guard}
+            onKeyDownCapture={e => {
+                if ((e.target as Element).closest('[role="group"], .ic-inline-edit')) return;
+                if (e.key === "Delete" && e.shiftKey && own && !e.repeat) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    remove(e);
+                }
+                if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                }
+            }}>
+            <ErrorBoundary fallback={() => <div className="ic-message-fallback">
+                <strong>{props.member?.name}</strong> {props.message.content}
+            </div>}>
+                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} />}
+                    editor={editing && own ? <InlineEdit message={message} save={actions.edit}
+                        close={() => {
+                            setEditing(false);
+                            root.current?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
+                        }} /> : undefined} />
+            </ErrorBoundary>
+        </div>
+    );
+}

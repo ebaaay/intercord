@@ -1,0 +1,26 @@
+.ic-message [class^="username_"],
+.ic-message [class^="avatar_"],
+.ic-message [role="article"] a {
+    pointer-events: none;
+}
+
+.ic-inline-edit {
+    padding-block: 4px;
+}
+
+.ic-edit-actions {
+    display: flex;
+    align-items: center;
+    justify-content: end;
+    gap: var(--space-xs);
+    margin-top: var(--space-xs);
+}
+
+.ic-delete-preview {
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding-block: var(--space-xs);
+    background: var(--background-base-lower);
+    max-height: 30vh;
+    overflow: auto;
+}
