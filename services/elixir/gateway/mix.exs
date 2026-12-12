@@ -19,6 +19,6 @@ defmodule Intercord.Gateway.MixProject do
   end
 
   def application do
-    [mod: {Intercord.Gateway.Application, []}, extra_applications: [:logger]]
+    [mod: {Intercord.Gateway.Application, []}, extra_applications: [:logger, :crypto]]
   end
 end

@@ -1,9 +1,12 @@
 defmodule Intercord.Gateway.Router do
   use Phoenix.Router
 
-  alias Intercord.Gateway.PublicController
+  alias Intercord.Gateway.{ChatController, PublicController}
 
   get("/health", PublicController, :health)
   get("/.well-known/communities", PublicController, :discovery)
   get("/v1/communities/:id", PublicController, :community)
+  get("/v1/communities/:id/channels", ChatController, :channels)
+  get("/v1/channels/:channel_id/messages", ChatController, :messages)
+  post("/v1/channels/:channel_id/messages", ChatController, :create)
 end

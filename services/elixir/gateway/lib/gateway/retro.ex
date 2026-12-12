@@ -1,0 +1,154 @@
+defmodule Intercord.Gateway.Retro do
+  @moduledoc "Public Retro Games sample. All channels and their history are world-readable."
+
+  @members [
+    {"mina", "Mina", "Owner", "#F6B15E"},
+    {"sol", "Solstice", "Moderator", "#47C9A2"},
+    {"nico", "Nico", "Moderator", "#47C9A2"},
+    {"kit", "kitkat", "Member", "#9DA9FF"},
+    {"ren", "Ren", "Member", "#9DA9FF"},
+    {"jules", "Jules", "Member", "#9DA9FF"},
+    {"pax", "pixelpax", "Member", "#9DA9FF"},
+    {"leo", "Leo", "Member", "#9DA9FF"},
+    {"guest", "Lab guest", "Guest", "#C0C5CE"}
+  ]
+
+  @channels [
+    {"announcements", "Start here", "Club news, tournaments and the monthly game pick."},
+    {"introductions", "Start here", "Say hi and tell us which game got you hooked."},
+    {"general", "Community", "What are you playing? Pull up a chair and join the conversation."},
+    {"game-of-the-month", "Community", "This month we're playing OutRun. Share your best route."},
+    {"high-scores", "Community", "Post a score with the game, platform and difficulty."},
+    {"nintendo", "Platforms", "From the NES to the GameCube, including handhelds."},
+    {"sega", "Platforms", "Master System, Mega Drive, Saturn and Dreamcast."},
+    {"playstation", "Platforms", "PS1, PS2 and PSP discoveries and recommendations."},
+    {"arcade", "Platforms", "Cabinets, local arcades and one-credit clears."},
+    {"retro-pc", "Platforms", "DOS, Amiga and the early days of Windows gaming."},
+    {"hardware", "Workshop", "Repairs, mods, displays and keeping old gear running."},
+    {"collections", "Workshop", "Recent finds, shelf tours and preservation projects."}
+  ]
+
+  @directory %{
+    members:
+      Enum.map(@members, fn {id, name, role, color} ->
+        %{id: id, name: name, role: role, color: color}
+      end),
+    channels:
+      Enum.map(@channels, fn {name, category, topic} ->
+        %{
+          id: name,
+          name: name,
+          category: category,
+          topic: topic,
+          type: if(name == "announcements", do: "announcement", else: "text")
+        }
+      end)
+  }
+
+  @conversations %{
+    "announcements" => [
+      {"mina",
+       "Welcome to Retro Games! Drop your first console and a favorite game in #introductions."},
+      {"sol", "OutRun won the vote by two points. Any port is welcome in #game-of-the-month."},
+      {"mina", "Saturday's arcade meetup starts at 3 pm. The back row is on free play until 5!"}
+    ],
+    "introductions" => [
+      {"jules",
+       "Hi! I'm Jules. My first console was a secondhand SNES with a copy of Pilotwings."},
+      {"kit", "how many times did you land in the water?"},
+      {"jules", "Enough to know that splash sound by heart."},
+      {"leo",
+       "Hey all, Leo here. I collect big box PC games. Still looking for the original Loom."},
+      {"sol", "Welcome in! We have a little DOS crew over in #retro-pc."}
+    ],
+    "general" => [
+      {"ren", "Anyone else keep a notebook of passwords next to the TV?"},
+      {"kit", "mine still has the level codes for Lemmings in my brother's handwriting"},
+      {"mina", "I found a hand-drawn map of the Lost Woods inside an old manual last week."},
+      {"mina", "Tiny arrows in pencil and a huge circle around the wrong exit."},
+      {"pax", "That deserves a frame."},
+      {"nico", "Speaking of maps, what are we playing on the big TV Saturday?"},
+      {"jules", "Super Bomberman 2 if someone brings a multitap."},
+      {"sol", "I can bring one and two controllers. Who has the other two?"},
+      {"ren", "I've got them. One has a very enthusiastic turbo switch."},
+      {"kit", "please let me have that one 😄"},
+      {"leo", "Do we need another screen for people waiting between rounds?"},
+      {"nico", "Good call. We could put a time trial on the spare CRT."},
+      {"mina", "How about F-Zero? Mute City I, three attempts each, best lap goes on the board."},
+      {"pax", "I'm in. Just spent my lunch break trying to beat my old time."},
+      {"pax", "Turns out ten-year-old me was pretty fast."}
+    ],
+    "game-of-the-month" => [
+      {"sol", "OutRun roll call! Which track are you picking on the radio?"},
+      {"kit", "Magical Sound Shower. every single time."},
+      {"ren", "Passing Breeze for me. Finally reached the windmills without hitting a truck."},
+      {"mina", "Try the left fork at every split for a first clear. Then we can compare endings."}
+    ],
+    "high-scores" => [
+      {"nico", "Galaga • arcade • default settings • 83,450"},
+      {"pax", "You got the double ship past stage 8?"},
+      {"nico", "Yep! Lost it about two seconds into stage 9 though."}
+    ],
+    "nintendo" => [
+      {"jules", "Packing the GBA for a long train ride. What's a good puzzle game?"},
+      {"ren", "Kuru Kuru Kururin. You steer a spinning stick through tiny mazes."},
+      {"kit", "also great for passing the console back and forth trying to shave off a second"}
+    ],
+    "sega" => [
+      {"ren", "My Dreamcast still thinks it's 1998 every time I turn it on."},
+      {"leo", "Mine too. That date picker is practically part of the startup animation."},
+      {"sol", "Perfect excuse for a launch day replay of Sonic Adventure."}
+    ],
+    "playstation" => [
+      {"pax", "Found a memory card with my cousin's Gran Turismo garage intact."},
+      {"nico", "What's in there?"},
+      {"pax", "Six different colors of the same Skyline and one very tired Civic."}
+    ],
+    "arcade" => [
+      {"mina", "The four-player cabinet by the window is finally back on the floor!"},
+      {"jules", "Does the blue stick work now?"},
+      {"mina", "All eight directions. I checked twice."}
+    ],
+    "retro-pc" => [
+      {"leo", "Got the old 486 to boot. First order of business was the music in Tyrian."},
+      {"kit", "i used to leave the jukebox open while doing homework"},
+      {"leo", "The soundtrack still holds up. Next on the list is Jazz Jackrabbit."}
+    ],
+    "hardware" => [
+      {"sol", "Any tricks for keeping track of screws when taking apart a handheld?"},
+      {"jules", "I draw the shell on cardboard and push each screw through the matching spot."},
+      {"sol", "Trying that tonight. Much better than my collection of tiny bowls."}
+    ],
+    "collections" => [
+      {"kit", "thrift shop find of the day was a whole stack of game magazines from 1996"},
+      {"ren", "Are the demo discs still in there?"},
+      {"kit", "two of them! and a fold-out map that takes up the entire kitchen table"}
+    ]
+  }
+
+  def id, do: "0194ad36-298f-7b7a-aee5-a860e50fef23"
+  def directory, do: @directory
+
+  def channel(id) do
+    case Enum.find(@directory.channels, &(&1.id == id)) do
+      nil -> {:error, :not_found}
+      channel -> {:ok, channel}
+    end
+  end
+
+  def messages(channel) do
+    @conversations
+    |> Map.fetch!(channel)
+    |> Enum.with_index(1)
+    |> Enum.map(fn {{author, content}, index} ->
+      time = DateTime.add(~U[2025-11-07 18:20:00Z], 68 * index, :second)
+
+      %{
+        id: "#{channel}-#{index}",
+        authorId: author,
+        content: content,
+        createdAt: DateTime.to_iso8601(time)
+      }
+    end)
+  end
+end

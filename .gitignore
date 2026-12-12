@@ -1,6 +1,7 @@
 node_modules/
 dist/
 _build/
+services/elixir/*/tmp/
 deps/
 target/
 .env

@@ -22,3 +22,15 @@ unless port in 1..65_535, do: raise("PORT must be between 1 and 65535")
 config :gateway, Intercord.Gateway.Endpoint,
   url: [scheme: "https", host: host, port: 443],
   http: [ip: {127, 0, 0, 1}, port: port]
+
+# The private Debian lab also runs a compiled prod build. Never enable its
+# shared guest on a public domain, or open the operator's file during tests.
+token = System.get_env("INTERCORD_LAB_TOKEN", "")
+
+if config_env() != :test and String.ends_with?(host, ".test") and
+     Regex.match?(~r/\A[A-Za-z0-9_-]{32,128}\z/, token) do
+  config :gateway, :lab,
+    origin: origin,
+    token_hash: :crypto.hash(:sha256, token),
+    path: Path.expand(System.get_env("INTERCORD_LAB_PATH", "~/.intercord/retro.dets"))
+end

@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.PublicController do
 
   alias Intercord.Gateway
 
-  @retro_id "0194ad36-298f-7b7a-aee5-a860e50fef23"
+  @retro_id Gateway.Retro.id()
 
   def health(conn, _params), do: json(conn, %{status: "ok"})
 

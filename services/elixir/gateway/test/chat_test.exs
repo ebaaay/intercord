@@ -1,0 +1,166 @@
+defmodule Intercord.Gateway.ChatTest do
+  use ExUnit.Case, async: false
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+  import ExUnit.CaptureLog
+
+  alias Intercord.Gateway.{LabStore, Retro}
+
+  @endpoint Intercord.Gateway.Endpoint
+  @token String.duplicate("a", 64)
+  @path "/v1/channels/general/messages"
+  @body %{nonce: "retry-1", content: "  New high score! 🎮\n"}
+
+  defp lab(%{tmp_dir: tmp} = context) do
+    opts = [
+      origin: "https://intercord.test",
+      token_hash: :crypto.hash(:sha256, @token),
+      path: Path.join(tmp, "chat.dets"),
+      limit: Map.get(context, :limit, 10)
+    ]
+
+    start_supervised!({LabStore, opts})
+    Application.put_env(:gateway, :lab, opts)
+    on_exit(fn -> Application.delete_env(:gateway, :lab) end)
+    %{opts: opts}
+  end
+
+  defp client(token \\ @token) do
+    build_conn()
+    |> put_req_header("authorization", "Bearer " <> token)
+    |> put_req_header("content-type", "application/json; charset=utf-8")
+  end
+
+  defp send_message(body, path \\ @path), do: post(client(), path, Jason.encode!(body))
+  defp history(path \\ @path), do: get(build_conn(), path) |> json_response(200)
+
+  test "public directory and sample conversations agree on channels and authors" do
+    path = "/v1/communities/#{Retro.id()}/channels"
+    directory = get(build_conn(), path)
+    assert get_resp_header(directory, "access-control-allow-origin") == ["*"]
+    assert %{"channels" => channels, "members" => members} = json_response(directory, 200)
+    assert Enum.find(channels, &(&1["id"] == "announcements"))["type"] == "announcement"
+    assert Enum.find(members, &(&1["id"] == "guest"))["name"] == "Lab guest"
+
+    for member <- members do
+      assert member["color"] =~ ~r/^#[a-fA-F0-9]{6}$/
+    end
+
+    for channel <- channels do
+      assert channel["type"] in ["text", "announcement"]
+      assert channel["category"] != "" and channel["topic"] != ""
+      messages = history("/v1/channels/#{channel["id"]}/messages")
+      assert length(messages) in 1..50
+      assert Enum.sort_by(messages, & &1["createdAt"]) == messages
+
+      for message <- messages do
+        assert Enum.any?(members, &(&1["id"] == message["authorId"]))
+        assert {:ok, _, 0} = DateTime.from_iso8601(message["createdAt"])
+      end
+    end
+
+    assert json_response(get(build_conn(), "/v1/communities/retro/channels"), 404)
+    assert json_response(get(build_conn(), "/v1/channels/unknown/messages"), 404)
+  end
+
+  test "sends are disabled by default even with a well-formed bearer token" do
+    assert json_response(send_message(@body), 401)
+  end
+
+  describe "configured private lab" do
+    @describetag :tmp_dir
+    setup :lab
+
+    test "checks authentication and channel before accepting writes" do
+      assert json_response(post(build_conn(), @path), 401)
+      assert json_response(post(client("wrong"), @path, Jason.encode!(@body)), 401)
+      assert json_response(send_message(@body, "/v1/channels/announcements/messages"), 403)
+      assert json_response(send_message(@body, "/v1/channels/unknown/messages"), 404)
+      refute Enum.any?(history(), &(&1["authorId"] == "guest"))
+    end
+
+    test "requires bounded JSON, rejects author and route overrides and ignores query input" do
+      assert json_response(post(client(), @path, "{"), 400)
+      assert json_response(post(client(), @path, String.duplicate("x", 16_385)), 413)
+
+      text = put_req_header(client(), "content-type", "text/plain")
+      assert json_response(post(text, @path, Jason.encode!(@body)), 415)
+
+      for body <- [
+            %{},
+            %{content: "hi"},
+            %{nonce: "ok"},
+            %{@body | nonce: nil},
+            %{@body | nonce: "bad nonce"},
+            %{@body | nonce: String.duplicate("x", 129)},
+            %{@body | content: 123},
+            %{@body | content: " \t\n"},
+            %{@body | content: "abc\0"},
+            %{@body | content: String.duplicate("😀", 2001)},
+            Map.put(@body, :authorId, "mina"),
+            Map.put(@body, :channel_id, "general")
+          ] do
+        assert json_response(send_message(body, @path <> "?content=test&nonce=test"), 422)
+      end
+
+      assert json_response(send_message(%{@body | content: String.duplicate("😀", 2000)}), 200)
+    end
+
+    test "only one concurrent send commits and a changed retry conflicts" do
+      replies =
+        1..12
+        |> Task.async_stream(fn _ -> send_message(@body) |> json_response(200) end)
+        |> Enum.uniq()
+
+      assert [{:ok, result}] = replies
+      assert result["authorId"] == "guest"
+      assert result["content"] == @body.content
+      assert {:ok, _, 0} = DateTime.from_iso8601(result["createdAt"])
+      assert Enum.filter(history(), &(&1["authorId"] == "guest")) == [result]
+      assert json_response(send_message(%{@body | content: "changed"}), 409)
+
+      other = "/v1/channels/nintendo/messages"
+      assert json_response(send_message(@body, other), 200)["id"] != result["id"]
+    end
+
+    @tag limit: 60
+    test "restores ordered recent history and older nonces after a restart", %{opts: opts} do
+      messages =
+        for i <- 1..52 do
+          send_message(%{@body | nonce: "n#{i}"}) |> json_response(200)
+        end
+
+      assert history() == Enum.drop(messages, 2)
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert history() == Enum.drop(messages, 2)
+      assert json_response(send_message(%{@body | nonce: "n1"}), 200) == hd(messages)
+      assert json_response(send_message(%{@body | nonce: "n1", content: "changed"}), 409)
+      refute json_response(send_message(@body), 200)["id"] in Enum.map(messages, & &1["id"])
+
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, Keyword.put(opts, :origin, "https://other.test")})
+      refute Enum.any?(history(), &(&1["authorId"] == "guest"))
+    end
+
+    @tag limit: 1
+    test "the shared send limit applies across channels but allows retries" do
+      message = json_response(send_message(@body), 200)
+      assert json_response(send_message(@body, "/v1/channels/nintendo/messages"), 429)
+      assert json_response(send_message(@body), 200) == message
+    end
+
+    test "does not log the token or message body or enable cross-origin posts" do
+      log =
+        capture_log(fn ->
+          sent = send_message(@body)
+          assert json_response(sent, 200)
+          assert get_resp_header(sent, "access-control-allow-origin") == []
+        end)
+
+      refute log =~ @token
+      refute log =~ "New high score!"
+    end
+  end
+end
