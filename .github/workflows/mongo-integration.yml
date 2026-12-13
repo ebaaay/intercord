@@ -1,6 +1,6 @@
 name: MongoDB integration
 
-# Opt in manually for storage changes. Also exercise the harness whenever it changes.
+# Run automatically only for the isolated adapter and its test harness.
 on:
   workflow_dispatch:
   pull_request:
@@ -8,12 +8,14 @@ on:
       - .github/workflows/mongo-integration.yml
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
+      - services/storage-mongo/**
   push:
     branches: [main]
     paths:
       - .github/workflows/mongo-integration.yml
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
+      - services/storage-mongo/**
 
 permissions:
   contents: read
@@ -30,11 +32,17 @@ jobs:
           persist-credentials: false
       - name: Install the test toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
+      - name: Check the private adapter
+        working-directory: services/storage-mongo
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Check and build the isolated test package
         working-directory: tools/mongo-it
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --test admission --no-run
-      - name: Run admission transactions on a disposable replica set
+      - name: Run admission, restore and adapter checks on disposable replica sets
         run: bash tools/run-mongo-it.sh

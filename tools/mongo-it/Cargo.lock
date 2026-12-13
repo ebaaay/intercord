@@ -719,12 +719,21 @@ name = "intercord-mongo-it"
 version = "0.1.0"
 dependencies = [
  "intercord-storage",
+ "intercord-storage-mongo",
  "mongodb",
 ]
 
 [[package]]
 name = "intercord-storage"
 version = "0.1.0"
+
+[[package]]
+name = "intercord-storage-mongo"
+version = "0.1.0"
+dependencies = [
+ "intercord-storage",
+ "mongodb",
+]
 
 [[package]]
 name = "ipconfig"

@@ -77,7 +77,9 @@ run_phase() {
 
 run_phase source last_invite_transaction
 run_phase target fresh_replica_restore
+run_phase adapter adapter::atomic_admission
 
-# Require both named passes even if an entire phase is accidentally omitted.
+# Require every named pass even if an entire phase is accidentally omitted.
 grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
 grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
+grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
