@@ -25,7 +25,7 @@ function fixture(t) {
 
 // One broker per request: a destination is not a lookup key. The actual
 // broker runs with in-memory responses; never open the authorization URL.
-async function browser(now, request, proof, subject) {
+async function browser(now, request, proof, subject, beforeProfile) {
     const redirectUri = "https://login.example/oauth/discord/callback";
     const issuer = "https://discord.com";
     const session = {};
@@ -37,7 +37,10 @@ async function browser(now, request, proof, subject) {
                 access_token: "synthetic-access", refresh_token: "synthetic-refresh",
                 token_type: "Bearer", scope: "identify", expires_in: 300
             });
-            if (url === issuer + "/api/v10/users/@me") return Response.json({ id: subject, username: "discard" });
+            if (url === issuer + "/api/v10/users/@me") {
+                if (beforeProfile) await beforeProfile();
+                return Response.json({ id: subject, username: "discard" });
+            }
             throw new Error("Unexpected test destination");
         }
     });
@@ -66,6 +69,44 @@ test("same destination, opposite broker completion order: only the originating r
     assert.equal(await handoff.redeem(b, first.requestId, proofA), undefined);
     assert.deepEqual(await handoff.redeem(a, first.requestId, proofA), { destination: target, subject: "202" });
     assert.deepEqual(await handoff.redeem(b, second.requestId, proofB), { destination: target, subject: "303" });
+    assert.equal(ambient.mock.callCount(), 0);
+});
+
+test("a late profile cannot displace a replacement or another owner in the same community", async t => {
+    const ambient = t.mock.method(globalThis, "fetch", () => { throw new Error("Unexpected network call"); });
+    const proofC = "C".repeat(43);
+    for (const phase of ["pending", "ready"]) {
+        const { handoff, now } = fixture(t);
+        const a = {}, b = {};
+        const old = handoff.begin(a, target, challenge(proofA));
+        const other = handoff.begin(b, target, challenge(proofB));
+        const entered = Promise.withResolvers(), release = Promise.withResolvers();
+        t.after(() => release.resolve());
+        const finishOld = await browser(now, old, proofA, "202", async () => {
+            entered.resolve(true);
+            await release.promise;
+        });
+        const finishOther = await browser(now, other, proofB, "303");
+        const late = finishOld();
+        assert.ok(await Promise.race([entered.promise, late.then(() => false)]), "Profile lookup must be in flight");
+        assert.equal(await finishOther(), true);
+
+        // Leave B's result unclaimed while A signs in again at the same destination.
+        const next = handoff.begin(a, target, challenge(proofC));
+        const finishNext = await browser(now, next, proofC, "404");
+        if (phase === "ready") assert.equal(await finishNext(), true);
+        release.resolve();
+        assert.equal(await late, false, phase);
+        assert.equal(await handoff.redeem(a, old.requestId, proofA), undefined);
+        if (phase === "pending") assert.equal(await finishNext(), true);
+
+        const redeemA = () => handoff.redeem(a, next.requestId, proofC);
+        const redeemB = () => handoff.redeem(b, other.requestId, proofB);
+        assert.deepEqual(await redeemA(), { destination: target, subject: "404" });
+        assert.deepEqual(await redeemB(), { destination: target, subject: "303" });
+        assert.equal(await redeemA(), undefined);
+        assert.equal(await redeemB(), undefined);
+    }
     assert.equal(ambient.mock.callCount(), 0);
 });
 
