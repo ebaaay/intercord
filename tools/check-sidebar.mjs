@@ -16,7 +16,7 @@ const checks = {
   inListCandidate: nearby.includes(".getRoots()") &&
     /gap:"xs",children:[$\w]+\.map\(.{0,50}\.length\)/.test(nearby),
   recentChannelLookup: source.includes("getMostRecentSelectedTextChannelId("),
-  messageRowTypes: ["MESSAGE_GROUP_BLOCKED","MESSAGE_GROUP_IGNORED","THREAD_STARTER_MESSAGE"].filter(k => source.includes(k))
+  messageRowTypes: ["MESSAGE_GROUP_BLOCKED", "MESSAGE_GROUP_IGNORED", "THREAD_STARTER_MESSAGE"].filter(k => source.includes(k))
 };
 console.log(JSON.stringify(checks, null, 2));
 if (!checks.inListCandidate || checks.intercordMatches !== 1) process.exitCode = 1;

@@ -26,6 +26,8 @@
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
           { "context": "client", "integration_id": 15368 },
+          { "context": "identity", "integration_id": 15368 },
+          { "context": "pr-policy", "integration_id": 15368 },
           { "context": "gateway", "integration_id": 15368 },
           { "context": "storage", "integration_id": 15368 }
         ]
