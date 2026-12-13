@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.ChatController do
   use Phoenix.Controller, formats: [:json]
 
-  alias Intercord.Gateway.{DiscordGuild, DiscordHistory, LabStore, Retro}
+  alias Intercord.Gateway.{DiscordGuild, DiscordHistory, LabStore, LiveSocket, Retro}
 
   @retro_id Retro.id()
   @max_bytes 16_384
@@ -41,6 +41,22 @@ defmodule Intercord.Gateway.ChatController do
     else
       {:error, status} -> error(conn, status)
     end
+  end
+
+  def live(conn, %{"channel_id" => channel}) do
+    with :ok <- Retro.authorize(channel, :history),
+         {:ok, cursor} <- LiveSocket.cursor(conn.query_string) do
+      conn
+      |> WebSockAdapter.upgrade(LiveSocket, {channel, cursor},
+        timeout: 45_000,
+        max_frame_size: 256
+      )
+      |> halt()
+    else
+      {:error, status} -> error(conn, status)
+    end
+  rescue
+    WebSockAdapter.UpgradeError -> error(conn, :bad_request)
   end
 
   def discord_messages(conn, %{"channel_id" => id}) do

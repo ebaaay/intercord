@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.PublicController do
       id: @retro_id,
       name: Gateway.Retro.name(),
       messageActions: %{version: 1},
+      liveDelivery: %{version: 1},
       guildSnapshot: Gateway.DiscordGuild.metadata(Gateway.Retro.guild())
     })
   end

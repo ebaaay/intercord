@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, Retro}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, Retro}
 
   @impl true
   def start(_type, _args) do
@@ -14,8 +14,10 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    Supervisor.start_link(stores ++ [Endpoint],
-      strategy: :one_for_one,
+    # A store restart can straddle a durable write and its notification.
+    # Start fresh stream epochs and disconnect existing sockets in that case.
+    Supervisor.start_link(stores ++ [LiveFeed, Endpoint],
+      strategy: :rest_for_one,
       name: Intercord.Gateway.Supervisor
     )
   end

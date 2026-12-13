@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.LabStore do
 
   use GenServer
 
-  alias Intercord.Gateway.{DiscordHistory, Retro}
+  alias Intercord.Gateway.{DiscordHistory, LiveFeed, Retro}
 
   @page_size 50
   @window_ms 10_000
@@ -294,7 +294,18 @@ defmodule Intercord.Gateway.LabStore do
               state
           end
 
+        # Publish in store order only after sync. Nonce replays skip persist.
+        {_, channel, _} = key
+
+        kind =
+          cond do
+            is_nil(message) -> :delete
+            order > state.sequence -> :create
+            true -> :update
+          end
+
         state = index(%{state | sent: [now | sent]}, key, order, message)
+        LiveFeed.publish(channel, kind)
         {:reply, {:ok, message || %{id: message_id(order)}}, state}
       else
         # Reopen the store before accepting a retry after a failed sync.

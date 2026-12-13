@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.ChatTest do
   import Plug.Conn
   import ExUnit.CaptureLog
 
-  alias Intercord.Gateway.{DiscordGuild, LabStore, Retro}
+  alias Intercord.Gateway.{DiscordGuild, LabStore, LiveFeed, Retro}
 
   @endpoint Intercord.Gateway.Endpoint
   @token String.duplicate("a", 64)
@@ -247,6 +247,36 @@ defmodule Intercord.Gateway.ChatTest do
   describe "configured private lab" do
     @describetag :tmp_dir
     setup :lab
+
+    test "both APIs publish ordered channel events only for committed changes" do
+      path = discord_path()
+
+      assert {:ok, [%{op: "ready", epoch: epoch, seq: seq}], _} =
+               LiveFeed.subscribe("general", nil)
+
+      json_response(send_message(@body), 200)
+      json_response(send_message(@body), 200)
+      json_response(send_message(%{@body | content: "conflict"}), 409)
+      json_response(send_message(@body, "/v1/channels/sega/messages"), 200)
+      row = hd(history(path))
+      url = path <> "/" <> row["id"]
+      json_response(patch(client(), url, Jason.encode!(%{content: "changed"})), 200)
+      assert response(delete(client(), url), 204) == ""
+
+      events =
+        Enum.with_index(["create", "update", "delete"], seq + 1)
+        |> Enum.map(fn {kind, n} ->
+          expected = %{op: "event", epoch: epoch, seq: n, kind: kind}
+          assert_receive {:live, ^expected}
+          expected
+        end)
+
+      ready = %{op: "ready", epoch: epoch, seq: seq + 3}
+      expected = tl(events) ++ [ready]
+      assert {:ok, ^expected, _} = LiveFeed.subscribe("general", {epoch, seq + 1})
+      assert {:ok, [^ready], _} = LiveFeed.subscribe("general", {epoch, seq + 3})
+      refute_received {:live, _}
+    end
 
     test "v10 writes share v1 nonces, projections and tombstones across restarts", %{opts: opts} do
       path = discord_path()

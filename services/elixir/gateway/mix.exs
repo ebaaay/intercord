@@ -13,6 +13,8 @@ defmodule Intercord.Gateway.MixProject do
       deps: [
         {:phoenix, "~> 1.8.0"},
         {:bandit, "~> 1.5"},
+        {:websock, "~> 0.5.4"},
+        {:websock_adapter, "~> 0.7.2"},
         {:jason, "~> 1.4"}
       ]
     ]
