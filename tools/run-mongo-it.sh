@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux || ${RUNNER_ARCH:-} != X64 ]]; then
+    echo 'Run the MongoDB integration workflow on a hosted Ubuntu x64 runner.' >&2
+    exit 1
+fi
+
+work=$(mktemp -d "${RUNNER_TEMP:?}/intercord-mongo.XXXXXXXXXX")
+pids=()
+cleanup() {
+    local status=$?
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    if (( status != 0 )); then
+        # Report errors without dumping command attributes, documents or full logs.
+        for log in "$work"/*.log; do
+            [[ -f $log ]] || continue
+            echo "Errors from ${log##*/}:" >&2
+            jq -Rr 'fromjson? | select(.s == "E" or .s == "F") | [.c, .id, .msg] | @tsv' "$log" | tail -n 10 >&2 || true
+        done
+    fi
+    rm -rf -- "$work"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# MongoDB Community Server, Ubuntu 24.04 x86_64. Pin both fields from
+# https://downloads.mongodb.org/current.json; never resolve "latest" at runtime.
+archive=mongodb-linux-x86_64-ubuntu2404-8.0.40
+sha256=edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa
+curl --fail --silent --show-error --retry 2 --max-time 120 \
+    "https://fastdl.mongodb.org/linux/$archive.tgz" --output "$work/mongo.tgz"
+echo "$sha256  $work/mongo.tgz" | sha256sum --check
+tar -xzf "$work/mongo.tgz" -C "$work" --strip-components=2 "$archive/bin/mongod"
+"$work/mongod" --version
+
+ports=(27017 27018 27019)
+for port in "${ports[@]}"; do
+    mkdir "$work/$port"
+    "$work/mongod" --replSet intercord-it --port "$port" --bind_ip 127.0.0.1 --nounixsocket \
+        --dbpath "$work/$port" --oplogSize 128 --wiredTigerCacheSizeGB 0.25 >"$work/$port.log" 2>&1 &
+    pids+=("$!")
+done
+
+# The Rust test verifies each dbPath, initiates the set and waits for the election.
+deadline=$((SECONDS + 60))
+for i in "${!ports[@]}"; do
+    port=${ports[i]}
+    until (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+        if ! kill -0 "${pids[i]}" 2>/dev/null || (( SECONDS >= deadline )); then
+            echo "mongod failed to start on port $port" >&2
+            exit 1
+        fi
+        sleep 1
+    done
+done
+
+INTERCORD_MONGO_TEST=1 INTERCORD_MONGO_DIR="$work" \
+    timeout --kill-after=10s 3m cargo test --manifest-path tools/mongo-it/Cargo.toml --frozen \
+        --test admission -- --ignored --exact last_invite_transaction --nocapture | tee "$work/result"
+# A stale test name or a missing #[ignore] must not turn into a green zero-test run.
+grep -q '^test result: ok\. 1 passed;' "$work/result"

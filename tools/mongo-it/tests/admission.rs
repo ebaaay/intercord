@@ -1,0 +1,327 @@
+//! Exercise the production planner with a test-only, invite-only MongoDB write path.
+//! There is no identity check, gateway integration or session issuance here.
+
+mod replica;
+
+use intercord_storage::admission::{
+    plan, Invite, InviteDigest, Member, Membership, Method, Plan, Policy, Request, Scope,
+};
+use mongodb::{
+    bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
+    error::{Error, Result},
+    options::{ReadConcern, WriteConcern},
+    sync::{Client, Collection},
+};
+use std::{sync::mpsc, thread, time::Duration};
+
+const HOST: Scope = Scope {
+    origin: "https://chat.example",
+    community_id: "retro",
+};
+const OTHER_HOST: Scope = Scope {
+    origin: "https://other.example",
+    ..HOST
+};
+const OTHER_COMMUNITY: Scope = Scope {
+    community_id: "arcade",
+    ..HOST
+};
+const DIGEST: InviteDigest = InviteDigest([7; 32]);
+
+fn request(scope: Scope<'static>, id: &'static str) -> Request<'static> {
+    Request {
+        member: Member { scope, id },
+        previous_generation: 0,
+        method: Method::Invite(DIGEST),
+    }
+}
+
+fn binary(digest: InviteDigest) -> Binary {
+    Binary {
+        subtype: BinarySubtype::Generic,
+        bytes: digest.0.to_vec(),
+    }
+}
+
+fn digest(row: &Document) -> InviteDigest {
+    InviteDigest(
+        row.get_binary_generic("digest")
+            .unwrap()
+            .as_slice()
+            .try_into()
+            .unwrap(),
+    )
+}
+
+fn key(scope: Scope) -> Document {
+    doc! { "origin": scope.origin, "community": scope.community_id }
+}
+
+fn member_key(member: Member) -> Document {
+    let mut id = key(member.scope);
+    id.insert("member", member.id);
+    id
+}
+
+fn invite_key(scope: Scope, digest: InviteDigest) -> Document {
+    let mut id = key(scope);
+    id.insert("digest", binary(digest));
+    id
+}
+
+fn rows(client: &Client, name: &str) -> Collection<Document> {
+    client.database("intercord_test").collection(name)
+}
+
+// Independent expected rows for every tenant, including overlapping invite and member IDs.
+fn expected(
+    expires: i64,
+    winner: Option<&str>,
+    other_joined: bool,
+) -> [(&'static str, Vec<Document>); 4] {
+    let mut policies = vec![];
+    let mut invites = vec![];
+    let mut members = vec![];
+    let mut audit = vec![];
+    for (scope, uses, joined) in [
+        (HOST, 1, winner),
+        (OTHER_HOST, 2, other_joined.then_some("alice")),
+        (OTHER_COMMUNITY, 1, None),
+    ] {
+        let count = i32::from(joined.is_some());
+        policies.push(doc! { "_id": key(scope), "direct": false, "joins": count });
+        invites.push(doc! {
+            "_id": invite_key(scope, DIGEST), "remaining": uses - count,
+            "expires": expires, "revoked": false
+        });
+        for id in ["alice", "bob"] {
+            let key = member_key(Member { scope, id });
+            if Some(id) == joined {
+                members.push(doc! {
+                    "_id": &key, "active": true, "generation": 1_i64,
+                    "receipt": { "previous": 0_i64, "digest": binary(DIGEST) }
+                });
+                audit.push(doc! {
+                    "_id": { "member": key, "generation": 1_i64 }, "event": "joined"
+                });
+            } else {
+                members.push(doc! { "_id": key, "active": false, "generation": 0_i64 });
+            }
+        }
+    }
+    [
+        ("policies", policies),
+        ("invites", invites),
+        ("members", members),
+        ("audit", audit),
+    ]
+}
+
+fn verify(client: &Client, expires: i64, winner: Option<&str>, other_joined: bool) -> Result<()> {
+    for (name, expected) in expected(expires, winner, other_joined) {
+        let actual = rows(client, name)
+            .find(doc! {})
+            .run()?
+            .collect::<Result<Vec<_>>>()?;
+        assert_eq!(actual.len(), expected.len(), "row count in {name}");
+        assert!(
+            expected.iter().all(|row| actual.contains(row)),
+            "unexpected state in {name}"
+        );
+    }
+    Ok(())
+}
+
+fn membership(row: &Document) -> Membership<'_> {
+    let id = row.get_document("_id").unwrap();
+    let member = Member {
+        scope: Scope {
+            origin: id.get_str("origin").unwrap(),
+            community_id: id.get_str("community").unwrap(),
+        },
+        id: id.get_str("member").unwrap(),
+    };
+    let generation = row.get_i64("generation").unwrap();
+    if !row.get_bool("active").unwrap() {
+        return Membership::Inactive { member, generation };
+    }
+    // Never build a retry receipt from the incoming request.
+    let receipt = row.get_document("receipt").unwrap();
+    Membership::Active {
+        generation,
+        receipt: Request {
+            member,
+            previous_generation: receipt.get_i64("previous").unwrap(),
+            method: Method::Invite(digest(receipt)),
+        },
+    }
+}
+
+enum Mode {
+    Normal,
+    Interrupt,
+    Race(mpsc::Sender<()>, mpsc::Receiver<()>),
+}
+
+struct Interrupted;
+
+#[derive(Debug, PartialEq)]
+enum Outcome {
+    Denied,
+    Committed(i64),
+    Retry(i64),
+}
+
+fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<Outcome> {
+    let policies = rows(client, "policies");
+    let members = rows(client, "members");
+    let invites = rows(client, "invites");
+    let audit = rows(client, "audit");
+    let Method::Invite(token) = request.method else {
+        panic!("invite-only fixture")
+    };
+    let mut session = client.start_session().run()?;
+    let mut raced = false;
+    // A transient write conflict restarts the entire callback against fresh rows.
+    // No driver error counts as a denial. Keep the original request on every attempt.
+    let result = session.start_transaction()
+        .read_concern(ReadConcern::snapshot())
+        .write_concern(WriteConcern::majority())
+        .and_run(|session| {
+            let policy = policies.find_one(doc! { "_id": key(scope) })
+                .session(&mut *session).run()?.expect("missing policy");
+            let member = members.find_one(doc! { "_id": member_key(request.member) })
+                .session(&mut *session).run()?.expect("missing member");
+            let offer = invites.find_one(doc! { "_id": invite_key(scope, token), "revoked": false })
+                .session(&mut *session).run()?;
+            let invite = offer.as_ref().map(|row| Invite {
+                scope,
+                digest: digest(row.get_document("_id").unwrap()),
+                remaining: row.get_i32("remaining").unwrap().try_into().unwrap(),
+                expires_at_unix_ms: row.get_i64("expires").unwrap(),
+            });
+            let proposal = plan(
+                Policy { scope, allow_direct: policy.get_bool("direct").unwrap() },
+                request, membership(&member), invite, DateTime::now().timestamp_millis(),
+            );
+            let (receipt, generation, spend) = match proposal {
+                None => return Ok(Outcome::Denied),
+                Some(Plan::Retry { generation, .. }) => return Ok(Outcome::Retry(generation)),
+                Some(Plan::Commit { receipt, generation, spend, .. }) =>
+                    (receipt, generation, spend.expect("one invite debit")),
+            };
+
+            // Hold both initial snapshots after planning and before the first write.
+            // The driver must not wait for a second rendezvous on transaction retry.
+            if let Mode::Race(ready, peer) = &mode {
+                if !raced {
+                    ready.send(()).unwrap();
+                    peer.recv_timeout(Duration::from_secs(10)).expect("peer did not propose a join");
+                    raced = true;
+                }
+            }
+
+            // Match every observed field, including revocation and the expiry timestamp.
+            // Also check against the server's clock at the debit itself.
+            let mut filter = offer.unwrap();
+            filter.insert("$expr", doc! { "$gt": ["$expires", { "$toLong": "$$NOW" }] });
+            let debit = invites.update_one(filter, doc! { "$inc": { "remaining": -1 } })
+                .session(&mut *session).run()?;
+            assert_eq!(debit.modified_count, 1);
+            // Fence the observed policy with a real write, not a snapshot read alone.
+            let count = policies.update_one(policy, doc! { "$inc": { "joins": 1 } })
+                .session(&mut *session).run()?;
+            assert_eq!(count.modified_count, 1);
+            let key = member_key(receipt.member);
+            let update = doc! {
+                "$set": {
+                    "active": true, "generation": generation,
+                    "receipt": { "previous": receipt.previous_generation, "digest": binary(spend.digest) }
+                }
+            };
+            let changed = members.update_one(member, update).session(&mut *session).run()?;
+            assert_eq!(changed.modified_count, 1);
+            audit.insert_one(doc! {
+                "_id": { "member": key, "generation": generation },
+                "event": "joined"
+            }).session(&mut *session).run()?;
+            if matches!(mode, Mode::Interrupt) {
+                return Err(Error::custom(Interrupted));
+            }
+            Ok(Outcome::Committed(generation))
+        })?;
+    if matches!(mode, Mode::Race(..)) {
+        assert!(raced, "both contenders must have received a Commit plan");
+    }
+    Ok(result)
+}
+
+#[test]
+#[ignore = "requires three fresh mongod processes from tools/run-mongo-it.sh"]
+fn last_invite_transaction() -> Result<()> {
+    let client = replica::start()?;
+    let expires = DateTime::now().timestamp_millis() + 3_600_000;
+    for (name, documents) in expected(expires, None, false) {
+        if documents.is_empty() {
+            client
+                .database("intercord_test")
+                .create_collection(name)
+                .run()?;
+        } else {
+            rows(&client, name).insert_many(documents).run()?;
+        }
+    }
+    let alice = request(HOST, "alice");
+    let bob = request(HOST, "bob");
+    for scope in [OTHER_HOST, OTHER_COMMUNITY] {
+        assert_eq!(join(&client, scope, alice, Mode::Normal)?, Outcome::Denied);
+    }
+    let err = join(&client, HOST, alice, Mode::Interrupt).unwrap_err();
+    if err.get_custom::<Interrupted>().is_none() {
+        return Err(err);
+    }
+    verify(&client, expires, None, false)?;
+
+    let (a_tx, a_rx) = mpsc::channel();
+    let (b_tx, b_rx) = mpsc::channel();
+    let (left, right) = thread::scope(|s| {
+        let a = s.spawn(|| join(&client, HOST, alice, Mode::Race(a_tx, b_rx)));
+        let b = join(&client, HOST, bob, Mode::Race(b_tx, a_rx));
+        (a.join().unwrap(), b)
+    });
+    let winner = match (left?, right?) {
+        (Outcome::Committed(1), Outcome::Denied) => alice,
+        (Outcome::Denied, Outcome::Committed(1)) => bob,
+        outcomes => panic!("expected exactly one first-generation join, got {outcomes:?}"),
+    };
+    let id = Some(winner.member.id);
+    verify(&client, expires, id, false)?;
+    assert_eq!(
+        join(&client, HOST, winner, Mode::Normal)?,
+        Outcome::Retry(1)
+    );
+    for changed in [
+        Request {
+            previous_generation: 1,
+            ..winner
+        },
+        Request {
+            method: Method::Invite(InviteDigest([8; 32])),
+            ..winner
+        },
+    ] {
+        assert_eq!(join(&client, HOST, changed, Mode::Normal)?, Outcome::Denied);
+    }
+    verify(&client, expires, id, false)?;
+
+    // Discard the application reply after commit. Here a second debit really
+    // would be possible: this same member and digest have two uses on another host.
+    let other = request(OTHER_HOST, "alice");
+    join(&client, OTHER_HOST, other, Mode::Normal)?;
+    verify(&client, expires, id, true)?;
+    assert_eq!(
+        join(&client, OTHER_HOST, other, Mode::Normal)?,
+        Outcome::Retry(1)
+    );
+    verify(&client, expires, id, true)
+}
