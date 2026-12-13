@@ -4,14 +4,14 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 
 ## Current status
 
-On [main at f978bb1](https://github.com/ebaaay/intercord/commit/f978bb12704236091f3c66cf24fcefd42aaad012):
+Snapshot of [main at b617ef9](https://github.com/ebaaay/intercord/commit/b617ef9d613d95842a01d26fd58e1f49dcfc3110):
 
 - **1–4.** The Retro Games lab serves Discord-shaped history, guild snapshots and shared guest message actions. Desktop clients receive live message changes in the open channel. Discovery still uses v1. Live role and channel events remain open.
 - **5.** Vesktop checks covered native message controls. [Reliability tests](https://github.com/ebaaay/intercord/pull/3) cover delayed updates, drafts and retries. Full keyboard, menu and accessibility coverage across desktop and web remains open.
-- **6.** [Host membership](https://github.com/ebaaay/intercord/pull/4) and [desktop consent and sessions](https://github.com/ebaaay/intercord/pull/5) merged as offline components. No live Discord sign-in or per-member posting is available.
+- **6.** [Host membership](https://github.com/ebaaay/intercord/pull/4), [desktop consent and sessions](https://github.com/ebaaay/intercord/pull/5), [issuer pinning](https://github.com/ebaaay/intercord/pull/6) and the [mock Discord OAuth broker](https://github.com/ebaaay/intercord/pull/7) merged as offline components. No live Discord sign-in or per-member posting is available.
 - **7 onward.** Planned. The lab's local storage and sample roles do not implement the full features below.
 
-**Outside main:** [Issuer policy](https://github.com/ebaaay/intercord/pull/6) and the [mock Discord broker](https://github.com/ebaaay/intercord/pull/7) are drafts. This branch builds on the broker with a [loopback HTTP test](../services/identity/README.md). It uses a simulated provider, not a live account.
+**Proposed in [PR #8](https://github.com/ebaaay/intercord/pull/8):** [Loopback HTTP tests](../services/identity/README.md) build on that snapshot to check consent and a simulated callback. They do not exercise a real browser or pass a sign-in result to the desktop.
 
 ## Priority order
 
