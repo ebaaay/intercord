@@ -69,9 +69,10 @@ test("negotiates history per channel and retains local IDs for v1 writes", async
     ]);
 });
 
-test("retains a reply whose parent is outside the page or deleted", async () => {
-    const { chat } = await fixture([reply], []);
+test("distinguishes an off-page parent from an explicitly deleted parent", async () => {
+    const { chat } = await fixture([reply], [{ ...reply, referenced_message: null }], []);
     assert.deepEqual(await chat.history(...args, channel.id), [{ ...localReply, discordId: reply.id }]);
+    assert.deepEqual(await chat.history(...args, channel.id), [{ ...localReply, discordId: reply.id, parentDeleted: true }]);
     assert.deepEqual(await chat.history(...args, channel.id), []);
 });
 

@@ -60,7 +60,7 @@ test("negotiated writes use wire IDs, preserve nonces and replay the edited repl
     const updated = await chat.edit(...args, sent.id, "Updated", sent.discordId);
     assert.equal(updated.content, "Updated");
     assert.deepEqual(await chat.remove(...args, target.id, target.discordId), { id: target.id });
-    assert.deepEqual(await chat.send(...post), updated);
+    assert.deepEqual(await chat.send(...post), { ...updated, parentDeleted: true });
     assert.deepEqual(await chat.remove(...args, sent.id, sent.discordId), { id: sent.id });
     const writes = requests.slice(3);
     assert.ok(writes.every(r => r.host === "chat.example" && r.limit === 16 * 1024));

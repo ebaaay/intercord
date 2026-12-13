@@ -191,7 +191,7 @@ async function checkAdapter() {
   const reply = await chat.send(...args, "reply", "send2", parent.id, parent.discordId);
   assert.deepEqual(await chat.history(...args), [...before, updated, reply]);
   await chat.remove(...args, parent.id, parent.discordId);
-  assert.deepEqual(await chat.history(...args), [...before, reply]);
+  assert.deepEqual(await chat.history(...args), [...before, {...reply, parentDeleted: true}]);
   await chat.remove(...args, reply.id, reply.discordId);
   assert.deepEqual(await chat.history(...args), before);
 }
