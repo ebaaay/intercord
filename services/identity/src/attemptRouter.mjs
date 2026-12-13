@@ -24,8 +24,16 @@ export function createAttemptRouter(options = {}) {
         owners.delete(attempt.owner);
         handles.delete(attempt.handle);
         clearTimeout(attempt.timer);
+        const notify = attempt.onRetire;
+        attempt.onRetire = undefined;
         attempt.request.cancel();
         attempt.broker.cancel(attempt);
+        notify?.();
+    }
+
+    // The HTTP clock can observe a bad sample first. Never read it again here.
+    function invalidate() {
+        for (const attempt of owners.values()) retire(attempt);
     }
 
     // Start the deadline at native approval, not pairing or provider consent.
@@ -38,7 +46,7 @@ export function createAttemptRouter(options = {}) {
             // Treat an unavailable clock like an invalid sample.
         }
         if (!Number.isFinite(time) || time < last || time > Number.MAX_SAFE_INTEGER - lifetimeMs) {
-            for (const attempt of owners.values()) retire(attempt);
+            invalidate();
             return NaN;
         }
         last = time;
@@ -96,12 +104,15 @@ export function createAttemptRouter(options = {}) {
 
     // Keep this slot server-side for one browser session. Pairing permits review,
     // not consent. Only the destination, approval URL and final boolean are public.
-    function pair(handle) {
-        if (typeof handle !== "string" || handle.length !== 43) return;
+    // One optional server-side notification releases the corresponding browser review.
+    function pair(handle, onRetire) {
+        if (typeof handle !== "string" || handle.length !== 43 ||
+            (onRetire !== undefined && typeof onRetire !== "function")) return;
         const attempt = handles.get(handle);
         if (!attempt || !live(attempt)) return;
         handles.delete(handle);
         attempt.handle = undefined;
+        attempt.onRetire = onRetire;
         attempt.phase = "paired";
 
         async function approve() {
@@ -131,11 +142,14 @@ export function createAttemptRouter(options = {}) {
                 retire(attempt);
                 return false;
             }
+            // HTTP cleanup and native redemption now have independent lifetimes.
+            attempt.onRetire = undefined;
             attempt.phase = "ready";
             return true;
         }
 
         function cancel() {
+            attempt.onRetire = undefined;
             if (attempt.phase !== "ready" && attempt.phase !== "redeeming") retire(attempt);
         }
 
@@ -144,9 +158,10 @@ export function createAttemptRouter(options = {}) {
 
     function dispose() {
         disposed = true;
-        for (const attempt of owners.values()) retire(attempt);
+        invalidate();
         handoff.dispose();
     }
 
-    return { native: Object.freeze({ destination, approve: approveNative, cancel: cancelNative, redeem }), pair, dispose };
+    const native = Object.freeze({ destination, approve: approveNative, cancel: cancelNative, redeem });
+    return { native, pair, invalidate, dispose };
 }

@@ -47,6 +47,18 @@ Starting over with the same owner replaces the previous request. The caller must
 
 **Loopback check.** Run `node --test --test-name-pattern="native handoff" test/browserLogin.test.mjs` from the same directory. The [tests](test/browserLogin.test.mjs) pair each native request with a separate HTTP handler and simulate Discord's replies. When two requests for one community finish in reverse order, each caller can redeem only its own result, once. If the native request expires or is canceled during profile lookup, the callback redirects to `/failed` even while browser consent is valid. This does not test shared routing, a real browser, TLS or desktop delivery.
 
+## Shared browser pairing (offline)
+
+Run `node --test --test-name-pattern="paired browser:" test/browserLogin.test.mjs` from `services/identity`. These tests use one loopback handler for two simultaneous native requests to the same community. The original `createBrowserLogin` fixture still uses its own private callback and has no pairing route.
+
+`createPairedBrowserLogin` takes the same explicit fixture mode, origin, destination, synthetic client, clock and mock provider, but no shared `publish` callback. Only its `handler` belongs on the test listener. The trusted test caller keeps `native` and calls `dispose()` on teardown.
+
+1. After simulated desktop consent, `native.approve` creates a request in the [attempt router](src/attemptRouter.mjs). Keep the request ID and verifier on the native side.
+2. `GET /pair` shows a blank form. Only a same-origin `POST /pair` with one `handle` field can open review. Never put the one-use handle in a URL. Successful pairing sets a fresh cookie and replaces any review bound to the previous cookie.
+3. Pairing does not grant consent. The person must still approve or cancel on `POST /consent`. A matching callback finishes only that browser’s attempt. The completion page contains no result. Only `native.redeem` can collect the synthetic result, once.
+
+The two-minute deadline starts at native approval. Canceling or replacing the native request invalidates its result immediately, even if the browser cookie has not expired. The tests supply the handle and cookies directly. They do not exercise real desktop delivery, a browser, TLS, Discord or a host session.
+
 ## Gates before public sign-in
 
 - **Browser and proxy.** Register the exact HTTPS callback before a live test. Never derive it from request headers. Trust forwarding metadata only from the configured proxy. Verify the expected host, origin and full redirect flow over TLS. Confirm a real browser enforces `__Host-`, `Secure`, `HttpOnly`, `Path=/` and `SameSite=Lax`.

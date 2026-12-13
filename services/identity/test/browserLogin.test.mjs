@@ -24,11 +24,11 @@ const bob = { code: "bob-code", access: "bob-access", id: "810000000000000002" }
 
 // Guard import and construction, including when running just one named test.
 // The only listener belongs to the test, not to the application.
-async function create(t, options) {
+async function create(t, options, paired = false) {
     const listen = t.mock.method(Server.prototype, "listen", () => { throw new Error("Unexpected listener"); });
     try {
-        const { createBrowserLogin } = await import("../src/browserLogin.mjs");
-        return createBrowserLogin(options);
+        const { createBrowserLogin, createPairedBrowserLogin } = await import("../src/browserLogin.mjs");
+        return paired ? createPairedBrowserLogin(options) : createBrowserLogin(options);
     } finally {
         listen.mock.restore();
         assert.equal(listen.mock.callCount(), 0);
@@ -50,7 +50,7 @@ function fixture(t, options) {
 }
 
 async function loopback(t, {
-    pause, failSink, name = destination.name, now, publish, nativeValues = [], env = config.env
+    pause, failSink, name = destination.name, now, publish, nativeValues = [], env = config.env, paired = false
 } = {}) {
     const site = env.INTERCORD_OAUTH_ORIGIN;
     const clock = { ms: 1000 };
@@ -58,7 +58,7 @@ async function loopback(t, {
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     let nativeDataSent = false;
     const privateValues = [
-        ...nativeValues, config.clientSecret, ...Object.values(alice), ...Object.values(bob),
+        config.clientSecret, ...Object.values(alice), ...Object.values(bob),
         "private-refresh", "private-name", "private-sink-error", "private-denial"
     ];
 
@@ -99,8 +99,8 @@ async function loopback(t, {
     const configured = { ...destination, name };
     const app = await create(t, {
         ...config, env, destination: configured, mockFetch, now: now ?? (() => clock.ms),
-        publish: publish ?? collect
-    });
+        publish: paired ? undefined : publish ?? collect
+    }, paired);
     // The display and approval must use the same configuration snapshot.
     configured.origin = "https://other.example";
     configured.communityId = "other";
@@ -128,7 +128,7 @@ async function loopback(t, {
         if (cookie) headers.cookie = cookie;
         const body = form && new URLSearchParams(form).toString();
         if (form) {
-            headers["content-type"] = "application/x-www-form-urlencoded";
+            headers["content-type"] ??= "application/x-www-form-urlencoded";
             headers["content-length"] = Buffer.byteLength(body);
         }
         const req = request({
@@ -139,22 +139,26 @@ async function loopback(t, {
         req.end(body);
         const [res] = await reply;
         const result = { status: res.statusCode, headers: res.headers, body: await text(res) };
-        const consent = path === "/consent" && !form && result.status === 200;
-        assert.equal(res.headers["content-type"], (consent ? "text/html" : "text/plain") + "; charset=utf-8");
+        const consent = result.status === 200 && (paired ? path === "/pair" && !!form : path === "/consent" && !form);
+        const html = consent || (paired && path === "/pair" && !form && result.status === 200);
+        assert.equal(res.headers["content-type"], (html ? "text/html" : "text/plain") + "; charset=utf-8");
         if (["/complete", "/failed", "/cancelled"].includes(path)) assert.equal(result.status, 200);
         assert.equal(res.headers["cache-control"], "no-store");
-        assert.equal(res.headers["referrer-policy"], consent ? "same-origin" : "no-referrer");
+        assert.equal(res.headers["referrer-policy"], html ? "same-origin" : "no-referrer");
         if (!consent) assert.ok(!res.headers["set-cookie"], "A late response must not overwrite a cookie");
         if (result.status === 303) assert.ok(!result.body, "Redirect must not reflect callback parameters");
         const output = JSON.stringify(result);
-        assert.ok(!privateValues.some(value => output.includes(value)), "Private data in browser output");
+        assert.ok(![...privateValues, ...nativeValues].some(value => output.includes(value)), "Private data in browser output");
         return result;
     }
 
-    async function prompt(previous) {
-        const { status, headers, body } = await send("/consent", previous);
+    async function prompt(previous, handle) {
+        const { status, headers, body } = paired
+            ? await send("/pair", previous, { handle }, { origin: site })
+            : await send("/consent", previous);
         assert.equal(status, 200);
         assert.equal(headers["set-cookie"]?.length, 1);
+        assert.ok(headers["content-security-policy"].endsWith("form-action 'self' " + discord + "/api/oauth2/authorize"));
         const [cookie, ...flags] = headers["set-cookie"][0].split(/;\s*/);
         assert.ok(/^__Host-IntercordLogin=[\w-]{43}$/.test(cookie));
         assert.deepEqual(flags.sort(), ["HttpOnly", "Max-Age=120", "Path=/", "SameSite=Lax", "Secure"]);
@@ -197,7 +201,7 @@ async function loopback(t, {
         return { signal, disconnect, finish: () => { release.resolve(); return pending; } };
     }
 
-    return { clock, calls, received, tokenRedirects, prompt, approve, send, hold, dispose: app.dispose };
+    return { clock, calls, received, tokenRedirects, prompt, approve, send, hold, native: app.native, dispose: app.dispose };
 }
 
 function redirect(response, path) {
@@ -210,6 +214,212 @@ function denied(response) {
     assert.equal(response.headers.location, undefined);
     assert.equal(response.body, "Invalid request.");
 }
+
+async function pairedFixture(t, options) {
+    const nativeValues = [];
+    const f = await loopback(t, { ...options, nativeValues, paired: true });
+    function begin(owner = {}) {
+        const proof = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(proof).digest("base64url");
+        const { requestId, pairingHandle } = f.native.approve(owner, challenge);
+        nativeValues.push(proof, challenge, requestId, pairingHandle);
+        return {
+            handle: pairingHandle,
+            pair: cookie => f.prompt(cookie, pairingHandle),
+            cancel: () => f.native.cancel(owner, requestId),
+            redeem: () => f.native.redeem(owner, requestId, proof)
+        };
+    }
+    return { ...f, begin };
+}
+
+test("paired browser: disabled by default, no shared sink and no pairing through the old handler", async t => {
+    guard(t);
+    const options = { ...config, now: () => 0, mockFetch: () => {} };
+    assert.equal(await create(t, undefined, true), undefined);
+    assert.equal(await create(t, { ...options, mode: undefined }, true), undefined);
+    for (const change of [
+        { mode: "live" }, { env: {} }, { env: { INTERCORD_OAUTH_ORIGIN: login + "/" } },
+        { redirectUri: login + callback }, { publish: () => {} }, { mockFetch: fetch }, { mockFetch: undefined }
+    ]) await assert.rejects(create(t, { ...options, ...change }, true), /Invalid/);
+    const direct = await loopback(t);
+    assert.equal(direct.native, undefined);
+    denied(await direct.send("/pair"));
+});
+
+test("paired browser: only a same-origin handle POST opens review; explicit cancellation is final", async t => {
+    guard(t);
+    const f = await pairedFixture(t);
+    const attempt = f.begin();
+    const page = await f.send("/pair");
+    assert.equal(page.status, 200);
+    assert.ok(page.body.includes('<form method="post" action="/pair">'));
+    assert.ok(page.headers["content-security-policy"].endsWith("form-action 'self'"));
+    const form = { handle: attempt.handle };
+    const headers = { origin: login };
+    for (const path of ["/consent", "/pair?handle=ignored", "/native", "/redeem"]) denied(await f.send(path));
+    for (const extra of [
+        {}, { origin: target.origin }, { ...headers, host: "other.example" }, { ...headers, "content-type": "text/plain" }
+    ]) denied(await f.send("/pair", undefined, form, extra));
+    denied(await f.send("/pair", "__Host-IntercordLogin=bad", form, headers));
+    denied(await f.send("/pair", undefined, { ...form, action: "approve" }, headers));
+    denied(await f.send("/pair", undefined, [["handle", attempt.handle], ["handle", attempt.handle]], headers));
+    const { cookie, nonce, body } = await attempt.pair();
+    for (const text of ["Arcade &amp; Friends", destination.domain, target.origin, target.communityId])
+        assert.ok(body.includes(text));
+    assert.deepEqual(f.calls, []);
+    denied(await f.send("/pair", cookie, form, headers));
+    const cancel = { action: "cancel", nonce };
+    denied(await f.send("/consent", undefined, cancel, headers));
+    denied(await f.send("/consent", cookie + "; " + cookie, cancel, headers));
+    denied(await f.send("/consent", cookie, cancel, { origin: target.origin }));
+    redirect(await f.send("/consent", cookie, cancel, headers), "/cancelled");
+    denied(await f.send("/consent", cookie, { action: "approve", nonce }, headers));
+    denied(await f.send("/pair", undefined, form, headers));
+    assert.equal(await attempt.redeem(), undefined);
+    assert.deepEqual(f.calls, []);
+});
+
+test("paired browser: one listener keeps two owners separate through crossed and reversed callbacks", async t => {
+    guard(t);
+    const site = "https://signin.second.example";
+    const f = await pairedFixture(t, { pause: profile, env: { INTERCORD_OAUTH_ORIGIN: site } });
+    const a = f.begin(), b = f.begin();
+    const [left, right] = await Promise.all([a.pair(), b.pair()]);
+    assert.notEqual(left.cookie, right.cookie);
+    denied(await f.send("/consent", right.cookie, { action: "approve", nonce: left.nonce }, { origin: site }));
+    const A = await f.approve(left, alice), B = await f.approve(right, bob);
+    denied(await f.send(A.path, B.cookie));
+    denied(await f.send(B.path, A.cookie));
+    denied(await f.send(A.path, A.cookie, undefined, { host: "login.example" }));
+    denied(await f.send(A.path.replace(callback, callback + "/"), A.cookie));
+    denied(await f.send(A.path + "&state=duplicate", A.cookie));
+    assert.deepEqual(f.calls, []);
+    const slow = await f.hold(A);
+    denied(await f.send(A.path, A.cookie));
+    redirect(await f.send(B.path, B.cookie), "/complete");
+    denied(await f.send(B.path, B.cookie));
+    assert.equal(await a.redeem(), undefined);
+    assert.deepEqual(await b.redeem(), { destination: target, subject: bob.id });
+    assert.equal(await b.redeem(), undefined);
+    redirect(await slow.finish(), "/complete");
+    assert.deepEqual(await a.redeem(), { destination: target, subject: alice.id });
+    assert.equal(await a.redeem(), undefined);
+    assert.deepEqual(f.calls, [token, profile, token, profile]);
+    assert.deepEqual(f.tokenRedirects, [[site + callback], [site + callback]]);
+});
+
+test("paired browser: late approval and provider denial leave no reusable cookie or result", async t => {
+    guard(t);
+    const f = await pairedFixture(t);
+    const first = f.begin();
+    f.clock.ms += 30_000;
+    const { cookie, nonce } = await first.pair();
+    f.clock.ms += 90_000; // Native approval has expired, even though the cookie is younger.
+    const approve = { action: "approve", nonce };
+    redirect(await f.send("/consent", cookie, approve, { origin: login }), "/failed");
+    denied(await f.send("/consent", cookie, approve, { origin: login }));
+    assert.equal(await first.redeem(), undefined);
+
+    const next = f.begin();
+    const current = await f.approve(await next.pair(cookie));
+    const denial = new URLSearchParams({
+        state: current.state, iss: discord, error: "access_denied", error_description: "private-denial"
+    });
+    redirect(await f.send(callback + "?" + denial, current.cookie), "/failed");
+    denied(await f.send(current.path, current.cookie));
+    assert.equal(await next.redeem(), undefined);
+    assert.deepEqual(f.calls, []);
+});
+
+test("paired browser: cancellation, replacement, original expiry and disconnect stop late delivery", async t => {
+    guard(t);
+    for (const action of ["cancel", "replace", "rotate", "expire", "disconnect", "dispose"]) {
+        const f = await pairedFixture(t, { pause: profile });
+        const owner = {};
+        const a = f.begin(owner);
+        f.clock.ms += 30_000;
+        const browser = await f.approve(await a.pair());
+        const slow = await f.hold(browser);
+        let next, page;
+        if (action === "cancel") a.cancel();
+        if (action === "replace") next = f.begin(owner);
+        if (action === "rotate") {
+            next = f.begin();
+            page = await next.pair(browser.cookie);
+            assert.notEqual(page.cookie, browser.cookie);
+        }
+        if (action === "expire") f.clock.ms += 90_000;
+        if (action === "dispose") f.dispose();
+        if (action === "disconnect") await slow.disconnect();
+        else if (action === "dispose") assert.equal((await slow.finish()).status, 503);
+        else redirect(await slow.finish(), "/failed");
+        assert.equal(slow.signal.aborted, true, action);
+        assert.equal(await a.redeem(), undefined, action);
+        if (next) {
+            a.cancel();
+            const fresh = await f.approve(page ?? await next.pair(browser.cookie), bob);
+            redirect(await f.send(fresh.path, fresh.cookie), "/complete");
+            assert.deepEqual(await next.redeem(), { destination: target, subject: bob.id });
+        }
+    }
+});
+
+for (const action of ["cancellation", "replacement", "expiry"]) {
+    test("paired browser: native " + action + " releases full browser capacity", async t => {
+        guard(t);
+        const f = await pairedFixture(t);
+        const owners = Array.from({ length: action === "cancellation" ? 64 : 63 }, () => ({}));
+        const old = owners.map(owner => f.begin(owner));
+        f.clock.ms += 30_000; // Each review is younger than its native attempt.
+        const sibling = owners.length < 64 ? f.begin() : undefined;
+        const current = sibling && await f.approve(await sibling.pair(), bob);
+        const stale = await old[0].pair();
+        for (const request of old.slice(1)) await request.pair();
+
+        if (action === "cancellation") {
+            for (const request of old) request.cancel();
+        }
+        if (action === "expiry") f.clock.ms += 90_000;
+        // Only replacement reuses an owner. No new review should need a stale cookie to free its slot.
+        const fresh = owners.map(owner => f.begin(action === "replacement" ? owner : undefined));
+        const page = await fresh[0].pair();
+        for (const request of fresh.slice(1)) await request.pair();
+        denied(await f.send("/consent", stale.cookie, { action: "approve", nonce: stale.nonce }, { origin: login }));
+        const approved = await f.approve(page);
+        redirect(await f.send(approved.path, approved.cookie), "/complete");
+        assert.deepEqual(await fresh[0].redeem(), { destination: target, subject: alice.id });
+        if (sibling) {
+            redirect(await f.send(current.path, current.cookie), "/complete");
+            assert.deepEqual(await sibling.redeem(), { destination: target, subject: bob.id });
+        }
+    });
+}
+
+test("paired browser: HTTP clock rollback invalidates unpaired, reviewing and ready requests, then recovers", async t => {
+    guard(t);
+    const f = await pairedFixture(t);
+    const waiting = f.begin(), reviewing = f.begin(), ready = f.begin();
+    const { cookie, nonce } = await reviewing.pair();
+    const approved = await f.approve(await ready.pair());
+    redirect(await f.send(approved.path, approved.cookie), "/complete");
+
+    const form = { action: "approve", nonce }, headers = { origin: login };
+    f.clock.ms--;
+    assert.equal((await f.send("/consent", cookie, form, headers)).status, 503);
+    f.clock.ms++;
+    const old = await f.send("/pair", undefined, { handle: waiting.handle }, headers);
+    const result = await ready.redeem();
+    denied(old);
+    assert.equal(result, undefined);
+    denied(await f.send("/consent", cookie, form, headers));
+    assert.equal(await reviewing.redeem(), undefined);
+
+    const fresh = f.begin();
+    const current = await f.approve(await fresh.pair(), bob);
+    redirect(await f.send(current.path, current.cookie), "/complete");
+    assert.deepEqual(await fresh.redeem(), { destination: target, subject: bob.id });
+});
 
 test("import and construction never listen, and the fixture requires explicit configuration", async t => {
     guard(t);
