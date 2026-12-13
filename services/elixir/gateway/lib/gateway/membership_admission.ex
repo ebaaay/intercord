@@ -146,10 +146,17 @@ defmodule Intercord.Gateway.MembershipAdmission do
     {:reply, {:ok, id, revision}, state}
   end
 
-  defp transition({:issue, revision, digest, ttl}, key, {revision, {_, _}}, state)
+  defp transition({:issue, revision, digest, ttl, deadline}, key, {revision, {_, _}}, state)
        when ttl in 1..@max_session_seconds do
-    session = %{key: key, revision: revision, expires_at: state.clock.() + ttl * 1000}
-    {:reply, :ok, put_in(state.sessions[digest], session)}
+    now = state.clock.()
+
+    # A verified proof can expire while its issue command waits in the mailbox.
+    if deadline == :trusted or (is_integer(deadline) and now < deadline) do
+      session = %{key: key, revision: revision, expires_at: now + ttl * 1000}
+      {:reply, {:ok, {now, session.expires_at}}, put_in(state.sessions[digest], session)}
+    else
+      {:reply, @denied, state}
+    end
   end
 
   defp transition({:leave, revision}, key, {revision, {_, _}}, state) do
@@ -197,16 +204,19 @@ defmodule Intercord.Gateway.MembershipAdmission do
     end
   end
 
-  # Same canonical origin and identifier contract as the gateway.
-  defp valid_policy?({{"https://" <> host, community}, policy})
-       when byte_size(host) <= 253 and policy in [:direct, :invite_only] do
+  defp valid_policy?({scope, policy}),
+    do: policy in [:direct, :invite_only] and valid_scope?(scope)
+
+  # Shape only. Neither a configured operator policy nor evidence of consent.
+  @doc false
+  def valid_scope?({"https://" <> host, community}) when byte_size(host) <= 253 do
     label = ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
 
     valid_id?(community) and Regex.match?(~r/\.[a-z][a-z0-9-]*\z/, host) and
       Enum.all?(String.split(host, "."), &Regex.match?(label, &1))
   end
 
-  defp valid_policy?(_), do: false
+  def valid_scope?(_), do: false
 
   defp valid_id?(id) do
     is_binary(id) and byte_size(id) in 1..128 and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, id)

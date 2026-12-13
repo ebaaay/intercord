@@ -15,11 +15,27 @@ defmodule Intercord.Gateway.HostSessions do
 
   @doc "Issue a new session for 1 to 3600 seconds, never as a side effect of admission."
   def issue(owner, scope, verified_subject, revision, ttl_seconds \\ @default_ttl_seconds) do
-    token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
-    command = {:issue, revision, :crypto.hash(:sha256, token), ttl_seconds}
-
-    with :ok <- GenServer.call(owner, {{scope, verified_subject}, command}) do
+    with {:ok, token, _window} <-
+           mint(owner, scope, verified_subject, revision, ttl_seconds, :trusted) do
       {:ok, token}
+    end
+  end
+
+  # Local monotonic times only. Never send this window to a client.
+  @doc false
+  def issue_for_resume(owner, scope, verified_subject, revision, deadline)
+      when is_integer(deadline) do
+    mint(owner, scope, verified_subject, revision, @default_ttl_seconds, deadline)
+  end
+
+  def issue_for_resume(_, _, _, _, _), do: {:error, :denied}
+
+  defp mint(owner, scope, subject, revision, ttl_seconds, deadline) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    command = {:issue, revision, :crypto.hash(:sha256, token), ttl_seconds, deadline}
+
+    with {:ok, window} <- GenServer.call(owner, {{scope, subject}, command}) do
+      {:ok, token, window}
     end
   end
 
