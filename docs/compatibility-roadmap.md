@@ -2,9 +2,9 @@
 
 Intercord hosts the community. A Vencord adapter translates the operator's data into records that Discord's local components can display. Discord account credentials, membership, network connections and shared stores stay separate. Intercord discovery and host authorization remain the entry point on every client.
 
-## Delivery order
+## Priority order
 
-**Milestone 1 is implemented for the Retro Games lab.** The next milestone is the guild snapshot. The plugin still uses the v1 directory for community metadata and v1 routes for writing messages.
+**Next up is the guild snapshot.** The list runs from highest to lowest priority. Milestone 1 is implemented for the Retro Games lab. The plugin still uses the v1 directory for community metadata and v1 routes for writing messages. Later milestones describe acceptance criteria, including features that already work in part.
 
 | Milestone | Deliverable | Acceptance check |
 | --- | --- | --- |
@@ -13,7 +13,20 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 | 3. Message actions | Route create, edit, reply and delete through the same object model. Preserve nonce replay and authoritative permission checks. | Exercise native controls, retries, denied writes and deleted parents. Check that no operator request carries a Discord token. |
 | 4. Live delivery | Add a host WebSocket with heartbeat, sequence tracking, reconnect and bounded replay. Start with message create, update and delete, then role and channel changes. | Run two clients through a disconnect, a missed deletion and permission revocation. Retire polling only after resync works. |
 | 5. Native interaction coverage | Feed isolated records to more of Discord's own list, profile, composer and menu components. Replace plugin controls as supported commands become available. | Test hover, keyboard, context menus and accessibility in Vesktop, Vencord desktop and web. Confirm returning to Discord restores its view. |
-| 6. Membership and richer chat | Add individual host sessions, role management, moderation and durable storage, then reactions, typing, pins, uploads, threads and forums. | Test two identities with different privileges, audit writes and verify restart recovery. Keep unsupported actions unavailable. |
+| 6. Identity and membership | Replace the shared guest with individual host sessions. Support joining by domain or invitation, leaving and session revocation. | Sign in as two members, revoke one session and confirm the other still works. |
+| 7. Durable storage and recovery | Persist memberships, messages, permissions and audit history. Ship backups, a restore procedure and health checks. | Restore a backup on a fresh host and verify ownership, permissions and message history. |
+| 8. Server ownership and settings | Create independent communities on one host. Support owner transfer, server settings and branding. Distinguish the host operator from each community owner. | Transfer one community and verify the former owner loses owner-only actions while other communities stay unchanged. |
+| 9. Roles and permissions | Bring role creation, ordering, member assignments and category, channel and member overrides into server settings. | Test inheritance, hierarchy limits and immediate revocation across two connected clients. |
+| 10. Channel management | Create, edit, reorder and delete categories, text and announcement channels. Add permission sync and slowmode. | Reorder and move a channel between categories. Verify visibility, ordering and slowmode after reconnecting. |
+| 11. Moderation | Support timeouts, kicks, bans, audit logs and automatic moderation. | Verify enforcement on the server, privilege checks and an audit record for each action. |
+| 12. Everyday chat | Add paginated history, search, synced read state, typing, mentions, notifications, reactions, pins and polls. | Confirm two members see consistent state after reconnecting and search respects channel visibility. |
+| 13. Forums and threads | Add public and private threads, forum guidelines, tagged posts, filtering, sorting, pinning, locking and archiving. | Create a post with a starter and required tags, reply, lock it and verify access after restart. |
+| 14. Media and uploads | Support attachments, previews, embeds, galleries, object storage and operator limits. | Enforce size and access limits on upload and retrieval, including after access is revoked. |
+| 15. Voice chat | Decide the media encryption model. Add self-hosted voice rooms, associated text chat, mute, deafen, push-to-talk and speaking indicators. | Join from two networks, test relay and reconnect, then revoke a participant's access. |
+| 16. Camera and screen sharing | Add webcam video, window and screen capture, application audio where supported, and stream quality controls. | Test camera and screen sharing independently, verify consent and stop all tracks on leave. |
+| 17. Customization and onboarding | Add custom emoji, stickers, role icons, banners and onboarding flows. | Verify uploads and changes respect permissions and appear consistently for new and returning members. |
+| 18. Bots and integrations | Pilot a public client library against one host. Start with REST, then test Gateway events, slash commands and webhooks. | A scoped bot receives a message, replies once across reconnects and loses access on revocation. |
+| 19. Stages and scheduled events | Add moderated speaker and audience roles, requests to speak, scheduling and reminders. | Promote and demote a speaker, then reschedule an event and verify reminders update. |
 
 Each milestone gets focused commits and separate pushes. Keep v1 available during migration. A host that advertises a capability must satisfy it. A failed or forbidden request must never trigger a fallback that bypasses validation.
 
