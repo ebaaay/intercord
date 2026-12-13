@@ -38,13 +38,13 @@ function ManagePins() {
     const { pins } = settings.use(["pins"]);
     return (
         <Flex flexDirection="column" gap={8}>
-            <Paragraph>Click a pin to open its channels. Right-click to edit or unpin it. Opening a community contacts its host.</Paragraph>
+            <Paragraph>Open a server from your sidebar to browse its channels. Right-click to edit or remove it. Opening a server contacts its host.</Paragraph>
             {pins.map(pin => (
                 <Button key={pin.address} variant="secondary" onClick={() => edit(pin)}>
                     {pin.name} · {pin.address}
                 </Button>
             ))}
-            <Button onClick={() => edit()}>Pin a community</Button>
+            <Button onClick={() => edit()}>Add a server</Button>
         </Flex>
     );
 }
@@ -71,10 +71,10 @@ function Lookup({ address }: { address: string; }) {
     return (
         <Flex flexDirection="column" gap={8}>
             <Button variant="secondary" onClick={lookup} disabled={!address || result === "pending"}>
-                {result === "pending" ? "Looking up…" : "Look up community"}
+                {result === "pending" ? "Looking up…" : "Look up server"}
             </Button>
             <div role="status" className="ic-preview">
-                {result === "failed" && <Paragraph>Could not verify this community. Check the address or try again later. You can still save a bookmark.</Paragraph>}
+                {result === "failed" && <Paragraph>Could not verify this server. Check the address or try again later. You can still add it to your sidebar.</Paragraph>}
                 {result && typeof result === "object" && <>
                     <Paragraph weight="medium"><bdi>{result.name}</bdi></Paragraph>
                     <Paragraph>Domain <bdi>{result.domain}</bdi></Paragraph>
@@ -100,7 +100,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [position, setPosition] = useState(String(pin?.after ?? 1));
     const address = canonicalAddress(input);
     const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
-    const error = duplicate ? "This community is already pinned."
+    const error = duplicate ? "This server is already in your sidebar."
         : input.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
         : !/^\d{1,4}$/.test(position) ? "Choose a whole number from 0 to 9999."
         : name.trim().length > 48 ? "Use at most 48 characters."
@@ -115,17 +115,17 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     }
 
     return (
-        <Modal {...modal} title={pin ? "Edit Intercord pin" : "Pin a community"}
-            subtitle="Lookup contacts the domain and its operator without signing in. Saving a pin does not join the community."
+        <Modal {...modal} title={pin ? "Edit server" : "Add a server"}
+            subtitle="Looking up a server contacts its operator. Adding it to your sidebar saves its address. Joining as a member is a separate step."
             notice={error ? { message: error, type: "critical" } : undefined}
             actions={[
                 { text: "Cancel", variant: "secondary", onClick: modal.onClose },
-                { text: pin ? "Save" : "Pin", variant: "primary", onClick: save, disabled: !address || !name.trim() || !!error }
+                { text: pin ? "Save" : "Add to sidebar", variant: "primary", onClick: save, disabled: !address || !name.trim() || !!error }
             ]}>
             <Flex flexDirection="column" gap={12}>
                 <section>
-                    <Paragraph weight="medium">Community name</Paragraph>
-                    <TextInput aria-label="Community name" value={name} onChange={setName} placeholder="Retro Games" />
+                    <Paragraph weight="medium">Server name</Paragraph>
+                    <TextInput aria-label="Server name" value={name} onChange={setName} placeholder="Retro Games" />
                 </section>
                 <section>
                     <Paragraph weight="medium">Address</Paragraph>
@@ -133,14 +133,14 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                 </section>
                 <Lookup key={address} address={address} />
                 <section>
-                    <Paragraph weight="medium">Number of Discord servers or folders above this pin</Paragraph>
-                    <TextInput aria-label="Discord entries above pin" value={position} onChange={setPosition} />
+                    <Paragraph weight="medium">Discord servers or folders above this server</Paragraph>
+                    <TextInput aria-label="Discord entries above this server" value={position} onChange={setPosition} />
                     <Paragraph>Use 0 for the top. Each folder counts once.</Paragraph>
                 </section>
                 {pin && <Button variant="dangerSecondary" onClick={() => {
                     unpin(pin);
                     modal.onClose();
-                }}>Unpin community</Button>}
+                }}>Remove from sidebar</Button>}
             </Flex>
         </Modal>
     );
@@ -174,9 +174,9 @@ function serverMenu(event: MouseEvent, pin: Pin) {
         unpin: () => openModal(props => <Modal {...props} title={pin.name}
             actions={[
                 { text: "Cancel", variant: "secondary", onClick: props.onClose },
-                { text: "Unpin", variant: "critical-primary", onClick: () => { unpin(pin); props.onClose(); } }
+                { text: "Remove from sidebar", variant: "critical-primary", onClick: () => { unpin(pin); props.onClose(); } }
             ]}>
-            <Paragraph>Remove this pin from your sidebar? Your membership on the host stays unchanged.</Paragraph>
+            <Paragraph>Remove this server from your sidebar? Your membership stays the same.</Paragraph>
         </Modal>)
     });
 }
@@ -222,7 +222,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
 
 export default definePlugin({
     name: "Intercord",
-    description: "Open self-hosted communities alongside Discord servers.",
+    description: "Browse self-hosted servers alongside your Discord servers.",
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,

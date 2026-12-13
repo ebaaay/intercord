@@ -6,14 +6,14 @@ This workspace is licensed under the [GNU GPL version 3 or later](plugin/LICENSE
 
 Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/userplugins/intercord/`. For Discord desktop, run `pnpm build` and use Vencord's installer for your client. For Vesktop, run `pnpm build --standalone` and point its custom Vencord location at the resulting `dist` directory. For a browser extension, configure the operator first and run `pnpm buildWeb --standalone`. Enable **Intercord** under Vencord → Plugins and restart the client.
 
-## Pin and open a community
+## Add a server
 
-1. Open Intercord's plugin settings and choose **Pin a community**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
-2. Choose how many Discord servers or folders appear above the pin. Zero places it at the top. Each folder counts once. Pins stay in their slots when servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
-3. Optionally choose **Look up community** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
-4. Choose **Pin**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the pin or open the community header menu to edit, move or unpin it. The invite action copies the address and grants no membership or posting rights.
+1. Open Intercord's plugin settings and choose **Add a server**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
+2. Choose how many Discord servers or folders appear above your server. Zero places it at the top. Each folder counts once. Intercord servers keep their positions when Discord servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
+3. Optionally choose **Look up server** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
+4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. The invite action copies the address and grants no membership or posting rights.
 
-Saving a bookmark alone makes no request to the community. Pin names and addresses may sync through Vencord settings. Opening a community fetches its directory and recent history.
+Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. Server names and addresses may sync through Vencord settings. Opening a community fetches its directory and recent history.
 
 ## Browse channels and messages
 

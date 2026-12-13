@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
 
-globalThis.VencordNative = {};
 const hooks = registerHooks({
     resolve(name, context, next) {
         if (name === "./webHost" && context.parentURL.endsWith("?trusted"))
@@ -10,11 +9,23 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(name) ? name + ".ts" : name, context);
     }
 });
+const { createWebClient } = await import("../plugin/webClient.ts");
+globalThis.VencordNative = {};
 const disabled = await import("../plugin/api.ts");
 const { api } = await import("../plugin/api.ts?trusted");
 hooks.deregister();
+delete globalThis.VencordNative;
 
 const discovery = { version: 1, default: "retro", communities: { retro: "community" }, origin: "https://chat.example" };
+
+test("web clients discover servers without Vencord globals and keep settings separate", async t => {
+    const client = createWebClient("chat.example");
+    const fetch = t.mock.method(globalThis, "fetch", async url =>
+        Response.json(url.endsWith("/.well-known/communities") ? discovery : { id: "community", name: "Retro" }));
+    assert.equal((await client.discover("chat.example")).name, "Retro");
+    await assert.rejects(createWebClient("other.example").discover("chat.example"));
+    assert.equal(fetch.mock.callCount(), 2);
+});
 
 test("web never follows an unconfigured host or a cross-origin discovery document", async t => {
     const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({ ...discovery, origin: "https://other.example" }));
