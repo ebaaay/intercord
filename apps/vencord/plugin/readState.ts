@@ -177,7 +177,14 @@ export function createReadTracker(channels: Channel[]) {
             const marker = save ? seen.get(id) : queued?.message;
             if (covered && marker !== message) return false;
         }
-        if (page) observed.set(id, { ids: page, tail: message, deleted: previous?.deleted });
+        // The observation belongs to this channel visit, not one poll. Only
+        // removal or teardown retires it and any outstanding delete callbacks.
+        if (page) {
+            if (previous) {
+                previous.ids = page;
+                previous.tail = message;
+            } else observed.set(id, { ids: page, tail: message });
+        }
         if (!advance(id, message, page)) return false;
         // An explicit read supersedes any earlier pending promotion, but its
         // observed rows are still known read if the directory falls behind.
@@ -190,30 +197,47 @@ export function createReadTracker(channels: Channel[]) {
             const covered = page?.at(-1)?.id === messageId ? new Set(page.slice(-readWindow).map(m => m.id)) : undefined;
             if (acknowledge(channelId, messageId, covered)) save?.();
         },
-        // Only a successful local DELETE identifies the removed row. Keep its
-        // coverage for lagging pages, but never use it as a read marker again.
-        confirmDeleted(channelId: string, messageId: string) {
+        // Capture the ID-only window before the request. Only its successful
+        // acknowledgement can establish a deletion, never an absent page row.
+        beginDelete(channelId: string, messageId: string) {
             const page = observed.get(channelId);
-            if (!page?.ids.has(messageId)) return;
-            const deleted = page.deleted ??= new Set<string>();
-            deleted.add(messageId);
-            if (deleted.size > readWindow) {
-                // Preserve every removal needed to select a surviving predecessor.
-                const oldest = [...deleted].find(id => !page.ids.has(id));
-                if (oldest !== undefined) deleted.delete(oldest);
-            }
-            if (page.tail !== messageId) return;
-            page.tail = [...page.ids].reverse().find(id => !deleted.has(id));
+            if (!page) return () => {};
+            const before = page.ids;
+            const wasTail = page.tail === messageId;
+            return () => {
+                if (observed.get(channelId) !== page) return;
+                const deleted = page.deleted ??= new Set<string>();
+                if (deleted.has(messageId)) return;
+                deleted.add(messageId);
+                if (deleted.size > readWindow) {
+                    // Preserve every removal needed to select a surviving predecessor.
+                    const oldest = [...deleted].find(id => !page.ids.has(id));
+                    if (oldest !== undefined) deleted.delete(oldest);
+                }
 
-            const queued = early.get(channelId);
-            if (queued?.message === messageId) {
-                if (page.tail) queued.message = page.tail;
-                else early.delete(channelId);
-            }
-            if (page.tail && save && seen.get(channelId) === messageId) {
-                seen.set(channelId, page.tail);
-                save();
-            }
+                // A poll may have won the race. Only a surviving common row
+                // links a different observed tail to the deleted marker.
+                let replacement: string | undefined;
+                if (page.tail === messageId) {
+                    page.tail = [...page.ids].reverse().find(id => !deleted.has(id));
+                    replacement = page.tail;
+                } else if (wasTail && [...before].some(id => page.ids.has(id) && !deleted.has(id))) {
+                    replacement = page.tail;
+                }
+
+                const queued = early.get(channelId);
+                if (queued?.message === messageId) {
+                    if (replacement) queued.message = replacement;
+                    else early.delete(channelId);
+                }
+                if (!save) return;
+                let changed = latest.get(channelId) === messageId && unread.delete(channelId);
+                if (replacement && seen.get(channelId) === messageId) {
+                    seen.set(channelId, replacement);
+                    changed = true;
+                }
+                if (changed) save();
+            };
         },
         markAll() {
             let changed = false;
