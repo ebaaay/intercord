@@ -483,6 +483,61 @@ defmodule Intercord.Gateway.ChatTest do
       end
     end
 
+    test "a member send grant overrides a role denial with the same local ID on both APIs", %{
+      tmp_dir: tmp
+    } do
+      original = Application.fetch_env!(:gateway, :retro_directory)
+      on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
+      path = Path.join(tmp, "roles.json")
+      discord = discord_path()
+      guild = history(guild_path())
+      role = Enum.find(guild["roles"], &(&1["intercord_id"] == "guest"))
+      member = Enum.find(guild["members"], &(&1["user"]["username"] == "guest"))
+      assert role["id"] in member["roles"]
+      refute role["id"] == member["user"]["id"]
+
+      deny = %{"type" => "role", "id" => "guest", "allow" => "0", "deny" => "2048"}
+      grant = %{"type" => "member", "id" => "guest", "allow" => "2048", "deny" => "0"}
+      wire_deny = %{deny | "type" => 0, "id" => role["id"]}
+      wire_grant = %{grant | "type" => 1, "id" => member["user"]["id"]}
+
+      configure = fn entries, expected_wire, guest_bits ->
+        File.write!(path, Jason.encode!(%{permissionOverwrites: %{general: entries}}))
+        Application.put_env(:gateway, :retro_directory, Retro.load!(path))
+        local = Enum.find(history(@directory)["channels"], &(&1["id"] == "general"))
+        room = Enum.find(history(guild_path())["channels"], &(&1["intercord_id"] == "general"))
+
+        assert local["publicPermissions"] == "66560"
+        assert room["intercord_public_permissions"] == "66560"
+        assert local["guestPermissions"] == guest_bits
+        assert room["intercord_guest_permissions"] == guest_bits
+        assert Enum.sort(local["permissionOverwrites"]) == Enum.sort(entries)
+        assert Enum.sort(room["permission_overwrites"]) == Enum.sort(expected_wire)
+      end
+
+      for {entries, n} <- Enum.with_index([[deny, grant], [grant, deny]]) do
+        configure.(entries, [wire_deny, wire_grant], "68608")
+        sent = json_response(send_message(%{@body | nonce: "v1-#{n}"}), 200)
+        assert List.last(history()) == sent
+        assert hd(history(discord))["intercord_id"] == sent["id"]
+
+        body = Map.merge(@body, %{nonce: "v10-#{n}", enforce_nonce: true})
+        posted = json_response(send_message(body, discord), 200)
+        assert hd(history(discord)) == posted
+        assert posted["intercord_id"] != sent["id"]
+        assert List.last(history())["id"] == posted["intercord_id"]
+      end
+
+      local_history = history()
+      wire_history = history(discord)
+      configure.([deny], [wire_deny], "66560")
+      assert json_response(send_message(@body), 403)
+      body = Map.merge(@body, %{nonce: "v10-denied", enforce_nonce: true})
+      assert json_response(send_message(body, discord), 403)
+      assert history() == local_history
+      assert history(discord) == wire_history
+    end
+
     test "requires bounded JSON, rejects author and route overrides and ignores query input" do
       assert json_response(post(client(), @path, "{"), 400)
       assert json_response(post(client(), @path, String.duplicate("x", 16_385)), 413)
