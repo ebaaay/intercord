@@ -17,7 +17,7 @@ import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
 import { api as Native } from "./api";
-import type { Channel, Member, Message } from "./chat";
+import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
@@ -214,7 +214,7 @@ function Composer({ room, draft, update, sent }: {
     useLayoutEffect(() => {
         if (sentCount) footer.current?.querySelector<HTMLElement>("[contenteditable=true]")?.focus();
     }, [sentCount]);
-    const canSend = server.canSend && channel.type === "text";
+    const canSend = server.canSend && canPost(channel);
     const remaining = 2000 - Array.from(text).length;
     const ready = canSend && !!text.trim() && remaining >= 0 && !sending;
     async function submit() {
@@ -245,7 +245,7 @@ function Composer({ room, draft, update, sent }: {
             cancelReply();
         }
     }}>
-        {reply && <div className={replyBar.clipContainer}>
+        {canSend && reply && <div className={replyBar.clipContainer}>
             <div className={replyBar.container}>
                 <div className={replyBar.replyBar}>
                     <Clickable className={classes(replyBar.text, replyBar.replyLabel)} onClick={() =>
@@ -260,7 +260,7 @@ function Composer({ room, draft, update, sent }: {
                 </div>
             </div>
         </div>}
-        {failedNonce && <div className="ic-status" role="alert">
+        {canSend && failedNonce && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
         </div>}
         {canSend && !draft.failedNonce && <ErrorBoundary fallback={() => null} onError={() => update({ text, reply, plain: true })}>
@@ -286,7 +286,7 @@ function Composer({ room, draft, update, sent }: {
                             <SendIcon color="currentColor" aria-hidden />
                         </Button>}
                     </Tooltip>
-                </> : <span>{channel.type === "announcement" ? "You can’t send messages in this announcement channel." : "This community is read-only."}</span>}
+                </> : <span>{server.canSend ? "You don’t have permission to send messages in this channel." : "This community is read-only."}</span>}
             </div>
         </div>}
         {canSend && <div className="ic-identity">
@@ -302,7 +302,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
 }) {
     const { channel, server } = room;
     const { messages, offline, append, refresh, edit, remove } = useHistory(room);
-    const actions = server.canSend && channel.type === "text" ? {
+    const actions = server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
             if (!draft.sending) update({ text: draft.text, reply: message });
         }
@@ -361,6 +361,44 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const storageKey = (domain: string, id: string) => `intercord:last-channel:${accountId}:${domain}:${id}`;
+
+    // Permissions may change while the community is open. Refresh the directory
+    // independently of history so a newly inaccessible channel can be removed.
+    useEffect(() => {
+        if (!server) return;
+        let stopped = false;
+        let busy = false;
+        async function refresh(previous: Directory) {
+            if (busy || document.hidden) return;
+            busy = true;
+            try {
+                const next = await Native.community(address);
+                if (stopped) return;
+                if (next.id !== previous.id || next.origin !== previous.origin) {
+                    setDrafts(new Map());
+                    select(undefined);
+                    setServer(undefined);
+                    setFailed(true);
+                    return;
+                }
+                if (JSON.stringify(previous) === JSON.stringify(next)) return;
+                select(current => next.channels.find(c => c.id === current?.id) ?? next.channels[0]);
+                setServer(next);
+            } catch {
+                // History displays connectivity failures. The gateway checks every write.
+            } finally {
+                busy = false;
+            }
+        }
+        const check = () => refresh(server);
+        const timer = setInterval(check, 60_000);
+        document.addEventListener("visibilitychange", check);
+        return () => {
+            stopped = true;
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", check);
+        };
+    }, [address, server]);
 
     useEffect(() => {
         let stopped = false;
