@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
+import { ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { createServer, request } from "node:http";
+import { createServer } from "node:http";
+import { Server } from "node:net";
 import { Readable } from "node:stream";
-import { text } from "node:stream/consumers";
 import test from "node:test";
 
 import { createPairedBrowserLogin } from "../../src/browserLogin.mjs";
+import { browserReview, callback, issuer, site } from "./browser.mjs";
 import { frames } from "./frames.mjs";
 import { openPeer } from "./peer.mjs";
 
 if (!process.permission?.has("child")) throw new Error("Use the opt-in private pipe test command");
-
-const site = "https://login.example";
-const callback = "/oauth/discord/callback";
-const issuer = "https://discord.com";
 
 async function fixture(t, pause = false) {
     const ambient = t.mock.method(globalThis, "fetch", () => { throw new Error("Unexpected fetch"); });
@@ -59,47 +57,7 @@ async function fixture(t, pause = false) {
     await once(server, "listening");
     const { port } = server.address();
 
-    // Send only to the test listener. Inspect redirects without following them.
-    async function send(path, cookie, fields) {
-        const headers = { host: new URL(site).host };
-        if (cookie) headers.cookie = cookie;
-        const body = fields && new URLSearchParams(fields).toString();
-        if (fields) {
-            headers.origin = site;
-            headers["content-type"] = "application/x-www-form-urlencoded";
-            headers["content-length"] = Buffer.byteLength(body);
-        }
-        const req = request({
-            hostname: "127.0.0.1", port, path, headers, agent: false,
-            method: fields ? "POST" : "GET", signal: AbortSignal.timeout(5000)
-        });
-        const pending = once(req, "response");
-        req.end(body);
-        const [res] = await pending;
-        return { status: res.statusCode, headers: res.headers, body: await text(res) };
-    }
-
-    async function review(peer, code) {
-        const page = await send("/pair", undefined, { handle: peer.handle });
-        const cookie = page.headers["set-cookie"]?.[0].split(";")[0];
-        const nonce = page.body.match(/name="nonce" value="([\w-]{43})"/)?.[1];
-        assert.ok(page.status === 200 && cookie && nonce);
-        const approval = await send("/consent", cookie, { nonce, action: "approve" });
-        assert.ok(approval.status === 303 && approval.headers.location.startsWith(issuer + "/api/oauth2/authorize?"));
-        const state = new URL(approval.headers.location).searchParams.get("state");
-        const path = callback + "?" + new URLSearchParams({ state, iss: issuer, code });
-        return {
-            cookie,
-            async finish(withCookie = cookie) {
-                const result = await send(path, withCookie);
-                if (result.status === 400) return "rejected";
-                assert.ok(result.status === 303 && !result.body);
-                assert.ok(["/complete", "/failed"].includes(result.headers.location));
-                return result.headers.location;
-            }
-        };
-    }
-
+    const review = browserReview(port);
     return { clock, calls, entered, release, review, open: side => openPeer(t, app.native, side) };
 }
 
@@ -169,5 +127,46 @@ for (const reason of ["cancel", "eof", "exit", "expiry"]) {
         assert.equal(await second.claim(), "matched");
         if (reason === "expiry" || reason === "cancel") assert.equal(await first.claim(), "empty");
         else await assert.rejects(first.claim(), /Unavailable peer/);
+    });
+}
+
+for (const outcome of ["complete", "expiry", "disconnect", "shutdown"]) {
+    test("offline operator: one private owner and full teardown on " + outcome, async t => {
+        const ambient = t.mock.method(globalThis, "fetch", () => { throw new Error("Unexpected fetch"); });
+        const logs = ["log", "info", "warn", "error", "debug"].map(key => t.mock.method(console, key, () => {}));
+        let closed = 0, exited = 0;
+        const bind = Server.prototype.listen;
+        const listen = t.mock.method(Server.prototype, "listen", function (...args) {
+            assert.deepEqual(args, [0, "127.0.0.1"]);
+            this.once("close", () => closed++);
+            return Reflect.apply(bind, this, args);
+        });
+        const start = ChildProcess.prototype.spawn;
+        const spawn = t.mock.method(ChildProcess.prototype, "spawn", function (...args) {
+            this.once("close", () => exited++);
+            return Reflect.apply(start, this, args);
+        });
+        const { runOfflineCanary } = await import("./operator.mjs");
+        assert.equal(listen.mock.callCount(), 0);
+        assert.equal(spawn.mock.callCount(), 0);
+        const shutdown = new AbortController();
+        let reached = false, ms = 0;
+        const ok = await runOfflineCanary({
+            now: () => ms, shutdown: shutdown.signal,
+            beforeProfile(disconnect) {
+                reached = true;
+                if (outcome === "expiry") ms = 120_000;
+                if (outcome === "disconnect") return disconnect();
+                if (outcome === "shutdown") shutdown.abort();
+            }
+        });
+        assert.equal(reached, true);
+        assert.equal(ok, outcome === "complete");
+        assert.equal(spawn.mock.callCount(), 1);
+        assert.equal(exited, 1);
+        assert.equal(listen.mock.callCount(), 1);
+        assert.equal(closed, 1);
+        assert.equal(ambient.mock.callCount(), 0);
+        assert.ok(logs.every(log => log.mock.callCount() === 0));
     });
 }
