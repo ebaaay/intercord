@@ -7,17 +7,34 @@ import { setImmediate } from "node:timers/promises";
 const modules = {
     "@api/DataStore": `
         const data = new Map();
-        export async function get(key) { return structuredClone(data.get(key)); }
-        export async function set(key, value) { data.set(key, structuredClone(value)); }
+        export const failures = new Set();
+        export const reads = [];
+        export const writes = [];
+        export async function get(key) {
+            reads.push(key);
+            if (failures.has(key)) throw new Error("Storage unavailable");
+            return structuredClone(data.get(key));
+        }
+        export async function set(key, value) {
+            writes.push(key);
+            data.set(key, structuredClone(value));
+        }
     `,
-    "@webpack/common": "export let useEffect, useMemo, useState;"
+    "@webpack/common": `
+        export let useEffect, useLayoutEffect, useMemo, useState;
+        export function install(mock) {
+            ({ useEffect, useLayoutEffect, useMemo, useState } = mock);
+        }
+    `
 };
 const hooks = registerHooks({
     resolve(name, context, next) {
         return next(Object.hasOwn(modules, name) ? "data:text/javascript," + encodeURIComponent(modules[name]) : name, context);
     }
 });
-const { createReadTracker } = await import("../plugin/readState.ts");
+const { createReadTracker, observeReadTail, trackLastChannel, useReadState } = await import("../plugin/readState.ts");
+const store = await import("@api/DataStore");
+const { install } = await import("@webpack/common");
 hooks.deregister();
 
 const channels = [
@@ -26,6 +43,8 @@ const channels = [
     { id: "empty" }
 ];
 
+const advancedPage = [{ id: "m1" }, { id: "m2" }];
+
 test("tracks latest history, muted channels and visibility across visits", async () => {
     const room = createReadTracker(channels);
     let renders = 0;
@@ -33,10 +52,10 @@ test("tracks latest history, muted channels and visibility across visits", async
     await setImmediate();
     const initial = room.snapshot();
     assert.deepEqual([...initial.unread], ["general", "news"]);
-    initial.markRead("general", "m2");
+    initial.markRead("general", "m2", advancedPage);
     assert.deepEqual([...room.snapshot().unread], ["news"]);
     const previous = renders;
-    initial.markRead("general", "m2");
+    initial.markRead("general", "m2", advancedPage);
     assert.equal(renders, previous);
     initial.togglePin("news");
     initial.togglePin("other");
@@ -81,4 +100,458 @@ test("preserves actions racing the initial read and ignores closed sessions", as
     assert.deepEqual([...reopened.snapshot().unread], ["news"]);
     assert.deepEqual([...reopened.snapshot().muted], ["news"]);
     assert.equal(reopened.snapshot().hideMuted, false);
+});
+
+test("failed hydration never writes defaults; recovery merges early actions with existing preferences", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const key = "recover";
+    await store.set(key, {
+        pinned: new Set(["news"]), muted: new Set(["news"]), hideMuted: true, seen: new Map([["news", "n1"]])
+    });
+    const writes = store.writes.length;
+    store.failures.add(key);
+    const room = createReadTracker(channels);
+    const close = room.subscribe(key, () => {});
+    await setImmediate();
+    room.snapshot().markRead("general", "m2", advancedPage);
+    room.snapshot().togglePin("general");
+    assert.equal(store.writes.length, writes);
+    store.failures.delete(key);
+    t.mock.timers.tick(1000);
+    await setImmediate();
+    assert.deepEqual(await store.get(key), {
+        pinned: new Set(["news", "general"]), muted: new Set(["news"]), hideMuted: true,
+        seen: new Map([["news", "n1"], ["general", "m2"]])
+    });
+    close();
+});
+
+test("a last-channel read failure opens a fallback but never saves it or changes the selection later", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const choose of [false, true]) {
+        const key = "last-channel-" + choose;
+        await store.set(key, "saved");
+        store.failures.add(key);
+        const opened = [];
+        const tracker = trackLastChannel(key, id => opened.push(id ?? "general"));
+        await setImmediate();
+        if (choose) {
+            tracker.choose("news");
+            tracker.choose("arcade");
+        }
+        store.failures.delete(key);
+        assert.equal(await store.get(key), "saved");
+        t.mock.timers.tick(1000);
+        await setImmediate();
+        assert.deepEqual(opened, ["general"]);
+        assert.equal(await store.get(key), choose ? "arcade" : "saved");
+        tracker.stop();
+    }
+});
+
+test("permanent storage failure and cleanup leave both preference keys untouched", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const writes = store.writes.length;
+    store.failures.add("offline");
+    store.failures.add("last-offline");
+    const room = createReadTracker(channels);
+    const close = room.subscribe("offline", () => assert.fail("unexpected hydration"));
+    const last = trackLastChannel("last-offline", () => {});
+    room.snapshot().toggleMute("news");
+    last.choose("news");
+    await setImmediate();
+    for (const delay of [1000, 2000, 4000]) {
+        t.mock.timers.tick(delay);
+        await setImmediate();
+        assert.equal(store.writes.length, writes);
+    }
+    close();
+    last.stop();
+    store.failures.clear();
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.equal(store.writes.length, writes);
+});
+
+function readViewport(t) {
+    const observers = [];
+    const tail = {};
+    const doc = Object.assign(new EventTarget(), { hidden: true });
+    globalThis.document = doc;
+    globalThis.IntersectionObserver = class {
+        constructor(callback) { this.callback = callback; }
+        observe(element) {
+            assert.equal(element, tail);
+            observers.push(this);
+        }
+        disconnect() { this.stopped = true; }
+        intersect(ratio) { this.callback([{ isIntersecting: ratio > 0, intersectionRatio: ratio }], this); }
+    };
+    t.after(() => {
+        delete globalThis.document;
+        delete globalThis.IntersectionObserver;
+    });
+    const visibility = hidden => {
+        doc.hidden = hidden;
+        doc.dispatchEvent(new Event("visibilitychange"));
+    };
+    return { tail, visibility, observers };
+}
+
+test("a visible unfiltered tail is required; tab and channel changes invalidate stale callbacks", t => {
+    const { tail, visibility, observers } = readViewport(t);
+    const reads = [];
+    const stop = observeReadTail(tail, "", () => reads.push("old"));
+    assert.equal(observers.length, 0);
+    visibility(false);
+    observers[0].intersect(0);
+    visibility(true);
+    observers[0].intersect(1);
+    visibility(false);
+    observers[0].intersect(1);
+    stop();
+    observers[1].intersect(1);
+    observeReadTail(tail, "search", () => assert.fail("filtered view marked read"));
+    assert.equal(observers.length, 2);
+    observeReadTail(tail, "", () => reads.push("latest"));
+    observers[2].intersect(0);
+    assert.deepEqual(reads, []);
+    observers[2].intersect(1);
+    observers[2].intersect(1);
+    assert.deepEqual(reads, ["latest"]);
+    assert.ok(observers.every(observer => observer.stopped));
+});
+
+test("an old page intersecting after the directory advances cannot clear the unseen tail", async t => {
+    const { tail, visibility, observers } = readViewport(t);
+    visibility(false);
+    const key = "late-intersection";
+    const room = createReadTracker(channels);
+    t.after(room.subscribe(key, () => {}));
+    await setImmediate();
+    const { markRead } = room.snapshot();
+    const first = [{ id: "m1" }];
+    observeReadTail(tail, "", () => markRead("general", "m1", first));
+    observers.at(-1).intersect(0);
+    const advertised = { id: "general", latestMessageId: "m2" };
+    room.updateChannels([advertised]);
+    assert.ok(room.snapshot().unread.has("general"));
+    observers.at(-1).intersect(1);
+    assert.equal((await store.get(key)).seen.get("general"), "m1");
+    assert.ok(room.snapshot().unread.has("general"));
+    room.updateChannels([advertised, channels[1]]);
+    assert.ok(room.snapshot().unread.has("general"));
+
+    // Rebinding the same old page after clearing search must not bless m2.
+    const writes = store.writes.length;
+    observeReadTail(tail, "", () => room.snapshot().markRead("general", "m1", first));
+    observers.at(-1).intersect(1);
+    assert.ok(room.snapshot().unread.has("general"));
+    assert.equal(store.writes.length, writes);
+    observeReadTail(tail, "", () => markRead("general", "m2", [...first, { id: "m2" }]));
+    observers.at(-1).intersect(1);
+    assert.equal(room.snapshot().unread.has("general"), false);
+    assert.equal((await store.get(key)).seen.get("general"), "m2");
+});
+
+test("a directory already ahead of the page stays unread before and after hydration", async t => {
+    for (const pending of [true, false]) {
+        const key = "ahead-" + pending;
+        const room = createReadTracker([{ id: "general", latestMessageId: "new" }]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        room.snapshot().markRead("general", "old", [{ id: "old" }]);
+        await setImmediate();
+        assert.ok(room.snapshot().unread.has("general"));
+        assert.equal((await store.get(key)).seen.get("general"), "old");
+        room.snapshot().markAll();
+        assert.equal(room.snapshot().unread.size, 0);
+        const writes = store.writes.length;
+        room.snapshot().markRead("general", "old");
+        assert.equal(store.writes.length, writes);
+        assert.equal((await store.get(key)).seen.get("general"), "new");
+    }
+});
+
+test("an observed page covers lagging directory updates without moving the read marker backwards", async t => {
+    const { tail, visibility, observers } = readViewport(t);
+    visibility(false);
+    const page = [...advancedPage, { id: "m3" }];
+    for (const pending of [false, true]) {
+        const key = "lagging-directory-" + pending;
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        const { markRead, markAll } = room.snapshot();
+        const advertise = latestMessageId => room.updateChannels([{ id: "general", latestMessageId }]);
+        observeReadTail(tail, "", () => markRead("general", "m3", page));
+        observers.at(-1).intersect(1);
+        markRead("general", "m3", [{ id: "m3" }]);
+        advertise("m2");
+        if (pending) markAll();
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+
+        const writes = store.writes.length;
+        markAll();
+        markRead("general", "m2"); // A channel menu can also hold an older advertised ID.
+        advertise("m3");
+        assert.equal(room.snapshot().unread.size, 0);
+        advertise("m4");
+        markRead("general", "m2", advancedPage);
+        assert.ok(room.snapshot().unread.has("general"));
+        assert.equal(store.writes.length, writes);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+        markAll();
+        assert.equal((await store.get(key)).seen.get("general"), "m4");
+    }
+});
+
+test("a disjoint visible page is remembered until the directory confirms it", async t => {
+    for (const pending of [false, true]) {
+        const key = "disjoint-" + pending;
+        await store.set(key, { seen: new Map([["general", "m1"]]) });
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        room.snapshot().markRead("general", "m3", [{ id: "m3" }]);
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m1");
+        room.updateChannels([{ id: "general", latestMessageId: "m3" }]);
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+    }
+});
+
+test("a queued read still saves its captured marker when storage and the directory both move", async t => {
+    for (const action of ["one", "all", "observed"]) {
+        const key = "queued-advance-" + action;
+        await store.set(key, { seen: new Map([["general", "m1"]]) });
+        const room = createReadTracker([{ id: "general", latestMessageId: "m2" }]);
+        t.after(room.subscribe(key, () => {}));
+        if (action === "one") room.snapshot().markRead("general", "m2");
+        else if (action === "all") room.snapshot().markAll();
+        else room.snapshot().markRead("general", "m2", [{ id: "m2" }]);
+        room.updateChannels([{ id: "general", latestMessageId: "m3" }]);
+        await setImmediate();
+        assert.equal((await store.get(key)).seen.get("general"), "m2");
+        assert.ok(room.snapshot().unread.has("general"));
+    }
+});
+
+test("a queued explicit read can gain same-tail coverage but cannot undo a saved later read", async t => {
+    for (const [next, stored, expected] of [["m1", "m0", "m2"], ["m3", "m3", "m3"]]) {
+        const key = "queued-proof-" + next;
+        await store.set(key, { seen: new Map([["general", stored]]) });
+        const room = createReadTracker([{ id: "general", latestMessageId: "m2" }]);
+        t.after(room.subscribe(key, () => {}));
+        room.snapshot().markAll();
+        room.snapshot().markRead("general", "m2", advancedPage);
+        room.updateChannels([{ id: "general", latestMessageId: next }]);
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), expected);
+    }
+});
+
+test("a narrower or rolling page does not lose proof of the current advertisement", async t => {
+    for (const pending of [false, true]) {
+        const key = "rolling-" + pending;
+        await store.set(key, { seen: new Map([["general", "m0"]]) });
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        const page = Array.from({ length: 51 }, (_, i) => ({ id: "m" + (i + 1) }));
+        const { markRead } = room.snapshot();
+        markRead("general", "m50", page.slice(0, 50));
+        markRead("general", "m50", page.slice(49, 50));
+        markRead("general", "m51", page.slice(1));
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m51");
+        room.updateChannels([{ id: "general", latestMessageId: "m52" }]);
+        assert.ok(room.snapshot().unread.has("general"));
+    }
+});
+
+test("a storage outage retains only the latest observed page for each present channel", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const key = "read-outage";
+    store.failures.add(key);
+    t.after(() => store.failures.delete(key));
+    const room = createReadTracker(channels);
+    t.after(room.subscribe(key, () => {}));
+    await setImmediate();
+    const writes = store.writes.length;
+    const { markRead } = room.snapshot();
+    for (let i = 2; i <= 100; i++) {
+        markRead("general", "m" + i, [{ id: "m" + (i - 1) }, { id: "m" + i }]);
+    }
+    markRead("news", "n2", [{ id: "n1" }, { id: "n2" }]);
+    room.updateChannels([{ id: "general", latestMessageId: "m99" }]);
+    store.failures.delete(key);
+    t.mock.timers.tick(1000);
+    await setImmediate();
+    assert.equal(room.snapshot().unread.size, 0);
+    assert.equal(store.writes.length, writes + 1);
+    assert.deepEqual((await store.get(key)).seen, new Map([["general", "m100"]]));
+    room.updateChannels([{ id: "general", latestMessageId: "m100" }, channels[1]]);
+    assert.deepEqual([...room.snapshot().unread], ["news"]);
+});
+
+// Run the actual hook across directory replacements. No React dependency is
+// needed here: memo slots, effect cleanup and state invalidation are enough.
+function readHook(t) {
+    const slots = [];
+    const effects = [];
+    let index, dirty;
+    function useMemo(make, deps) {
+        const i = index++;
+        const prior = slots[i];
+        if (!prior || deps.some((d, j) => d !== prior.deps[j])) slots[i] = { deps, value: make() };
+        return slots[i].value;
+    }
+    function useEffect(start, deps) {
+        const previous = slots[index];
+        const current = useMemo(() => ({}), deps);
+        if (previous?.value === current) return;
+        effects.push(() => {
+            previous?.value.stop?.();
+            current.stop = start();
+        });
+    }
+    function useState(initial) {
+        const state = useMemo(() => ({ value: initial }), []);
+        return [state.value, update => { state.value = update(state.value); dirty = true; }];
+    }
+    install({ useMemo, useState, useEffect, useLayoutEffect: useEffect });
+    t.after(() => slots.forEach(slot => slot.value?.stop?.()));
+    return (...args) => {
+        for (let n = 0; n < 10; n++) {
+            index = 0;
+            dirty = false;
+            const read = useReadState(...args);
+            for (const run of effects.splice(0)) run();
+            if (!dirty) return read;
+        }
+        assert.fail("read state did not settle");
+    };
+}
+
+const server = { domain: "games.example", origin: "https://chat.example", id: "retro", channels };
+
+test("a directory refresh during hydration keeps queued pins and mutes in one subscription", async t => {
+    const render = readHook(t);
+    const key = "intercord:read-state:refresh:games.example:retro";
+    const before = render("refresh", "games.example/retro", server);
+    before.togglePin("news");
+    before.toggleMute("general");
+    const next = { ...server, channels: [channels[0], { id: "news", latestMessageId: "n2" }] };
+    const pending = render("refresh", "games.example/retro", next);
+    await setImmediate();
+    const hydrated = render("refresh", "games.example/retro", next);
+    assert.deepEqual([...hydrated.pinned], ["news"]);
+    assert.deepEqual([...hydrated.muted], ["general"]);
+    assert.equal(pending.togglePin, before.togglePin);
+    assert.equal(store.reads.filter(k => k === key).length, 1);
+    assert.deepEqual([...hydrated.unread], ["general", "news"]);
+    const saved = await store.get(key);
+    assert.deepEqual(saved.pinned, hydrated.pinned);
+    assert.deepEqual(saved.muted, hydrated.muted);
+});
+
+test("refresh does not restart a failed read or discard actions waiting for recovery", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const render = readHook(t);
+    const key = "intercord:read-state:backoff:games.example:retro";
+    await store.set(key, { pinned: new Set(["news"]), muted: new Set(), seen: new Map(), hideMuted: true });
+    store.failures.add(key);
+    t.after(() => store.failures.delete(key));
+    const writes = store.writes.length;
+    const state = render("backoff", "games.example/retro", server);
+    await setImmediate();
+    state.togglePin("general");
+    t.mock.timers.tick(500);
+    const next = { ...server, channels: [...channels, { id: "new" }] };
+    render("backoff", "games.example/retro", next).toggleMute("new");
+    await setImmediate();
+    assert.equal(store.writes.length, writes);
+    assert.equal(store.reads.filter(k => k === key).length, 1);
+    store.failures.delete(key);
+    t.mock.timers.tick(500);
+    await setImmediate();
+    const hydrated = render("backoff", "games.example/retro", next);
+    assert.equal(store.reads.filter(k => k === key).length, 2);
+    assert.deepEqual(hydrated.pinned, new Set(["news", "general"]));
+    assert.deepEqual(hydrated.muted, new Set(["new"]));
+    assert.equal(hydrated.hideMuted, true);
+});
+
+test("switching account, discovery domain, operator or community cancels pending actions", async t => {
+    const render = readHook(t);
+    for (const [name, change] of Object.entries({
+        account: {}, domain: { domain: "elsewhere.example" }, origin: { origin: "https://elsewhere.example" }, id: { id: "other" }
+    })) {
+        const before = render(name, "games.example/retro", server);
+        before.togglePin("news");
+        const account = name === "account" ? "another" : name;
+        const after = { ...server, ...change };
+        const current = render(account, "games.example/retro", after);
+        before.toggleMute("general");
+        await setImmediate();
+        const hydrated = render(account, "games.example/retro", after);
+        assert.equal(hydrated.pinned.size, 0);
+        assert.equal(hydrated.muted.size, 0);
+        assert.notEqual(current.togglePin, before.togglePin);
+        assert.equal(await store.get(`intercord:read-state:${name}:games.example:retro`), undefined);
+    }
+});
+
+test("refresh reconciles changed and removed channels without undoing a newer history read", async t => {
+    const render = readHook(t);
+    const open = channels => render("tails", "games.example/retro", { ...server, channels });
+    open(channels);
+    await setImmediate();
+    const first = open(channels);
+    first.markRead("general", "m2", advancedPage);
+    first.togglePin("news");
+    first.toggleMute("news");
+    const writes = store.writes.length;
+
+    const refreshed = open([{ ...channels[0] }, { id: "arcade", latestMessageId: "a1" }]);
+    assert.deepEqual([...refreshed.unread], ["arcade"]);
+    assert.equal(refreshed.pinned.size, 0);
+    assert.equal(refreshed.muted.size, 0);
+    first.togglePin("news");
+    first.toggleMute("news");
+    assert.equal(store.writes.length, writes);
+
+    const caughtUp = open([{ id: "general", latestMessageId: "m2" }, { id: "arcade" }]);
+    assert.equal(caughtUp.unread.size, 0);
+    const newer = open([{ id: "general", latestMessageId: "m3" }, { ...channels[1] }]);
+    assert.deepEqual([...newer.unread], ["general", "news"]);
+    assert.deepEqual([...newer.pinned], ["news"]);
+    assert.deepEqual([...newer.muted], ["news"]);
+    assert.equal(store.writes.length, writes);
+});
+
+test("queued read actions cannot acknowledge later arrivals or mutate absent channels", async t => {
+    const render = readHook(t);
+    for (const action of ["one", "all"]) {
+        const first = render(action, "games.example/retro", server);
+        if (action === "one") first.markRead("general", "m1");
+        else first.markAll();
+        first.toggleMute("news");
+        const updated = { ...server, channels: [{ id: "general", latestMessageId: "m2" }, { id: "new", latestMessageId: "a" }] };
+        render(action, "games.example/retro", updated);
+        await setImmediate();
+        const read = render(action, "games.example/retro", updated);
+        assert.deepEqual([...read.unread], ["general", "new"]);
+        const saved = await store.get(`intercord:read-state:${action}:games.example:retro`);
+        assert.ok(saved, "the original read marker was dropped");
+        assert.deepEqual(saved.seen, new Map([["general", "m1"]]));
+        assert.equal(saved.muted.size, 0);
+    }
 });
