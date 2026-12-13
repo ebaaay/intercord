@@ -23,6 +23,9 @@ defmodule Intercord.Gateway.LabStore do
   def edit(channel, id, content), do: call({:change, channel, id, {:edit, content}})
   def delete(channel, id), do: call({:change, channel, id, :delete})
 
+  def discord_write(channel, fixtures, target, action),
+    do: call({:discord_write, channel, fixtures, target, action})
+
   defp call(request) do
     GenServer.call(__MODULE__, request)
   catch
@@ -42,6 +45,7 @@ defmodule Intercord.Gateway.LabStore do
       sequence: 0,
       index: %{},
       discord_ids: %{},
+      local_ids: %{},
       last_discord_id: nil,
       sent: [],
       limit: Keyword.get(opts, :limit, 10)
@@ -84,8 +88,10 @@ defmodule Intercord.Gateway.LabStore do
 
   defp assign_id(state, order, created_at, deleted) do
     id = DiscordHistory.next_guest_id(created_at, state.last_discord_id)
-    ids = Map.put(state.discord_ids, message_id(order), {id, deleted})
-    %{state | discord_ids: ids, last_discord_id: id}
+    local = message_id(order)
+    ids = Map.put(state.discord_ids, local, {id, deleted})
+    reverse = Map.put(state.local_ids, Integer.to_string(id), local)
+    %{state | discord_ids: ids, local_ids: reverse, last_discord_id: id}
   end
 
   @impl true
@@ -114,7 +120,43 @@ defmodule Intercord.Gateway.LabStore do
     {:reply, result, state}
   end
 
-  def handle_call({:post, channel, nonce, content, reply_to}, _from, state) do
+  # Resolve IDs and capture the acknowledgement in the same call as the write.
+  # A retry can refer to a deleted parent or a row outside the recent page.
+  def handle_call({:discord_write, channel, fixtures, target, action}, _from, state) do
+    id = local_id(state, fixtures, target)
+
+    if target && is_nil(id) do
+      {:reply, {:error, :not_found}, state}
+    else
+      request =
+        case action do
+          {:post, nonce, content} -> {:post, channel, nonce, content, id}
+          change -> {:change, channel, id, change}
+        end
+
+      case write(request, state) do
+        {:reply, {:ok, row}, updated} ->
+          ids = Map.take(updated.discord_ids, [row.id, row[:replyTo]])
+          {:reply, {:ok, row, ids}, updated}
+
+        error ->
+          error
+      end
+    end
+  end
+
+  def handle_call(request, _from, state), do: write(request, state)
+
+  defp local_id(_state, _fixtures, nil), do: nil
+
+  defp local_id(state, fixtures, wire) do
+    state.local_ids[wire] ||
+      Enum.find_value(fixtures, fn {local, {id, _}} ->
+        if Integer.to_string(id) == wire, do: local
+      end)
+  end
+
+  defp write({:post, channel, nonce, content, reply_to}, state) do
     # Only one community and one authenticated author exist in this adapter.
     key = {state.origin, channel, nonce}
     hash = fingerprint(content, reply_to)
@@ -151,7 +193,7 @@ defmodule Intercord.Gateway.LabStore do
     end
   end
 
-  def handle_call({:change, channel, id, action}, _from, state) do
+  defp write({:change, channel, id, action}, state) do
     case target(state, channel, id) do
       :fixture ->
         {:reply, {:error, :forbidden}, state}

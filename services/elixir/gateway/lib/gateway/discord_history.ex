@@ -18,17 +18,24 @@ defmodule Intercord.Gateway.DiscordHistory do
     (DateTime.to_unix(datetime, :millisecond) - @epoch) * @scale
   end
 
-  def page(channel, members, fixtures, recent, guest_ids, limit) do
-    authors = Map.new(members, &{&1.id, Intercord.Gateway.DiscordGuild.user(&1)})
+  def fixture_ids(channel, fixtures) do
     # Fixtures in different channels share creation times.
     suffix = :erlang.phash2(channel.id, @scale)
-    ids = Map.new(fixtures, &{&1.id, {timestamp_bits(&1.createdAt) + suffix, false}})
-    ids = Map.merge(ids, guest_ids)
+    Map.new(fixtures, &{&1.id, {timestamp_bits(&1.createdAt) + suffix, false}})
+  end
 
+  def page(channel, members, fixtures, recent, guest_ids, limit) do
     (fixtures ++ recent)
     |> Enum.take(-limit)
     |> Enum.reverse()
-    |> Enum.map(&message(&1, channel.discordId, authors, ids))
+    |> project(channel, members, fixture_ids(channel, fixtures), guest_ids)
+  end
+
+  def project(rows, channel, members, fixtures, guest_ids) do
+    authors = Map.new(members, &{&1.id, Intercord.Gateway.DiscordGuild.user(&1)})
+    ids = Map.merge(fixtures, guest_ids)
+
+    Enum.map(rows, &message(&1, channel.discordId, authors, ids))
   end
 
   defp message(row, channel_id, authors, ids) do

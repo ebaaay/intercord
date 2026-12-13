@@ -79,6 +79,59 @@ defmodule Intercord.Gateway.ChatController do
     if Application.get_env(:gateway, :lab), do: LabStore.messages(channel), else: {:ok, [], %{}}
   end
 
+  def discord_write(conn, %{"channel_id" => id}) do
+    directory = Application.fetch_env!(:gateway, :retro_directory)
+
+    with :ok <- authenticate(conn),
+         %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
+         :ok <- Retro.authorize(channel.id, :send),
+         {:ok, conn, target, action} <- discord_action(conn, id),
+         fixtures = DiscordHistory.fixture_ids(channel, Retro.messages(channel.id)),
+         {:ok, row, ids} <- LabStore.discord_write(channel.id, fixtures, target, action) do
+      if action == :delete do
+        send_resp(conn, :no_content, "")
+      else
+        [message] = DiscordHistory.project([row], channel, directory.members, fixtures, ids)
+        json(conn, message)
+      end
+    else
+      nil -> error(conn, :not_found)
+      {:error, status} -> error(conn, status)
+    end
+  end
+
+  defp discord_action(%{method: "DELETE"} = conn, _channel) do
+    {:ok, conn, conn.path_params["message_id"], :delete}
+  end
+
+  defp discord_action(%{method: "PATCH"} = conn, _channel) do
+    with {:ok, conn, fields} <- payload(conn) do
+      {:ok, conn, conn.path_params["message_id"], {:edit, fields["content"]}}
+    end
+  end
+
+  defp discord_action(%{method: "POST"} = conn, channel) do
+    with {:ok, conn, fields} <- payload(conn, :discord_post) do
+      action = {:post, fields["nonce"], fields["content"]}
+
+      case fields do
+        %{"message_reference" => %{"channel_id" => room, "message_id" => id} = ref}
+        when map_size(ref) == 2 and map_size(fields) == 4 and is_binary(id) ->
+          cond do
+            not is_binary(room) or not Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, id) -> {:error, 422}
+            room != channel -> {:error, :not_found}
+            true -> {:ok, conn, id, action}
+          end
+
+        %{} when map_size(fields) == 3 ->
+          {:ok, conn, nil, action}
+
+        _ ->
+          {:error, 422}
+      end
+    end
+  end
+
   def create(conn, %{"channel_id" => channel}) do
     with :ok <- authorize(conn, channel),
          {:ok, conn, fields} <- payload(conn),
@@ -125,11 +178,13 @@ defmodule Intercord.Gateway.ChatController do
 
   # Only decode the bounded JSON body after authorization. Neither query
   # parameters nor the body can override the route or the guest identity.
-  defp payload(conn) do
+  defp payload(conn), do: payload(conn, conn.method)
+
+  defp payload(conn, operation) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
       case read_body(conn, length: @max_bytes, read_length: @max_bytes) do
-        {:ok, data, conn} when byte_size(data) <= @max_bytes -> decode(conn, data)
+        {:ok, data, conn} when byte_size(data) <= @max_bytes -> decode(conn, data, operation)
         {:error, _} -> {:error, :bad_request}
         _ -> {:error, 413}
       end
@@ -138,9 +193,9 @@ defmodule Intercord.Gateway.ChatController do
     end
   end
 
-  defp decode(conn, data) do
+  defp decode(conn, data, operation) do
     with {:ok, %{"content" => content} = fields} <- Jason.decode(data),
-         true <- is_binary(content) and valid_fields?(conn.method, fields),
+         true <- is_binary(content) and valid_fields?(operation, fields),
          true <- String.trim(content) != "" and length(String.to_charlist(content)) <= 2000,
          false <- Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content) do
       {:ok, conn, fields}
@@ -151,6 +206,9 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   defp valid_fields?("PATCH", fields), do: map_size(fields) == 1
+
+  defp valid_fields?(:discord_post, fields),
+    do: fields["enforce_nonce"] == true and valid_id?(fields["nonce"])
 
   defp valid_fields?("POST", fields) do
     valid_id?(fields["nonce"]) and

@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.EndpointTest do
     assert %{
              "id" => ^id,
              "name" => "Retro Games",
+             "messageActions" => %{"version" => 1},
              "guildSnapshot" => %{"version" => 1, "id" => guild}
            } = json_response(metadata, 200)
 

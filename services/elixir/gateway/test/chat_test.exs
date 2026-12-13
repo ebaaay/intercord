@@ -36,9 +36,9 @@ defmodule Intercord.Gateway.ChatTest do
   defp send_message(body, path \\ @path), do: post(client(), path, Jason.encode!(body))
   defp history(path \\ @path), do: get(build_conn(), path) |> json_response(200)
 
-  defp discord_path do
-    general = Enum.find(history(@directory)["channels"], &(&1["id"] == "general"))
-    "/api/v10/channels/#{general["discordId"]}/messages"
+  defp discord_path(id \\ "general") do
+    room = Enum.find(history(@directory)["channels"], &(&1["id"] == id))
+    "/api/v10/channels/#{room["discordId"]}/messages"
   end
 
   defp guild_path do
@@ -248,6 +248,85 @@ defmodule Intercord.Gateway.ChatTest do
     @describetag :tmp_dir
     setup :lab
 
+    test "v10 writes share v1 nonces, projections and tombstones across restarts", %{opts: opts} do
+      path = discord_path()
+      body = Map.put(@body, :enforce_nonce, true)
+      sent = send_message(body, path)
+      assert get_resp_header(sent, "access-control-allow-origin") == []
+      parent = json_response(sent, 200)
+      assert parent == hd(history(path))
+      assert json_response(send_message(@body), 200)["id"] == parent["intercord_id"]
+      assert json_response(send_message(%{body | content: "conflict"}, path), 409)
+
+      reference = %{channel_id: parent["channel_id"], message_id: parent["id"]}
+      reply = Map.merge(body, %{nonce: "second", message_reference: reference})
+      child = json_response(send_message(reply, path), 200)
+      assert child["message_reference"]["message_id"] == parent["id"]
+      assert child["message_reference"]["intercord_id"] == parent["intercord_id"]
+      assert child == hd(history(path))
+      assert json_response(send_message(%{body | nonce: "second"}, path), 409)
+
+      edit = Jason.encode!(%{content: "edited reply"})
+      changed = json_response(patch(client(), path <> "/" <> child["id"], edit), 200)
+      assert changed["content"] == "edited reply"
+      assert changed["edited_timestamp"]
+      assert changed["id"] == child["id"]
+      assert changed == hd(history(path))
+      assert response(delete(client(), path <> "/" <> parent["id"]), 204) == ""
+
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert json_response(send_message(body, path), 410)
+      assert json_response(send_message(%{reply | nonce: "third"}, path), 404)
+
+      assert json_response(send_message(reply, path), 200) ==
+               Map.put(changed, "referenced_message", nil)
+
+      assert response(delete(client(), path <> "/" <> child["id"]), 204) == ""
+      assert json_response(delete(client(), path <> "/" <> child["id"]), 404)
+    end
+
+    test "v10 writes enforce authorization, wire identity and strict reply fields" do
+      path = discord_path()
+      fixture = hd(history(path))
+      target = path <> "/" <> fixture["id"]
+      edit = Jason.encode!(%{content: "edit"})
+      body = Map.put(@body, :enforce_nonce, true)
+      ref = %{channel_id: fixture["channel_id"], message_id: fixture["id"]}
+      assert json_response(post(build_conn(), path), 401)
+      assert json_response(patch(client("wrong"), target, edit), 401)
+      assert json_response(delete(build_conn(), target), 401)
+      assert json_response(patch(client(), target, edit), 403)
+      assert json_response(delete(client(), target), 403)
+      assert json_response(send_message(body, discord_path("announcements")), 403)
+      assert json_response(send_message(body, "/api/v10/channels/general/messages"), 404)
+      assert json_response(post(client(), path, String.duplicate("x", 16_385)), 413)
+
+      for bad <- [
+            @body,
+            %{body | enforce_nonce: false},
+            Map.put(body, :author, "mina"),
+            Map.put(body, :replyTo, fixture["intercord_id"]),
+            Map.put(body, :message_reference, nil),
+            Map.put(body, :message_reference, %{ref | message_id: "general-1"}),
+            Map.put(body, :message_reference, Map.delete(ref, :channel_id)),
+            Map.put(body, :message_reference, Map.put(ref, :extra, true))
+          ] do
+        assert json_response(send_message(bad, path), 422)
+      end
+
+      payload = Map.put(body, :message_reference, ref)
+      sega = discord_path("sega")
+      assert json_response(send_message(payload, sega), 404)
+      sent = json_response(send_message(payload, path), 200)
+      assert sent["message_reference"]["intercord_id"] == fixture["intercord_id"]
+      assert json_response(patch(client(), sega <> "/" <> sent["id"], edit), 404)
+      assert json_response(delete(client(), sega <> "/" <> sent["id"]), 404)
+      assert json_response(delete(client(), path <> "/" <> sent["intercord_id"]), 404)
+      foreign = %{channel_id: hd(history(sega))["channel_id"], message_id: sent["id"]}
+      assert json_response(send_message(%{payload | message_reference: foreign}, sega), 404)
+    end
+
     test "v10 preserves references across edits, missing page parents and deletion", %{opts: opts} do
       path = discord_path()
       fixture = List.last(history(path))
@@ -325,6 +404,7 @@ defmodule Intercord.Gateway.ChatTest do
       on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
       sent = json_response(send_message(@body), 200)
       target = @path <> "/" <> sent["id"]
+      wire_target = discord <> "/" <> hd(history(discord))["id"]
       path = Path.join(tmp, "roles.json")
       grant = %{type: "member", id: "guest", allow: "68608", deny: "0"}
 
@@ -364,6 +444,9 @@ defmodule Intercord.Gateway.ChatTest do
         end
 
         assert json_response(send_message(@body), 403)
+        assert json_response(send_message(Map.put(@body, :enforce_nonce, true), discord), 403)
+        assert json_response(patch(client(), wire_target, Jason.encode!(%{content: "edit"})), 403)
+        assert json_response(delete(client(), wire_target), 403)
         assert json_response(patch(client(), target, Jason.encode!(%{content: "edit"})), 403)
         assert json_response(delete(client(), target), 403)
         assert json_response(send_message(@body, "/v1/channels/announcements/messages"), 403)
@@ -551,6 +634,15 @@ defmodule Intercord.Gateway.ChatTest do
       assert history(discord) == page
       assert history() == Enum.drop(messages, 2)
       assert json_response(send_message(%{@body | nonce: "n1"}), 200) == hd(messages)
+      retry = Map.merge(@body, %{nonce: "n1", enforce_nonce: true})
+      old = json_response(send_message(retry, discord), 200)
+      assert old["intercord_id"] == hd(messages)["id"]
+
+      assert json_response(
+               patch(client(), discord <> "/" <> old["id"], Jason.encode!(%{content: "old"})),
+               200
+             )["content"] == "old"
+
       assert json_response(send_message(%{@body | nonce: "n1", content: "changed"}), 409)
       last = List.last(messages)
       assert json_response(delete(client(), @path <> "/" <> last["id"]), 200)
