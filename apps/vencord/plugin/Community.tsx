@@ -20,7 +20,8 @@ import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
-import { changeDraft, clearSentDraft, hasReplyTarget, reconcileDelivery, type Draft } from "./draft";
+import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import { createHistorySync } from "./historySync";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -70,8 +71,8 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
 function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked, refreshDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
-    const [attempt, retry] = useState(0);
-    const revision = useRef(0);
+    const sync = useMemo(createHistorySync, []);
+    const pollNow = useRef<() => void>(() => {});
     const onRevoked = useRef(revoked);
     onRevoked.current = revoked;
     useEffect(() => {
@@ -87,7 +88,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                 let notice = await live.watch(key, address, origin, id, channel.id);
                 while (!stopped && notice !== "closed") {
                     if (notice === "revoked") {
-                        revision.current++;
+                        sync.invalidate();
                         setMessages(undefined);
                         setOffline(true);
                         stopped = true;
@@ -120,9 +121,13 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
             queued = false;
             let success = false;
             try {
-                const version = revision.current;
+                const accept = sync.beginRead();
                 const page = await Native.history(address, origin, id, channel.id);
-                if (stopped || version !== revision.current) return;
+                if (stopped) return;
+                if (!accept()) {
+                    queued = true;
+                    return;
+                }
                 // The server returns a complete recent page, including edits and deletions.
                 setMessages(old => old?.length === page.length && old.every((m, i) => {
                     const next = page[i];
@@ -139,37 +144,47 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                 if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
             }
         }
+        pollNow.current = poll;
         poll();
         subscribe();
         document.addEventListener("visibilitychange", poll);
         return () => {
             stopped = true;
+            sync.invalidate();
+            pollNow.current = () => {};
             if (streaming) live?.unwatch(key).catch(() => {});
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", poll);
         };
-    }, [address, origin, id, channel.id, attempt, liveDelivery?.version, refreshDirectory]);
+    }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory]);
 
-    function append(message: Message) {
-        revision.current++;
-        setMessages((old = []) => old.some(m => m.id === message.id) ? old : [...old, message].slice(-50));
-    }
-    async function edit(message: Message, content: string) {
-        const saved = await Native.edit(address, origin, id, channel.id, message.id, content, message.discordId);
-        revision.current++;
-        setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m));
-    }
-    async function remove(message: Message) {
-        const deleted = await Native.remove(address, origin, id, channel.id, message.id, message.discordId);
-        revision.current++;
-        setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
-            m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m));
-    }
+    // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
-        revision.current++;
-        retry(i => i + 1);
+        pollNow.current();
     }
-    return { messages, offline, append, edit, remove, refresh };
+    function send({ text, reply, failedNonce }: Draft, nonce: string) {
+        return sync.write(
+            () => Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId),
+            saved => setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(-50)),
+            refresh, !!failedNonce
+        );
+    }
+    function edit(message: Message, content: string) {
+        return sync.write(
+            () => Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
+            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),
+            refresh
+        );
+    }
+    function remove(message: Message) {
+        return sync.write(
+            () => Native.remove(address, origin, id, channel.id, message.id, message.discordId),
+            deleted => setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
+                m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m)),
+            refresh
+        );
+    }
+    return { messages, offline, send, edit, remove, refresh };
 }
 
 function groupingRecord(message: Message) {
@@ -256,27 +271,29 @@ function DiscordComposer({ name, draft, change, submit }: {
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-function Composer({ room, draft, update, sent, clearSearch }: {
+function Composer({ room, draft, update, send, sent, clearSearch }: {
     clearSearch?: () => void;
-    room: Room; draft: Draft; update: (draft: Draft) => void; sent: (message: Message) => void;
+    room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
-    const { channel, address, server } = room;
-    const { text, sending, failedNonce, reply } = draft;
+    const { channel, server } = room;
+    const { text, failedNonce, reply } = draft;
+    const sending = !!draft.sending;
     useEffect(() => {
         if (reply) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [reply]);
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLElement>(null);
     const [sentCount, setSentCount] = useState(0);
-    const refocus = useRef(false);
+    const previous = useRef({ sending, sentCount });
     const busy = useRef(false);
     useLayoutEffect(() => {
-        if (sending && (document.activeElement === document.body || footer.current?.contains(document.activeElement)))
-            footer.current?.focus({ preventScroll: true });
-        if (refocus.current && !sending) {
-            refocus.current = false;
-            footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
-        }
+        // Delivery can settle before the native editor remounts. Restore focus
+        // on either transition, unless the user has moved elsewhere.
+        const restore = previous.current.sending || previous.current.sentCount !== sentCount;
+        previous.current = { sending, sentCount };
+        if (document.activeElement !== document.body && !footer.current?.contains(document.activeElement)) return;
+        if (sending) footer.current?.focus({ preventScroll: true });
+        else if (restore) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [sending, sentCount]);
     const canSend = server.canSend && canPost(channel);
     const remaining = 2000 - Array.from(text).length;
@@ -284,21 +301,14 @@ function Composer({ room, draft, update, sent, clearSearch }: {
     async function submit() {
         if (!ready || busy.current) return false;
         busy.current = true;
-        const nonce = failedNonce ?? crypto.randomUUID();
-        update({ ...draft, sending: true });
         try {
-            const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id, reply?.discordId);
-            update(clearSentDraft(draft));
-            sent(saved);
+            if (!await deliverDraft(draft, update, send)) return false;
+            sent();
             // The native Slate instance retains its internal document after an external send.
             setSentCount(count => count + 1);
             return true;
-        } catch {
-            update({ ...draft, sending: false, failedNonce: nonce });
-            return false;
         } finally {
             busy.current = false;
-            refocus.current = !!footer.current && (document.activeElement === document.body || footer.current.contains(document.activeElement));
         }
     }
 
@@ -331,7 +341,7 @@ function Composer({ room, draft, update, sent, clearSearch }: {
             </div>
         </div>
     </div>;
-    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={!!sending} onKeyDownCapture={e => {
+    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={sending} onKeyDownCapture={e => {
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -344,8 +354,8 @@ function Composer({ room, draft, update, sent, clearSearch }: {
         {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
         </div>}
-        {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update({ ...draft, plain: true })}>
-            {!draft.plain && <div inert={!!sending}>
+        {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
+            {!draft.plain && <div inert={sending}>
                 <DiscordComposer name={channel.name} draft={draft} change={text => update(changeDraft(draft, text, reply))}
                     submit={submit} />
             </div>}
@@ -381,11 +391,11 @@ function Composer({ room, draft, update, sent, clearSearch }: {
 
 function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     markRead: (channel: string, message: string) => void;
-    room: Room; draft: Draft; update: (draft: Draft) => void; expanded: boolean; toggle: () => void;
+    room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, append, refresh, edit, remove } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove } = useHistory(room);
     const actions = server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
             if (!draft.sending) update(changeDraft(draft, draft.text, message));
@@ -420,12 +430,9 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} draft={draft} update={update}
+                <Composer room={room} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
-                    sent={message => {
-                        reconcileDelivery(draft, message, append, refresh);
-                        setFilter("");
-                    }} />
+                    sent={() => setFilter("")} />
             </main>} />;
 }
 
@@ -543,7 +550,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 draft={drafts.get(channel.id) ?? { text: "" }}
-                update={draft => setDrafts(old => new Map(old).set(channel.id, draft))} />
+                update={change => setDrafts(old => updateChannelDraft(old, channel.id, change))} />
                 : <div className="ic-loading" role="status">
                     {failed ? <>
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>
