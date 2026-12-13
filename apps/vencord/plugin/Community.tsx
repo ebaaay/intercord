@@ -23,6 +23,7 @@ import { ReplyBar } from "./replyBar";
 import { handleSearchKey } from "./messageKeys";
 import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
 import { createHistorySync } from "./historySync";
+import { createDirectoryRefresh } from "./directoryRefresh";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -450,43 +451,29 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const refreshDirectory = useRef<() => void>(() => {});
+    const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
     useEffect(() => {
         if (!server) return;
-        let stopped = false;
-        let busy = false;
-        async function refresh(previous: Directory) {
-            if (busy || document.hidden) return;
-            busy = true;
-            try {
-                const next = await Native.community(address);
-                if (stopped) return;
-                if (next.id !== previous.id || next.origin !== previous.origin || next.guildSnapshot?.id !== previous.guildSnapshot?.id ||
-                    next.messageActions?.version !== previous.messageActions?.version) {
-                    setDrafts(new Map());
-                    select(undefined);
-                    setServer(undefined);
-                    setFailed(true);
-                    return;
-                }
-                if (JSON.stringify(previous) === JSON.stringify(next)) return;
-                select(current => next.channels.find(c => c.id === current?.id) ?? next.channels[0]);
-                setServer(next);
-            } catch {
-                // History displays connectivity failures. The gateway checks every write.
-            } finally {
-                busy = false;
+        const { refresh: check, stop } = createDirectoryRefresh(server, () => Native.community(address), next => {
+            if (!next) {
+                setDrafts(new Map());
+                select(undefined);
+                setServer(undefined);
+                setFailed(true);
+                return;
             }
-        }
-        const check = () => refresh(server);
+            select(current => next.channels.find(c => c.id === current?.id) ?? next.channels[0]);
+            setServer(next);
+        }, () => document.hidden, resumeDirectory);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
         document.addEventListener("visibilitychange", check);
         return () => {
-            stopped = true;
+            stop();
             clearInterval(timer);
             document.removeEventListener("visibilitychange", check);
         };
