@@ -5,6 +5,7 @@ import {spawn} from "node:child_process";
 import {randomBytes} from "node:crypto";
 import {once} from "node:events";
 import {mkdtemp, rm} from "node:fs/promises";
+import {registerHooks} from "node:module";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
@@ -42,12 +43,45 @@ try {
     output.once("close", () => reject(new Error("Gateway exited before startup")));
   });
   await checkActions();
+  await checkAdapter();
   console.log("Message actions passed (v1 parity, replay, permissions, edits, replies and deletion).");
 } finally {
   child.stdin.end();
   await stopped;
   clearTimeout(timeout);
   await rm(dir, {recursive: true, force: true});
+}
+
+async function checkAdapter() {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+    }
+  });
+  const {createChat} = await import("../apps/vencord/plugin/chat.ts");
+  hooks.deregister();
+  const host = new URL(origin).hostname;
+  const address = host + "/retro";
+  const chat = createChat(() => ({
+    canSend: true,
+    request(destination, path, limit, write) {
+      assert.equal(destination, host);
+      if (write) assert.ok(path.startsWith("/api/v10/channels/"));
+      return request(path, write?.method, write?.body, write?.method === "DELETE" ? 204 : 200);
+    }
+  }));
+  const guild = await chat.community(address);
+  const args = [address, origin, guild.id, "nintendo"];
+  const before = await chat.history(...args);
+  const parent = await chat.send(...args, "Adapter test", "send1");
+  assert.deepEqual(await chat.send(...args, "Adapter test", "send1"), parent);
+  const updated = await chat.edit(...args, parent.id, "edited", parent.discordId);
+  const reply = await chat.send(...args, "reply", "send2", parent.id, parent.discordId);
+  assert.deepEqual(await chat.history(...args), [...before, updated, reply]);
+  await chat.remove(...args, parent.id, parent.discordId);
+  assert.deepEqual(await chat.history(...args), [...before, reply]);
+  await chat.remove(...args, reply.id, reply.discordId);
+  assert.deepEqual(await chat.history(...args), before);
 }
 
 async function request(path, method = "GET", body, status = 200, signed = method !== "GET") {
