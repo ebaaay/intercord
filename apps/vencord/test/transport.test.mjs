@@ -28,6 +28,7 @@ const hooks = registerHooks({
 });
 const { discover, community, history, send, edit, remove } = await import("../plugin/native.ts");
 const { parseChannels, parseHistory, parseSend } = await import("../plugin/chat.ts");
+const { liveBridge } = await import("../plugin/liveBridge.ts");
 const lab = await import("../plugin/native.ts?lab");
 const readonly = await import("../plugin/native.ts?readonly");
 const invalid = await import("../plugin/native.ts?invalid");
@@ -147,6 +148,29 @@ const local = { ...example, origin: "https://intercord.test" };
 const reply = data => ({ chunks: [json(data)] });
 const opening = doc => [doc, metadata, directory].map(reply);
 const args = [null, "intercord.test/retro", local.origin, id, text.id];
+
+test("a reconnect refreshes permissions and history even during a burst of events", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let handlers;
+    const bridge = liveBridge((_query, callbacks) => {
+        handlers = callbacks;
+        return { close() {}, send() {} };
+    });
+    t.after(bridge.stop);
+    handlers.message('{"op":"ready","epoch":"first","seq":0}');
+    assert.equal(await bridge.wait(), "refresh");
+    const waiting = bridge.wait();
+    handlers.close();
+    assert.equal(await waiting, "refresh");
+    t.mock.timers.tick(1000);
+    handlers.message('{"op":"reset","epoch":"second","seq":0}');
+    handlers.message('{"op":"ready","epoch":"second","seq":0}');
+    handlers.message('{"op":"event","epoch":"second","seq":1,"kind":"update"}');
+    assert.equal(await bridge.wait(), "resync");
+    const pending = bridge.wait();
+    bridge.stop();
+    assert.equal(await pending, "closed");
+});
 
 test("desktop watches one verified channel per window without sending credentials", async t => {
     const event = { sender: new EventEmitter() };

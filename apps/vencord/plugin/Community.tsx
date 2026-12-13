@@ -50,7 +50,10 @@ interface Props {
 }
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
-type Room = { ids: ViewIds; address: string; server: Directory; channel: Channel; revoked: () => void; };
+type Room = {
+    ids: ViewIds; address: string; server: Directory; channel: Channel;
+    revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
+};
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     const { key, currentTarget, target } = event;
@@ -63,7 +66,7 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
-function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked }: Room) {
+function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked, refreshDirectory }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [attempt, retry] = useState(0);
@@ -91,7 +94,8 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                         onRevoked.current();
                         break;
                     }
-                    if (notice === "refresh") poll();
+                    if (notice === "resync") refreshDirectory.current();
+                    if (notice !== "idle") poll();
                     notice = await live.nextUpdate(key);
                 }
             } catch {
@@ -143,7 +147,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", poll);
         };
-    }, [address, origin, id, channel.id, attempt, liveDelivery?.version]);
+    }, [address, origin, id, channel.id, attempt, liveDelivery?.version, refreshDirectory]);
 
     function append(message: Message) {
         revision.current++;
@@ -411,6 +415,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const [channel, select] = useState<Channel>();
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
+    const refreshDirectory = useRef<() => void>(() => {});
     const storageKey = (domain: string, id: string) => `intercord:last-channel:${accountId}:${domain}:${id}`;
 
     // Permissions may change while the community is open. Refresh the directory
@@ -443,6 +448,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
         const check = () => refresh(server);
+        refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
         document.addEventListener("visibilitychange", check);
         return () => {
@@ -489,7 +495,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
     }}>
-            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel,
+            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel, refreshDirectory,
                 revoked: () => {
                     setServer(current => current && { ...current, channels: current.channels.filter(c => c.id !== channel.id) });
                     select(server.channels.find(c => c.id !== channel.id));
