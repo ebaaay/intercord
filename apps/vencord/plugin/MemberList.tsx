@@ -3,6 +3,8 @@ import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy } from "@we
 import { AccessibilityStore, Popout, useCallback, useMemo, useRef, useStateFromStores } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
+import type { ViewIds } from "./viewIds";
+import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
 import { MemberRoles, openMemberMenu } from "./MemberRoles";
@@ -21,7 +23,6 @@ export function bindMemberList(method: Render) {
     render = method;
 }
 
-const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const members = findCssClassesLazy("membersGroup", "membersGroupName", "container", "member");
 const rowStyle = findCssClassesLazy("member", "memberInner", "username");
 const Group = findComponentByCodeLazy("roleId:", "new Intl.NumberFormat(", "imageUrl:", ".UNKNOWN?");
@@ -34,7 +35,8 @@ const space = findByCodeLazy("getComputedStyle(document.documentElement).getProp
 interface Props {
     people: Member[];
     find: (name: string) => void;
-    channelName?: string;
+    channel: ChannelRecord;
+    ids: ViewIds;
 }
 
 interface MemberScroller {
@@ -42,11 +44,11 @@ interface MemberScroller {
     scrollToBottom(options: { callback: () => void; }): void;
 }
 
-function MemberRow({ person, index, find }: Pick<Props, "find"> & { person: Member; index: number; }) {
+function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
     const target = useRef<HTMLDivElement>(null);
     return <Popout targetElementRef={target} position="left" renderPopout={() =>
-        <MemberRoles member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
+        <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
         {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} selected={isShown}
             className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
@@ -55,7 +57,7 @@ function MemberRow({ person, index, find }: Pick<Props, "find"> & { person: Memb
     </Popout>;
 }
 
-export function MemberList({ people, find, channelName = "Intercord" }: Props) {
+export function MemberList({ ids, people, find, channel }: Props) {
     const groups = useMemo(() => {
         const names = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
         return Array.from(Map.groupBy(people, person => person.roleId ?? person.role), ([id, users]) => {
@@ -65,7 +67,6 @@ export function MemberList({ people, find, channelName = "Intercord" }: Props) {
             return { id, title, position, users, count: users.length };
         }).sort((a, b) => b.position - a.position);
     }, [people]);
-    const channel = useMemo(() => makeChannel({ id: "0", type: 0, guild_id: "0", name: channelName }), [channelName]);
     const listRef = useRef<MemberScroller>(null);
     const isEnabled = useStateFromStores([AccessibilityStore], () => AccessibilityStore.keyboardModeEnabled);
     const scroll = useCallback((edge: "scrollToTop" | "scrollToBottom") => new Promise<void>(resolve => {
@@ -90,7 +91,7 @@ export function MemberList({ people, find, channelName = "Intercord" }: Props) {
         },
         renderRow: ({ section, row, rowIndex }: { section: number; row: number; rowIndex: number; }) => {
             const person = groups[section].users[row];
-            return <MemberRow key={person.id} person={person} index={rowIndex} find={find} />;
+            return <MemberRow ids={ids} key={person.id} person={person} index={rowIndex} find={find} />;
         }
     });
     return <div className={classes(members.container, "ic-members")}>

@@ -17,6 +17,7 @@ export function bindSidebar(method: Render) {
 }
 
 interface Props {
+    guildId: string;
     name: string;
     header: ReactNode;
     list: ReactNode;
@@ -24,10 +25,10 @@ interface Props {
     onKeyDown?: HTMLAttributes<HTMLElement>["onKeyDown"];
 }
 
-export function GuildSidebar({ name, header, list, onMenu, onKeyDown }: Props) {
+export function GuildSidebar({ guildId, name, header, list, onMenu, onKeyDown }: Props) {
     if (!render) throw new Error("Discord guild sidebar renderer unavailable");
     const nav = render.call({
-        props: { guild: { id: "0", name } },
+        props: { guild: { id: guildId, name } },
         state: { hasGuildSubheader: false },
         handleContextMenu: (event: MouseEvent) => {
             if (!event.defaultPrevented) onMenu(event);

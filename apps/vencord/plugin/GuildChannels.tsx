@@ -3,6 +3,7 @@ import { findComponentByCodeLazy, findCssClassesLazy, findExportedComponentLazy 
 import { useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
+import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
@@ -15,6 +16,7 @@ const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const PinIcon = findExportedComponentLazy("PinIcon");
 
 interface Props {
+    ids: ViewIds;
     address: string;
     onInvite: () => void;
     read: ReturnType<typeof useReadState>;
@@ -33,10 +35,10 @@ export function bindList(render: () => ReactNode) {
     renderList = render;
 }
 
-export function GuildChannels({ address, onInvite, read, channels, selected, select }: Props) {
+export function GuildChannels({ ids, address, onInvite, read, channels, selected, select }: Props) {
     const [collapsed, setCollapsed] = useState(new Set<string>());
-    const groups = Array.from(Map.groupBy(channels, channel => channel.category), ([name, items]) => ({
-        name, items: items.filter(c => c.id === selected || (!collapsed.has(name) && !(read.hideMuted && read.muted.has(c.id))))
+    const groups = Array.from(Map.groupBy(channels, categoryKey), ([key, items]) => ({
+        key, name: items[0].category, items: items.filter(c => c.id === selected || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
     }));
     const scroller = useRef<Scroller>(null);
@@ -48,12 +50,12 @@ export function GuildChannels({ address, onInvite, read, channels, selected, sel
     }, [selected]);
 
     const renderSection = ({ section }: Position) => {
-        const { name } = groups[section];
-        return <Category section={section} key={name} name={name} collapsed={collapsed.has(name)} onToggle={() => {
+        const { key, name } = groups[section];
+        return <Category section={section} key={key} id={ids.category(key)} guildId={ids.guild} name={name} collapsed={collapsed.has(key)} onToggle={() => {
             setCollapsed(current => {
                 const next = new Set(current);
-                if (next.has(name)) next.delete(name);
-                else next.add(name);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
                 return next;
             });
         }} />;
@@ -78,6 +80,6 @@ export function GuildChannels({ address, onInvite, read, channels, selected, sel
         context: {}, setListRef: scroller, renderSection, renderRow,
         getSectionHeight: () => 40, getRowHeight: (section: number) => groups[section].items.length ? 34 : 0, getSectionFooterHeight: () => 0,
         renderSectionFooter: () => null,
-        getAnchorId: (section: number, row?: number) => row == null ? groups[section]?.name : groups[section]?.items[row]?.id
+        getAnchorId: (section: number, row?: number) => row == null ? groups[section]?.key : groups[section]?.items[row]?.id
     });
 }

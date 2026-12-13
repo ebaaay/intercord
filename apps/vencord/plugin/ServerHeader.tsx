@@ -9,15 +9,16 @@ const Chevron = findExportedComponentLazy("ChevronSmallDownIcon");
 const header = findCssClassesLazy("inviteButton", "guildDropdown", "guildBadgeAndName");
 
 interface Props {
+    guildId: string;
     name: string;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
 }
 
-export function ServerHeader({ name, onMenu, onInvite }: Props) {
+export function ServerHeader({ guildId, name, onMenu, onInvite }: Props) {
     const guild = useMemo(() => guilds.dangerouslyConstructGuildRecordFromUntypedObject({
-        id: "0", name, features: []
-    }), [name]);
+        id: guildId, name, features: []
+    }), [guildId, name]);
     const controller = useMemo(() => new spring.Controller({ value: 1, immediate: true }), []);
     useEffect(() => () => controller.dispose(), [controller]);
 

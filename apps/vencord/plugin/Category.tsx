@@ -5,6 +5,8 @@ import type { ComponentType } from "react";
 const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 
 interface Props {
+    id: string;
+    guildId: string;
     name: string;
     collapsed: boolean;
     onToggle: () => void;
@@ -28,7 +30,7 @@ export function captureCategory(wrap: (component: Renderer) => Renderer) {
 
 export function Category(props: Props) {
     const channel = useMemo(() => makeChannel({
-        id: String(props.section + 1), guild_id: "0", type: 4, name: props.name
-    }), [props.section, props.name]);
+        id: props.id, guild_id: props.guildId, type: 4, name: props.name
+    }), [props.id, props.guildId, props.name]);
     return <NativeCategory channel={channel} position={props.section} disableManageChannels intercord={props} />;
 }

@@ -10,13 +10,14 @@ import { findByCodeLazy, findComponentByCodeLazy, findExportedComponentLazy } fr
 import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
+import type { ViewIds } from "./viewIds";
+import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
-const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 const makeMessage = findByCodeLazy(".createFromServer(", ".isBlockedForMessage", "messageReference:");
 const compactMode = getUserSettingLazy<boolean>("textAndImages", "messageDisplayCompact")!;
 const Action = findComponentByCodeLazy("buttonClassName:", "dangerous:", "onTooltipShow:");
@@ -27,15 +28,15 @@ const More = findExportedComponentLazy("MoreHorizontalIcon");
 const Delete = findExportedComponentLazy("TrashIcon");
 const Id = findExportedComponentLazy("IdIcon");
 
-// Local display IDs only. Never treat an operator-supplied ID as a Discord snowflake.
-function displayId(value: string) {
+// Keep the same default avatar color across visits.
+function avatarSeed(value: string) {
     let hash = 0;
     for (const c of value) hash = (Math.imul(hash, 31) + c.charCodeAt(0)) >>> 0;
     return String(hash + 1);
 }
 
 function avatar(id: string) {
-    return IconUtils.getDefaultAvatarURL(String(Number(displayId(id)) * 4194304), "0");
+    return IconUtils.getDefaultAvatarURL(String(Number(avatarSeed(id)) * 4194304), "0");
 }
 
 export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; }) {
@@ -44,6 +45,8 @@ export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; 
 }
 
 interface Props {
+    ids: ViewIds;
+    channel: ChannelRecord;
     message: Message;
     member?: Member;
     find: (name: string) => void;
@@ -110,29 +113,28 @@ function InlineEdit({ message, save, close }: {
     </div>;
 }
 
-function NativeMessage({ message, member, groupId, buttons, editor, preview }: Pick<Props, "message" | "member" | "groupId"> & {
+function NativeMessage({ ids, channel, message, member, groupId, buttons, editor, preview }: Pick<Props, "ids" | "channel" | "message" | "member" | "groupId"> & {
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
-    const channel = useMemo(() => makeChannel({ id: "0", type: 0, guild_id: "0", name: "intercord" }), []);
     const record = useMemo(() => {
         const name = member?.name ?? "Unknown member";
         return makeMessage({
-            id: displayId((preview ? "preview:" : "") + message.id), channel_id: channel.id, type: 0, flags: 0,
-            author: { id: displayId(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
+            id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0,
+            author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
             // Break Discord mentions, custom emoji and invite/link syntax before native parsing.
             content: message.content.replace(/<(?=[@#:/at])/g, "<\u200b").replace(/(https?:|discord\.gg)\//gi, "$1\u200b/"),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
             mentions: [], mention_roles: [], attachments: [], embeds: []
         });
-    }, [channel, message.id, message.authorId, message.content, message.createdAt, message.editedAt, member?.name, preview]);
+    }, [ids, channel, message.id, message.authorId, message.content, message.createdAt, message.editedAt, member?.name, preview]);
 
     // The compact preview renderer does not attach message controls.
     if (preview || !ChatMessage) return <ChannelMessage id={"ic-preview-" + record.id} channel={channel}
         message={record} isGroupStart={groupId === message.id} compact={compact} hideAccessories
         inlineEditor={editor} subscribeToComponentDispatch={false} />;
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
-        compact={compact} groupId={displayId(groupId)} intercord={{ buttons, editor }} />;
+        compact={compact} groupId={ids.message(channel.id, groupId)} intercord={{ buttons, editor }} />;
 }
 
 function messageStyle(message: Message, member?: Member) {
@@ -142,7 +144,7 @@ function messageStyle(message: Message, member?: Member) {
     } as CSSProperties;
 }
 
-function DeleteConfirmation({ message, member, actions, modal }: Props & { modal: RenderModalProps; }) {
+function DeleteConfirmation({ ids, channel, message, member, actions, modal }: Props & { modal: RenderModalProps; }) {
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     async function remove() {
@@ -165,7 +167,7 @@ function DeleteConfirmation({ message, member, actions, modal }: Props & { modal
             { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
         ]}>
         <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
-            <NativeMessage message={message} member={member} groupId={message.id} preview />
+            <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} preview />
         </div>
     </Modal>;
 }
@@ -261,7 +263,7 @@ export function DiscordMessage(props: Props) {
         </div>
         {showAuthor && member && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(false)}
-            renderPopout={() => <MemberRoles member={member} avatar={<MemberAvatar member={member} size={40} />} find={find} />}>
+            renderPopout={() => <MemberRoles ids={props.ids} member={member} avatar={<MemberAvatar member={member} size={40} />} find={find} />}>
             {() => null}
         </Popout>}
     </>;

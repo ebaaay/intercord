@@ -5,26 +5,28 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ContextMenuApi, Dialog, Menu, useMemo } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
+import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
 
 // The invite view renders Discord's read-only role pills from supplied data.
 // The profile variant instead resolves assignments through GuildRoleStore.
 const RoleList = findComponentByCodeLazy("invite-roles-", "disableBorderColor:", "canRemove:");
-const guild = { id: "0", features: new Set<string>() };
 
 interface Props {
+    ids: ViewIds;
     member: Member;
     avatar: ReactNode;
     find: (name: string) => void;
 }
 
-export function MemberRoles({ member, avatar, find }: Props) {
+export function MemberRoles({ ids, member, avatar, find }: Props) {
+    const guild = useMemo(() => ({ id: ids.guild, features: new Set<string>() }), [ids]);
     const roles = useMemo(() => {
-        const assigned = member.roles ?? [{ name: member.role, position: 1, color: member.color }];
-        return assigned.map(({ name, position, color }) => ({
-            id: String(position), name, position, color: color ? parseInt(color.slice(1), 16) : 0
+        const assigned = member.roles ?? [{ id: member.role, name: member.role, position: 1, color: member.color }];
+        return assigned.map(({ id, name, position, color }) => ({
+            id: ids.role(id), name, position, color: color ? parseInt(color.slice(1), 16) : 0
         }));
-    }, [member]);
+    }, [ids, member]);
 
     return <Dialog className="ic-member-popout" aria-label={member.name}
         onContextMenuCapture={event => openMemberMenu(event, member, find)}>

@@ -8,7 +8,8 @@ import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy, findExport
 import type { ScrollerBaseRef } from "@vencord/discord-types";
 import { getIntlMessageFromHash as label } from "@utils/discord";
 import { AccessibilityStore, Clickable, i18n, LocaleStore, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
-import { ChannelView } from "./ChannelView";
+import { createViewIds, type ViewIds } from "./viewIds";
+import { ChannelView, useChannelRecord, type ChannelRecord } from "./ChannelView";
 import { useReadState } from "./readState";
 import { MemberList } from "./MemberList";
 import { GuildSidebar } from "./GuildSidebar";
@@ -49,7 +50,7 @@ interface Props {
 }
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
-type Room = { address: string; server: Directory; channel: Channel; };
+type Room = { ids: ViewIds; address: string; server: Directory; channel: Channel; };
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     const { key, currentTarget, target } = event;
@@ -127,8 +128,10 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ messages, channel, people, filter, actions, find }: {
+function Transcript({ ids, record, messages, channel, people, filter, actions, find }: {
     find: (name: string) => void;
+    ids: ViewIds;
+    record: ChannelRecord;
     actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string;
 }) {
@@ -169,7 +172,7 @@ function Transcript({ messages, channel, people, filter, actions, find }: {
                         document.getElementById("ic-post-" + message.replyTo)?.scrollIntoView({ block: "center" })}>
                         {parent ? <><strong>{authors.get(parent.authorId)?.name}</strong> {parent.content}</> : "Original message unavailable"}
                     </Clickable>}
-                    <DiscordMessage find={find} actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
+                    <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
                 </div>;
             })}
             <div className={list.scrollerSpacer} />
@@ -305,7 +308,8 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     markRead: (channel: string, message: string) => void;
     room: Room; draft: Draft; update: (draft: Draft) => void; expanded: boolean; toggle: () => void;
 }) {
-    const { channel, server } = room;
+    const { channel, server, ids } = room;
+    const record = useChannelRecord(channel, ids);
     const { messages, offline, append, refresh, edit, remove } = useHistory(room);
     const actions = server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
@@ -338,12 +342,12 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             <Header.Title wrapperClassName="ic-channel-title"><bdi className="ic-ellipsis">{channel.name}</bdi></Header.Title>
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
-    return <ChannelView channel={channel} header={header} members={expanded && <MemberList channelName={channel.name} find={setFilter} people={server.members} />}
+    return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
         chat={<main className={chat.chatContent}>
                 {offline && <div className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
+                {messages ? <Transcript ids={ids} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} draft={draft} update={update} sent={message => {
                     append(message);
@@ -356,6 +360,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
     const [server, setServer] = useState<Directory>();
+    const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useReadState(accountId, address, server);
     useLayoutEffect(() => {
         if (!server) return;
@@ -379,7 +384,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             try {
                 const next = await Native.community(address);
                 if (stopped) return;
-                if (next.id !== previous.id || next.origin !== previous.origin) {
+                if (next.id !== previous.id || next.origin !== previous.origin || next.guildSnapshot?.id !== previous.guildSnapshot?.id) {
                     setDrafts(new Map());
                     select(undefined);
                     setServer(undefined);
@@ -427,9 +432,9 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     }, [server, channel]);
 
     return <>
-        {ReactDOM.createPortal(<GuildSidebar name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
-            header={<ServerHeader name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
-            list={channel && server && <GuildChannels address={address} onInvite={onInvite} read={read}
+        {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
+            header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
+            list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={select} />} />, sidebar)}
         <div className="ic-community" onKeyDownCapture={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
@@ -442,7 +447,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
     }}>
-            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ server, address, channel }}
+            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 draft={drafts.get(channel.id) ?? { text: "" }}
                 update={draft => setDrafts(old => new Map(old).set(channel.id, draft))} />

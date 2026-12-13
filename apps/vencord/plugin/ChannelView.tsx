@@ -3,6 +3,7 @@ import { useMemo } from "@webpack/common";
 import type { ReactElement, ReactNode } from "react";
 
 import type { Channel } from "./chat";
+import { categoryKey, type ViewIds } from "./viewIds";
 
 const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
 
@@ -20,19 +21,24 @@ export function bindChannelView(method: Render) {
 }
 
 interface Props {
-    channel: Channel;
+    record: ChannelRecord;
     header: ReactNode;
     chat: ReactNode;
     members: ReactNode;
 }
 
+export type ChannelRecord = { id: string; guild_id: string; name: string; };
+
+export function useChannelRecord(channel: Channel, ids: ViewIds): ChannelRecord {
+    return useMemo(() => makeChannel({
+        id: ids.channel(channel.id), guild_id: ids.guild, parent_id: ids.category(categoryKey(channel)),
+        type: channel.type === "announcement" ? 5 : 0, name: channel.name, topic: channel.topic
+    }), [channel, ids]);
+}
+
 // Run Channel.render with local render callbacks. Never mount the connected
 // wrapper, the Discord upload target, call lifecycle, or route analytics.
-export function ChannelView({ channel, header, chat, members }: Props) {
-    const record = useMemo(() => makeChannel({
-        id: "0", guild_id: "0", type: channel.type === "announcement" ? 5 : 0,
-        name: channel.name, topic: channel.topic
-    }), [channel]);
+export function ChannelView({ record, header, chat, members }: Props) {
     const view = render.call({
         props: { channel: record, hasModalOpen: true, intercord: true },
         state: {},
