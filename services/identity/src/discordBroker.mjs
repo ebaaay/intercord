@@ -31,15 +31,102 @@ function snowflake(value) {
 // mock transport and a synchronous, private sink. The opaque session object
 // belongs to the caller, never to callback parameters or an operator.
 export function createDiscordBroker({ clientId, clientSecret, redirectUri, mockFetch, now, publish }) {
-    if (!snowflake(clientId) || typeof clientSecret !== "string" || !/^[!-~]{1,256}$/.test(clientSecret) ||
-        typeof redirectUri !== "string" || !redirectUri.endsWith(callbackPath) ||
-        !canonicalOrigin(redirectUri.slice(0, -callbackPath.length)) ||
-        typeof mockFetch !== "function" || mockFetch === globalThis.fetch || typeof now !== "function" ||
+    if (typeof clientSecret !== "string" || !/^[!-~]{1,256}$/.test(clientSecret) ||
+        typeof mockFetch !== "function" || mockFetch === globalThis.fetch) throw new Error("Invalid broker configuration");
+    return createBroker({ clientId, redirectUri, request: mockFetch, now, publish, authenticate: oauth.ClientSecretBasic(clientSecret) });
+}
+
+// Only a trusted staging caller may opt in. No default fetch, secret, alternate
+// endpoints, redirect override, environment read or listener. See ../discord-staging.md.
+export function createStagedDiscordBroker(options = {}) {
+    const fields = ["mode", "clientId", "loginOrigin", "fetch", "now", "publish"];
+    const { mode, clientId, loginOrigin, fetch, now, publish } = options ?? {};
+    if (mode !== "discord-staging" || !canonicalOrigin(loginOrigin) || typeof fetch !== "function" ||
+        Reflect.ownKeys(options).length !== fields.length || !fields.every(key => Object.hasOwn(options, key))) {
+        throw new Error("Invalid broker configuration");
+    }
+    const redirectUri = loginOrigin + callbackPath;
+    const request = (url, init) => stagedRequest(fetch, clientId, redirectUri, url, init);
+    return createBroker({ clientId, redirectUri, request, now, publish, authenticate: oauth.None() });
+}
+
+function jsonResponse(response) {
+    return response instanceof Response && response.status === 200 && !response.redirected &&
+        response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json";
+}
+
+// The shared broker checks exact URL/method pairs before reaching this adapter.
+// Rebuild the request rather than forwarding optional headers or fetch settings.
+async function stagedRequest(fetch, clientId, redirectUri, url, init) {
+    const { method, body } = init;
+    const headers = {
+        accept: "application/json",
+        "user-agent": "DiscordBot (https://github.com/ebaaay/intercord, 1.0) Intercord-Staging"
+    };
+    if (url === provider.token_endpoint) {
+        if (init.headers.authorization || !(body instanceof URLSearchParams) || body.size !== 5 ||
+            body.get("grant_type") !== "authorization_code" || body.get("client_id") !== clientId ||
+            body.get("redirect_uri") !== redirectUri || !body.get("code") ||
+            !/^[A-Za-z0-9_-]{43}$/.test(body.get("code_verifier") ?? "")) throw new Error("Denied");
+        headers["content-type"] = "application/x-www-form-urlencoded";
+    } else {
+        if (body !== undefined || !init.headers.authorization?.startsWith("Bearer ")) throw new Error("Denied");
+        headers.authorization = init.headers.authorization;
+    }
+
+    // Keep the deadline active through the body, not just the response headers.
+    // A decoded stream can exceed the cap even with a small Content-Length.
+    const limit = 65_536;
+    const timeout = new AbortController();
+    const signal = AbortSignal.any([init.signal, timeout.signal]);
+    signal.throwIfAborted();
+    const timer = setTimeout(() => timeout.abort(), 10_000);
+    const stopped = Promise.withResolvers();
+    const abort = () => stopped.reject(new Error("Denied"));
+    signal.addEventListener("abort", abort, { once: true });
+    let reader;
+    async function receive() {
+        const response = await fetch(url, { method, headers, body, signal, redirect: "manual", credentials: "omit" });
+        if (signal.aborted) {
+            response.body?.cancel().catch(() => {});
+            return;
+        }
+        reader = response.body?.getReader();
+        // Reject authentication challenges before discarding the upstream headers.
+        if (!reader || !jsonResponse(response) || response.url !== url || response.headers.has("www-authenticate")) {
+            throw new Error("Denied");
+        }
+        const length = response.headers.get("content-length");
+        if (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > limit)) throw new Error("Denied");
+        const bytes = new Uint8Array(limit);
+        let size = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            signal.throwIfAborted();
+            if (done) return new Response(bytes.subarray(0, size), { headers: { "content-type": "application/json" } });
+            if (!(value instanceof Uint8Array) || !value.length || value.length > limit - size) throw new Error("Denied");
+            bytes.set(value, size);
+            size += value.length;
+        }
+    }
+
+    try {
+        return await Promise.race([stopped.promise, receive()]);
+    } finally {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        timeout.abort();
+        reader?.cancel().catch(() => {});
+    }
+}
+
+function createBroker({ clientId, redirectUri, request, now, publish, authenticate }) {
+    if (!snowflake(clientId) || typeof redirectUri !== "string" || !redirectUri.endsWith(callbackPath) ||
+        !canonicalOrigin(redirectUri.slice(0, -callbackPath.length)) || typeof now !== "function" ||
         typeof publish !== "function" || types.isAsyncFunction(publish)) {
         throw new Error("Invalid broker configuration");
     }
     const client = { client_id: clientId };
-    const authenticate = oauth.ClientSecretBasic(clientSecret);
     const attempts = new Map();
     let last = 0;
 
@@ -121,10 +208,8 @@ export function createDiscordBroker({ clientId, clientSecret, redirectUri, mockF
                 const allowed = (url === provider.token_endpoint && init.method === "POST") ||
                     (url === userEndpoint && init.method === "GET");
                 if (!allowed || init.redirect !== "manual" || !live(browser, attempt)) throw new Error("Denied");
-                const response = await mockFetch(url, init);
-                if (!live(browser, attempt) || !(response instanceof Response) || response.status !== 200 ||
-                    response.redirected || (response.url && response.url !== url) ||
-                    response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+                const response = await request(url, init);
+                if (!live(browser, attempt) || !jsonResponse(response) || (response.url && response.url !== url)) {
                     throw new Error("Denied");
                 }
                 return response;
