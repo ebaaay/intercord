@@ -39,3 +39,7 @@ type Desktop = PluginNative<typeof import("./native")>;
 const desktop = VencordNative.pluginHelpers?.Intercord as Desktop | undefined;
 export const api = desktop?.community ? desktop : browser;
 export const configured = !!desktop?.community || !!webHost;
+
+// Browser WebSockets can attach ambient cookies. Keep the browser on
+// credential-free fetch until it has a suitably isolated transport.
+export const live = desktop?.watch ? desktop : undefined;

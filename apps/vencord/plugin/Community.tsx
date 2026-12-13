@@ -17,7 +17,7 @@ import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
-import { api as Native } from "./api";
+import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 
@@ -50,7 +50,7 @@ interface Props {
 }
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
-type Room = { ids: ViewIds; address: string; server: Directory; channel: Channel; };
+type Room = { ids: ViewIds; address: string; server: Directory; channel: Channel; revoked: () => void; };
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     const { key, currentTarget, target } = event;
@@ -63,19 +63,57 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
-function useHistory({ address, server: { origin, id }, channel }: Room) {
+function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [attempt, retry] = useState(0);
     const revision = useRef(0);
+    const onRevoked = useRef(revoked);
+    onRevoked.current = revoked;
     useEffect(() => {
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
         let busy = false;
+        let queued = false;
+        let streaming = !!live && !!liveDelivery;
+        const key = crypto.randomUUID();
+        async function subscribe() {
+            if (!live || !streaming) return;
+            try {
+                let notice = await live.watch(key, address, origin, id, channel.id);
+                while (!stopped && notice !== "closed") {
+                    if (notice === "revoked") {
+                        revision.current++;
+                        setMessages(undefined);
+                        setOffline(true);
+                        stopped = true;
+                        live.unwatch(key).catch(() => {});
+                        onRevoked.current();
+                        break;
+                    }
+                    if (notice === "refresh") poll();
+                    notice = await live.nextUpdate(key);
+                }
+            } catch {
+                // Keep history available if the native bridge is unavailable.
+            } finally {
+                streaming = false;
+                if (!stopped) {
+                    live.unwatch(key).catch(() => {});
+                    poll();
+                }
+            }
+        }
         async function poll() {
             clearTimeout(timer);
-            if (document.hidden || busy || stopped) return;
+            if (document.hidden || stopped) return;
+            if (busy) {
+                queued = true;
+                return;
+            }
             busy = true;
+            queued = false;
+            let success = false;
             try {
                 const version = revision.current;
                 const page = await Native.history(address, origin, id, channel.id);
@@ -88,21 +126,24 @@ function useHistory({ address, server: { origin, id }, channel }: Room) {
                         m.replyTo === next.replyTo && m.content === next.content;
                 }) ? old : page);
                 setOffline(false);
+                success = true;
             } catch {
                 if (!stopped) setOffline(true);
             } finally {
                 busy = false;
-                if (!stopped) timer = setTimeout(poll, 4000);
+                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
             }
         }
         poll();
+        subscribe();
         document.addEventListener("visibilitychange", poll);
         return () => {
             stopped = true;
+            if (streaming) live?.unwatch(key).catch(() => {});
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", poll);
         };
-    }, [address, origin, id, channel.id, attempt]);
+    }, [address, origin, id, channel.id, attempt, liveDelivery?.version]);
 
     function append(message: Message) {
         revision.current++;
@@ -448,7 +489,17 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
     }}>
-            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel }}
+            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel,
+                revoked: () => {
+                    setServer(current => current && { ...current, channels: current.channels.filter(c => c.id !== channel.id) });
+                    select(server.channels.find(c => c.id !== channel.id));
+                    setDrafts(previous => {
+                        const next = new Map(previous);
+                        next.delete(channel.id);
+                        return next;
+                    });
+                }
+            }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 draft={drafts.get(channel.id) ?? { text: "" }}
                 update={draft => setDrafts(old => new Map(old).set(channel.id, draft))} />
