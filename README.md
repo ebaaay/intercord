@@ -4,6 +4,8 @@ Intercord opens self-hosted communities alongside Discord servers in Vencord. Pi
 
 **Status** — The Phoenix gateway serves one sample community, Retro Games. Desktop access is read-only by default. A [private lab build](deploy/README.md) can post, reply, edit and delete as a shared **Lab guest**. Vencord Web can read from one trusted host configured at build time. Individual accounts, Discord OAuth, membership, forums and production database drivers are planned.
 
+See the [Discord compatibility roadmap](docs/compatibility-roadmap.md) for the phased migration and verification criteria.
+
 ## Workspaces
 
 | Path | Purpose |
