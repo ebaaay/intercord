@@ -54,3 +54,10 @@ test("web is credential-free, bounded, and read-only even after discovery", asyn
     assert.equal(fetch.mock.callCount(), 3);
     await assert.rejects(api.discover("chat.example"), /Oversized/);
 });
+
+test("web rejects a broken emoji in JSON metadata before requesting channels", async t => {
+    const docs = [discovery, { id: "community", name: "Retro \uDFAE" }, { channels: [], members: [] }];
+    const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(docs.shift()));
+    await assert.rejects(api.community("chat.example"), /Invalid community metadata/);
+    assert.equal(fetch.mock.callCount(), 2);
+});
