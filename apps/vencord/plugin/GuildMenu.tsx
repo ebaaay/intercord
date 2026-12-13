@@ -1,15 +1,14 @@
 import ErrorBoundary from "@components/ErrorBoundary";
 import { getIntlMessageFromHash as label } from "@utils/discord";
-import { extractAndLoadChunksLazy, findByPropsLazy } from "@webpack";
+import { extractAndLoadChunks, findByPropsLazy } from "@webpack";
 import { ContextMenuApi, Menu, React, useMemo } from "@webpack/common";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
 
+import { menuLoader } from "./menuLoader";
 import type { Pin } from "./rail";
 import type { useReadState } from "./readState";
 
 const guilds = findByPropsLazy("dangerouslyConstructGuildRecordFromUntypedObject");
-const loadGuildMenu = extractAndLoadChunksLazy(["guildHeaderDropdownButtonRef"],
-    /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/);
 
 type ReadState = ReturnType<typeof useReadState>;
 interface Actions {
@@ -21,11 +20,14 @@ interface Actions {
     unpin: () => void;
 }
 
-type Item = ReactElement<{ id?: string; label?: ReactNode; children?: ReactNode; navId?: string; }>;
+type Item = ReactElement<{ id?: string; label?: ReactNode; children?: ReactNode; "aria-label"?: string; }>;
 let guildMenu: (props: { guild: unknown; hideSettings: boolean; }) => Item;
 export function bindGuildMenu(render: typeof guildMenu) {
     guildMenu = render;
 }
+
+const loadGuildMenu = menuLoader(() => !!guildMenu, () => extractAndLoadChunks(["guildHeaderDropdownButtonRef"],
+    /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/));
 
 function Management({ edit, move, unpin }: Actions) {
     return <>
@@ -53,8 +55,8 @@ function LocalMenu(props: Actions) {
 
 function ExternalMenu(props: Actions) {
     const guild = useMemo(() => guilds.dangerouslyConstructGuildRecordFromUntypedObject({
-        id: "0", name: props.pin.name, features: []
-    }), [props.pin.name]);
+        id: "0", name: "intercord", features: []
+    }), []);
     const menu = guildMenu({ guild, hideSettings: true });
     const read = props.read;
     // The actual guild menu supplies group order, localized labels and presentation.
@@ -79,14 +81,19 @@ function ExternalMenu(props: Actions) {
         return children?.length ? <Menu.MenuGroup>{children}</Menu.MenuGroup> : null;
     });
     if (!groups?.length) return <LocalMenu {...props} />;
-    return React.cloneElement(menu, { navId: "intercord-pin" }, groups, Management(props));
+    // Cloning the shell would retain Discord's onSelect and other callbacks.
+    return <Menu.Menu navId="intercord-pin" aria-label={menu.props["aria-label"]} onClose={ContextMenuApi.closeContextMenu}>
+        {groups}
+        {Management(props)}
+    </Menu.Menu>;
 }
 
 export function openGuildMenu(event: MouseEvent, props: Actions) {
+    event.preventDefault();
+    event.stopPropagation();
     ContextMenuApi.openContextMenuLazy(event, async () => {
-        const loaded = await loadGuildMenu().catch(() => false);
         const fallback = () => <LocalMenu {...props} />;
-        if (!loaded || !guildMenu) return fallback;
+        if (!await loadGuildMenu()) return fallback;
         return () => <ErrorBoundary fallback={fallback}><ExternalMenu {...props} /></ErrorBoundary>;
     });
 }

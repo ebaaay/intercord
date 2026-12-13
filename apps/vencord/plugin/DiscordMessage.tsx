@@ -15,6 +15,7 @@ import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
+import { quickDelete } from "./messageKeys";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -280,7 +281,7 @@ export function DiscordMessage(props: Props) {
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
                 if (!authorTarget(e.target) && (e.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
-                if (e.key === "Delete" && e.shiftKey && own && !e.repeat) {
+                if (own && !e.defaultPrevented && e.target instanceof Element && quickDelete(e.nativeEvent, e.target, editing)) {
                     e.preventDefault();
                     e.stopPropagation();
                     remove(e);

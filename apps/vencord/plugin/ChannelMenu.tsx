@@ -6,17 +6,8 @@ import { ContextMenuApi, Menu, useMemo } from "@webpack/common";
 import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from "react";
 
 import type { Channel } from "./chat";
+import { menuLoader } from "./menuLoader";
 import type { useReadState } from "./readState";
-
-let loading: Promise<boolean> | undefined;
-
-// A rejected lazy loader stays cached for the lifetime of the client. Share
-// only the in-flight request so the next right click can retry after an outage.
-function loadChannelMenu() {
-    return loading ??= extractAndLoadChunks(["testShouldSkipTutorial"],
-        /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/)
-        .finally(() => { loading = undefined; });
-}
 
 type Group = "mark-as-read-or-favorite" | "channel-actions" | "notifications" | "developer-actions";
 type Renderer = (groups: Record<Group, ReactNode>) => ReactElement;
@@ -24,6 +15,9 @@ let renderMenu: Renderer | undefined;
 export function bindChannelMenu(render: Renderer) {
     renderMenu = render;
 }
+
+const loadChannelMenu = menuLoader(() => !!renderMenu, () => extractAndLoadChunks(["testShouldSkipTutorial"],
+    /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/));
 
 // Capture the channel list menu's JSX separately from its activity, experiment
 // and permission hooks. Keep the original renderer intact for Discord channels.
@@ -61,9 +55,8 @@ interface Props {
 type ItemElement = ReactElement<ComponentProps<typeof Menu.MenuItem>, typeof Menu.MenuItem>;
 function localItem(item: ItemElement | null | undefined, action: () => void, text?: string) {
     if (!item) return null;
-    const { type: Item, props } = item;
-    const { id, label, color, icon, leadingAccessory } = props;
-    return <Item key={id} id={id} label={text ?? label} color={color} icon={icon} leadingAccessory={leadingAccessory} action={action} />;
+    const { id, label, color, icon, leadingAccessory } = item.props;
+    return <Menu.MenuItem key={id} id={id} label={text ?? label} color={color} icon={icon} leadingAccessory={leadingAccessory} action={action} />;
 }
 
 function ChannelMenu({ channel, address, read, unread, onInvite }: Props) {
@@ -92,11 +85,10 @@ export function openChannelMenu(event: MouseEvent, props: Props) {
     event.preventDefault();
     event.stopPropagation();
     ContextMenuApi.openContextMenuLazy(event, async () => {
-        if (!renderMenu) await loadChannelMenu().catch(() => false);
         const fallback = () => <Menu.Menu navId="intercord-channel" onClose={ContextMenuApi.closeContextMenu}>
             <Menu.MenuItem id="unavailable" label="Channel menu unavailable in this Discord build" disabled />
         </Menu.Menu>;
-        if (!renderMenu) return fallback;
+        if (!await loadChannelMenu()) return fallback;
         return () => <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary>;
     });
 }

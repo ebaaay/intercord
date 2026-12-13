@@ -20,6 +20,8 @@ import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
+import { ReplyBar } from "./replyBar";
+import { changeDraft, clearSentDraft, hasReplyTarget, type Draft } from "./draft";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -226,14 +228,6 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
     </div>;
 }
 
-interface Draft {
-    text: string;
-    reply?: Message;
-    plain?: boolean;
-    sending?: boolean;
-    failedNonce?: string;
-}
-
 function DiscordComposer({ name, draft, change, submit }: {
     name: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
 }) {
@@ -251,7 +245,8 @@ function DiscordComposer({ name, draft, change, submit }: {
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-function Composer({ room, draft, update, sent }: {
+function Composer({ room, draft, update, sent, clearSearch }: {
+    clearSearch?: () => void;
     room: Room; draft: Draft; update: (draft: Draft) => void; sent: (message: Message) => void;
 }) {
     const { channel, address, server } = room;
@@ -262,10 +257,16 @@ function Composer({ room, draft, update, sent }: {
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLElement>(null);
     const [sentCount, setSentCount] = useState(0);
+    const refocus = useRef(false);
     const busy = useRef(false);
     useLayoutEffect(() => {
-        if (sentCount) footer.current?.querySelector<HTMLElement>("[contenteditable=true]")?.focus();
-    }, [sentCount]);
+        if (sending && (document.activeElement === document.body || footer.current?.contains(document.activeElement)))
+            footer.current?.focus({ preventScroll: true });
+        if (refocus.current && !sending) {
+            refocus.current = false;
+            footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
+        }
+    }, [sending, sentCount]);
     const canSend = server.canSend && canPost(channel);
     const remaining = 2000 - Array.from(text).length;
     const ready = canSend && !!text.trim() && remaining >= 0 && !sending;
@@ -276,55 +277,74 @@ function Composer({ room, draft, update, sent }: {
         update({ ...draft, sending: true });
         try {
             const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id, reply?.discordId);
-            update({ text: "" });
+            update(clearSentDraft(draft));
             sent(saved);
             // The native Slate instance retains its internal document after an external send.
             setSentCount(count => count + 1);
             return true;
         } catch {
-            update({ text, reply, failedNonce: nonce });
+            update({ ...draft, sending: false, failedNonce: nonce });
             return false;
         } finally {
             busy.current = false;
+            refocus.current = !!footer.current && (document.activeElement === document.body || footer.current.contains(document.activeElement));
         }
     }
 
-    function cancelReply() { update({ text }); }
-    return <footer className="ic-composer" ref={footer} onKeyDownCapture={e => {
-        if (e.key === "Escape" && reply && !sending) {
+    function cancelReply() {
+        if (busy.current || sending) return;
+        update(changeDraft(draft, text));
+        footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
+    }
+    const author = reply && server.members.find(m => m.id === reply.authorId);
+    function jump() {
+        const scroll = () => {
+            const row = footer.current?.closest(".ic-community")?.querySelector("#ic-post-" + reply?.id);
+            row?.scrollIntoView({ block: "center" });
+            return !!row;
+        };
+        if (!scroll() && clearSearch) {
+            clearSearch();
+            requestAnimationFrame(scroll);
+        }
+    }
+    const fallback = () => <div className={replyBar.clipContainer}>
+        <div className={replyBar.container}>
+            <div className={replyBar.replyBar}>
+                <Clickable className={classes(replyBar.text, replyBar.replyLabel)} onClick={jump}>
+                    {i18n.intl.formatToPlainString(i18n.t.EpJL4E, { username: author?.name ?? "Unknown" })}
+                </Clickable>
+                <Clickable className={replyBar.actions} aria-label={label("jSnJGT")} onClick={cancelReply}>
+                    <CloseIcon size="sm" color="currentColor" />
+                </Clickable>
+            </div>
+        </div>
+    </div>;
+    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={!!sending} onKeyDownCapture={e => {
+        if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
             cancelReply();
         }
     }}>
-        {canSend && reply && <div className={replyBar.clipContainer}>
-            <div className={replyBar.container}>
-                <div className={replyBar.replyBar}>
-                    <Clickable className={classes(replyBar.text, replyBar.replyLabel)} onClick={() =>
-                        document.getElementById("ic-post-" + reply.id)?.scrollIntoView({ block: "center" })}>
-                        {i18n.intl.formatToPlainString(i18n.t.EpJL4E, {
-                            username: server.members.find(m => m.id === reply.authorId)?.name ?? "Unknown"
-                        })}
-                    </Clickable>
-                    <Clickable className={replyBar.actions} aria-label={label("jSnJGT")} onClick={cancelReply}>
-                        <CloseIcon size="sm" color="currentColor" />
-                    </Clickable>
-                </div>
-            </div>
-        </div>}
-        {canSend && failedNonce && <div className="ic-status" role="alert">
+        {canSend && reply && <ErrorBoundary fallback={fallback}>
+            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
+        </ErrorBoundary>}
+        {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
         </div>}
-        {canSend && !draft.failedNonce && <ErrorBoundary fallback={() => null} onError={() => update({ text, reply, plain: true })}>
-            {!draft.plain && <DiscordComposer key={sentCount} name={channel.name} draft={draft} change={text => update({ text, reply })}
-                submit={submit} />}
+        {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update({ ...draft, plain: true })}>
+            {!draft.plain && <div inert={!!sending}>
+                <DiscordComposer name={channel.name} draft={draft} change={text => update(changeDraft(draft, text, reply))}
+                    submit={submit} />
+            </div>}
         </ErrorBoundary>}
-        {(!canSend || draft.plain || draft.failedNonce) && <div className={input.channelTextArea}>
+        {(!canSend || draft.plain) && <div className={input.channelTextArea}>
             <div className={classes("ic-editor", input.themedBackground, input.scrollableContainer)}>
                 {canSend ? <>
                     <textarea ref={editor} rows={1} placeholder={`Message #${channel.name}`} value={text}
                         aria-label={`Message #${channel.name} publicly as Lab guest`} readOnly={sending}
-                        onChange={e => update({ text: e.target.value, reply, plain: true })}
+                        onChange={e => update(changeDraft(draft, e.target.value, reply))}
                         onKeyDown={e => {
                             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                                 e.preventDefault();
@@ -357,7 +377,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     const { messages, offline, append, refresh, edit, remove } = useHistory(room);
     const actions = server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
-            if (!draft.sending) update({ text: draft.text, reply: message });
+            if (!draft.sending) update(changeDraft(draft, draft.text, message));
         }
     } : undefined;
     useEffect(() => {
@@ -393,10 +413,12 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 </div>}
                 {messages ? <Transcript ids={ids} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} draft={draft} update={update} sent={message => {
-                    append(message);
-                    setFilter("");
-                }} />
+                <Composer room={room} draft={draft} update={update}
+                    clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
+                    sent={message => {
+                        append(message);
+                        setFilter("");
+                    }} />
             </main>} />;
 }
 
