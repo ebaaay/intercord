@@ -1,6 +1,7 @@
 //! Exercise the production planner with a test-only, invite-only MongoDB write path.
 //! There is no identity check, gateway integration or session issuance here.
 
+mod drill;
 mod replica;
 
 use intercord_storage::admission::{
@@ -259,7 +260,7 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
 #[test]
 #[ignore = "requires three fresh mongod processes from tools/run-mongo-it.sh"]
 fn last_invite_transaction() -> Result<()> {
-    let client = replica::start()?;
+    let (client, path) = replica::start("source")?;
     let expires = DateTime::now().timestamp_millis() + 3_600_000;
     for (name, documents) in expected(expires, None, false) {
         if documents.is_empty() {
@@ -323,5 +324,37 @@ fn last_invite_transaction() -> Result<()> {
         join(&client, OTHER_HOST, other, Mode::Normal)?,
         Outcome::Retry(1)
     );
-    verify(&client, expires, id, true)
+    verify(&client, expires, id, true)?;
+    drill::capture(&client, &path, expires, winner.member.id)
+}
+
+#[test]
+#[ignore = "requires the private checkpoint and fresh target from tools/run-mongo-it.sh"]
+fn fresh_replica_restore() -> Result<()> {
+    let (client, path) = replica::start("target")?;
+    let (expires, winner) = drill::restore(&client, &path)?;
+    verify(&client, expires, Some(winner), true)?;
+    let loser = if winner == "alice" { "bob" } else { "alice" };
+    let retry = request(HOST, winner);
+    assert_eq!(join(&client, HOST, retry, Mode::Normal)?, Outcome::Retry(1));
+    assert_eq!(
+        join(&client, HOST, request(HOST, loser), Mode::Normal)?,
+        Outcome::Denied
+    );
+    assert_eq!(
+        join(&client, OTHER_COMMUNITY, retry, Mode::Normal)?,
+        Outcome::Denied
+    );
+    // The independent host still has a spare use. A retry must not debit it.
+    assert!(DateTime::now().timestamp_millis() < expires);
+    assert_eq!(
+        join(
+            &client,
+            OTHER_HOST,
+            request(OTHER_HOST, "alice"),
+            Mode::Normal
+        )?,
+        Outcome::Retry(1)
+    );
+    verify(&client, expires, Some(winner), true)
 }
