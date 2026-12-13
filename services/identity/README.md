@@ -1,8 +1,8 @@
-# Browser sign-in fixture
+# Offline sign-in fixtures
 
-This package tests consent and a simulated Discord OAuth exchange. It does not sign anyone in, join a community or issue a host session. There is no public login service.
+This package tests browser consent, a simulated Discord OAuth exchange and a separate native handoff. It does not sign anyone in, join a community or issue a host session. There is no public login service.
 
-## Run the fixture
+## Run the fixtures
 
 Use Node.js 24 or newer with this package's [locked dependency](package-lock.json) already installed. From the repository root:
 
@@ -23,8 +23,21 @@ The [handler](src/browserLogin.mjs) is disabled by default and never starts a se
 
 The [broker](src/discordBroker.mjs) passes only the approved destination and synthetic user ID to a private test callback. The [broker tests](test/discordBroker.test.mjs) use mock responses. The HTTP suite supplies cookies directly over plain HTTP. It checks response headers, not whether a browser accepts or returns a secure cookie.
 
+## Offline native handoff
+
+Run `node --test test/nativeHandoff.test.mjs` from `services/identity`. The [tests](test/nativeHandoff.test.mjs) start two requests for the same community. The second broker finishes first, but each caller receives only its own synthetic user ID (`202` or `303`). Redeeming the same result again returns `undefined`.
+
+The [handoff](src/nativeHandoff.mjs) runs in one Node process, separate from the HTTP handler and the desktop.
+
+1. `begin(owner, approved, challenge)` binds a local owner object to the approved operator origin, community ID and an S256 challenge. Use a fresh verifier, separate from the broker's PKCE verifier for Discord.
+2. Give the request's `publish` callback to one mock broker attempt only. Never install it on the shared HTTP handler. The destination alone cannot identify the request.
+3. After publication, the first `redeem(owner, requestId, verifier)` with the matching owner and request ID consumes the attempt, even if the verifier is wrong. Verification must succeed before the two-minute deadline set by `begin`. The trusted caller receives only `{ destination, subject }`, not a signed host assertion.
+
+Starting over with the same owner replaces the previous request. The caller must cancel on logout or any account or destination change, even if the user switches back.
+
 ## Gates before public sign-in
 
-- **Browser and proxy.** Set the exact registered HTTPS callback in server configuration, never from request headers. The fixture's `https://login.example/oauth/discord/callback` is a placeholder. Trust forwarding metadata only from the configured proxy. Verify the expected host, origin and full redirect flow over TLS. Confirm a real browser enforces `__Host-`, `Secure`, `HttpOnly`, `Path=/` and `SameSite=Lax`.
+- **Browser and proxy.** Before a live test, register the exact HTTPS callback with Discord and configure the same URL on the server. Never derive it from request headers. The fixture's `https://login.example/oauth/discord/callback` is a placeholder. Trust forwarding metadata only from the configured proxy. Verify the expected host, origin and full redirect flow over TLS. Confirm a real browser enforces `__Host-`, `Secure`, `HttpOnly`, `Path=/` and `SameSite=Lax`.
 - **Privacy.** Verify that application, proxy and tracing logs omit callback queries, redirect `Location` headers, cookies, authorization headers, request bodies and provider responses. Replace simulation copy with an accurate disclosure of who receives which data.
-- **Desktop handoff.** Two requests can name the same community. Bind each result to its initiating desktop request, approved operator and community ID. Require a short-lived, single-use exchange with proof from that client. Reject canceled, replaced or expired attempts. Never forward Discord credentials to the host. Keep [membership and host admission](../../docs/host-membership-increment.md) separate and run the [sign-in checks](../../docs/discord-backend.md#acceptance-tests-before-inviting-users).
+- **Desktop handoff.** Bind the real browser flow to the initiating desktop request. Verify cancellation, replacement and expiry across processes. Never forward Discord credentials to the host.
+- **Host access.** Verify a short-lived, single-use assertion signed by the pinned issuer for the exact operator and community. Establish the host-local member independently before resuming a session. Keep [membership and host admission](../../docs/host-membership-increment.md) separate and run the [sign-in checks](../../docs/discord-backend.md#acceptance-tests-before-inviting-users).
