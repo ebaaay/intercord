@@ -1,0 +1,15 @@
+{
+  "name": "@intercord/identity",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "oauth4webapi": "3.8.9"
+  }
+}
