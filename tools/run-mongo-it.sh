@@ -6,6 +6,7 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux || ${R
     exit 1
 fi
 
+umask 077
 work=$(mktemp -d "${RUNNER_TEMP:?}/intercord-mongo.XXXXXXXXXX")
 pids=()
 cleanup() {
@@ -38,28 +39,45 @@ tar -xzf "$work/mongo.tgz" -C "$work" --strip-components=2 "$archive/bin/mongod"
 "$work/mongod" --version
 
 ports=(27017 27018 27019)
-for port in "${ports[@]}"; do
-    mkdir "$work/$port"
-    "$work/mongod" --replSet intercord-it --port "$port" --bind_ip 127.0.0.1 --nounixsocket \
-        --dbpath "$work/$port" --oplogSize 128 --wiredTigerCacheSizeGB 0.25 >"$work/$port.log" 2>&1 &
-    pids+=("$!")
-done
-
-# The Rust test verifies each dbPath, initiates the set and waits for the election.
-deadline=$((SECONDS + 60))
-for i in "${!ports[@]}"; do
-    port=${ports[i]}
-    until (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
-        if ! kill -0 "${pids[i]}" 2>/dev/null || (( SECONDS >= deadline )); then
-            echo "mongod failed to start on port $port" >&2
-            exit 1
-        fi
-        sleep 1
+run_phase() {
+    local phase=$1 test_name=$2 port i pid deadline
+    mkdir "$work/$phase"
+    for port in "${ports[@]}"; do
+        mkdir "$work/$phase/$port"
+        "$work/mongod" --replSet intercord-it --port "$port" --bind_ip 127.0.0.1 --nounixsocket \
+            --dbpath "$work/$phase/$port" --oplogSize 128 --wiredTigerCacheSizeGB 0.25 \
+            >"$work/$phase-$port.log" 2>&1 &
+        pids+=("$!")
     done
-done
 
-INTERCORD_MONGO_TEST=1 INTERCORD_MONGO_DIR="$work" \
-    timeout --kill-after=10s 3m cargo test --manifest-path tools/mongo-it/Cargo.toml --frozen \
-        --test admission -- --ignored --exact last_invite_transaction --nocapture | tee "$work/result"
-# A stale test name or a missing #[ignore] must not turn into a green zero-test run.
-grep -q '^test result: ok\. 1 passed;' "$work/result"
+    # The Rust test verifies each dbPath, initiates the set and waits for the election.
+    deadline=$((SECONDS + 60))
+    for i in "${!ports[@]}"; do
+        port=${ports[i]}
+        until (echo >"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
+            if ! kill -0 "${pids[i]}" 2>/dev/null || (( SECONDS >= deadline )); then
+                echo "mongod failed to start on port $port" >&2
+                exit 1
+            fi
+            sleep 1
+        done
+    done
+
+    INTERCORD_MONGO_TEST=1 INTERCORD_MONGO_DIR="$work" \
+        timeout --kill-after=10s 3m cargo test --manifest-path tools/mongo-it/Cargo.toml --frozen \
+            --test admission -- --ignored --exact "$test_name" --color never | tee "$work/$phase.result"
+    # A stale test name or a missing #[ignore] must not turn into a green zero-test run.
+    grep -q '^test result: ok\. 1 passed;' "$work/$phase.result"
+
+    # Reuse only the ports, never the processes or their data directories.
+    for pid in "${pids[@]}"; do kill "$pid"; done
+    for pid in "${pids[@]}"; do wait "$pid"; done
+    pids=()
+}
+
+run_phase source last_invite_transaction
+run_phase target fresh_replica_restore
+
+# Require both named passes even if an entire phase is accidentally omitted.
+grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
+grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"

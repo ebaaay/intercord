@@ -101,7 +101,8 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
     configured.origin = "https://other.example";
     configured.communityId = "other";
 
-    const server = createServer(app.handler);
+    const handle = t.mock.fn(app.handler);
+    const server = createServer(handle);
     t.after(async () => {
         app.dispose();
         release.resolve();
@@ -118,7 +119,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
 
     // The Host header models a trusted HTTPS frontend. No TLS, browser, DNS,
     // redirect following or real provider connection is involved here.
-    async function send(path, cookie, form, extra = {}) {
+    async function send(path, cookie, form, extra = {}, signal = AbortSignal.timeout(5000)) {
         const headers = { host: "login.example", ...extra };
         if (cookie) headers.cookie = cookie;
         const body = form && new URLSearchParams(form).toString();
@@ -128,7 +129,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
         }
         const req = request({
             hostname: "127.0.0.1", port, agent: false, path, method: form ? "POST" : "GET",
-            headers, signal: AbortSignal.timeout(5000)
+            headers, signal
         });
         const reply = once(req, "response");
         req.end(body);
@@ -174,10 +175,22 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
     }
 
     async function hold(browser) {
-        const pending = send(browser.path, browser.cookie);
+        const client = new AbortController();
+        const timeout = AbortSignal.timeout(5000);
+        const pending = send(browser.path, browser.cookie, undefined, {}, AbortSignal.any([client.signal, timeout]));
         const signal = await Promise.race([entered.promise, pending.then(() => null)]);
         assert.ok(signal && !signal.aborted, "Provider operation was not reached");
-        return { signal, finish: () => { release.resolve(); return pending; } };
+
+        const { arguments: [, response], result } = handle.mock.calls.at(-1);
+        async function disconnect() {
+            const closed = once(response, "close", { signal: timeout });
+            client.abort();
+            await Promise.all([closed, assert.rejects(pending, { code: "ABORT_ERR" })]);
+            assert.equal(signal.aborted, true, "Closing the browser must cancel the pending exchange");
+            release.resolve();
+            await result; // Wait for the late mock reply to pass through the actual callback handler.
+        }
+        return { signal, disconnect, finish: () => { release.resolve(); return pending; } };
     }
 
     return { clock, calls, received, prompt, approve, send, hold, dispose: app.dispose };
@@ -342,6 +355,25 @@ test("native handoff: cancellation and expiry reject late profiles while browser
         assert.equal(await request.redeem(), undefined);
         denied(await browser.send(browser.path, browser.cookie));
         assert.deepEqual(browser.calls, [token, profile]);
+    }
+});
+
+test("a disconnected callback cancels the exchange and a fresh consent can still complete", async t => {
+    guard(t);
+    for (const pause of [token, profile]) {
+        const f = await loopback(t, { pause });
+        const old = await f.approve(await f.prompt(), alice);
+        const slow = await f.hold(old);
+        await slow.disconnect();
+        denied(await f.send(old.path, old.cookie));
+        const before = pause === token ? [token] : [token, profile];
+        assert.deepEqual(f.calls, before);
+        assert.deepEqual(f.received, []);
+
+        const fresh = await f.approve(await f.prompt(old.cookie), bob);
+        redirect(await f.send(fresh.path, fresh.cookie), "/complete");
+        assert.deepEqual(f.calls, [...before, token, profile]);
+        assert.deepEqual(f.received, [[target, bob.id]]);
     }
 });
 

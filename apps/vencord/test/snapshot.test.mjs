@@ -141,3 +141,44 @@ test("overlapping local and wire IDs remain bound to their own host", async () =
     await chat.history("other.example", b.origin, "main", "general");
     assert.deepEqual(requests.slice(6).map(r => r.host), ["chat.example", "another.example"]);
 });
+
+test("matching snapshot IDs keep history authors, role presentation and visibility host-local", async () => {
+    const other = { ...discovery, origin: "https://another.example" };
+    const otherUser = { ...user, global_name: "Arcade Guest" };
+    const second = {
+        ...guild,
+        roles: [everyone, { ...mod, color: 0, intercord_color: "#000000", hoist: false }],
+        members: [{ user: otherUser, roles: [mod.id] }],
+        channels: [category, general, { ...news, intercord_public_permissions: "0" }]
+    };
+    const message = {
+        id: "9007199254740993", intercord_id: "msg", channel_id: general.id, author: user,
+        type: 0, content: "Hello", timestamp: "2026-01-01T00:00:00Z", edited_timestamp: null,
+        flags: 0, mentions: [], mention_roles: [], attachments: [], embeds: [], mention_everyone: false
+    };
+    const otherMessage = { ...message, author: otherUser, content: "Hi" };
+    const { chat, requests } = fixture(discovery, metadata, guild, other, metadata, second,
+        [otherMessage], [message], [message], [otherMessage], []);
+    const a = await chat.community(address);
+    const b = await chat.community("other.example");
+    const member = server => [server.members[0].roleId, server.members[0].color];
+    assert.deepEqual(member(a), ["mod", "#0000FF"]);
+    assert.deepEqual(member(b), ["everyone", "#000000"]);
+
+    const first = [address, a.origin, a.id];
+    const next = ["other.example", b.origin, b.id];
+    await assert.rejects(chat.history(...next, "news"), /Unknown channel/);
+    // The wire and local IDs all match. Only the host's own roster can validate the author.
+    await assert.rejects(chat.history(...first, "general"), /Invalid Discord author/);
+    await assert.rejects(chat.history(...next, "general"), /Invalid Discord author/);
+    assert.equal((await chat.history(...first, "general"))[0].content, "Hello");
+    assert.equal((await chat.history(...next, "general"))[0].content, "Hi");
+    assert.deepEqual(await chat.history(...first, "news"), []);
+    assert.deepEqual(requests.slice(6).map(r => [r.host, r.path]), [
+        ["chat.example", "/api/v10/channels/5/messages?limit=50"],
+        ["another.example", "/api/v10/channels/5/messages?limit=50"],
+        ["chat.example", "/api/v10/channels/5/messages?limit=50"],
+        ["another.example", "/api/v10/channels/5/messages?limit=50"],
+        ["chat.example", "/api/v10/channels/6/messages?limit=50"]
+    ]);
+});
