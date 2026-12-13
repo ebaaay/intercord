@@ -80,8 +80,12 @@ function useHistory({ address, server: { origin, id }, channel }: Room) {
                 const page = await Native.history(address, origin, id, channel.id);
                 if (stopped || version !== revision.current) return;
                 // The server returns a complete recent page, including edits and deletions.
-                setMessages(old => old?.length === page.length && old.every((m, i) => m.id === page[i].id &&
-                    m.editedAt === page[i].editedAt && m.content === page[i].content) ? old : page);
+                setMessages(old => old?.length === page.length && old.every((m, i) => {
+                    const next = page[i];
+                    return m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
+                        m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
+                        m.replyTo === next.replyTo && m.content === next.content;
+                }) ? old : page);
                 setOffline(false);
             } catch {
                 if (!stopped) setOffline(true);
@@ -106,7 +110,7 @@ function useHistory({ address, server: { origin, id }, channel }: Room) {
     async function edit(message: Message, content: string) {
         const saved = await Native.edit(address, origin, id, channel.id, message.id, content);
         revision.current++;
-        setMessages(old => old?.map(m => m.id === saved.id ? saved : m));
+        setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m));
     }
     async function remove(message: Message) {
         const deleted = await Native.remove(address, origin, id, channel.id, message.id);

@@ -19,6 +19,7 @@ export interface PermissionOverwrite {
 
 export interface Channel {
     id: string;
+    discordId?: string;
     name: string;
     category: string;
     topic: string;
@@ -31,6 +32,7 @@ export interface Channel {
 
 export interface Member {
     id: string;
+    discordId?: string;
     name: string;
     role: string;
     color: string;
@@ -48,6 +50,7 @@ interface Directory {
 
 export interface Message {
     id: string;
+    discordId?: string;
     authorId: string;
     content: string;
     createdAt: string;
@@ -76,6 +79,13 @@ function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item
     const items = doc.map(parse);
     if (new Set(items.map(key)).size !== items.length) throw new Error("Duplicate identifier");
     return items;
+}
+
+function snowflake(value: unknown) {
+    if (typeof value !== "string" || !/^[1-9][0-9]{0,19}$/.test(value) || BigInt(value) >= 1n << 64n) {
+        throw new Error("Invalid Discord ID");
+    }
+    return value;
 }
 
 function permissions(value: unknown) {
@@ -118,6 +128,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
     }
     return {
         id: identifier(doc.id), name: label(doc.name), category: label(doc.category),
+        ..."discordId" in doc && { discordId: snowflake(doc.discordId) },
         topic: label(doc.topic, 1024, true), type: doc.type,
         ...roles && {
             permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
@@ -131,11 +142,13 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
 
 function parseMember(doc: unknown, index?: Map<string, Role>): Member {
     if (!record(doc)) throw new Error("Invalid member");
-    const id = identifier(doc.id);
-    const name = label(doc.name);
+    const identity = {
+        id: identifier(doc.id), name: label(doc.name),
+        ..."discordId" in doc && { discordId: snowflake(doc.discordId) }
+    };
     if (!index) {
         if ("roleIds" in doc) throw new Error("Missing roles");
-        return { id, name, role: label(doc.role), color: color(doc.color) };
+        return { ...identity, role: label(doc.role), color: color(doc.color) };
     }
     const roles = list(doc.roleIds, index.size - 1, value => {
         const role = index.get(identifier(value));
@@ -144,7 +157,7 @@ function parseMember(doc: unknown, index?: Map<string, Role>): Member {
     }).sort((a, b) => b.position - a.position);
     const group = roles.find(role => role.hoist);
     return {
-        id, name, roles, roleIds: roles.map(role => role.id),
+        ...identity, roles, roleIds: roles.map(role => role.id),
         roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
         color: roles.find(role => role.color)?.color ?? "#C0C5CE"
     };
@@ -159,7 +172,13 @@ export function parseChannels(doc: unknown): Directory {
     }
     const members = list(doc.members, 1000, item => parseMember(item, index));
     const ids = new Set(members.map(member => member.id));
-    const channels = list(doc.channels, 200, item => parseChannel(item, ids, index)).filter(canRead);
+    const directory = list(doc.channels, 200, item => parseChannel(item, ids, index));
+    const discordIds = [...members, ...directory].map(item => item.discordId).filter(Boolean);
+    if (new Set(discordIds).size !== discordIds.length) throw new Error("Duplicate Discord ID");
+    const channels = directory.filter(canRead);
+    if (channels.some(channel => channel.discordId) && members.some(member => !member.discordId)) {
+        throw new Error("Missing member Discord ID");
+    }
     if (!roles && !("ownerId" in doc)) return { channels, members };
     const ownerId = identifier(doc.ownerId);
     if (!roles || !ids.has(ownerId)) throw new Error("Invalid owner");
@@ -215,6 +234,55 @@ export function parseMessage(doc: unknown, members: Member[]): Message {
 
 export function parseHistory(doc: unknown, members: Member[]) {
     return list(doc, 50, item => parseMessage(item, members));
+}
+
+function parseDiscordHistory(doc: unknown, channelId: string, members: Member[]) {
+    // A reply can target a deleted message or one outside this page. Bind both
+    // directions even for those parents so later records cannot remap them.
+    const localIds = new Map<string, string>();
+    const discordIds = new Map<string, string>();
+    function bind(local: unknown, remote: unknown) {
+        const id = identifier(local);
+        const discordId = snowflake(remote);
+        if ((localIds.has(discordId) && localIds.get(discordId) !== id) ||
+            (discordIds.has(id) && discordIds.get(id) !== discordId)) throw new Error("Conflicting message IDs");
+        localIds.set(discordId, id);
+        discordIds.set(id, discordId);
+        return { id, discordId };
+    }
+
+    let previousId: bigint | undefined;
+    return list(doc, 50, item => {
+        if (!record(item) || item.channel_id !== channelId || !record(item.author) ||
+            item.flags !== 0 || item.mention_everyone !== false ||
+            [item.mentions, item.mention_roles, item.attachments, item.embeds].some(value => !Array.isArray(value) || value.length)) {
+            throw new Error("Invalid Discord message");
+        }
+        const { author, message_reference: reference } = item;
+        const authorId = snowflake(author.id);
+        const member = members.find(entry => entry.discordId === authorId);
+        if (!member || author.username !== member.id || author.global_name !== member.name ||
+            author.discriminator !== "0" || author.avatar !== null) throw new Error("Invalid Discord author");
+
+        const { id, discordId } = bind(item.intercord_id, item.id);
+        const currentId = BigInt(discordId);
+        if (previousId !== undefined && currentId >= previousId) throw new Error("Invalid message order");
+        previousId = currentId;
+        let replyTo: string | undefined;
+        if (item.type === 19) {
+            if (!record(reference) || reference.channel_id !== channelId) throw new Error("Invalid reply reference");
+            const parent = bind(reference.intercord_id, reference.message_id);
+            if (BigInt(parent.discordId) >= currentId) throw new Error("Invalid reply target");
+            replyTo = parent.id;
+        } else if (item.type !== 0 || reference !== undefined) {
+            throw new Error("Invalid message type");
+        }
+        return {
+            id, discordId, authorId: member.id, content: messageContent(item.content), createdAt: timestamp(item.timestamp),
+            ...item.edited_timestamp !== null && { editedAt: timestamp(item.edited_timestamp) },
+            ...replyTo !== undefined && { replyTo }
+        };
+    }).reverse();
 }
 
 type Write =
@@ -277,9 +345,11 @@ export function createChat(connect: (address: string) => Connection) {
         if (write && (!connection.canSend || !canPost(channel))) throw new Error("Read-only channel");
         const host = new URL(data.origin).hostname;
         const suffix = write && write.method !== "POST" ? "/" + write.messageId : "";
-        const path = `/v1/channels/${channel.id}/messages${suffix}`;
+        const path = !write && channel.discordId
+            ? `/api/v10/channels/${channel.discordId}/messages?limit=50`
+            : `/v1/channels/${channel.id}/messages${suffix}`;
         const doc = await connection.request(host, path, write ? 16 * 1024 : 1024 * 1024, write);
-        return { doc, members: data.members };
+        return { doc, members: data.members, channel };
     }
 
     return {
@@ -292,8 +362,8 @@ export function createChat(connect: (address: string) => Connection) {
             return { ...structuredClone(data), canSend: session.connection.canSend };
         },
         async history(address: string, origin: string, id: string, channelId: string) {
-            const { doc, members } = await messages(address, origin, id, channelId);
-            return parseHistory(doc, members);
+            const { doc, members, channel } = await messages(address, origin, id, channelId);
+            return channel.discordId ? parseDiscordHistory(doc, channel.discordId, members) : parseHistory(doc, members);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string) {
             const { doc, members } = await messages(address, origin, id, channelId, {
