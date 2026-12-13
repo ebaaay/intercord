@@ -9,6 +9,7 @@ interface RowProps {
     groupId: string;
     intercord: {
         buttons: ReactNode;
+        reply?: ReactNode;
         editor?: ReactNode;
     };
 }
@@ -37,6 +38,11 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
         {
             match: /(onFocus:\i,onBlur:\i,)(onContextMenu:\i,onKeyDown:\i,onClick:\i)(?=,compact:\i,contentOnly:)/,
             replace: "$1...icLocal?{tabIndex:0}:{$2}"
+        },
+        {
+            // Bypass Discord's reference lookup and jump handlers for local quotes.
+            match: /childrenRepliedMessage:(?=\i\|\|\i\.type!==\i\.\i\.REPLY\?void 0:.{0,240}?replyMessage:\i,isReplySpineClickable:!0\}\),childrenExecutedCommand:)/,
+            replace: "$&icLocal?icLocal.reply:"
         },
         {
             match: /childrenAccessories:(?=\(0,\i\.\i\)\(\{channelMessageProps:\i,hasSpoilerEmbeds:.{0,270}?hideActivityInvite:\i\}\),childrenButtons:)/,

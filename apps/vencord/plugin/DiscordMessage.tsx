@@ -6,7 +6,7 @@ import ErrorBoundary from "@components/ErrorBoundary";
 import { copyToClipboard } from "@utils/clipboard";
 import { getIntlMessage } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { findByCodeLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
+import { findByCodeLazy, findByPropsLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
 import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
@@ -18,6 +18,8 @@ import { openMessageMenu } from "./MessageMenu";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
+const ReplyQuote = findComponentByCodeLazy("isReplyAuthorBlocked:", ".onClickReply", "repliedAuthor:");
+const referenceState = findByPropsLazy("LOADED", "DELETED", "NOT_LOADED");
 const makeMessage = findByCodeLazy(".createFromServer(", ".isBlockedForMessage", "messageReference:");
 const compactMode = getUserSettingLazy<boolean>("textAndImages", "messageDisplayCompact")!;
 const Action = findComponentByCodeLazy("buttonClassName:", "dangerous:", "onTooltipShow:");
@@ -49,6 +51,8 @@ interface Props {
     channel: ChannelRecord;
     message: Message;
     member?: Member;
+    parent?: Message;
+    parentMember?: Member;
     find: (name: string) => void;
     groupId: string;
     actions?: {
@@ -113,11 +117,9 @@ function InlineEdit({ message, save, close }: {
     </div>;
 }
 
-function NativeMessage({ ids, channel, message, member, groupId, buttons, editor, preview }: Pick<Props, "ids" | "channel" | "message" | "member" | "groupId"> & {
-    buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
-}) {
-    const compact = compactMode.useSetting();
-    const record = useMemo(() => {
+function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, member?: Member, preview?: boolean) {
+    return useMemo(() => {
+        if (!message) return;
         const name = member?.name ?? "Unknown member";
         return makeMessage({
             id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0,
@@ -127,14 +129,50 @@ function NativeMessage({ ids, channel, message, member, groupId, buttons, editor
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
             mentions: [], mention_roles: [], attachments: [], embeds: []
         });
-    }, [ids, channel, message.id, message.authorId, message.content, message.createdAt, message.editedAt, member?.name, preview]);
+    }, [ids, channel, message, member?.name, preview]);
+}
+
+function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, buttons, editor, preview, find }: Pick<Props,
+    "ids" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
+    buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
+}) {
+    const compact = compactMode.useSetting();
+    const record = useRecord(ids, channel, message, member, preview);
+    const quoted = useRecord(ids, channel, parent, parentMember);
+    const quote = useRef<HTMLDivElement>(null);
+    function jumpToParent() {
+        function jump() {
+            const row = quote.current?.closest(".ic-history")?.querySelector<HTMLElement>("#ic-post-" + message.replyTo);
+            row?.scrollIntoView({ block: "center" });
+            row?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
+            return !!row;
+        }
+        if (!jump()) {
+            // A search can match the reply while hiding its parent.
+            find("");
+            requestAnimationFrame(jump);
+        }
+    }
+    const fallback = <div className="ic-reference">{parent
+        ? <><strong>{parentMember?.name}</strong> {parent.content}</> : "Original message unavailable"}</div>;
+    // Never supply NOT_LOADED. Discord plugins can try to fetch that ID on hover.
+    const reply = message.replyTo && (quoted || message.parentDeleted ? <ErrorBoundary fallback={() => fallback}>
+        <div className="ic-quote" ref={quote} style={parent && messageStyle(parent, parentMember)}>
+            <ReplyQuote baseMessage={record} baseAuthor={{ nick: member?.name }} channel={channel}
+                referencedMessage={quoted ? { state: referenceState.LOADED, message: quoted } : { state: referenceState.DELETED }}
+                repliedAuthor={quoted && { nick: parentMember?.name }}
+                content={quoted?.content} compact={compact} showReplySpine isReplySpineClickable={!!quoted}
+                isReplyAuthorBlocked={false} isReplyAuthorIgnored={false}
+                onClickReply={parent && jumpToParent} />
+        </div>
+    </ErrorBoundary> : fallback);
 
     // The compact preview renderer does not attach message controls.
-    if (preview || !ChatMessage) return <ChannelMessage id={"ic-preview-" + record.id} channel={channel}
+    if (preview || !ChatMessage) return <>{!preview && message.replyTo && fallback}<ChannelMessage id={"ic-preview-" + record.id} channel={channel}
         message={record} isGroupStart={groupId === message.id} compact={compact} hideAccessories
-        inlineEditor={editor} subscribeToComponentDispatch={false} />;
+        inlineEditor={editor} subscribeToComponentDispatch={false} /></>;
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
-        compact={compact} groupId={ids.message(channel.id, groupId)} intercord={{ buttons, editor }} />;
+        compact={compact} groupId={ids.message(channel.id, groupId)} intercord={{ buttons, editor, reply }} />;
 }
 
 function messageStyle(message: Message, member?: Member) {
@@ -144,7 +182,7 @@ function messageStyle(message: Message, member?: Member) {
     } as CSSProperties;
 }
 
-function DeleteConfirmation({ ids, channel, message, member, actions, modal }: Props & { modal: RenderModalProps; }) {
+function DeleteConfirmation({ ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     async function remove() {
@@ -167,7 +205,7 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal }: P
             { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
         ]}>
         <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
-            <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} preview />
+            <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
         </div>
     </Modal>;
 }
@@ -187,7 +225,7 @@ function MessageActions({ handlers, menu }: { handlers: MenuActions; menu: (even
 }
 
 function authorTarget(target: EventTarget) {
-    return (target as Element).closest<HTMLElement>('[class^="username_"], img[class^="avatar_"]');
+    return (target as Element).closest<HTMLElement>('[class^="username_"], img[class^="avatar_"], img[class^="replyAvatar_"]');
 }
 
 export function DiscordMessage(props: Props) {
@@ -196,13 +234,15 @@ export function DiscordMessage(props: Props) {
     const [editing, setEditing] = useState(false);
     const root = useRef<HTMLDivElement>(null);
     const author = useRef<HTMLElement | null>(null);
-    const [showAuthor, setShowAuthor] = useState(false);
+    const [showAuthor, setShowAuthor] = useState<"member" | "parent">();
+    const shown = showAuthor === "parent" ? props.parentMember : member;
 
     function toggleAuthor(target: EventTarget) {
         const element = authorTarget(target);
         if (!member || !element) return;
         author.current = element;
-        setShowAuthor(open => !open);
+        const which = element.closest(".ic-quote") ? "parent" : "member";
+        setShowAuthor(open => open === which ? undefined : which);
     }
 
     function remove(event: MouseEvent | React.KeyboardEvent) {
@@ -218,7 +258,8 @@ export function DiscordMessage(props: Props) {
         copyId: () => copy(message.id)
     };
     function menu(event: MouseEvent) {
-        if (member && authorTarget(event.target)) return openMemberMenu(event, member, find);
+        const author = (event.target as Element).closest(".ic-quote") ? props.parentMember : member;
+        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find);
         if (editing) {
             event.stopPropagation();
             return;
@@ -228,7 +269,7 @@ export function DiscordMessage(props: Props) {
 
     // Intercept the native header before its Discord profile and mention handlers.
     function guard(event: MouseEvent) {
-        if ((event.target as Element).closest('[role="group"], .ic-inline-edit')) return;
+        if (!authorTarget(event.target) && (event.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
         if (event.type !== "mousedown") event.preventDefault();
         event.stopPropagation();
         if (event.type === "click") toggleAuthor(event.target);
@@ -238,7 +279,7 @@ export function DiscordMessage(props: Props) {
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
-                if ((e.target as Element).closest('[role="group"], .ic-inline-edit')) return;
+                if (!authorTarget(e.target) && (e.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
                 if (e.key === "Delete" && e.shiftKey && own && !e.repeat) {
                     e.preventDefault();
                     e.stopPropagation();
@@ -261,9 +302,9 @@ export function DiscordMessage(props: Props) {
                         }} /> : undefined} />
             </ErrorBoundary>
         </div>
-        {showAuthor && member && <Popout targetElementRef={author} position="right" shouldShow
-            onRequestClose={() => setShowAuthor(false)}
-            renderPopout={() => <MemberRoles ids={props.ids} member={member} avatar={<MemberAvatar member={member} size={40} />} find={find} />}>
+        {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
+            onRequestClose={() => setShowAuthor(undefined)}
+            renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />} find={find} />}>
             {() => null}
         </Popout>}
     </>;

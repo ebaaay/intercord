@@ -127,7 +127,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                     const next = page[i];
                     return m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
                         m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
-                        m.replyTo === next.replyTo && m.content === next.content;
+                        m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content;
                 }) ? old : page);
                 setOffline(false);
                 success = true;
@@ -161,7 +161,8 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
     async function remove(message: Message) {
         const deleted = await Native.remove(address, origin, id, channel.id, message.id, message.discordId);
         revision.current++;
-        setMessages(old => old?.filter(m => m.id !== deleted.id));
+        setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
+            m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m));
     }
     return { messages, offline, append, edit, remove, refresh: () => retry(i => i + 1) };
 }
@@ -210,14 +211,12 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
                 const newDay = !before || date.toDateString() !== new Date(before.createdAt).toDateString();
                 const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
-                const parent = message.replyTo ? messages.find(m => m.id === message.replyTo) : undefined;
+                const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
                 return <div key={message.id} id={"ic-post-" + message.id}>
                     {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
-                    {message.replyTo && <Clickable className="ic-reference" onClick={() =>
-                        document.getElementById("ic-post-" + message.replyTo)?.scrollIntoView({ block: "center" })}>
-                        {parent ? <><strong>{authors.get(parent.authorId)?.name}</strong> {parent.content}</> : "Original message unavailable"}
-                    </Clickable>}
-                    <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
+                    <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
+                        member={authors.get(message.authorId)} groupId={groupId} parent={parent}
+                        parentMember={parent && authors.get(parent.authorId)} />
                 </div>;
             })}
             <div className={list.scrollerSpacer} />
