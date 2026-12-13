@@ -2,6 +2,7 @@ import { React, ReactDOM, useLayoutEffect, useState } from "@webpack/common";
 import type { HTMLAttributes, MouseEvent } from "react";
 
 import { Community } from "./Community";
+import { workspaceEscape } from "./messageKeys";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
 
@@ -44,13 +45,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite }: 
         const navigate = (e: Event) => {
             if (e.target instanceof Element && !e.target.closest(".ic-rail-item")) onClose();
         };
-        const escape = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && !e.isComposing && !e.defaultPrevented &&
-                !page.querySelector('.ic-composer[aria-busy="true"]') && !document.querySelector('[role="dialog"],[role="menu"]')) {
-                onClose();
-                rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]')?.focus();
-            }
-        };
+        const escape = workspaceEscape(page, rail, onClose);
         rail.addEventListener("click", navigate, true);
         window.addEventListener("popstate", onClose);
         window.addEventListener("keydown", escape);
