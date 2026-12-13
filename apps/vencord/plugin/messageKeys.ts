@@ -7,3 +7,15 @@ export function quickDelete(key: Key, target: Pick<Element, "matches">, editing:
         !key.altKey && !key.ctrlKey && !key.metaKey &&
         target.matches('[role="article"]:focus');
 }
+
+type SearchKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault" | "stopPropagation"> & {
+    nativeEvent: Pick<KeyboardEvent, "isComposing">;
+};
+
+export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (value: string) => void) {
+    if (e.key !== "Escape") e.stopPropagation();
+    else if (filter && !e.nativeEvent.isComposing) {
+        e.preventDefault();
+        setFilter("");
+    }
+}
