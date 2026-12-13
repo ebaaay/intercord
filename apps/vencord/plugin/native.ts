@@ -78,6 +78,11 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
         const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
+            if (response.statusCode === 204 && options.method === "DELETE" && options.path?.startsWith("/api/v10/")) {
+                response.on("end", () => resolve(undefined));
+                response.resume();
+                return;
+            }
             if (response.statusCode !== 200) {
                 reject(new Error(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
@@ -129,14 +134,14 @@ export async function history(_event: unknown, address: string, origin: string, 
     return chat.history(address, origin, id, channelId);
 }
 
-export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string) {
-    return chat.send(address, origin, id, channelId, content, nonce, replyTo);
+export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string, replyDiscordId?: string) {
+    return chat.send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId);
 }
 
-export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string) {
-    return chat.edit(address, origin, id, channelId, messageId, content);
+export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string) {
+    return chat.edit(address, origin, id, channelId, messageId, content, messageDiscordId);
 }
 
-export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string) {
-    return chat.remove(address, origin, id, channelId, messageId);
+export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string) {
+    return chat.remove(address, origin, id, channelId, messageId, messageDiscordId);
 }

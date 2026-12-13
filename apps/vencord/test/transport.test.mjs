@@ -251,6 +251,33 @@ test("sends replies, edits, and deletes through the same authenticated channel",
     assert.equal(requests[7].headers["Content-Type"], undefined);
 });
 
+test("only a negotiated Discord delete accepts an empty 204 response", async t => {
+    const wire = {
+        id: "9007199254740993", intercord_id: message.id, channel_id: "21",
+        author: { id: "22", username: member.id, global_name: member.name, discriminator: "0", avatar: null },
+        flags: 0, mentions: [], mention_roles: [], attachments: [], embeds: [], mention_everyone: false,
+        content: message.content, timestamp: message.createdAt, edited_timestamp: null, type: 0
+    };
+    const empty = { status: 204, chunks: [] };
+    const requests = simulate(t, [
+        ...opening(local), empty,
+        reply(local), reply({ ...metadata, messageActions: { version: 1 } }),
+        reply({ channels: [{ ...text, discordId: "21" }], members: [{ ...member, discordId: "22" }] }),
+        reply([wire]), empty, empty
+    ]);
+    await lab.community(null, args[1]);
+    await assert.rejects(lab.remove(...args, message.id), /204/);
+    await lab.community(null, args[1]);
+    const [target] = await lab.history(...args);
+    await assert.rejects(lab.edit(...args, target.id, "new", target.discordId), /204/);
+    assert.deepEqual(await lab.remove(...args, target.id, target.discordId), { id: message.id });
+    const last = requests.at(-1);
+    assert.equal(last.method, "DELETE");
+    assert.equal(last.path, "/api/v10/channels/21/messages/" + wire.id);
+    assert.equal(last.headers.Authorization, "Bearer " + token);
+    assert.equal(last.body, undefined);
+});
+
 test("rejects invalid write targets, read-only channels and mismatched acknowledgements", async t => {
     const requests = simulate(t, [
         ...opening(local), reply(message), reply({ ...message, id: "other" }), reply({ id: "other" })

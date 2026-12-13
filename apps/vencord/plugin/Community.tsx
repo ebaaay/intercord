@@ -109,12 +109,12 @@ function useHistory({ address, server: { origin, id }, channel }: Room) {
         setMessages((old = []) => old.some(m => m.id === message.id) ? old : [...old, message].slice(-50));
     }
     async function edit(message: Message, content: string) {
-        const saved = await Native.edit(address, origin, id, channel.id, message.id, content);
+        const saved = await Native.edit(address, origin, id, channel.id, message.id, content, message.discordId);
         revision.current++;
         setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m));
     }
     async function remove(message: Message) {
-        const deleted = await Native.remove(address, origin, id, channel.id, message.id);
+        const deleted = await Native.remove(address, origin, id, channel.id, message.id, message.discordId);
         revision.current++;
         setMessages(old => old?.filter(m => m.id !== deleted.id));
     }
@@ -231,7 +231,7 @@ function Composer({ room, draft, update, sent }: {
         const nonce = failedNonce ?? crypto.randomUUID();
         update({ ...draft, sending: true });
         try {
-            const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id);
+            const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id, reply?.discordId);
             update({ text: "" });
             sent(saved);
             // The native Slate instance retains its internal document after an external send.
@@ -384,7 +384,8 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             try {
                 const next = await Native.community(address);
                 if (stopped) return;
-                if (next.id !== previous.id || next.origin !== previous.origin || next.guildSnapshot?.id !== previous.guildSnapshot?.id) {
+                if (next.id !== previous.id || next.origin !== previous.origin || next.guildSnapshot?.id !== previous.guildSnapshot?.id ||
+                    next.messageActions?.version !== previous.messageActions?.version) {
                     setDrafts(new Map());
                     select(undefined);
                     setServer(undefined);
