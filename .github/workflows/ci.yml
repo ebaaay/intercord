@@ -47,3 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: cargo test --workspace
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node --permission --no-addons --allow-fs-read=. --test-isolation=none --test test/recovery.test.mjs
+        working-directory: services/storage

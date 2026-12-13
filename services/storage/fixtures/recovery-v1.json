@@ -1,0 +1,116 @@
+{
+  "version": 1,
+  "scope": {
+    "origin": "https://chat.example",
+    "communityId": "retro"
+  },
+  "issuer": "https://identity.example",
+  "ownerId": "mina",
+  "roles": [
+    {
+      "id": "everyone",
+      "permissions": "66560"
+    },
+    {
+      "id": "player",
+      "permissions": "2048"
+    }
+  ],
+  "members": [
+    {
+      "id": "mina",
+      "subject": "user-1",
+      "status": "active",
+      "generation": 1,
+      "roleIds": []
+    },
+    {
+      "id": "alice",
+      "subject": "user-2",
+      "status": "active",
+      "generation": 1,
+      "roleIds": [
+        "player"
+      ]
+    },
+    {
+      "id": "bob",
+      "subject": "user-3",
+      "status": "departed",
+      "generation": 2,
+      "roleIds": []
+    }
+  ],
+  "invites": [
+    {
+      "id": "one-use",
+      "uses": 1,
+      "redeemedBy": [
+        "bob"
+      ]
+    }
+  ],
+  "channels": [
+    {
+      "id": "general",
+      "permissionOverwrites": []
+    },
+    {
+      "id": "announcements",
+      "permissionOverwrites": [
+        {
+          "type": "role",
+          "id": "everyone",
+          "allow": "0",
+          "deny": "2048"
+        }
+      ]
+    }
+  ],
+  "messages": [
+    {
+      "id": "9007199254740992",
+      "channelId": "general",
+      "authorId": "alice",
+      "nonce": "move",
+      "requestHash": "3c197925ee247e1751bf1bb64110d35cd310d9068e6e3b1a8dfd285a37a731f2",
+      "content": "First move."
+    },
+    {
+      "id": "9007199254740993",
+      "channelId": "general",
+      "authorId": "bob",
+      "nonce": "move",
+      "requestHash": "ec2b73def022726da6713a5f3174649745cbd51a2512105c3a0ea77c80fcd19b",
+      "content": "Your turn."
+    },
+    {
+      "id": "9007199254740994",
+      "channelId": "general",
+      "authorId": "alice",
+      "nonce": "undo",
+      "requestHash": "b4df0c43b59cfbb146d94d5610850a72afbd6844486643b3e025e7eee9891af2",
+      "deleted": true
+    }
+  ],
+  "audit": [
+    {
+      "id": "e1",
+      "action": "invite-used",
+      "memberId": "bob",
+      "target": "one-use"
+    },
+    {
+      "id": "e2",
+      "action": "message-deleted",
+      "memberId": "alice",
+      "target": "9007199254740994"
+    },
+    {
+      "id": "e3",
+      "action": "member-left",
+      "memberId": "bob",
+      "target": "bob"
+    }
+  ]
+}
