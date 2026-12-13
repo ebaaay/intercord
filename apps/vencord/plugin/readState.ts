@@ -3,6 +3,8 @@ import { useLayoutEffect, useMemo, useState } from "@webpack/common";
 
 import type { Channel, Message } from "./chat";
 
+const readWindow = 50;
+
 interface Preferences {
     seen: Map<string, string>;
     pinned?: Set<string>;
@@ -102,10 +104,10 @@ export function createReadTracker(channels: Channel[]) {
     let unread = new Set<string>();
     let save: (() => void) | undefined;
     const pending: (() => void)[] = [];
-    // Keep one marker and at most one ID-only history page per listed channel,
-    // even across an extended storage outage. Pages never enter preferences.
+    // Keep one marker, one ID-only page and a bounded set of confirmed
+    // deletions per listed channel. Only the marker enters preferences.
     const early = new Map<string, { message: string; advertised?: string; }>();
-    const observed = new Map<string, { ids: ReadonlySet<string>; tail?: string; }>();
+    const observed = new Map<string, { ids: ReadonlySet<string>; tail?: string; deleted?: Set<string>; }>();
 
     // History and preferences load independently. Replay early actions after
     // hydration so a fast history response can't overwrite saved preferences.
@@ -120,6 +122,7 @@ export function createReadTracker(channels: Channel[]) {
         for (const [id, message] of latest) {
             if (!message) continue;
             const page = observed.get(id);
+            if (page?.deleted?.has(message)) continue;
             if (page?.ids.has(message)) {
                 // A disjoint page may not have proved progress at intersection.
                 // Once the directory agrees, persist its tail, not a lagging row.
@@ -162,6 +165,7 @@ export function createReadTracker(channels: Channel[]) {
     function acknowledge(id: string, message: string, page?: ReadonlySet<string>) {
         if (!latest.has(id)) return false;
         const previous = observed.get(id);
+        if (previous?.deleted?.has(message)) return false;
         if (previous?.ids.has(message)) {
             // Neither a covered earlier row nor a shorter copy of the same
             // page should discard stronger evidence from the visible tail.
@@ -173,7 +177,14 @@ export function createReadTracker(channels: Channel[]) {
             const marker = save ? seen.get(id) : queued?.message;
             if (covered && marker !== message) return false;
         }
-        if (page) observed.set(id, { ids: page, tail: message });
+        // The observation belongs to this channel visit, not one poll. Only
+        // removal or teardown retires it and any outstanding delete callbacks.
+        if (page) {
+            if (previous) {
+                previous.ids = page;
+                previous.tail = message;
+            } else observed.set(id, { ids: page, tail: message });
+        }
         if (!advance(id, message, page)) return false;
         // An explicit read supersedes any earlier pending promotion, but its
         // observed rows are still known read if the directory falls behind.
@@ -183,8 +194,49 @@ export function createReadTracker(channels: Channel[]) {
 
     const actions = {
         markRead(channelId: string, messageId: string, page?: readonly Pick<Message, "id">[]) {
-            const covered = page?.at(-1)?.id === messageId ? new Set(page.slice(-50).map(m => m.id)) : undefined;
+            const covered = page?.at(-1)?.id === messageId ? new Set(page.slice(-readWindow).map(m => m.id)) : undefined;
             if (acknowledge(channelId, messageId, covered)) save?.();
+        },
+        // Capture the ID-only window before the request. Only its successful
+        // acknowledgement can establish a deletion, never an absent page row.
+        beginDelete(channelId: string, messageId: string) {
+            const page = observed.get(channelId);
+            if (!page) return () => {};
+            const before = page.ids;
+            return () => {
+                if (observed.get(channelId) !== page) return;
+                const deleted = page.deleted ??= new Set<string>();
+                if (deleted.has(messageId)) return;
+                deleted.add(messageId);
+                if (deleted.size > readWindow) {
+                    // Preserve every removal needed to select a surviving predecessor.
+                    const oldest = [...deleted].find(id => !page.ids.has(id));
+                    if (oldest !== undefined) deleted.delete(oldest);
+                }
+
+                // Another delete can move the marker onto this row in flight.
+                // A faster poll must share a surviving row to link its new tail.
+                let replacement: string | undefined;
+                if (page.tail === messageId) {
+                    page.tail = [...page.ids].reverse().find(id => !deleted.has(id));
+                    replacement = page.tail;
+                } else if (before.has(messageId) && [...before].some(id => page.ids.has(id) && !deleted.has(id))) {
+                    replacement = page.tail;
+                }
+
+                const queued = early.get(channelId);
+                if (queued?.message === messageId) {
+                    if (replacement) queued.message = replacement;
+                    else early.delete(channelId);
+                }
+                if (!save) return;
+                let changed = latest.get(channelId) === messageId && unread.delete(channelId);
+                if (replacement && seen.get(channelId) === messageId) {
+                    seen.set(channelId, replacement);
+                    changed = true;
+                }
+                if (changed) save();
+            };
         },
         markAll() {
             let changed = false;
@@ -217,10 +269,15 @@ export function createReadTracker(channels: Channel[]) {
 
     return {
         updateChannels(channels: Channel[]) {
-            if (latest.size === channels.length && channels.every(c =>
-                latest.has(c.id) && latest.get(c.id) === c.latestMessageId)) return false;
             const previous = latest;
-            latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
+            // An in-flight directory can advertise a deleted row even after
+            // a backfill. Don't let it displace a newer unread advertisement.
+            function advertised({ id, latestMessageId }: Channel) {
+                return latestMessageId && observed.get(id)?.deleted?.has(latestMessageId) ? previous.get(id) : latestMessageId;
+            }
+            if (latest.size === channels.length && channels.every(c =>
+                latest.has(c.id) && latest.get(c.id) === advertised(c))) return false;
+            latest = new Map(channels.map(c => [c.id, advertised(c)]));
             for (const id of previous.keys()) {
                 if (latest.has(id)) continue;
                 early.delete(id);
