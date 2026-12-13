@@ -15,3 +15,13 @@ export function changeDraft(draft: Draft, text: string, reply?: Message): Draft 
         draft.reply?.discordId === reply?.discordId)) return draft;
     return { text, reply, plain: draft.plain };
 }
+
+// A failed native editor must keep its working textarea, not its sent payload.
+export function clearSentDraft(draft: Draft): Draft {
+    return { text: "", plain: draft.plain };
+}
+
+// Clearing a filter cannot reveal a deleted reply target or one outside the page.
+export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) {
+    return !!reply && !!messages?.some(message => message.id === reply.id);
+}

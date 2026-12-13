@@ -21,7 +21,7 @@ import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
-import { changeDraft, type Draft } from "./draft";
+import { changeDraft, clearSentDraft, hasReplyTarget, type Draft } from "./draft";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -246,7 +246,7 @@ function DiscordComposer({ name, draft, change, submit }: {
 }
 
 function Composer({ room, draft, update, sent, clearSearch }: {
-    clearSearch: () => void;
+    clearSearch?: () => void;
     room: Room; draft: Draft; update: (draft: Draft) => void; sent: (message: Message) => void;
 }) {
     const { channel, address, server } = room;
@@ -277,7 +277,7 @@ function Composer({ room, draft, update, sent, clearSearch }: {
         update({ ...draft, sending: true });
         try {
             const saved = await Native.send(address, server.origin, server.id, channel.id, text, nonce, reply?.id, reply?.discordId);
-            update({ text: "" });
+            update(clearSentDraft(draft));
             sent(saved);
             // The native Slate instance retains its internal document after an external send.
             setSentCount(count => count + 1);
@@ -303,7 +303,7 @@ function Composer({ room, draft, update, sent, clearSearch }: {
             row?.scrollIntoView({ block: "center" });
             return !!row;
         };
-        if (!scroll()) {
+        if (!scroll() && clearSearch) {
             clearSearch();
             requestAnimationFrame(scroll);
         }
@@ -333,9 +333,9 @@ function Composer({ room, draft, update, sent, clearSearch }: {
         {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
         </div>}
-        {canSend && <ErrorBoundary fallback={() => null} onError={() => update({ ...draft, plain: true })}>
+        {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update({ ...draft, plain: true })}>
             {!draft.plain && <div inert={!!sending}>
-                <DiscordComposer key={sentCount} name={channel.name} draft={draft} change={text => update(changeDraft(draft, text, reply))}
+                <DiscordComposer name={channel.name} draft={draft} change={text => update(changeDraft(draft, text, reply))}
                     submit={submit} />
             </div>}
         </ErrorBoundary>}
@@ -413,10 +413,12 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 </div>}
                 {messages ? <Transcript ids={ids} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} draft={draft} update={update} clearSearch={() => setFilter("")} sent={message => {
-                    append(message);
-                    setFilter("");
-                }} />
+                <Composer room={room} draft={draft} update={update}
+                    clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
+                    sent={message => {
+                        append(message);
+                        setFilter("");
+                    }} />
             </main>} />;
 }
 
