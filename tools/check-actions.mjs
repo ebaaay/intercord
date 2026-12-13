@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {randomBytes} from "node:crypto";
-import {once} from "node:events";
-import {mkdtemp, rm} from "node:fs/promises";
+import {on, once} from "node:events";
+import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {registerHooks} from "node:module";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
@@ -25,31 +25,143 @@ const env = {
   INTERCORD_LAB_PATH: join(dir, "chat.dets"), INTERCORD_LAB_TOKEN: token
 };
 delete env.INTERCORD_RETRO_ROLES_PATH;
+const sockets = new Set();
 
-// Mix evaluates the expression once the endpoint has started. Closing stdin
-// also lets the disposable instance exit if the parent goes away.
-const child = spawn("mix", [
-  "run", "--no-compile", "--no-deps-check", "-e", 'IO.puts("actions-ready"); IO.read(:line)'
-], {env, stdio: ["pipe", "pipe", "inherit"]});
-const stopped = new Promise(resolve => child.once("close", resolve));
-const timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
 try {
-  const output = createInterface({input: child.stdout});
-  await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    output.on("line", line => {
-      if (line === "actions-ready") resolve();
-    });
-    output.once("close", () => reject(new Error("Gateway exited before startup")));
+  const cursors = await withGateway(async () => {
+    await checkActions();
+    await checkAdapter();
+    console.log("Message actions passed (v1 parity, replay, permissions, edits, replies and deletion).");
+    return {general: await subscribe("general").next(), nintendo: await subscribe("nintendo").next()};
   });
-  await checkActions();
-  await checkAdapter();
-  console.log("Message actions passed (v1 parity, replay, permissions, edits, replies and deletion).");
+
+  // Operator permissions load at startup. Reuse the store and origin so both
+  // clients resume against the same community after the operator hides #general.
+  env.INTERCORD_RETRO_ROLES_PATH = join(dir, "roles.json");
+  await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({
+    permissionOverwrites: {general: [{type: "role", id: "everyone", allow: "0", deny: "1024"}]}
+  }));
+  await withGateway(() => checkLive(cursors));
+  console.log("Live delivery passed (fan-out, heartbeat, resume, epoch reset and revoked access).");
 } finally {
-  child.stdin.end();
-  await stopped;
-  clearTimeout(timeout);
   await rm(dir, {recursive: true, force: true});
+}
+
+async function withGateway(check) {
+  // Mix starts the endpoint before evaluating this expression. Closing stdin
+  // also lets the disposable instance exit if the parent goes away.
+  const child = spawn("mix", [
+    "run", "--no-compile", "--no-deps-check", "-e", 'IO.puts("actions-ready"); IO.read(:line)'
+  ], {env, stdio: ["pipe", "pipe", "inherit"]});
+  const stopped = new Promise(resolve => child.once("close", resolve));
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
+  try {
+    const output = createInterface({input: child.stdout});
+    await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      output.on("line", line => {
+        if (line === "actions-ready") resolve();
+      });
+      output.once("close", () => reject(new Error("Gateway exited before startup")));
+    });
+    return await check();
+  } finally {
+    for (const socket of sockets) socket.close();
+    sockets.clear();
+    child.stdin.end();
+    await stopped;
+    clearTimeout(timeout);
+  }
+}
+
+function subscribe(channel, cursor) {
+  const query = cursor ? "?" + new URLSearchParams({epoch: cursor.epoch, seq: cursor.seq}) : "";
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/v1/channels/${channel}/live${query}`);
+  sockets.add(socket);
+  // Install the queue before the upgrade. Replay and ready can arrive together.
+  const frames = on(socket, "message", {close: ["close", "error"], signal: AbortSignal.timeout(15_000)});
+  return {
+    async next() {
+      const {value, done} = await frames.next();
+      assert.ok(!done, `Unexpected disconnect on #${channel}`);
+      return JSON.parse(value[0].data);
+    },
+    async ping(expected) {
+      socket.send(JSON.stringify({op: "ping"}));
+      assert.deepEqual(await this.next(), {...expected, op: "pong"});
+    },
+    async disconnect() {
+      const closed = once(socket, "close", {signal: AbortSignal.timeout(5000)});
+      socket.close();
+      await closed;
+      sockets.delete(socket);
+    },
+    async refused() {
+      const signal = AbortSignal.timeout(5000);
+      const [event] = await Promise.race([once(socket, "open", {signal}), once(socket, "error", {signal})]);
+      assert.equal(event.type, "error", `Unexpected upgrade on #${channel}`);
+    }
+  };
+}
+
+async function checkLive(cursors) {
+  for (const frame of Object.values(cursors)) {
+    assert.equal(frame.op, "ready");
+    assert.ok(typeof frame.epoch === "string" && frame.epoch.length > 0);
+    // Each previous check made exactly five changes, including nonce retries
+    // which must not increment the sequence a second time.
+    assert.equal(frame.seq, 5);
+  }
+  await request("/v1/channels/general/messages", "GET", undefined, 403);
+  await subscribe("general", cursors.general).refused();
+  await subscribe("unknown").refused();
+
+  const first = subscribe("nintendo", cursors.nintendo);
+  const reset = await first.next();
+  assert.equal(reset.op, "reset");
+  assert.notEqual(reset.epoch, cursors.nintendo.epoch);
+  const cursor = {op: "ready", epoch: reset.epoch, seq: 0};
+  assert.deepEqual(await first.next(), cursor);
+  let second = subscribe("nintendo");
+  assert.deepEqual(await second.next(), cursor);
+  const other = subscribe("sega");
+  const untouched = await other.next();
+  await first.ping(cursor);
+
+  const discovery = await request("/.well-known/communities");
+  const metadata = await request("/v1/communities/" + discovery.communities.retro);
+  assert.deepEqual(metadata.liveDelivery, {version: 1});
+  const guild = await request("/api/v10/guilds/" + metadata.guildSnapshot.id);
+  const room = guild.channels.find(channel => channel.intercord_id === "nintendo");
+  const v1 = "/v1/channels/nintendo/messages";
+  const v10 = `/api/v10/channels/${room.id}/messages`;
+  const initial = await request(v10);
+  async function changed(kind) {
+    const event = {...cursor, op: "event", kind, seq: ++cursor.seq};
+    assert.deepEqual(await first.next(), event);
+    assert.deepEqual(await second.next(), event);
+  }
+  for (const path of [v1, v10]) {
+    const post = {content: "Round trip", nonce: "live" + cursor.seq};
+    if (path === v10) post.enforce_nonce = true;
+    const row = await request(path, "POST", post);
+    await changed("create");
+    assert.deepEqual(await request(path, "POST", post), row);
+    const target = path + "/" + row.id;
+    await request(target, "PATCH", {content: "Edited"});
+    await changed("update");
+    assert.equal((await request(v10))[0].content, "Edited");
+
+    await second.disconnect();
+    await request(target, "DELETE", undefined, path === v10 ? 204 : 200);
+    second = subscribe("nintendo", cursor);
+    await changed("delete");
+    assert.deepEqual(await second.next(), cursor);
+    assert.deepEqual(await request(v10), initial);
+    await second.ping(cursor);
+  }
+  // The other channel receives neither a frame nor a sequence increment.
+  await other.ping(untouched);
 }
 
 async function checkAdapter() {
