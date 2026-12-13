@@ -4,7 +4,7 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 
 ## Priority order
 
-**Next up is message actions.** The Retro Games lab serves Discord-shaped history and guild snapshots. The plugin still uses v1 for discovery and message writes. The list runs from highest to lowest priority. Later milestones describe acceptance criteria, including features that already work in part.
+**Next up is live delivery.** The Retro Games lab serves Discord-shaped history, guild snapshots and message actions. Discovery still uses v1. The list runs from highest to lowest priority. Later milestones describe acceptance criteria, including features that already work in part.
 
 | Milestone | Deliverable | Acceptance check |
 | --- | --- | --- |
@@ -35,6 +35,8 @@ Each milestone gets focused commits and separate pushes. Keep v1 available durin
 Use [Discord's message documentation](https://docs.discord.com/developers/resources/message) and [permissions reference](https://docs.discord.com/developers/topics/permissions) for the public contract. Compare wire behavior with [Serein at d1ab639](https://github.com/ViceVerse-cz/Serein/tree/d1ab63966a129f93577bf82f5279a573975331c7), especially the history reader in `discord-api`, `MessageDto` in `discord-protocol`, dispatch handling in `discord-gateway` and permission invalidation in `client-core`. Serein is an independent Rust client. Passing a decoder check establishes compatibility for the tested payload only.
 
 The first slice covers a recent page of up to 50 messages. Pagination, a full Discord login or Gateway session, and connecting unmodified clients directly to Intercord are outside that slice. No global Discord API redirection is required.
+
+For milestone 5, compare [Disorder's event projection](https://github.com/yumlevi/vencord-matrix/blob/e0a4a9690250e163bc9ef1376bbec3d8fe7b4464/src/plugins/matrixBridge/bridge.ts#L2808-L2897) and [menu and network filters](https://github.com/yumlevi/vencord-matrix/blob/e0a4a9690250e163bc9ef1376bbec3d8fe7b4464/src/plugins/matrixBridge/index.tsx). It dispatches synthetic guilds, channels and messages into Discord's stores. Intercord currently keeps its records local to the open view. Before changing that boundary, test outbound REST, Gateway traffic, read receipts, analytics and cleanup on disconnect for leaks of operator data. Review licensing before reusing code.
 
 ## Verify message history
 
@@ -74,3 +76,20 @@ rm "$snapshot"
 ```
 
 Serein decoded 4 categories, 12 channels, 5 roles and 9 members in Retro Games and checked effective channel permissions. In Vesktop, switching between #general and #nintendo loaded the corresponding histories. Collapsing Platforms hid five channels and expanding it restored them. The owner popout showed Owner and Member. Automated tests cover overlapping IDs across hosts and duplicate category names. Each open pin allocates its own local IDs for Discord components.
+
+## Verify message actions
+
+Community metadata advertises `messageActions.version` 1. The staged desktop lab sends a guest token only to the configured operator. The browser remains read-only. Older hosts without this capability keep the v1 write routes.
+
+- POST to `/api/v10/channels/{channel_id}/messages` with `content`, a stable `nonce` and `enforce_nonce: true`. Replies also carry `message_reference` with the channel and parent message IDs.
+- PATCH the message URL with `content`. Both creation and editing return the history message format.
+- DELETE the message URL for an empty HTTP 204. The adapter checks the target against IDs from history or a previous write before sending.
+
+On Linux with Node 22.18 or newer and Mix dependencies installed, run the following from the repository root.
+
+```sh
+MIX_ENV=prod mix compile --warnings-as-errors
+node tools/check-actions.mjs
+```
+
+The [integration test](../tools/check-actions.mjs) runs a temporary loopback gateway with a fresh credential and storage file. It exercises the Vencord adapter, compares v1 history, retries writes, checks denials and deletes a parent while preserving its reply. In Vesktop, hover and right-click exposed the message controls. Reply opened the composer, edit opened the inline editor and delete opened a confirmation dialog. The live controls were canceled without modifying shared history.
