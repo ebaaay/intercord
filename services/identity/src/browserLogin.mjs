@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { isIPv4 } from "node:net";
+import { TLSSocket } from "node:tls";
+import { types } from "node:util";
 
 import { createAttemptRouter, createCanaryAttemptRouter } from "./attemptRouter.mjs";
 import { callbackPath, createDiscordBroker } from "./discordBroker.mjs";
@@ -31,10 +34,22 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-function pairingPage(canary) {
-    const explanation = canary
-        ? "Use only the one-use handle from your own Intercord app. Review the destination before continuing to Discord."
-        : "This local simulation accepts a one-use test handle. You will review the destination before continuing.";
+const landing = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Intercord private sign-in check</title>
+<main>
+<h1>Intercord private sign-in check</h1>
+<p>Opening this page does not authorize Discord or join a community.</p>
+<p>Start the test in your private checker. You have two minutes from approval to finish.</p>
+<a href="/pair">Pair the check</a>
+</main></html>`;
+
+function pairingPage(canary, stage) {
+    const explanation = stage
+        ? "Enter the one-use handle from your private checker, not a Cloudflare code or Discord password."
+        : canary
+            ? "Use only the one-use handle from your own Intercord app. Review the destination before continuing to Discord."
+            : "This local simulation accepts a one-use test handle. You will review the destination before continuing.";
     return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pair a sign-in test</title>
@@ -42,19 +57,22 @@ function pairingPage(canary) {
 <h1>Pair a sign-in test</h1>
 <p>${explanation}</p>
 <form method="post" action="/pair">
-<label>Test handle <input name="handle" autocomplete="off" spellcheck="false" required maxlength="43"></label>
+<label>Test handle <input name="handle" autocomplete="off" spellcheck="false" required maxlength="43"${stage ? ' minlength="43"' : ""}></label>
 <button type="submit">Review</button>
 </form>
 </main></html>`;
 }
 
-function consentPage({ name, domain, origin, communityId }, nonce, canary) {
+function consentPage({ name, domain, origin, communityId }, nonce, canary, stage) {
     const intro = canary
         ? "This test opens Discord for real authorization. It does not join a community or start a host session."
         : "This local simulation does not sign you in or join a community.";
     const disclosure = canary
         ? "Discord’s identify permission shares your basic profile with the Intercord login service. " +
-            "Only your Discord ID and the destination shown above go to the app that started this check, not to the operator."
+            (stage
+                ? "The private checker on the test server receives your Discord ID and the destination above. " +
+                    "It reports only pass or fail. No result goes to a desktop app or the community host."
+                : "Only your Discord ID and the destination shown above go to the app that started this check, not to the operator.")
         : "The test requests Discord’s identify permission. Only the test user ID and destination go to the private test callback.";
     return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -139,24 +157,72 @@ export function createPairedBrowserLogin(options = {}) {
     return createLogin(options, "paired");
 }
 
-// An unmounted, paired-only canary. Never mount the native API or accept a
-// caller-supplied sink. Neither fixture constructor can select this branch.
-export function createDiscordCanary(options) {
-    const fields = ["mode", "clientId", "loginOrigin", "destination", "fetch", "now"];
+function requireCanaryOptions(options, extra = []) {
+    const fields = ["mode", "clientId", "loginOrigin", "destination", "fetch", "now", ...extra];
     if (!options || typeof options !== "object" || Reflect.ownKeys(options).length !== fields.length ||
         !fields.every(key => Object.hasOwn(options, key))) throw new Error("Invalid canary configuration");
+}
+
+// The loopback canary remains separate from the private HTTPS transport.
+export function createDiscordCanary(options) {
+    requireCanaryOptions(options);
     return createLogin(options, "canary");
 }
 
+// Unmounted. Only the trusted setup callback receives the private capability.
+// No UI, request header or route can supply a different guard or owner.
+export function createPrivateDiscordCanary(options) {
+    requireCanaryOptions(options, ["localAddress", "connectorAddresses", "verifyAccess", "bindNative"]);
+    return createLogin(options, "private");
+}
+
+function privateAddress(value) {
+    return typeof value === "string" && isIPv4(value) &&
+        (value === "127.0.0.1" || /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(value));
+}
+
+function privateBoundary({ localAddress, connectorAddresses, verifyAccess, bindNative }, host) {
+    if (!privateAddress(localAddress) || !Array.isArray(connectorAddresses) ||
+        !connectorAddresses.length || connectorAddresses.length > 16 ||
+        typeof verifyAccess !== "function" || types.isAsyncFunction(verifyAccess) ||
+        typeof bindNative !== "function" || types.isAsyncFunction(bindNative)) throw new Error("Invalid private configuration");
+    const peers = new Set(connectorAddresses);
+    if (peers.size !== connectorAddresses.length || ![...peers].every(privateAddress)) throw new Error("Invalid connector pins");
+
+    function admit({ socket, httpVersion, headersDistinct: headers }) {
+        if (!(socket instanceof TLSSocket) || socket.encrypted !== true || socket.servername !== host ||
+            !["TLSv1.2", "TLSv1.3"].includes(socket.getProtocol()) || httpVersion !== "1.1" ||
+            (socket.alpnProtocol !== false && socket.alpnProtocol !== "http/1.1") ||
+            socket.localAddress !== localAddress || !peers.has(socket.remoteAddress) || single(headers, "host") !== host) return false;
+        // Never pass through forwarded identity, cookies or other headers.
+        const field = "cf-access-jwt-assertion";
+        const value = single(headers, field);
+        if (!Object.hasOwn(headers, field) || !Array.isArray(headers[field]) || typeof value !== "string" ||
+            !value || value.length > 8192 || /[,\s]/.test(value)) return false;
+        const allowed = verifyAccess({ [field]: [value] });
+        if (types.isPromise(allowed)) allowed.catch(() => {});
+        if (typeof allowed !== "boolean") throw new Error("Unavailable verifier");
+        return allowed;
+    }
+    return { admit, bindNative };
+}
+
+function privateRoute({ method, url }) {
+    if (method === "POST") return url === "/pair" || url === "/consent";
+    return method === "GET" && (url === "/" || url === "/pair" || outcomes.has(url) || url.startsWith(callbackPath + "?"));
+}
+
 function createLogin(options, kind) {
-    const canary = kind === "canary";
+    const stage = kind === "private";
+    const canary = kind === "canary" || stage;
     if (!canary && options.mode === undefined) return;
     const { mode, clientId, now } = options;
     const site = canary ? options.loginOrigin : options.env?.INTERCORD_OAUTH_ORIGIN;
     const host = canonicalHost(site);
     const { name, domain: discovery, origin, communityId } = options.destination ?? {};
     const label = typeof name === "string" ? name.trim() : "";
-    if (mode !== (canary ? "discord-staging" : "fixture") || !host || typeof now !== "function" ||
+    const expectedMode = stage ? "private-discord-staging" : canary ? "discord-staging" : "fixture";
+    if (mode !== expectedMode || !host || typeof now !== "function" || (stage && types.isAsyncFunction(now)) ||
         (!canary && options.redirectUri !== undefined) || (kind === "paired" && options.publish !== undefined) ||
         !label || Array.from(label).length > 100 || /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ||
         !canonicalDomain(discovery) || !canonicalHost(origin) ||
@@ -164,12 +230,15 @@ function createLogin(options, kind) {
         throw new Error("Invalid browser login configuration");
     }
 
+    const boundary = stage ? privateBoundary(options, host) : undefined;
     const redirectUri = site + callbackPath;
     const destination = { name: label, domain: discovery, origin, communityId };
     const sessions = new Map();
     let router, broker;
     if (canary) {
-        router = createCanaryAttemptRouter({ mode, clientId, loginOrigin: site, destination, fetch: options.fetch, now: clock });
+        router = createCanaryAttemptRouter({
+            mode: "discord-staging", clientId, loginOrigin: site, destination, fetch: options.fetch, now: clock
+        });
     } else {
         const config = { clientId, clientSecret: options.clientSecret, redirectUri, mockFetch: options.mockFetch, now: clock };
         if (kind === "paired") router = createAttemptRouter({ ...config, mode, destination });
@@ -206,6 +275,7 @@ function createLogin(options, kind) {
         let time;
         try {
             if (!disposed) time = now();
+            if (stage && types.isPromise(time)) time.catch(() => {});
         } catch {
             // A failed shared clock retires every outstanding session.
         }
@@ -227,7 +297,31 @@ function createLogin(options, kind) {
         router?.dispose();
     }
 
-    async function handler(req, res) {
+    // Both ingress guards are closed over these exact settings. Only the
+    // selected guard escapes; dispatch itself is never returned or exported.
+    async function loopback(req, res) {
+        if (disposed) return reply(res, 503, "Test unavailable.");
+        if (req.socket?.remoteAddress !== "127.0.0.1" || req.socket.localAddress !== "127.0.0.1" ||
+            single(req.headersDistinct ?? {}, "host") !== host) return reply(res, 400, "Invalid request.");
+        return dispatch(req, res);
+    }
+
+    async function secured(req, res) {
+        if (disposed) return reply(res, 503, "Test unavailable.");
+        try {
+            if (!boundary.admit(req)) return reply(res, 403, "Access denied.");
+        } catch {
+            // A verifier malfunction (not an ordinary denial) stops all pending work.
+            dispose();
+            return reply(res, 503, "Test unavailable.");
+        }
+        if (!privateRoute(req) || req.headersDistinct.expect || req.headersDistinct.upgrade) {
+            return reply(res, 400, "Invalid request.");
+        }
+        return dispatch(req, res);
+    }
+
+    async function dispatch(req, res) {
         const bad = () => reply(res, 400, "Invalid request.");
         const unavailable = () => reply(res, 503, "Test unavailable.");
         const redirect = location => disposed ? unavailable() : reply(res, 303, "", { Location: location });
@@ -238,16 +332,18 @@ function createLogin(options, kind) {
         try {
             if (disposed) return unavailable();
             const { method, url, headersDistinct: headers } = req;
-            if (req.socket.remoteAddress !== "127.0.0.1" || req.socket.localAddress !== "127.0.0.1" ||
-                single(headers, "host") !== host || headers["transfer-encoding"] || headers["content-encoding"] ||
+            if (headers["transfer-encoding"] || headers["content-encoding"] ||
                 (method === "GET" && headers["content-length"] && single(headers, "content-length") !== "0")) return bad();
+            if (stage && method === "GET" && url === "/") {
+                return reply(res, 200, landing, { "Referrer-Policy": "no-referrer" }, "'none'");
+            }
             if (method === "GET" && outcomes.has(url)) {
-                const message = canary && url === "/complete" ? "Return to Intercord to check the result." : outcomes.get(url);
-                return reply(res, 200, message);
+                const complete = stage ? "Return to your private checker for the result." : "Return to Intercord to check the result.";
+                return reply(res, 200, canary && url === "/complete" ? complete : outcomes.get(url));
             }
             const key = browserKey(headers);
             if (key === null) return bad();
-            if (router && method === "GET" && url === "/pair") return reply(res, 200, pairingPage(canary), {}, "'self'");
+            if (router && method === "GET" && url === "/pair") return reply(res, 200, pairingPage(canary, stage), {}, "'self'");
             let start = clock();
             if (!Number.isFinite(start)) return unavailable();
             const session = sessions.get(key);
@@ -275,7 +371,7 @@ function createLogin(options, kind) {
                 claimed = fresh;
                 sessions.set(id, fresh);
                 fresh.timer = setTimeout(() => retire(fresh), lifetime).unref();
-                return reply(res, 200, consentPage(destination, nonce, canary), {
+                return reply(res, 200, consentPage(destination, nonce, canary, stage), {
                     "Set-Cookie": cookieName + "=" + id + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=120"
                 }, "'self' " + authorize);
             }
@@ -325,5 +421,16 @@ function createLogin(options, kind) {
         }
     }
 
-    return router ? { native: router.native, handler, dispose } : { handler, dispose };
+    if (stage) {
+        try {
+            const result = boundary.bindNative(router.native);
+            if (types.isPromise(result)) result.catch(() => {});
+            if (result !== undefined) throw new Error("Invalid binding");
+        } catch {
+            dispose();
+            throw new Error("Invalid private binding");
+        }
+        return Object.freeze({ handler: secured, dispose });
+    }
+    return router ? { native: router.native, handler: loopback, dispose } : { handler: loopback, dispose };
 }
