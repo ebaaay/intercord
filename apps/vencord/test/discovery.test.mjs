@@ -57,3 +57,14 @@ test("metadata must identify the selected community and provide a displayable na
         assert.throws(() => parseMetadata({ id, name }, id));
     }
 });
+
+test("community name limits count whole code points and reject unpaired surrogates", () => {
+    const id = example.communities.retro;
+    const gamepad = "\u{1F3AE}";
+    const name = gamepad.repeat(100);
+    assert.equal(parseMetadata({ id, name: " " + name + " " }, id), name);
+    assert.throws(() => parseMetadata({ id, name: name + gamepad }, id), /Invalid community name/);
+    for (const half of ["\uD83C", "\uDFAE"]) {
+        assert.throws(() => parseMetadata({ id, name: "Retro " + half }, id), /Invalid community metadata/);
+    }
+});

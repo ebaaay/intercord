@@ -47,7 +47,7 @@ export function parseDiscovery(doc: unknown, slug?: string) {
 
 export function parseMetadata(doc: unknown, id: string) {
     if (!record(doc) || doc.id !== id || typeof doc.name !== "string" ||
-        /[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(doc.name)) {
+        /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(doc.name)) {
         throw new Error("Invalid community metadata");
     }
     const name = doc.name.trim();
