@@ -377,17 +377,46 @@ test("a faster observed poll and a delayed delete acknowledgement agree on the s
     }
 });
 
-test("neither a pending delete nor an unrelated observed window proves read progress", async t => {
-    for (const disjoint of [false, true]) {
-        const key = "unproven-delete-" + disjoint;
+test("overlapping deletes can move the read marker onto another in-flight deletion", async t => {
+    const listing = latestMessageId => [{ id: "general", latestMessageId }];
+    for (const pending of [false, true]) {
+        for (const [first, last] of [["m4", "m3"], ["m3", "m4"]]) {
+            const key = "overlapping-deletes-" + pending + first;
+            const room = createReadTracker(listing("m4"));
+            const close = room.subscribe(key, () => {});
+            if (!pending) await setImmediate();
+            const { markRead, beginDelete } = room.snapshot();
+            markRead("general", "m4", [...advancedPage, { id: "m3" }, { id: "m4" }]);
+            const firstAck = beginDelete("general", first);
+            const lastAck = beginDelete("general", last);
+            firstAck();
+            markRead("general", "m5", [...advancedPage, { id: "m5" }]);
+            lastAck();
+            await setImmediate();
+            assert.equal((await store.get(key))?.seen.get("general"), "m5", key);
+            close();
+
+            const reopened = createReadTracker(listing("m5"));
+            t.after(reopened.subscribe(key, () => {}));
+            await setImmediate();
+            assert.equal(reopened.snapshot().unread.size, 0, key);
+        }
+    }
+});
+
+test("a pending delete, a disjoint poll or only deleted rows in common cannot prove progress", async t => {
+    for (const relation of ["pending", "disjoint", "deleted"]) {
+        const key = "unproven-delete-" + relation;
         const room = createReadTracker([{ id: "general", latestMessageId: "m3" }]);
         t.after(room.subscribe(key, () => {}));
         await setImmediate();
         const { markRead, beginDelete } = room.snapshot();
         markRead("general", "m3", [...advancedPage, { id: "m3" }]);
         const ack = beginDelete("general", "m3");
-        markRead("general", "m4", disjoint ? [{ id: "m4" }] : [...advancedPage, { id: "m4" }]);
-        if (disjoint) ack();
+        if (relation === "deleted") beginDelete("general", "m2")();
+        const overlap = relation === "disjoint" ? [] : [{ id: "m2" }];
+        markRead("general", "m4", [...overlap, { id: "m4" }]);
+        if (relation !== "pending") ack();
         assert.equal((await store.get(key)).seen.get("general"), "m3");
         room.updateChannels([{ id: "general", latestMessageId: "m5" }]);
         assert.ok(room.snapshot().unread.has("general"));

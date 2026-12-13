@@ -203,7 +203,6 @@ export function createReadTracker(channels: Channel[]) {
             const page = observed.get(channelId);
             if (!page) return () => {};
             const before = page.ids;
-            const wasTail = page.tail === messageId;
             return () => {
                 if (observed.get(channelId) !== page) return;
                 const deleted = page.deleted ??= new Set<string>();
@@ -215,13 +214,13 @@ export function createReadTracker(channels: Channel[]) {
                     if (oldest !== undefined) deleted.delete(oldest);
                 }
 
-                // A poll may have won the race. Only a surviving common row
-                // links a different observed tail to the deleted marker.
+                // Another delete can move the marker onto this row in flight.
+                // A faster poll must share a surviving row to link its new tail.
                 let replacement: string | undefined;
                 if (page.tail === messageId) {
                     page.tail = [...page.ids].reverse().find(id => !deleted.has(id));
                     replacement = page.tail;
-                } else if (wasTail && [...before].some(id => page.ids.has(id) && !deleted.has(id))) {
+                } else if (before.has(messageId) && [...before].some(id => page.ids.has(id) && !deleted.has(id))) {
                     replacement = page.tail;
                 }
 
