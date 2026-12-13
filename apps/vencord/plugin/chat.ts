@@ -1,8 +1,11 @@
 import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
+import { normalizeSnapshot } from "./snapshot";
+import { color, identifier, label, record, snowflake } from "./validation";
 
 export interface Role {
     id: string;
+    discordId?: string;
     name: string;
     position: number;
     color: string | null;
@@ -22,6 +25,7 @@ export interface Channel {
     discordId?: string;
     name: string;
     category: string;
+    categoryId?: string;
     topic: string;
     type: "text" | "announcement";
     latestMessageId?: string;
@@ -58,34 +62,12 @@ export interface Message {
     replyTo?: string;
 }
 
-function record(value: unknown): value is Record<string, unknown> {
-    return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-function identifier(value: unknown) {
-    if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value)) throw new Error("Invalid identifier");
-    return value;
-}
-
-function label(value: unknown, limit = 100, allowEmpty = false) {
-    if (typeof value !== "string" || (!allowEmpty && !value.trim()) || Array.from(value).length > limit ||
-        /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value)) throw new Error("Invalid display text");
-    return value.trim();
-}
-
 function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T,
     key: (item: T) => string = item => item.id) {
     if (!Array.isArray(doc) || doc.length > max) throw new Error("Invalid community list");
     const items = doc.map(parse);
     if (new Set(items.map(key)).size !== items.length) throw new Error("Duplicate identifier");
     return items;
-}
-
-function snowflake(value: unknown) {
-    if (typeof value !== "string" || !/^[1-9][0-9]{0,19}$/.test(value) || BigInt(value) >= 1n << 64n) {
-        throw new Error("Invalid Discord ID");
-    }
-    return value;
 }
 
 function permissions(value: unknown) {
@@ -95,17 +77,13 @@ function permissions(value: unknown) {
     return value;
 }
 
-function color(value: unknown) {
-    if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error("Invalid color");
-    return value;
-}
-
 function parseRole(doc: unknown): Role {
     if (!record(doc) || typeof doc.hoist !== "boolean" || typeof doc.position !== "number" ||
         !Number.isInteger(doc.position) || doc.position < 0 || doc.position >= 250 ||
         (doc.id === "everyone") !== (doc.position === 0)) throw new Error("Invalid role");
     return {
         id: identifier(doc.id), name: label(doc.name), position: doc.position, hoist: doc.hoist,
+        ..."discordId" in doc && { discordId: snowflake(doc.discordId) },
         color: doc.color === null ? null : color(doc.color), permissions: permissions(doc.permissions)
     };
 }
@@ -129,6 +107,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
     return {
         id: identifier(doc.id), name: label(doc.name), category: label(doc.category),
         ..."discordId" in doc && { discordId: snowflake(doc.discordId) },
+        ..."categoryId" in doc && { categoryId: snowflake(doc.categoryId) },
         topic: label(doc.topic, 1024, true), type: doc.type,
         ...roles && {
             permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
@@ -312,21 +291,29 @@ export function createChat(connect: (address: string) => Connection) {
         return { key, connection };
     }
 
+    function identityChanged(previous: Community, current: Awaited<ReturnType<typeof resolveCommunity>>) {
+        return previous.origin !== current.origin || previous.id !== current.id ||
+            previous.guildSnapshot?.id !== current.guildSnapshot?.id;
+    }
+
     async function lookup({ key, connection }: ReturnType<typeof open>) {
         const data = await resolveCommunity(key, (host, path) => connection.request(host, path, 16 * 1024));
         const previous = cache.get(key)?.data;
-        if (previous && (previous.origin !== data.origin || previous.id !== data.id)) cache.delete(key);
+        if (previous && identityChanged(previous, data)) cache.delete(key);
         return data;
     }
 
     async function load(session: ReturnType<typeof open>, previous?: Community) {
         const { key, connection } = session;
         const info = await lookup(session);
-        if (previous && (previous.origin !== info.origin || previous.id !== info.id)) {
+        if (previous && identityChanged(previous, info)) {
             throw new Error("Community identity changed");
         }
         const host = new URL(info.origin).hostname;
-        const directory = await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
+        const directory = info.guildSnapshot
+            ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
+                info.guildSnapshot, info.id, info.name)
+            : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
         const data = { ...info, ...parseChannels(directory) };
         cache.delete(key);
         if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);

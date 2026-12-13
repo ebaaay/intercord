@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+    }
+});
+const { createChat, canPost } = await import("../plugin/chat.ts");
+hooks.deregister();
+
+const address = "games.example";
+const discovery = { version: 1, origin: "https://chat.example", default: "games", communities: { games: "main" } };
+const guildSnapshot = { version: 1, id: "18446744073709551615" };
+const metadata = { id: "main", name: "Games", guildSnapshot };
+const path = "/api/v10/guilds/" + guildSnapshot.id;
+const everyone = {
+    id: guildSnapshot.id, intercord_id: "everyone", name: "@everyone", position: 0,
+    color: 0, intercord_color: null, hoist: false, permissions: "66560"
+};
+const mod = {
+    ...everyone, id: "2", intercord_id: "mod", name: "Mod", position: 1, color: 255, intercord_color: "#0000FF", hoist: true
+};
+const user = { id: "3", username: "guest", global_name: "Guest", avatar: null, discriminator: "0" };
+const category = {
+    id: "4", guild_id: guildSnapshot.id, name: "Community", type: 4, parent_id: null, permission_overwrites: [], position: 0
+};
+const general = {
+    id: "5", guild_id: guildSnapshot.id, intercord_id: "general", name: "general", topic: "", type: 0, parent_id: "4",
+    permission_overwrites: [{ id: "2", type: 0, allow: "0", deny: "2048" }, { id: "3", type: 1, allow: "2048", deny: "0" }],
+    intercord_latest_message_id: "msg", intercord_public_permissions: "66560", intercord_guest_permissions: "68608", position: 1
+};
+const news = { ...general, id: "6", intercord_id: "news", name: "news", type: 5, intercord_latest_message_id: null, position: 2 };
+const hidden = { ...general, id: "7", intercord_id: "private", intercord_public_permissions: "0", position: 3 };
+const guild = {
+    id: guildSnapshot.id, name: "Games", intercord_id: "main", intercord_version: 1, owner_id: "3",
+    roles: [everyone, mod], members: [{ user, roles: ["2"] }], channels: [news, general, category, hidden]
+};
+
+function fixture(...replies) {
+    const requests = [];
+    const chat = createChat(() => ({
+        canSend: true,
+        async request(host, path, limit) {
+            requests.push({ host, path, limit });
+            const doc = replies.shift();
+            if (doc instanceof Error) throw doc;
+            return doc;
+        }
+    }));
+    return { chat, requests };
+}
+
+test("loads the negotiated snapshot, resolves references by type and preserves local write IDs", async () => {
+    const ack = { id: "msg", authorId: "guest", content: "Hi", createdAt: "2026-01-01T00:00:00Z" };
+    const { chat, requests } = fixture(discovery, metadata, guild, [], ack);
+    const server = await chat.community(address);
+    assert.deepEqual(server.guildSnapshot, guildSnapshot);
+    assert.deepEqual(requests[2], { host: "chat.example", path, limit: 1024 * 1024 });
+    assert.deepEqual(server.roles.map(r => r.discordId), ["2", guildSnapshot.id]);
+    assert.equal(server.ownerId, "guest");
+    assert.equal(server.members[0].discordId, "3");
+    assert.equal(server.members[0].roleId, "mod");
+    assert.equal(server.members[0].color, "#0000FF");
+    assert.deepEqual(server.channels.map(c => c.id), ["general", "news"]);
+    const [text, announcement] = server.channels;
+    assert.equal(text.category, "Community");
+    assert.equal(text.categoryId, "4");
+    assert.equal(text.discordId, "5");
+    assert.equal(text.latestMessageId, "msg");
+    assert.equal(announcement.latestMessageId, undefined);
+    assert.equal(canPost(text), true);
+    assert.equal(canPost(announcement), false);
+    assert.deepEqual(text.permissionOverwrites, [
+        { id: "mod", type: "role", allow: "0", deny: "2048" },
+        { id: "guest", type: "member", allow: "2048", deny: "0" }
+    ]);
+    const args = [address, discovery.origin, "main"];
+    await assert.rejects(chat.history(...args, "private"), /Unknown channel/);
+    await chat.history(...args, "general");
+    await chat.send(...args, "general", "Hi", "nonce");
+    assert.deepEqual(requests.slice(3).map(r => r.path), ["/api/v10/channels/5/messages?limit=50", "/v1/channels/general/messages"]);
+});
+
+test("unsupported or malformed advertisements stop before either directory endpoint", async () => {
+    for (const value of [null, {}, { version: 2, id: "1" }, ...[0, "0", "01", "1/2", "18446744073709551616"].map(id => ({ version: 1, id }))]) {
+        const { chat, requests } = fixture(discovery, { ...metadata, guildSnapshot: value });
+        await assert.rejects(chat.community(address));
+        assert.equal(requests.length, 2);
+    }
+});
+
+test("a denied or invalid snapshot never retries v1 or installs a partial directory", async () => {
+    const invalid = [
+        new Error("403"), { ...guild, id: "1" }, { ...guild, name: "Other" }, { ...guild, intercord_version: 2 },
+        { ...guild, intercord_id: "other" }, { ...guild, owner_id: "2" },
+        ...[{ id: "3" }, { color: 0 }, { intercord_id: "everyone" }, { position: 0 }].map(fields =>
+            ({ ...guild, roles: [everyone, { ...mod, ...fields }] })),
+        { ...guild, roles: [{ ...everyone, id: "1" }, mod] },
+        ...[["3"], ["2", "2"], [guild.id]].map(roles => ({ ...guild, members: [{ user, roles }] })),
+        { ...guild, members: [{ user: { ...user, avatar: "url" }, roles: [] }] },
+        { ...guild, channels: [{ ...category, parent_id: "4" }] },
+        { ...guild, channels: [{ ...category, permission_overwrites: general.permission_overwrites }] },
+        ...[{ guild_id: "1" }, { id: "4" }, { position: 0 }, { position: 2 }, { parent_id: "5" },
+            { type: 2 }, { intercord_latest_message_id: "../" }, { intercord_guest_permissions: "-1" },
+            ...[{ type: 1, id: "2" }, { type: 0, id: "3" }, { type: 2, id: "2" }, { type: 0, id: "2", allow: "8" }]
+                .map(fields => ({ permission_overwrites: [{ allow: "0", deny: "0", ...fields }] }))
+        ].map(fields => ({ ...guild, channels: [category, { ...general, ...fields }] }))
+    ];
+    for (const response of invalid) {
+        const { chat, requests } = fixture(discovery, metadata, response);
+        await assert.rejects(chat.community(address), JSON.stringify(response));
+        await assert.rejects(chat.history(address, discovery.origin, "main", "general"), /Unverified/);
+        assert.deepEqual(requests.slice(2).map(r => r.path), [path]);
+    }
+});
+
+test("expired snapshots cannot switch guilds or downgrade before a write", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    for (const next of [{ id: "main", name: "Games" }, { ...metadata, guildSnapshot: { version: 1, id: "1" } }]) {
+        const { chat, requests } = fixture(discovery, metadata, guild, discovery, next);
+        await chat.community(address);
+        now += 300_000;
+        await assert.rejects(chat.send(address, discovery.origin, "main", "general", "Hi", "nonce"), /identity changed/);
+        assert.equal(requests.length, 5);
+    }
+});
+
+test("overlapping local and wire IDs remain bound to their own host", async () => {
+    const other = { ...discovery, origin: "https://another.example" };
+    const second = { ...guild, members: [{ user: { ...user, username: "another" }, roles: [] }] };
+    const { chat, requests } = fixture(discovery, metadata, guild, other, metadata, second, [], []);
+    const a = await chat.community(address);
+    const b = await chat.community("other.example");
+    assert.equal(a.ownerId, "guest");
+    assert.equal(b.ownerId, "another");
+    await assert.rejects(chat.history(address, b.origin, "main", "general"), /Unverified/);
+    await chat.history(address, a.origin, "main", "general");
+    await chat.history("other.example", b.origin, "main", "general");
+    assert.deepEqual(requests.slice(6).map(r => r.host), ["chat.example", "another.example"]);
+});
