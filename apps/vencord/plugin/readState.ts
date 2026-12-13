@@ -16,6 +16,82 @@ interface Directory {
     channels: Channel[];
 }
 
+// A rejected read is not an empty store. Keep writes queued until a successful
+// read (including a genuinely missing key), and stop retrying when we leave.
+function hydrate<T>(key: string, loaded: (value: T | undefined) => void, unavailable?: () => void) {
+    let active = true;
+    let delay = 1000;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+        let value: T | undefined;
+        try {
+            value = await DataStore.get<T>(key);
+        } catch {
+            if (!active) return;
+            unavailable?.();
+            timer = setTimeout(read, delay);
+            delay = Math.min(delay * 2, 30_000);
+            return;
+        }
+        if (active) loaded(value);
+    }
+    read();
+    return () => {
+        active = false;
+        clearTimeout(timer);
+    };
+}
+
+// Open a usable fallback on failure. A late read must neither navigate away
+// from it nor persist it as a choice. Only an explicit selection can do that.
+export function trackLastChannel(key: string, open: (id?: string) => void) {
+    let opened = false;
+    let ready = false;
+    let pending: string | undefined;
+    function show(id?: string) {
+        if (opened) return;
+        opened = true;
+        open(id);
+    }
+    function choose(id: string) {
+        if (ready) DataStore.set(key, id).catch(() => {});
+        else pending = id;
+    }
+    const stop = hydrate<string>(key, saved => {
+        ready = true;
+        show(saved);
+        if (pending) choose(pending);
+    }, () => show());
+    return { choose, stop };
+}
+
+// Observe the bottom edge, not the whole message: a tall post may never fit
+// in the scroller. Recheck after tab switches instead of trusting old geometry.
+export function observeReadTail(tail: Element, filter: string, markRead: () => void) {
+    if (filter) return;
+    let observer: IntersectionObserver | undefined;
+    function watch() {
+        observer?.disconnect();
+        observer = undefined;
+        if (document.hidden) return;
+        observer = new IntersectionObserver((entries, source) => {
+            const last = entries.at(-1);
+            if (source !== observer || document.hidden || !last?.isIntersecting || last.intersectionRatio < 0.5) return;
+            stop();
+            markRead();
+        }, { threshold: 0.5 });
+        observer.observe(tail);
+    }
+    function stop() {
+        document.removeEventListener("visibilitychange", watch);
+        observer?.disconnect();
+        observer = undefined;
+    }
+    document.addEventListener("visibilitychange", watch);
+    watch();
+    return stop;
+}
+
 export function createReadTracker(channels: Channel[]) {
     const latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
     let seen = new Map<string, string>();
@@ -76,9 +152,7 @@ export function createReadTracker(channels: Channel[]) {
 
     return {
         subscribe(key: string, notify: () => void) {
-            let active = true;
-            DataStore.get<Preferences>(key).catch(() => undefined).then(stored => {
-                if (!active) return;
+            const stop = hydrate<Preferences>(key, stored => {
                 seen = stored?.seen ?? new Map();
                 pinned = stored?.pinned ?? new Set();
                 muted = stored?.muted ?? new Set();
@@ -95,7 +169,7 @@ export function createReadTracker(channels: Channel[]) {
                 notify();
             });
             return () => {
-                active = false;
+                stop();
                 save = undefined;
             };
         },

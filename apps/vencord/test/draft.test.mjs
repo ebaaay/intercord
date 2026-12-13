@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeDraft, clearSentDraft, hasReplyTarget } from "../plugin/draft.ts";
+import { changeDraft, clearSentDraft, hasReplyTarget, reconcileDelivery } from "../plugin/draft.ts";
 
 const reply = { id: "parent", discordId: "44" };
 const draft = { text: "Hi", reply, failedNonce: "retry", plain: true };
@@ -49,4 +49,20 @@ test("reply navigation only clears search for a parent in the unfiltered page", 
     assert.equal(hasReplyTarget(draft, []), false);
     assert.equal(hasReplyTarget(draft, undefined), false);
     assert.equal(hasReplyTarget({ text: "" }, [reply]), false);
+});
+
+test("a nonce replay outside the latest 50 refreshes history without appending or regressing the tail", () => {
+    const page = Array.from({ length: 50 }, (_, i) => ({ id: "m" + (i + 3) }));
+    let current = [...page];
+    let polls = 0;
+    const append = message => { current = [...current, message].slice(-50); };
+    const refresh = () => { polls++; }; // Deliberately leave the authoritative read in flight.
+    reconcileDelivery(draft, { id: "m1" }, append, refresh);
+    assert.equal(polls, 1);
+    assert.deepEqual(current, page);
+    assert.equal(current.at(-1).id, "m52");
+
+    reconcileDelivery(changeDraft(draft, "New post"), { id: "m53" }, append, refresh);
+    assert.equal(polls, 1);
+    assert.equal(current.at(-1).id, "m53");
 });

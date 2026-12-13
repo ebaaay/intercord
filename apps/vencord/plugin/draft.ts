@@ -25,3 +25,10 @@ export function clearSentDraft(draft: Draft): Draft {
 export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) {
     return !!reply && !!messages?.some(message => message.id === reply.id);
 }
+
+// Replaying a nonce may confirm a post older than the latest page. It emits
+// no new live event, so explicitly refresh instead of appending the old row.
+export function reconcileDelivery(draft: Draft, saved: Message, append: (message: Message) => void, refresh: () => void) {
+    if (draft.failedNonce) refresh();
+    else append(saved);
+}

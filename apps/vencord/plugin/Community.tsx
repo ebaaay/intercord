@@ -1,6 +1,5 @@
 import "./community.css";
 
-import * as DataStore from "@api/DataStore";
 import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { classes } from "@utils/misc";
@@ -10,7 +9,7 @@ import { getIntlMessageFromHash as label } from "@utils/discord";
 import { AccessibilityStore, Clickable, i18n, LocaleStore, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import { createViewIds, type ViewIds } from "./viewIds";
 import { ChannelView, useChannelRecord, type ChannelRecord } from "./ChannelView";
-import { useReadState } from "./readState";
+import { observeReadTail, trackLastChannel, useReadState } from "./readState";
 import { MemberList } from "./MemberList";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
@@ -21,7 +20,7 @@ import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
-import { changeDraft, clearSentDraft, hasReplyTarget, type Draft } from "./draft";
+import { changeDraft, clearSentDraft, hasReplyTarget, reconcileDelivery, type Draft } from "./draft";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -166,7 +165,11 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
         setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
             m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m));
     }
-    return { messages, offline, append, edit, remove, refresh: () => retry(i => i + 1) };
+    function refresh() {
+        revision.current++;
+        retry(i => i + 1);
+    }
+    return { messages, offline, append, edit, remove, refresh };
 }
 
 function groupingRecord(message: Message) {
@@ -176,7 +179,8 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ ids, record, messages, channel, people, filter, actions, find }: {
+function Transcript({ ids, record, messages, channel, people, filter, actions, find, markRead }: {
+    markRead: (channel: string, message: string) => void;
     find: (name: string) => void;
     ids: ViewIds;
     record: ChannelRecord;
@@ -194,6 +198,12 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
     useLayoutEffect(() => {
         if (atEnd.current) viewport.current?.scrollToBottom({ animate: false });
     }, [messages, needle]);
+
+    const tail = useRef<HTMLDivElement>(null);
+    const latest = messages.at(-1)?.id;
+    useLayoutEffect(() => {
+        if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest));
+    }, [channel.id, latest, markRead, needle]);
 
     let groupId = "";
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log"
@@ -221,6 +231,7 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
                         parentMember={parent && authors.get(parent.authorId)} />
                 </div>;
             })}
+            <div ref={tail} aria-hidden style={{ height: 1, flexShrink: 0 }} />
             <div className={list.scrollerSpacer} />
         </ol>
         </div>
@@ -380,10 +391,6 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             if (!draft.sending) update(changeDraft(draft, draft.text, message));
         }
     } : undefined;
-    useEffect(() => {
-        const latest = messages?.at(-1);
-        if (latest) markRead(channel.id, latest.id);
-    }, [markRead, channel.id, messages]);
     const [filter, setFilter] = useState("");
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
@@ -411,12 +418,12 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 {offline && <div className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript ids={ids} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
+                {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} draft={draft} update={update}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={message => {
-                        append(message);
+                        reconcileDelivery(draft, message, append, refresh);
                         setFilter("");
                     }} />
             </main>} />;
@@ -437,7 +444,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const refreshDirectory = useRef<() => void>(() => {});
-    const storageKey = (domain: string, id: string) => `intercord:last-channel:${accountId}:${domain}:${id}`;
+    const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -482,21 +489,25 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     useEffect(() => {
         let stopped = false;
         setFailed(false);
-        Native.community(address).then(async data => {
-            const key = storageKey(data.domain, data.id);
-            const saved = await DataStore.get<string>(key).catch(() => undefined);
+        Native.community(address).then(data => {
             if (stopped) return;
-            select(data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general") ?? data.channels[0]);
-            setServer(data);
+            const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
+            lastChannel.current = trackLastChannel(key, saved => {
+                select(data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general") ?? data.channels[0]);
+                setServer(data);
+            });
         }).catch(() => {
             if (!stopped) setFailed(true);
         });
-        return () => { stopped = true; };
+        return () => {
+            stopped = true;
+            lastChannel.current?.stop();
+            lastChannel.current = null;
+        };
     }, [address, accountId, attempt]);
 
     useEffect(() => {
         if (!server || !channel) return;
-        DataStore.set(storageKey(server.domain, server.id), channel.id).catch(() => {});
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
     }, [server, channel]);
 
@@ -504,7 +515,10 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} selected={channel.id} select={select} />} />, sidebar)}
+                channels={server.channels} selected={channel.id} select={next => {
+                    select(next);
+                    lastChannel.current?.choose(next.id);
+                }} />} />, sidebar)}
         <div className="ic-community" onKeyDownCapture={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
