@@ -1,7 +1,28 @@
-.ic-message [class^="username_"],
-.ic-message [class^="avatar_"],
 .ic-message [role="article"] a {
     pointer-events: none;
+}
+
+.ic-member-popout {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-md);
+    width: min(300px, 85vw);
+    max-height: 65vh;
+    overflow: auto;
+    box-sizing: border-box;
+    padding: var(--space-md);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--background-surface-high);
+    box-shadow: var(--shadow-high);
+    color: var(--text-default);
+    overflow-wrap: anywhere;
+}
+
+.ic-member-heading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-sm);
 }
 
 .ic-inline-edit {

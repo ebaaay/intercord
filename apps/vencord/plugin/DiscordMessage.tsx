@@ -7,10 +7,11 @@ import { copyToClipboard } from "@utils/clipboard";
 import { getIntlMessage } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { findByCodeLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
-import { Avatar, IconUtils, Modal, openModal, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
+import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
 import type { Member, Message } from "./chat";
+import { MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
 import { ChatMessage } from "./nativeMessage";
 
@@ -45,6 +46,7 @@ export function MemberAvatar({ member, size }: { member: Member; size: 32 | 40; 
 interface Props {
     message: Message;
     member?: Member;
+    find: (name: string) => void;
     groupId: string;
     actions?: {
         edit: (message: Message, content: string) => Promise<void>;
@@ -108,7 +110,7 @@ function InlineEdit({ message, save, close }: {
     </div>;
 }
 
-function NativeMessage({ message, member, groupId, buttons, editor, preview }: Props & {
+function NativeMessage({ message, member, groupId, buttons, editor, preview }: Pick<Props, "message" | "member" | "groupId"> & {
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
@@ -182,11 +184,24 @@ function MessageActions({ handlers, menu }: { handlers: MenuActions; menu: (even
     </>;
 }
 
+function authorTarget(target: EventTarget) {
+    return (target as Element).closest<HTMLElement>('[class^="username_"], img[class^="avatar_"]');
+}
+
 export function DiscordMessage(props: Props) {
-    const { message, actions } = props;
+    const { message, member, actions, find } = props;
     const own = actions && message.authorId === "guest";
     const [editing, setEditing] = useState(false);
     const root = useRef<HTMLDivElement>(null);
+    const author = useRef<HTMLElement | null>(null);
+    const [showAuthor, setShowAuthor] = useState(false);
+
+    function toggleAuthor(target: EventTarget) {
+        const element = authorTarget(target);
+        if (!member || !element) return;
+        author.current = element;
+        setShowAuthor(open => !open);
+    }
 
     function remove(event: MouseEvent | React.KeyboardEvent) {
         if (!own) return;
@@ -201,6 +216,7 @@ export function DiscordMessage(props: Props) {
         copyId: () => copy(message.id)
     };
     function menu(event: MouseEvent) {
+        if (member && authorTarget(event.target)) return openMemberMenu(event, member, find);
         if (editing) {
             event.stopPropagation();
             return;
@@ -208,14 +224,14 @@ export function DiscordMessage(props: Props) {
         openMessageMenu(event, handlers);
     }
 
-    // The native header registers profile and mention handlers on its descendants.
-    // Only our toolbar and inline editor should receive input in this row.
+    // Intercept the native header before its Discord profile and mention handlers.
     function guard(event: MouseEvent) {
         if ((event.target as Element).closest('[role="group"], .ic-inline-edit')) return;
         if (event.type !== "mousedown") event.preventDefault();
         event.stopPropagation();
+        if (event.type === "click") toggleAuthor(event.target);
     }
-    return (
+    return <>
         <div className="ic-message" ref={root} style={messageStyle(message, props.member)}
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
@@ -229,6 +245,7 @@ export function DiscordMessage(props: Props) {
                 if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (!e.repeat) toggleAuthor(e.target);
                 }
             }}>
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
@@ -242,5 +259,10 @@ export function DiscordMessage(props: Props) {
                         }} /> : undefined} />
             </ErrorBoundary>
         </div>
-    );
+        {showAuthor && member && <Popout targetElementRef={author} position="right" shouldShow
+            onRequestClose={() => setShowAuthor(false)}
+            renderPopout={() => <MemberRoles member={member} avatar={<MemberAvatar member={member} size={40} />} find={find} />}>
+            {() => null}
+        </Popout>}
+    </>;
 }

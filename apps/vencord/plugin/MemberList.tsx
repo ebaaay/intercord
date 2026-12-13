@@ -1,11 +1,11 @@
-import { copyWithToast } from "@utils/discord";
 import { classes } from "@utils/misc";
 import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy } from "@webpack";
-import { AccessibilityStore, ContextMenuApi, Menu, useCallback, useMemo, useRef, useStateFromStores } from "@webpack/common";
+import { AccessibilityStore, Popout, useCallback, useMemo, useRef, useStateFromStores } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
+import { MemberRoles, openMemberMenu } from "./MemberRoles";
 
 export const memberListPatch = {
     find: "_firstApplicationIdOccurrences=null",
@@ -44,21 +44,27 @@ interface MemberScroller {
 
 function MemberRow({ person, index, find }: Pick<Props, "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
-    const menu = (event: MouseEvent) => ContextMenuApi.openContextMenu(event, () => (
-        <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
-            <Menu.MenuItem id="filter" label={`Messages by ${person.name}`} action={() => find(person.name)} />
-            <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(person.name)} />
-            <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(person.id)} />
-        </Menu.Menu>
-    ));
-    return <Row {...item} className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
-        onClick={menu} onContextMenu={menu} avatar={<MemberAvatar member={person} size={32} />}
-        name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />;
+    const target = useRef<HTMLDivElement>(null);
+    return <Popout targetElementRef={target} position="left" renderPopout={() =>
+        <MemberRoles member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
+        {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} selected={isShown}
+            className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
+            onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
+            avatar={<MemberAvatar member={person} size={32} />}
+            name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />}
+    </Popout>;
 }
 
 export function MemberList({ people, find, channelName = "Intercord" }: Props) {
-    const groups = useMemo(() => Array.from(Map.groupBy(people, person => person.role),
-        ([title, users]) => ({ title, users, count: users.length })), [people]);
+    const groups = useMemo(() => {
+        const names = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+        return Array.from(Map.groupBy(people, person => person.roleId ?? person.role), ([id, users]) => {
+            const { role: title, roles } = users[0];
+            const position = roles?.find(role => role.id === id)?.position ?? -1;
+            users.sort((a, b) => names.compare(a.name, b.name) || a.id.localeCompare(b.id));
+            return { id, title, position, users, count: users.length };
+        }).sort((a, b) => b.position - a.position);
+    }, [people]);
     const channel = useMemo(() => makeChannel({ id: "0", type: 0, guild_id: "0", name: channelName }), [channelName]);
     const listRef = useRef<MemberScroller>(null);
     const isEnabled = useStateFromStores([AccessibilityStore], () => AccessibilityStore.keyboardModeEnabled);
@@ -79,8 +85,8 @@ export function MemberList({ people, find, channelName = "Intercord" }: Props) {
         getRowHeightComputer: () => 42,
         handleScroll: () => {},
         renderSection: ({ section }: { section: number; }) => {
-            const { title, count } = groups[section];
-            return <Group key={title} title={title} count={count} className={members.membersGroup} />;
+            const { id, title, count } = groups[section];
+            return <Group key={id} title={title} count={count} className={members.membersGroup} />;
         },
         renderRow: ({ section, row, rowIndex }: { section: number; row: number; rowIndex: number; }) => {
             const person = groups[section].users[row];

@@ -123,7 +123,8 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ messages, channel, people, filter, actions }: {
+function Transcript({ messages, channel, people, filter, actions, find }: {
+    find: (name: string) => void;
     actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string;
 }) {
@@ -164,7 +165,7 @@ function Transcript({ messages, channel, people, filter, actions }: {
                         document.getElementById("ic-post-" + message.replyTo)?.scrollIntoView({ block: "center" })}>
                         {parent ? <><strong>{authors.get(parent.authorId)?.name}</strong> {parent.content}</> : "Original message unavailable"}
                     </Clickable>}
-                    <DiscordMessage actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
+                    <DiscordMessage find={find} actions={actions} message={message} member={authors.get(message.authorId)} groupId={groupId} />
                 </div>;
             })}
             <div className={list.scrollerSpacer} />
@@ -338,7 +339,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 {offline && <div className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
+                {messages ? <Transcript find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} draft={draft} update={update} sent={message => {
                     append(message);

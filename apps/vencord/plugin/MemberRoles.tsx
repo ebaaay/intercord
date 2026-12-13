@@ -1,0 +1,53 @@
+import ErrorBoundary from "@components/ErrorBoundary";
+import { Heading } from "@components/Heading";
+import { copyWithToast } from "@utils/discord";
+import { findComponentByCodeLazy } from "@webpack";
+import { ContextMenuApi, Dialog, Menu, useMemo } from "@webpack/common";
+import type { MouseEvent, ReactNode } from "react";
+
+import type { Member } from "./chat";
+
+// The invite view renders Discord's read-only role pills from supplied data.
+// The profile variant instead resolves assignments through GuildRoleStore.
+const RoleList = findComponentByCodeLazy("invite-roles-", "disableBorderColor:", "canRemove:");
+const guild = { id: "0", features: new Set<string>() };
+
+interface Props {
+    member: Member;
+    avatar: ReactNode;
+    find: (name: string) => void;
+}
+
+export function MemberRoles({ member, avatar, find }: Props) {
+    const roles = useMemo(() => {
+        const assigned = member.roles ?? [{ name: member.role, position: 1, color: member.color }];
+        return assigned.map(({ name, position, color }) => ({
+            id: String(position), name, position, color: color ? parseInt(color.slice(1), 16) : 0
+        }));
+    }, [member]);
+
+    return <Dialog className="ic-member-popout" aria-label={member.name}
+        onContextMenuCapture={event => openMemberMenu(event, member, find)}>
+        <div className="ic-member-heading">
+            {avatar}
+            <Heading tag="h3" className="ic-ellipsis" style={{ color: member.color }}>
+                <bdi>{member.name}</bdi>
+            </Heading>
+        </div>
+        {roles.length > 0 && <ErrorBoundary fallback={() => <div>{roles.map(role => role.name).join(", ")}</div>}>
+            <RoleList guild={guild} roles={roles} />
+        </ErrorBoundary>}
+    </Dialog>;
+}
+
+export function openMemberMenu(event: MouseEvent, member: Member, find: Props["find"]) {
+    event.preventDefault();
+    event.stopPropagation();
+    ContextMenuApi.openContextMenu(event, () => (
+        <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
+            <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find(member.name)} />
+            <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
+            <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
+        </Menu.Menu>
+    ));
+}
