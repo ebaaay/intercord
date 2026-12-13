@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createLive } from "../plugin/live.ts";
+
+function fixture(t) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const connections = [];
+    const notifications = [];
+    const session = createLive((query, handlers) => {
+        const socket = {
+            query, closed: false, sent: [],
+            send(text) { this.sent.push(JSON.parse(text)); },
+            close() { this.closed = true; handlers.close(); },
+            disconnect: handlers.close,
+            raw: handlers.message,
+            frame(op, seq, kind, epoch = "boot-1") {
+                handlers.message(JSON.stringify({ op, epoch, seq, kind }));
+            }
+        };
+        connections.push(socket);
+        return socket;
+    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"));
+    t.after(session.stop);
+    return { connections, notifications, tick: ms => t.mock.timers.tick(ms), stop: session.stop };
+}
+
+test("invalidates on ready and ordered events, ignoring duplicates and late frames after stop", t => {
+    const { connections, notifications, stop, tick } = fixture(t);
+    const [socket] = connections;
+    assert.equal(socket.query, "");
+    socket.frame("ready", 0);
+    socket.frame("event", 1, "create");
+    socket.frame("event", 2, "update");
+    socket.frame("event", 1, "update");
+    socket.frame("event", 3, "delete");
+    stop();
+    stop();
+    socket.frame("event", 4, "create");
+    socket.disconnect();
+    tick(60_000);
+    assert.deepEqual(notifications, [true, "refresh", "refresh", "refresh", "refresh"]);
+    assert.equal(connections.length, 1);
+    assert.equal(socket.closed, true);
+    assert.deepEqual(socket.sent, []);
+});
+
+test("resumes interrupted replay from the last committed sequence and refreshes once at ready", t => {
+    const { connections, notifications, tick } = fixture(t);
+    const [first] = connections;
+    first.frame("ready", 3);
+    first.frame("event", 4, "create");
+    first.disconnect();
+    tick(1000);
+    const second = connections[1];
+    assert.equal(second.query, "?epoch=boot-1&seq=4");
+    second.frame("event", 5, "update");
+    second.disconnect();
+    tick(2000);
+    const third = connections[2];
+    assert.equal(third.query, second.query);
+    first.frame("event", 5, "update");
+    second.disconnect(1008);
+    third.frame("event", 5, "update");
+    third.frame("event", 6, "delete");
+    third.frame("ready", 6);
+    assert.deepEqual(notifications, [true, "refresh", "refresh", false, false, true, "refresh"]);
+    third.disconnect();
+    tick(4000);
+    assert.equal(connections[3].query, "?epoch=boot-1&seq=6");
+});
+
+test("reset replaces an expired resume cursor and supports a restarted gateway", t => {
+    const { connections, notifications, tick } = fixture(t);
+    connections[0].frame("ready", 7);
+    connections[0].disconnect();
+    tick(1000);
+    connections[1].frame("reset", 0, undefined, "boot-2");
+    connections[1].frame("ready", 0, undefined, "boot-2");
+    connections[1].disconnect();
+    tick(2000);
+    assert.equal(connections[2].query, "?epoch=boot-2&seq=0");
+    assert.deepEqual(notifications, [true, "refresh", false, true, "refresh", false]);
+});
+
+test("gaps, inconsistent pongs, epoch changes and incomplete replays force a full resync", t => {
+    const { connections, notifications, tick } = fixture(t);
+    connections[0].frame("ready", 4);
+    connections[0].frame("event", 6, "create");
+    tick(1000);
+    assert.equal(connections[1].query, "");
+    connections[1].frame("ready", 6);
+    tick(15_000);
+    connections[1].frame("pong", 7);
+    tick(2000);
+    assert.equal(connections[2].query, "");
+    connections[2].frame("ready", 7);
+    connections[2].frame("event", 8, "delete", "boot-2");
+    tick(4000);
+    assert.equal(connections[3].query, "");
+    connections[3].frame("ready", 8);
+    connections[3].disconnect();
+    tick(8000);
+    connections[4].frame("ready", 10);
+    tick(16_000);
+    assert.equal(connections[5].query, "");
+    assert.equal(notifications.filter(n => n === true).length, 4);
+});
+
+test("heartbeats govern connection health even when events continue to arrive", t => {
+    const { connections, tick, notifications } = fixture(t);
+    tick(10_000);
+    assert.equal(connections[0].closed, true);
+    tick(1000);
+    const socket = connections[1];
+    socket.frame("ready", 9);
+    tick(15_000);
+    assert.deepEqual(socket.sent, [{ op: "ping" }]);
+    socket.frame("pong", 9);
+    tick(15_000);
+    assert.equal(socket.sent.length, 2);
+    socket.frame("event", 10, "update");
+    tick(10_000);
+    assert.equal(socket.closed, true);
+    tick(1000);
+    assert.equal(connections[2].query, "?epoch=boot-1&seq=10");
+    assert.deepEqual(notifications, [false, true, "refresh", "refresh", false]);
+});
+
+test("malformed frames close the socket without trusting their cursors, retry delay is bounded", t => {
+    const { connections, notifications, tick, stop } = fixture(t);
+    const frames = [
+        "{", "null", " ".repeat(1025),
+        ...["", "bad&seq=10", "x".repeat(129)].map(epoch => JSON.stringify({ op: "ready", epoch, seq: 0 })),
+        ...[-1, 1.5, "3", 2 ** 53].map(seq => JSON.stringify({ op: "ready", epoch: "valid", seq })),
+        JSON.stringify({ op: "event", epoch: "valid", seq: 0, kind: "unknown" }),
+        JSON.stringify({ op: "unknown", epoch: "valid", seq: 0 })
+    ];
+    for (const [i, frame] of frames.entries()) {
+        const socket = connections[i];
+        assert.equal(socket.query, "");
+        socket.raw(frame);
+        assert.equal(socket.closed, true);
+        tick(Math.min(1000 * 2 ** i, 30_000) - 1);
+        assert.equal(connections.length, i + 1);
+        tick(1);
+    }
+    connections.at(-1).disconnect();
+    stop();
+    tick(60_000);
+    assert.equal(connections.length, frames.length + 1);
+    assert.ok(notifications.every(n => n === false));
+});
+
+test("permission revocation stops reconnecting and reports loss of access", t => {
+    const { connections, notifications, tick } = fixture(t);
+    connections[0].frame("ready", 12);
+    connections[0].disconnect(1008);
+    tick(90_000);
+    assert.deepEqual(notifications, [true, "refresh", false, "revoked"]);
+    assert.equal(connections.length, 1);
+});
+
+test("connection and ping failures enter the same retry loop", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let attempts = 0;
+    const subscription = createLive((query, handlers) => {
+        if (++attempts === 1) throw new Error("offline");
+        handlers.message('{"op":"ready","epoch":"boot-1","seq":1}');
+        return { send() { throw new Error("closed"); }, close() {} };
+    }, () => {});
+    t.mock.timers.tick(1000);
+    t.mock.timers.tick(15_000);
+    t.mock.timers.tick(2000);
+    assert.equal(attempts, 3);
+    subscription.stop();
+});
