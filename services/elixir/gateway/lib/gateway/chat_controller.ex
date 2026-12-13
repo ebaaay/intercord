@@ -1,25 +1,38 @@
 defmodule Intercord.Gateway.ChatController do
   use Phoenix.Controller, formats: [:json]
 
-  alias Intercord.Gateway.{DiscordHistory, LabStore, Retro}
+  alias Intercord.Gateway.{DiscordGuild, DiscordHistory, LabStore, Retro}
 
   @retro_id Retro.id()
   @max_bytes 16_384
 
-  def channels(conn, %{"id" => @retro_id}) do
+  def channels(conn, %{"id" => @retro_id}), do: directory(conn, &Function.identity/1)
+  def channels(conn, _params), do: error(conn, :not_found)
+
+  def discord_guild(conn, %{"guild_id" => id}) do
+    guild = Retro.guild()
+
+    if id == guild.id do
+      directory(conn, &DiscordGuild.snapshot(guild, &1))
+    else
+      error(conn, :not_found)
+    end
+  end
+
+  defp directory(conn, project) do
     latest =
       if Application.get_env(:gateway, :lab), do: LabStore.latest_message_ids(), else: {:ok, %{}}
 
     case latest do
       {:ok, ids} ->
-        conn |> put_resp_header("cache-control", "no-store") |> json(Retro.directory(ids))
+        conn
+        |> put_resp_header("cache-control", "no-store")
+        |> json(project.(Retro.directory(ids)))
 
       {:error, status} ->
         error(conn, status)
     end
   end
-
-  def channels(conn, _params), do: error(conn, :not_found)
 
   def messages(conn, %{"channel_id" => channel}) do
     with {:ok, fixtures, recent, _ids} <- history(channel) do

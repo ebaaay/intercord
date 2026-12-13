@@ -16,7 +16,11 @@ defmodule Intercord.Gateway.PublicController do
   end
 
   def community(conn, %{"id" => @retro_id}) do
-    json(conn, %{id: @retro_id, name: "Retro Games"})
+    json(conn, %{
+      id: @retro_id,
+      name: Gateway.Retro.name(),
+      guildSnapshot: Gateway.DiscordGuild.metadata(Gateway.Retro.guild())
+    })
   end
 
   def community(conn, _params) do

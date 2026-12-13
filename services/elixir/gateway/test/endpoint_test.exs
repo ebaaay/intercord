@@ -24,7 +24,14 @@ defmodule Intercord.Gateway.EndpointTest do
 
     id = document["communities"][document["default"]]
     metadata = get(build_conn(), "/v1/communities/#{id}")
-    assert json_response(metadata, 200) == %{"id" => id, "name" => "Retro Games"}
+
+    assert %{
+             "id" => ^id,
+             "name" => "Retro Games",
+             "guildSnapshot" => %{"version" => 1, "id" => guild}
+           } = json_response(metadata, 200)
+
+    assert guild =~ ~r/\A[1-9][0-9]{0,19}\z/
   end
 
   test "a slug cannot be used as a community ID" do

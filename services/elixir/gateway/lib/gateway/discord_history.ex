@@ -6,21 +6,6 @@ defmodule Intercord.Gateway.DiscordHistory do
   # Guest posts follow all of the November 7 fixtures, even after a clock rollback.
   @guest_floor (DateTime.to_unix(~U[2025-11-08 00:00:00Z], :millisecond) - @epoch) * @scale
 
-  def identify(directory, host, community) do
-    %{
-      directory
-      | channels: identify(directory.channels, {host, community, :channel}),
-        members: identify(directory.members, {host, community, :member})
-    }
-  end
-
-  defp identify(records, scope) do
-    Enum.map(records, fn record ->
-      <<id::60, _::bitstring>> = :crypto.hash(:sha256, :erlang.term_to_binary({scope, record.id}))
-      Map.put(record, :discordId, Integer.to_string(id + 1))
-    end)
-  end
-
   # LabStore calls this in durable sequence order. Old tombstones have no timestamp.
   def next_guest_id(nil, previous), do: (previous || @guest_floor) + 1
 
@@ -34,7 +19,7 @@ defmodule Intercord.Gateway.DiscordHistory do
   end
 
   def page(channel, members, fixtures, recent, guest_ids, limit) do
-    authors = Map.new(members, &{&1.id, author(&1)})
+    authors = Map.new(members, &{&1.id, Intercord.Gateway.DiscordGuild.user(&1)})
     # Fixtures in different channels share creation times.
     suffix = :erlang.phash2(channel.id, @scale)
     ids = Map.new(fixtures, &{&1.id, {timestamp_bits(&1.createdAt) + suffix, false}})
@@ -44,16 +29,6 @@ defmodule Intercord.Gateway.DiscordHistory do
     |> Enum.take(-limit)
     |> Enum.reverse()
     |> Enum.map(&message(&1, channel.discordId, authors, ids))
-  end
-
-  defp author(member) do
-    %{
-      id: member.discordId,
-      username: member.id,
-      global_name: member.name,
-      discriminator: "0",
-      avatar: nil
-    }
   end
 
   defp message(row, channel_id, authors, ids) do

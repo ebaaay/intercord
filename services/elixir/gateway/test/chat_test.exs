@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.ChatTest do
   import Plug.Conn
   import ExUnit.CaptureLog
 
-  alias Intercord.Gateway.{LabStore, Retro}
+  alias Intercord.Gateway.{DiscordGuild, LabStore, Retro}
 
   @endpoint Intercord.Gateway.Endpoint
   @token String.duplicate("a", 64)
@@ -39,6 +39,11 @@ defmodule Intercord.Gateway.ChatTest do
   defp discord_path do
     general = Enum.find(history(@directory)["channels"], &(&1["id"] == "general"))
     "/api/v10/channels/#{general["discordId"]}/messages"
+  end
+
+  defp guild_path do
+    metadata = history("/v1/communities/#{Retro.id()}")
+    "/api/v10/guilds/#{metadata["guildSnapshot"]["id"]}"
   end
 
   defp assert_snowflake(id) do
@@ -82,6 +87,97 @@ defmodule Intercord.Gateway.ChatTest do
 
   test "sends are disabled by default even with a well-formed bearer token" do
     assert json_response(send_message(@body), 401)
+  end
+
+  test "advertised guild preserves directory, role, category and history identities" do
+    path = guild_path()
+    conn = get(build_conn(), "http://untrusted.example" <> path)
+    assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+    guild = json_response(conn, 200)
+    assert history(path) == guild
+    assert path == "/api/v10/guilds/#{guild["id"]}"
+    assert guild["intercord_id"] == Retro.id()
+    assert guild["intercord_version"] == 1
+    assert guild["name"] == "Retro Games"
+    assert json_response(get(build_conn(), "/api/v10/guilds/#{Retro.id()}"), 404)
+
+    directory = history(@directory)
+    roles = Map.new(guild["roles"], &{&1["intercord_id"], &1})
+    assert roles["everyone"]["id"] == guild["id"]
+    assert roles["everyone"]["color"] == 0
+    assert roles["moderator"]["color"] == 0x47C9A2
+
+    for role <- directory["roles"] do
+      wire = Map.fetch!(roles, role["id"])
+      assert wire["intercord_color"] == role["color"]
+      fields = ~w(name position hoist permissions)
+      assert Map.take(wire, fields) == Map.take(role, fields)
+    end
+
+    members = Map.new(guild["members"], &{&1["user"]["username"], &1})
+    assert guild["owner_id"] == members[directory["ownerId"]]["user"]["id"]
+
+    for member <- directory["members"] do
+      wire = Map.fetch!(members, member["id"])
+      assert wire["user"]["id"] == member["discordId"]
+      assert wire["roles"] == Enum.map(member["roleIds"], &roles[&1]["id"])
+    end
+
+    channels = guild["channels"]
+    {categories, rooms} = Enum.split_with(channels, &(&1["type"] == 4))
+    assert Enum.map(channels, & &1["position"]) == Enum.to_list(0..(length(channels) - 1))
+    assert Enum.all?(channels, &(&1["guild_id"] == guild["id"]))
+
+    assert Enum.map(categories, & &1["name"]) == [
+             "Start here",
+             "Community",
+             "Platforms",
+             "Workshop"
+           ]
+
+    assert Enum.all?(categories, &(&1["parent_id"] == nil and &1["permission_overwrites"] == []))
+    assert length(rooms) == length(directory["channels"])
+
+    for {room, local} <- Enum.zip(rooms, directory["channels"]) do
+      category = Enum.find(categories, &(&1["id"] == room["parent_id"]))
+      assert category["name"] == local["category"]
+      assert room["id"] == local["discordId"]
+      assert room["intercord_id"] == local["id"]
+      assert room["type"] == if(local["type"] == "announcement", do: 5, else: 0)
+      assert room["topic"] == local["topic"]
+      assert room["intercord_public_permissions"] == local["publicPermissions"]
+      assert room["intercord_guest_permissions"] == local["guestPermissions"]
+      [last] = history("/api/v10/channels/#{room["id"]}/messages?limit=1")
+      assert last["intercord_id"] == room["intercord_latest_message_id"]
+      assert last["author"] == members[last["author"]["username"]]["user"]
+    end
+
+    assert hd(rooms)["permission_overwrites"] == [
+             %{"type" => 0, "id" => guild["id"], "allow" => "0", "deny" => "2048"}
+           ]
+  end
+
+  test "guild identities are stable and scoped by host, community and kind" do
+    directory = Retro.directory()
+
+    ids = fn host, community ->
+      guild = DiscordGuild.new(host, community, Retro.name())
+      snapshot = DiscordGuild.snapshot(guild, DiscordGuild.identify(directory, guild))
+
+      all =
+        Enum.map(snapshot.channels ++ snapshot.roles, & &1.id) ++
+          Enum.map(snapshot.members, & &1.user.id)
+
+      Enum.each(all, &assert_snowflake/1)
+      assert Enum.uniq(all) == all
+      MapSet.new(all)
+    end
+
+    base = ids.("one.test", "first")
+    assert base == ids.("one.test", "first")
+    assert MapSet.disjoint?(base, ids.("two.test", "first"))
+    assert MapSet.disjoint?(base, ids.("one.test", "second"))
   end
 
   test "v10 projects the same public history, newest first, with directory identities" do
@@ -244,14 +340,24 @@ defmodule Intercord.Gateway.ChatTest do
         config = %{permissionOverwrites: %{general: general, announcements: [grant]}}
         File.write!(path, Jason.encode!(config))
         Application.put_env(:gateway, :retro_directory, Retro.load!(path))
+        guild = history(guild_path())
+        room = Enum.find(guild["channels"], &(&1["intercord_id"] == "general"))
 
         if type == "role" do
+          refute room
           assert json_response(get(build_conn(), @path), 403)
           assert json_response(get(build_conn(), discord), 403)
           refute latest()
           directory = json_response(get(build_conn(), @directory), 200)
           refute Enum.any?(directory["channels"], &(&1["id"] == "general"))
         else
+          guest = Enum.find(guild["members"], &(&1["user"]["username"] == "guest"))
+          assert room["intercord_latest_message_id"] == sent["id"]
+
+          assert room["permission_overwrites"] == [
+                   %{"type" => 1, "id" => guest["user"]["id"], "allow" => "0", "deny" => bit}
+                 ]
+
           assert latest() == sent["id"]
           assert List.last(history()) == sent
           assert hd(history(discord))["intercord_id"] == sent["id"]
