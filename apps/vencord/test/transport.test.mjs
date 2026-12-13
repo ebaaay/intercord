@@ -6,6 +6,7 @@ import { registerHooks } from "node:module";
 import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { rootCertificates } from "node:tls";
 
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
@@ -172,6 +173,22 @@ test("a reconnect refreshes permissions and history even during a burst of event
     assert.equal(await pending, "closed");
 });
 
+function simulateSockets(t) {
+    const sockets = [];
+    globalThis.testLiveSocket = (url, options) => {
+        const socket = Object.assign(new EventEmitter(), {
+            url, options, terminate() { this.closed = true; },
+            frame(op, seq, kind) {
+                this.emit("message", JSON.stringify({ op, epoch: "boot", seq, kind }), false);
+            }
+        });
+        sockets.push(socket);
+        return socket;
+    };
+    t.after(() => { delete globalThis.testLiveSocket; });
+    return sockets;
+}
+
 test("desktop watches one verified channel per window without sending credentials", async t => {
     const event = { sender: new EventEmitter() };
     const key = crypto.randomUUID();
@@ -180,15 +197,8 @@ test("desktop watches one verified channel per window without sending credential
         ...opening(local), reply(local), reply({ ...metadata, liveDelivery: { version: 2 } }),
         ...[local, live, directory].map(reply)
     ]);
-    const sockets = [];
-    globalThis.testLiveSocket = (url, options) => {
-        const socket = Object.assign(new EventEmitter(), {
-            url, options, terminate() { this.closed = true; }
-        });
-        sockets.push(socket);
-        return socket;
-    };
-    t.after(() => { lab.unwatch(event, key); delete globalThis.testLiveSocket; });
+    const sockets = simulateSockets(t);
+    t.after(() => lab.unwatch(event, key));
     const watch = (...params) => lab.watch(event, key, ...params);
     await lab.community(null, args[1]);
     assert.throws(() => watch(...args.slice(1)), /Unverified/);
@@ -205,11 +215,10 @@ test("desktop watches one verified channel per window without sending credential
     assert.equal(socket.options.servername, "intercord.test");
     assert.deepEqual(socket.options.headers, { Host: "intercord.test" });
     assert.equal(requests.length, 8);
-    const emit = (op, seq) => socket.emit("message", JSON.stringify({ op, epoch: "boot", seq, kind: "update" }), false);
-    emit("ready", 0);
+    socket.frame("ready", 0);
     assert.equal(await first, "refresh");
-    emit("event", 1);
-    emit("event", 2);
+    socket.frame("event", 1, "update");
+    socket.frame("event", 2, "update");
     assert.equal(await lab.nextUpdate(event, key), "refresh");
     const pending = lab.nextUpdate(event, key);
     const replacement = crypto.randomUUID();
@@ -223,6 +232,76 @@ test("desktop watches one verified channel per window without sending credential
     event.sender.emit("destroyed");
     assert.equal(await lab.nextUpdate(event, replacement), "closed");
     assert.equal(event.sender.listenerCount("destroyed"), 0);
+});
+
+test("a missed delete waits for ready and a refused upgrade stops only that window's watch", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const sockets = simulateSockets(t);
+    const openingLive = [local, { ...metadata, liveDelivery: { version: 1 } }, directory];
+    simulate(t, [...openingLive, [message], [], ...openingLive, []].map(reply));
+    const a = { sender: new EventEmitter() };
+    const b = { sender: new EventEmitter() };
+    // Even matching keys belong to separate windows.
+    const key = crypto.randomUUID();
+    const channel = args.slice(1);
+    const next = event => lab.nextUpdate(event, key);
+    t.after(() => { lab.unwatch(a, key); lab.unwatch(b, key); });
+
+    await lab.community(b, channel[0]);
+    assert.deepEqual(await lab.history(b, ...channel), [message]);
+    const watches = [a, b].map(event => lab.watch(event, key, ...channel));
+    const [online, offline] = sockets;
+    online.frame("ready", 5);
+    offline.frame("ready", 5);
+    assert.deepEqual(await Promise.all(watches), ["refresh", "refresh"]);
+
+    offline.emit("close");
+    assert.equal(await next(b), "refresh");
+    online.frame("event", 6, "delete");
+    assert.equal(await next(a), "refresh");
+    assert.deepEqual(await lab.history(a, ...channel), []);
+
+    async function replay(delay) {
+        t.mock.timers.tick(delay);
+        const socket = sockets.at(-1);
+        assert.equal(socket.url, offline.url + "?epoch=boot&seq=5");
+        const pending = next(b);
+        socket.frame("event", 6, "delete");
+        assert.equal(await Promise.race([pending, setImmediate("waiting")]), "waiting");
+        return { socket, pending };
+    }
+    const interrupted = await replay(1000);
+    interrupted.socket.emit("close");
+    assert.equal(await interrupted.pending, "refresh");
+    const resumed = await replay(2000);
+    resumed.socket.frame("ready", 6);
+    assert.equal(await resumed.pending, "resync");
+    await lab.community(b, channel[0]);
+    assert.deepEqual(await lab.history(b, ...channel), []);
+
+    // A denied upgrade must supersede the queued offline refresh, even before B waits.
+    resumed.socket.emit("close");
+    await setImmediate();
+    t.mock.timers.tick(4000);
+    const denied = sockets[4];
+    assert.equal(denied.url, offline.url + "?epoch=boot&seq=6");
+    const response = Object.assign(Readable.from([]), { statusCode: 403 });
+    denied.emit("unexpected-response", null, response);
+    assert.equal(response.destroyed, true);
+    assert.equal(await next(b), "revoked");
+    const active = next(a);
+    assert.equal(await Promise.race([active, setImmediate("waiting")]), "waiting");
+    online.frame("event", 7, "create");
+    assert.equal(await active, "refresh");
+    a.sender.emit("destroyed");
+    assert.equal(await next(a), "closed");
+    t.mock.timers.tick(30_000);
+    assert.equal(sockets.length, 5);
+    assert.equal(await next(b), "revoked");
+    lab.unwatch(b, key);
+    assert.equal(await next(b), "closed");
+    assert.ok(sockets.every(socket => socket.closed));
+    for (const event of [a, b]) assert.equal(event.sender.listenerCount("destroyed"), 0);
 });
 
 test("polls the verified channel anonymously without repeating discovery", async t => {
