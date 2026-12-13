@@ -13,6 +13,20 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
+  identity:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/identity
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --permission --no-addons --allow-fs-read=. --test-isolation=none --test test/*.test.mjs
   gateway:
     runs-on: ubuntu-latest
     steps:
