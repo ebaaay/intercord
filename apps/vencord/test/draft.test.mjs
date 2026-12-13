@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeDraft, clearSentDraft, hasReplyTarget, reconcileDelivery } from "../plugin/draft.ts";
+import { changeDraft, clearSentDraft, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
 
 const reply = { id: "parent", discordId: "44" };
 const draft = { text: "Hi", reply, failedNonce: "retry", plain: true };
@@ -23,14 +23,14 @@ test("a changed payload drops the old nonce and keeps the active editor", () => 
 });
 
 test("pending delivery ignores edits, cancellation and new reply targets", () => {
-    const pending = { ...draft, sending: true };
+    const pending = { ...draft, sending: { nonce: draft.failedNonce } };
     assert.equal(changeDraft(pending, "edited", reply), pending);
     assert.equal(changeDraft(pending, draft.text), pending);
     assert.equal(changeDraft(pending, draft.text, { id: "other" }), pending);
 });
 
 test("a successful retry clears the payload but keeps the fallback editor usable", () => {
-    const pending = { ...draft, sending: true };
+    const pending = { ...draft, sending: { nonce: draft.failedNonce } };
     const cleared = clearSentDraft(pending);
     assert.deepEqual(cleared, { text: "", plain: true });
     const next = changeDraft(cleared, "Second message");
@@ -51,18 +51,66 @@ test("reply navigation only clears search for a parent in the unfiltered page", 
     assert.equal(hasReplyTarget({ text: "" }, [reply]), false);
 });
 
-test("a nonce replay outside the latest 50 refreshes history without appending or regressing the tail", () => {
-    const page = Array.from({ length: 50 }, (_, i) => ({ id: "m" + (i + 3) }));
-    let current = [...page];
-    let polls = 0;
-    const append = message => { current = [...current, message].slice(-50); };
-    const refresh = () => { polls++; }; // Deliberately leave the authoritative read in flight.
-    reconcileDelivery(draft, { id: "m1" }, append, refresh);
-    assert.equal(polls, 1);
-    assert.deepEqual(current, page);
-    assert.equal(current.at(-1).id, "m52");
+test("falling back during a pending send preserves the textarea, reply and retry identity", async () => {
+    const other = { text: "Another channel" };
+    let drafts = new Map([["general", { text: "Hi", reply }], ["news", other]]);
+    const current = () => drafts.get("general");
+    const update = change => { drafts = updateChannelDraft(drafts, "general", change); };
+    const attempts = [];
+    const first = Promise.withResolvers();
+    function send(draft, nonce) {
+        attempts.push({ text: draft.text, reply: draft.reply, nonce });
+        return attempts.length === 1 ? first.promise : Promise.resolve();
+    }
 
-    reconcileDelivery(changeDraft(draft, "New post"), { id: "m53" }, append, refresh);
-    assert.equal(polls, 1);
-    assert.equal(current.at(-1).id, "m53");
+    const pending = deliverDraft(current(), update, send);
+    assert.equal(current().sending.nonce, attempts[0].nonce);
+    update(value => ({ ...value, plain: true })); // The native editor's error boundary fires.
+    first.reject(new Error("Lost acknowledgement"));
+    assert.equal(await pending, false);
+    assert.deepEqual(current(), { text: "Hi", reply, plain: true, sending: undefined, failedNonce: attempts[0].nonce });
+
+    assert.equal(await deliverDraft(current(), update, send), true);
+    assert.deepEqual(attempts[1], attempts[0]);
+    assert.deepEqual(current(), { text: "", plain: true });
+    update(changeDraft(current(), "Next post"));
+    assert.equal(await deliverDraft(current(), update, send), true);
+    assert.notEqual(attempts[2].nonce, attempts[0].nonce);
+    assert.equal(attempts[2].reply, undefined);
+    assert.equal(drafts.get("news"), other);
+});
+
+test("late completion does not recreate a removed draft", async () => {
+    for (const lost of [false, true]) {
+        let drafts = new Map([["general", { text: "Hi", reply }]]);
+        const update = change => { drafts = updateChannelDraft(drafts, "general", change); };
+        const ack = Promise.withResolvers();
+        const pending = deliverDraft(drafts.get("general"), update, () => ack.promise);
+        drafts = new Map();
+        if (lost) ack.reject(new Error("offline"));
+        else ack.resolve();
+        assert.equal(await pending, !lost);
+        assert.equal(drafts.has("general"), false);
+    }
+});
+
+test("a late completion cannot settle a newer send after the same channel reopens", async () => {
+    for (const lost of [false, true]) {
+        let drafts = new Map([["general", { text: "First" }]]);
+        const update = change => { drafts = updateChannelDraft(drafts, "general", change); };
+        const current = () => drafts.get("general");
+        const first = Promise.withResolvers();
+        const second = Promise.withResolvers();
+        const oldSend = deliverDraft(current(), update, () => first.promise);
+        drafts = new Map([["general", { text: "Second", plain: true }]]);
+        const newSend = deliverDraft(current(), update, () => second.promise);
+        const pending = current();
+        if (lost) first.reject(new Error("offline"));
+        else first.resolve();
+        await oldSend;
+        assert.equal(current(), pending);
+        second.resolve();
+        assert.equal(await newSend, true);
+        assert.deepEqual(current(), { text: "", plain: true });
+    }
 });

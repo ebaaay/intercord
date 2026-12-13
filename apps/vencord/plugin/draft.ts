@@ -4,8 +4,17 @@ export interface Draft {
     text: string;
     reply?: Message;
     plain?: boolean;
-    sending?: boolean;
+    sending?: { nonce: string };
     failedNonce?: string;
+}
+
+export type DraftChange = Draft | ((current: Draft) => Draft);
+export type SendDraft = (draft: Draft, nonce: string) => Promise<void>;
+
+export function updateChannelDraft(drafts: Map<string, Draft>, channel: string, change: DraftChange) {
+    const current = drafts.get(channel) ?? { text: "" };
+    const next = typeof change === "function" ? change(current) : change;
+    return next === current ? drafts : new Map(drafts).set(channel, next);
 }
 
 // Retries of an unconfirmed write must keep their nonce until the operator
@@ -26,9 +35,17 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
     return !!reply && !!messages?.some(message => message.id === reply.id);
 }
 
-// Replaying a nonce may confirm a post older than the latest page. It emits
-// no new live event, so explicitly refresh instead of appending the old row.
-export function reconcileDelivery(draft: Draft, saved: Message, append: (message: Message) => void, refresh: () => void) {
-    if (draft.failedNonce) refresh();
-    else append(saved);
+// Settle only this attempt, even if the channel is removed and reopened.
+// The current draft may have switched to the textarea while we waited.
+export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft) {
+    const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
+    update({ ...draft, sending: attempt });
+    try {
+        await send(draft, attempt.nonce);
+    } catch {
+        update(current => current.sending === attempt ? { ...current, sending: undefined, failedNonce: attempt.nonce } : current);
+        return false;
+    }
+    update(current => current.sending === attempt ? clearSentDraft(current) : current);
+    return true;
 }

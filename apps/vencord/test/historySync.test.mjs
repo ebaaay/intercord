@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createHistorySync } from "../plugin/historySync.ts";
+
+test("a nonce replay outside the latest 50 refreshes history without appending or regressing the tail", async () => {
+    const sync = createHistorySync();
+    const page = Array.from({ length: 50 }, (_, i) => ({ id: "m" + (i + 3) }));
+    let current = [...page];
+    let polls = 0;
+    const append = message => { current = [...current, message].slice(-50); };
+    const refresh = () => { polls++; }; // Leave the authoritative read in flight.
+    await sync.write(async () => ({ id: "m1" }), append, refresh, true);
+    assert.equal(polls, 1);
+    assert.deepEqual(current, page);
+    assert.equal(current.at(-1).id, "m52");
+
+    await sync.write(async () => ({ id: "m53" }), append, refresh);
+    assert.equal(polls, 1);
+    assert.deepEqual(current, [...page.slice(1), { id: "m53" }]);
+});
+
+test("late create and edit acknowledgements never overwrite a newer live page", async () => {
+    const first = { id: "m1", content: "First" };
+    const second = { ...first, content: "Second" };
+    for (const latest of [[], [second]]) {
+        const sync = createHistorySync();
+        let page = [];
+        let polls = 0;
+        const ack = Promise.withResolvers();
+        const write = sync.write(() => ack.promise, row => { page = [row]; }, () => { polls++; });
+        for (const next of [[first], latest]) {
+            const accept = sync.beginRead();
+            assert.equal(accept(), true);
+            page = next;
+        }
+        ack.resolve(first);
+        await write;
+        assert.equal(page, latest);
+        assert.equal(polls, 1);
+    }
+});
+
+test("a fast acknowledgement wins over a history read that started before it", async () => {
+    const sync = createHistorySync();
+    const accept = sync.beginRead();
+    const applied = [];
+    await sync.write(async () => "new", saved => applied.push(saved), assert.fail);
+    assert.deepEqual(applied, ["new"]);
+    assert.equal(accept(), false);
+    assert.equal(sync.beginRead()(), true);
+});
+
+test("concurrent writes reconcile out-of-order responses; failures do not invalidate a pending read", async () => {
+    const sync = createHistorySync();
+    const first = Promise.withResolvers();
+    const events = [];
+    const apply = row => events.push(row);
+    const refresh = () => events.push("refresh");
+    const late = sync.write(() => first.promise, apply, refresh);
+    await sync.write(async () => "second", apply, refresh);
+    first.resolve("first");
+    await late;
+    assert.deepEqual(events, ["second", "refresh"]);
+
+    const accept = sync.beginRead();
+    await assert.rejects(sync.write(async () => { throw new Error("offline"); }, apply, refresh), /offline/);
+    assert.equal(accept(), true);
+    assert.deepEqual(events, ["second", "refresh"]);
+});

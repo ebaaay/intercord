@@ -1,5 +1,5 @@
 import * as DataStore from "@api/DataStore";
-import { useEffect, useMemo, useState } from "@webpack/common";
+import { useLayoutEffect, useMemo, useState } from "@webpack/common";
 
 import type { Channel } from "./chat";
 
@@ -12,6 +12,7 @@ interface Preferences {
 
 interface Directory {
     domain: string;
+    origin: string;
     id: string;
     channels: Channel[];
 }
@@ -93,7 +94,7 @@ export function observeReadTail(tail: Element, filter: string, markRead: () => v
 }
 
 export function createReadTracker(channels: Channel[]) {
-    const latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
+    let latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
     let seen = new Map<string, string>();
     let pinned = new Set<string>();
     let muted = new Set<string>();
@@ -109,23 +110,47 @@ export function createReadTracker(channels: Channel[]) {
         else pending.push(action);
     }
 
+    function refreshUnread(previous?: typeof latest) {
+        const next = new Set<string>();
+        for (const [id, message] of latest) {
+            // A live history read can be ahead of the directory. A repeated
+            // advertisement is not evidence that a new message arrived.
+            if (!message) continue;
+            const isUnread = previous?.get(id) === message ? unread.has(id) : seen.get(id) !== message;
+            if (isUnread) next.add(id);
+        }
+        unread = next;
+    }
+
+    function acknowledge(id: string, message: string, advertised?: string) {
+        if (!latest.has(id)) return false;
+        // An acknowledgement queued during hydration covers what was visible
+        // then, not a different tail announced while storage was unavailable.
+        const current = latest.get(id);
+        const coversTail = current === advertised || current === message;
+        if (!coversTail && !unread.has(id)) return false;
+        const cleared = coversTail && unread.delete(id);
+        if (!cleared && seen.get(id) === message) return false;
+        seen.set(id, message);
+        return true;
+    }
+
     const actions = {
         markRead(channelId: string, messageId: string) {
+            const advertised = latest.get(channelId);
             change(() => {
-                if (!latest.has(channelId) || (seen.get(channelId) === messageId && !unread.has(channelId))) return;
-                // A poll may already have advanced beyond the opening directory.
-                latest.set(channelId, messageId);
-                seen.set(channelId, messageId);
-                unread.delete(channelId);
-                save?.();
+                if (acknowledge(channelId, messageId, advertised)) save?.();
             });
         },
         markAll() {
+            const advertised = latest;
             change(() => {
-                if (!unread.size) return;
-                for (const id of unread) seen.set(id, latest.get(id)!);
-                unread.clear();
-                save?.();
+                let changed = false;
+                for (const id of unread) {
+                    const message = advertised.get(id);
+                    if (message && acknowledge(id, message, message)) changed = true;
+                }
+                if (changed) save?.();
             });
         },
         togglePin(channelId: string) {
@@ -151,16 +176,22 @@ export function createReadTracker(channels: Channel[]) {
     };
 
     return {
+        updateChannels(channels: Channel[]) {
+            if (latest.size === channels.length && channels.every(c =>
+                latest.has(c.id) && latest.get(c.id) === c.latestMessageId)) return false;
+            const previous = latest;
+            latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
+            if (!save) return false;
+            refreshUnread(previous);
+            return true;
+        },
         subscribe(key: string, notify: () => void) {
             const stop = hydrate<Preferences>(key, stored => {
                 seen = stored?.seen ?? new Map();
                 pinned = stored?.pinned ?? new Set();
                 muted = stored?.muted ?? new Set();
                 hideMuted = stored?.hideMuted ?? false;
-                unread = new Set();
-                for (const [id, message] of latest) {
-                    if (message && seen.get(id) !== message) unread.add(id);
-                }
+                refreshUnread();
                 save = () => {
                     DataStore.set(key, { seen, pinned, muted, hideMuted }).catch(() => {});
                     notify();
@@ -171,17 +202,30 @@ export function createReadTracker(channels: Channel[]) {
             return () => {
                 stop();
                 save = undefined;
+                pending.length = 0;
             };
         },
-        snapshot: () => ({ ...actions, pinned: new Set(pinned), unread: new Set(unread), muted: new Set(muted), hideMuted })
+        // Visibility may be temporary. Hide absent channels without deleting
+        // the user's stored preferences if access is restored later.
+        snapshot: () => ({
+            ...actions, hideMuted, unread: new Set(unread),
+            pinned: new Set([...pinned].filter(id => latest.has(id))),
+            muted: new Set([...muted].filter(id => latest.has(id)))
+        })
     };
 }
 
 export function useReadState(accountId: string, address: string, server?: Directory) {
     const key = server && `intercord:read-state:${accountId}:${server.domain}:${server.id}`;
-    const state = useMemo(() => createReadTracker(server?.channels ?? []), [address, key, server?.channels]);
+    // Replacing a directory is not a new session. Only a scope change may
+    // tear down hydration, its retry timer and queued user actions.
+    const state = useMemo(() => createReadTracker([]), [address, key, server?.origin]);
     const [version, refresh] = useState(0);
-    useEffect(() => {
+    const channels = server?.channels;
+    useLayoutEffect(() => {
+        if (channels && state.updateChannels(channels)) refresh(v => v + 1);
+    }, [state, channels]);
+    useLayoutEffect(() => {
         if (key) return state.subscribe(key, () => refresh(v => v + 1));
     }, [key, state]);
     return useMemo(() => state.snapshot(), [state, version]);

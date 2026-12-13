@@ -8,8 +8,10 @@ const modules = {
     "@api/DataStore": `
         const data = new Map();
         export const failures = new Set();
+        export const reads = [];
         export const writes = [];
         export async function get(key) {
+            reads.push(key);
             if (failures.has(key)) throw new Error("Storage unavailable");
             return structuredClone(data.get(key));
         }
@@ -18,15 +20,21 @@ const modules = {
             data.set(key, structuredClone(value));
         }
     `,
-    "@webpack/common": "export let useEffect, useMemo, useState;"
+    "@webpack/common": `
+        export let useEffect, useLayoutEffect, useMemo, useState;
+        export function install(mock) {
+            ({ useEffect, useLayoutEffect, useMemo, useState } = mock);
+        }
+    `
 };
 const hooks = registerHooks({
     resolve(name, context, next) {
         return next(Object.hasOwn(modules, name) ? "data:text/javascript," + encodeURIComponent(modules[name]) : name, context);
     }
 });
-const { createReadTracker, observeReadTail, trackLastChannel } = await import("../plugin/readState.ts");
+const { createReadTracker, observeReadTail, trackLastChannel, useReadState } = await import("../plugin/readState.ts");
 const store = await import("@api/DataStore");
+const { install } = await import("@webpack/common");
 hooks.deregister();
 
 const channels = [
@@ -205,4 +213,159 @@ test("a visible unfiltered tail is required; tab and channel changes invalidate 
     observers[2].intersect(1);
     assert.deepEqual(reads, ["latest"]);
     assert.ok(observers.every(observer => observer.stopped));
+});
+
+// Run the actual hook across directory replacements. No React dependency is
+// needed here: memo slots, effect cleanup and state invalidation are enough.
+function readHook(t) {
+    const slots = [];
+    const effects = [];
+    let index, dirty;
+    function useMemo(make, deps) {
+        const i = index++;
+        const prior = slots[i];
+        if (!prior || deps.some((d, j) => d !== prior.deps[j])) slots[i] = { deps, value: make() };
+        return slots[i].value;
+    }
+    function useEffect(start, deps) {
+        const previous = slots[index];
+        const current = useMemo(() => ({}), deps);
+        if (previous?.value === current) return;
+        effects.push(() => {
+            previous?.value.stop?.();
+            current.stop = start();
+        });
+    }
+    function useState(initial) {
+        const state = useMemo(() => ({ value: initial }), []);
+        return [state.value, update => { state.value = update(state.value); dirty = true; }];
+    }
+    install({ useMemo, useState, useEffect, useLayoutEffect: useEffect });
+    t.after(() => slots.forEach(slot => slot.value?.stop?.()));
+    return (...args) => {
+        for (let n = 0; n < 10; n++) {
+            index = 0;
+            dirty = false;
+            const read = useReadState(...args);
+            for (const run of effects.splice(0)) run();
+            if (!dirty) return read;
+        }
+        assert.fail("read state did not settle");
+    };
+}
+
+const server = { domain: "games.example", origin: "https://chat.example", id: "retro", channels };
+
+test("a directory refresh during hydration keeps queued pins and mutes in one subscription", async t => {
+    const render = readHook(t);
+    const key = "intercord:read-state:refresh:games.example:retro";
+    const before = render("refresh", "games.example/retro", server);
+    before.togglePin("news");
+    before.toggleMute("general");
+    const next = { ...server, channels: [channels[0], { id: "news", latestMessageId: "n2" }] };
+    const pending = render("refresh", "games.example/retro", next);
+    await setImmediate();
+    const hydrated = render("refresh", "games.example/retro", next);
+    assert.deepEqual([...hydrated.pinned], ["news"]);
+    assert.deepEqual([...hydrated.muted], ["general"]);
+    assert.equal(pending.togglePin, before.togglePin);
+    assert.equal(store.reads.filter(k => k === key).length, 1);
+    assert.deepEqual([...hydrated.unread], ["general", "news"]);
+    const saved = await store.get(key);
+    assert.deepEqual(saved.pinned, hydrated.pinned);
+    assert.deepEqual(saved.muted, hydrated.muted);
+});
+
+test("refresh does not restart a failed read or discard actions waiting for recovery", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const render = readHook(t);
+    const key = "intercord:read-state:backoff:games.example:retro";
+    await store.set(key, { pinned: new Set(["news"]), muted: new Set(), seen: new Map(), hideMuted: true });
+    store.failures.add(key);
+    t.after(() => store.failures.delete(key));
+    const writes = store.writes.length;
+    const state = render("backoff", "games.example/retro", server);
+    await setImmediate();
+    state.togglePin("general");
+    t.mock.timers.tick(500);
+    const next = { ...server, channels: [...channels, { id: "new" }] };
+    render("backoff", "games.example/retro", next).toggleMute("new");
+    await setImmediate();
+    assert.equal(store.writes.length, writes);
+    assert.equal(store.reads.filter(k => k === key).length, 1);
+    store.failures.delete(key);
+    t.mock.timers.tick(500);
+    await setImmediate();
+    const hydrated = render("backoff", "games.example/retro", next);
+    assert.equal(store.reads.filter(k => k === key).length, 2);
+    assert.deepEqual(hydrated.pinned, new Set(["news", "general"]));
+    assert.deepEqual(hydrated.muted, new Set(["new"]));
+    assert.equal(hydrated.hideMuted, true);
+});
+
+test("switching account, discovery domain, operator or community cancels pending actions", async t => {
+    const render = readHook(t);
+    for (const [name, change] of Object.entries({
+        account: {}, domain: { domain: "elsewhere.example" }, origin: { origin: "https://elsewhere.example" }, id: { id: "other" }
+    })) {
+        const before = render(name, "games.example/retro", server);
+        before.togglePin("news");
+        const account = name === "account" ? "another" : name;
+        const after = { ...server, ...change };
+        const current = render(account, "games.example/retro", after);
+        before.toggleMute("general");
+        await setImmediate();
+        const hydrated = render(account, "games.example/retro", after);
+        assert.equal(hydrated.pinned.size, 0);
+        assert.equal(hydrated.muted.size, 0);
+        assert.notEqual(current.togglePin, before.togglePin);
+        assert.equal(await store.get(`intercord:read-state:${name}:games.example:retro`), undefined);
+    }
+});
+
+test("refresh reconciles changed and removed channels without undoing a newer history read", async t => {
+    const render = readHook(t);
+    const open = channels => render("tails", "games.example/retro", { ...server, channels });
+    open(channels);
+    await setImmediate();
+    const first = open(channels);
+    first.markRead("general", "m2");
+    first.togglePin("news");
+    first.toggleMute("news");
+    const writes = store.writes.length;
+
+    const refreshed = open([{ ...channels[0] }, { id: "arcade", latestMessageId: "a1" }]);
+    assert.deepEqual([...refreshed.unread], ["arcade"]);
+    assert.equal(refreshed.pinned.size, 0);
+    assert.equal(refreshed.muted.size, 0);
+    first.togglePin("news");
+    first.toggleMute("news");
+    assert.equal(store.writes.length, writes);
+
+    const caughtUp = open([{ id: "general", latestMessageId: "m2" }, { id: "arcade" }]);
+    assert.equal(caughtUp.unread.size, 0);
+    const newer = open([{ id: "general", latestMessageId: "m3" }, { ...channels[1] }]);
+    assert.deepEqual([...newer.unread], ["general", "news"]);
+    assert.deepEqual([...newer.pinned], ["news"]);
+    assert.deepEqual([...newer.muted], ["news"]);
+    assert.equal(store.writes.length, writes);
+});
+
+test("queued read actions cannot acknowledge later arrivals or mutate absent channels", async t => {
+    const render = readHook(t);
+    for (const action of ["one", "all"]) {
+        const first = render(action, "games.example/retro", server);
+        if (action === "one") first.markRead("general", "m1");
+        else first.markAll();
+        first.toggleMute("news");
+        const updated = { ...server, channels: [{ id: "general", latestMessageId: "m2" }, { id: "new", latestMessageId: "a" }] };
+        render(action, "games.example/retro", updated);
+        await setImmediate();
+        const read = render(action, "games.example/retro", updated);
+        assert.deepEqual([...read.unread], ["general", "new"]);
+        const saved = await store.get(`intercord:read-state:${action}:games.example:retro`);
+        assert.ok(saved, "the original read marker was dropped");
+        assert.deepEqual(saved.seen, new Map([["general", "m1"]]));
+        assert.equal(saved.muted.size, 0);
+    }
 });
