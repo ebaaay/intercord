@@ -20,6 +20,7 @@ import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
+import { handleSearchKey } from "./messageKeys";
 import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
 import { createHistorySync } from "./historySync";
 
@@ -413,13 +414,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             <label className={classes(search.searchBar, "ic-search")}>
                 <input type="search" aria-label="Search recent messages" placeholder={`Search #${channel.name}`}
                     value={filter} onChange={e => setFilter(e.target.value)}
-                    onKeyDown={e => {
-                        if (e.key !== "Escape") e.stopPropagation();
-                        else if (filter) {
-                            e.preventDefault();
-                            setFilter("");
-                        }
-                    }} />
+                    onKeyDown={e => handleSearchKey(e, filter, setFilter)} />
                 <SearchIcon size="custom" width={16} height={16} color="currentColor" aria-hidden />
             </label>
         </>}>
