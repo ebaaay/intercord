@@ -6,10 +6,13 @@
 
 [Discovery](../apps/vencord/plugin/discover.ts) checks the community ID against operator metadata. A [pin](../apps/vencord/plugin/index.tsx) saves an address. The invite action copies that address without granting access. [Gateway routes](../services/elixir/gateway/lib/gateway/router.ex) serve public history and optional [Lab guest writes](../services/elixir/gateway/lib/gateway/lab_store.ex).
 
-Two experimental components are separate from chat. The gateway advertises no membership capability.
+The gateway exposes no membership routes or capability. These experiments run separately from chat:
 
+- [MembershipAdmission](../services/elixir/gateway/lib/gateway/membership_admission.ex) assumes a trusted caller has verified identity and eligibility for the exact operator and community. `recover` reads membership without joining. `admit` permits direct joins by policy or redeems a limited-use, expiring invite in the same operation that records membership. An invalid invite never falls back to direct admission. An exact retry returns the active result without spending another use. `leave` changes the revision so a delayed retry cannot rejoin the member. Restarting the process loses memberships and invites.
 - [HostSessions](../services/elixir/gateway/lib/gateway/host_sessions.ex) assumes a trusted caller has verified identity and membership. It stores token digests in memory and forgets sessions on restart. Its `leave` operation clears matching sessions but cannot end membership or prevent reissue.
 - The [desktop helper](../apps/vencord/plugin/hostSessions.ts) holds a credential in memory for one approved domain, operator, community and member. Clearing it locally does not revoke it on the host.
+
+Before connecting these components, bind session issuance to the active membership revision in one transaction. A prior `recover` result can go stale if the member leaves before issuance.
 
 ## Proposed desktop join flow
 
