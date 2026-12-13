@@ -36,6 +36,16 @@ defmodule Intercord.Gateway.ChatTest do
   defp send_message(body, path \\ @path), do: post(client(), path, Jason.encode!(body))
   defp history(path \\ @path), do: get(build_conn(), path) |> json_response(200)
 
+  defp discord_path do
+    general = Enum.find(history(@directory)["channels"], &(&1["id"] == "general"))
+    "/api/v10/channels/#{general["discordId"]}/messages"
+  end
+
+  defp assert_snowflake(id) do
+    assert id =~ ~r/\A[1-9][0-9]{0,19}\z/
+    assert String.to_integer(id) <= 18_446_744_073_709_551_615
+  end
+
   defp latest do
     doc = get(build_conn(), @directory) |> json_response(200)
     Enum.find(doc["channels"], &(&1["id"] == "general"))["latestMessageId"]
@@ -74,9 +84,116 @@ defmodule Intercord.Gateway.ChatTest do
     assert json_response(send_message(@body), 401)
   end
 
+  test "v10 projects the same public history, newest first, with directory identities" do
+    %{"channels" => channels, "members" => members} = history(@directory)
+    by_id = Map.new(members, &{&1["id"], &1})
+    directory_ids = Enum.map(channels ++ members, & &1["discordId"])
+
+    message_ids =
+      Enum.flat_map(channels, fn channel ->
+        path = "/api/v10/channels/#{channel["discordId"]}/messages"
+        conn = get(build_conn(), path <> "?limit=50")
+        assert get_resp_header(conn, "access-control-allow-origin") == ["*"]
+        assert get_resp_header(conn, "cache-control") == ["no-store"]
+        page = json_response(conn, 200)
+        assert history(path) == page
+        assert history(path <> "?limit=1") == Enum.take(page, 1)
+        legacy = history("/v1/channels/#{channel["id"]}/messages")
+        assert length(page) == length(legacy)
+
+        for {message, original} <- Enum.zip(page, Enum.reverse(legacy)) do
+          member = Map.fetch!(by_id, original["authorId"])
+          assert message["channel_id"] == channel["discordId"]
+          assert message["intercord_id"] == original["id"]
+          assert message["content"] == original["content"]
+          assert message["timestamp"] == original["createdAt"]
+          assert %{"edited_timestamp" => nil, "type" => 0, "flags" => 0} = message
+          refute Map.has_key?(message, "message_reference")
+          assert message["mention_everyone"] == false
+
+          for field <- ~w(mentions mention_roles attachments embeds),
+              do: assert(message[field] == [])
+
+          assert message["author"] == %{
+                   "id" => member["discordId"],
+                   "username" => member["id"],
+                   "global_name" => member["name"],
+                   "avatar" => nil,
+                   "discriminator" => "0"
+                 }
+
+          {:ok, time, 0} = DateTime.from_iso8601(message["timestamp"])
+          millis = div(String.to_integer(message["id"]), 4_194_304) + 1_420_070_400_000
+          assert millis == DateTime.to_unix(time, :millisecond)
+          message["id"]
+        end
+      end)
+
+    ids = directory_ids ++ message_ids
+    Enum.each(ids, &assert_snowflake/1)
+    assert Enum.uniq(ids) == ids
+  end
+
+  test "v10 accepts only a directory channel ID and a single recent-page limit" do
+    path = discord_path()
+    assert history(path <> "?limit=12") == Enum.take(history(path), 12)
+
+    for query <-
+          ~w(limit= limit=0 limit=-1 limit=51 limit=1.5 limit=1&limit=2 before=1 after=2 around=3 limit=50&before=1 channel_id=general) do
+      assert json_response(get(build_conn(), path <> "?" <> query), 400)
+    end
+
+    for id <- ~w(general 0 18446744073709551616) do
+      assert json_response(get(build_conn(), "/api/v10/channels/#{id}/messages"), 404)
+    end
+  end
+
   describe "configured private lab" do
     @describetag :tmp_dir
     setup :lab
+
+    test "v10 preserves references across edits, missing page parents and deletion", %{opts: opts} do
+      path = discord_path()
+      fixture = List.last(history(path))
+      body = Map.put(@body, :replyTo, fixture["intercord_id"])
+      sent = json_response(send_message(body), 200)
+      [parent] = history(path <> "?limit=1")
+      assert parent["message_reference"]["message_id"] == fixture["id"]
+      assert parent["intercord_id"] == sent["id"]
+      assert parent["author"]["username"] == "guest"
+      assert parent["author"]["global_name"] == "Lab guest"
+
+      edit = Jason.encode!(%{content: "edited"})
+      target = @path <> "/" <> sent["id"]
+      edited = json_response(patch(client(), target, edit), 200)
+      assert [changed] = history(path <> "?limit=1")
+
+      assert changed == %{
+               parent
+               | "content" => "edited",
+                 "edited_timestamp" => edited["editedAt"]
+             }
+
+      body = %{body | nonce: "reply", replyTo: sent["id"]}
+      assert json_response(send_message(body), 200)
+      [reply] = history(path <> "?limit=1")
+      assert reply["type"] == 19
+      refute Map.has_key?(reply, "referenced_message")
+      assert String.to_integer(reply["id"]) > String.to_integer(parent["id"])
+
+      assert reply["message_reference"] == %{
+               "channel_id" => parent["channel_id"],
+               "message_id" => parent["id"],
+               "intercord_id" => sent["id"]
+             }
+
+      assert json_response(delete(client(), target), 200)
+      deleted = Map.put(reply, "referenced_message", nil)
+      assert history(path <> "?limit=1") == [deleted]
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert history(path <> "?limit=1") == [deleted]
+    end
 
     test "public directory advances only the posted channel and exposes only the message ID" do
       before = json_response(get(build_conn(), @directory), 200)
@@ -107,6 +224,7 @@ defmodule Intercord.Gateway.ChatTest do
     end
 
     test "enforces public and guest permissions on every route", %{tmp_dir: tmp} do
+      discord = discord_path()
       original = Application.fetch_env!(:gateway, :retro_directory)
       on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
       sent = json_response(send_message(@body), 200)
@@ -129,12 +247,14 @@ defmodule Intercord.Gateway.ChatTest do
 
         if type == "role" do
           assert json_response(get(build_conn(), @path), 403)
+          assert json_response(get(build_conn(), discord), 403)
           refute latest()
           directory = json_response(get(build_conn(), @directory), 200)
           refute Enum.any?(directory["channels"], &(&1["id"] == "general"))
         else
           assert latest() == sent["id"]
           assert List.last(history()) == sent
+          assert hd(history(discord))["intercord_id"] == sent["id"]
         end
 
         assert json_response(send_message(@body), 403)
@@ -209,6 +329,32 @@ defmodule Intercord.Gateway.ChatTest do
       path = @path <> "/" <> original.id
       updated = patch(client(), path, Jason.encode!(%{content: "edited"})) |> json_response(200)
       assert json_response(send_message(@body), 200) == updated
+    end
+
+    test "legacy tombstones and timestamp ties keep monotonic IDs after restart", %{opts: opts} do
+      path = discord_path()
+      origin = opts[:origin]
+      time = "2026-01-01T12:00:00.000Z"
+      message = %{id: "guest-1", authorId: "guest", content: "a", createdAt: time}
+      reply = Map.merge(message, %{id: "guest-3", replyTo: "guest-2"})
+
+      :ok =
+        :dets.insert(LabStore, [
+          {{origin, "general", "one"}, 1, message},
+          {{origin, "general", "two"}, 2, nil, "legacy hash"},
+          {{origin, "general", "three"}, 3, reply, "legacy hash"}
+        ])
+
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      [latest, first] = history(path <> "?limit=2")
+      assert %{"referenced_message" => nil, "message_reference" => reference} = latest
+      assert reference["intercord_id"] == "guest-2"
+      assert String.to_integer(first["id"]) < String.to_integer(reference["message_id"])
+      assert String.to_integer(reference["message_id"]) < String.to_integer(latest["id"])
+      stop_supervised!(LabStore)
+      start_supervised!({LabStore, opts})
+      assert history(path <> "?limit=2") == [latest, first]
     end
 
     test "replies require a live target in the same channel and bind the nonce to it" do
@@ -289,8 +435,14 @@ defmodule Intercord.Gateway.ChatTest do
         end
 
       assert history() == Enum.drop(messages, 2)
+      discord = discord_path()
+      page = history(discord)
+      assert Enum.map(page, & &1["intercord_id"]) == Enum.map(Enum.reverse(history()), & &1["id"])
+      assert length(Enum.uniq_by(page, & &1["id"])) == 50
+      assert page == Enum.sort_by(page, &String.to_integer(&1["id"]), :desc)
       stop_supervised!(LabStore)
       start_supervised!({LabStore, opts})
+      assert history(discord) == page
       assert history() == Enum.drop(messages, 2)
       assert json_response(send_message(%{@body | nonce: "n1"}), 200) == hd(messages)
       assert json_response(send_message(%{@body | nonce: "n1", content: "changed"}), 409)

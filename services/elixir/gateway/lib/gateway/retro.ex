@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Retro do
   @moduledoc "Retro Games sample with a fixed roster and operator-configured permissions."
 
-  alias Intercord.Gateway.{RoleConfig, Roles}
+  alias Intercord.Gateway.{DiscordHistory, Endpoint, RoleConfig, Roles}
 
   @members [
     {"mina", "Mina", ["owner", "member"]},
@@ -129,10 +129,13 @@ defmodule Intercord.Gateway.Retro do
 
   def id, do: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 
-  def load!(nil), do: RoleConfig.build!(%{}, @members, @channels)
-
   def load!(path) do
-    path |> RoleConfig.read!() |> RoleConfig.build!(@members, @channels)
+    config = if path, do: RoleConfig.read!(path), else: %{}
+    host = Application.fetch_env!(:gateway, Endpoint)[:url][:host]
+
+    config
+    |> RoleConfig.build!(@members, @channels)
+    |> DiscordHistory.identify(host, id())
   end
 
   def directory(latest \\ %{}) do

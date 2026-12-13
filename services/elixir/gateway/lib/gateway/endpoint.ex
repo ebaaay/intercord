@@ -9,5 +9,12 @@ defmodule Intercord.Gateway.Endpoint do
     Plug.Conn.put_resp_header(conn, "access-control-allow-origin", "*")
   end
 
+  defp public_reads(
+         %{method: "GET", path_info: ["api", "v10", "channels", _, "messages"]} = conn,
+         _opts
+       ) do
+    Plug.Conn.put_resp_header(conn, "access-control-allow-origin", "*")
+  end
+
   defp public_reads(conn, _opts), do: conn
 end

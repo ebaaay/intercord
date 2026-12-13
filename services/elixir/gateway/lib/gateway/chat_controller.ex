@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.ChatController do
   use Phoenix.Controller, formats: [:json]
 
-  alias Intercord.Gateway.{LabStore, Retro}
+  alias Intercord.Gateway.{DiscordHistory, LabStore, Retro}
 
   @retro_id Retro.id()
   @max_bytes 16_384
@@ -22,17 +22,48 @@ defmodule Intercord.Gateway.ChatController do
   def channels(conn, _params), do: error(conn, :not_found)
 
   def messages(conn, %{"channel_id" => channel}) do
-    with :ok <- Retro.authorize(channel, :history),
-         {:ok, recent} <- recent(channel) do
-      history = Enum.take(Retro.messages(channel) ++ recent, -50)
+    with {:ok, fixtures, recent, _ids} <- history(channel) do
+      history = Enum.take(fixtures ++ recent, -50)
       conn |> put_resp_header("cache-control", "no-store") |> json(history)
     else
       {:error, status} -> error(conn, status)
     end
   end
 
+  def discord_messages(conn, %{"channel_id" => id}) do
+    directory = Application.fetch_env!(:gateway, :retro_directory)
+
+    with {:ok, limit} <- history_limit(conn.query_string),
+         %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
+         {:ok, fixtures, recent, ids} <- history(channel.id) do
+      page = DiscordHistory.page(channel, directory.members, fixtures, recent, ids, limit)
+      conn |> put_resp_header("cache-control", "no-store") |> json(page)
+    else
+      nil -> error(conn, :not_found)
+      {:error, status} -> error(conn, status)
+    end
+  end
+
+  # Match the raw query so duplicate limits and unsupported cursors cannot be ignored.
+  defp history_limit(""), do: {:ok, 50}
+
+  defp history_limit("limit=" <> value) do
+    if value =~ ~r/\A(?:[1-9]|[1-4][0-9]|50)\z/,
+      do: {:ok, String.to_integer(value)},
+      else: {:error, :bad_request}
+  end
+
+  defp history_limit(_), do: {:error, :bad_request}
+
+  defp history(channel) do
+    with :ok <- Retro.authorize(channel, :history),
+         {:ok, recent, ids} <- recent(channel) do
+      {:ok, Retro.messages(channel), recent, ids}
+    end
+  end
+
   defp recent(channel) do
-    if Application.get_env(:gateway, :lab), do: LabStore.messages(channel), else: {:ok, []}
+    if Application.get_env(:gateway, :lab), do: LabStore.messages(channel), else: {:ok, [], %{}}
   end
 
   def create(conn, %{"channel_id" => channel}) do

@@ -1,13 +1,13 @@
 defmodule Intercord.Gateway.LabStore do
   @moduledoc """
-  Single-node store for the Retro Games lab only. Each DETS row contains
+  Single-node store for the Retro Games lab only. Each nonce row contains
   both the original request fingerprint and the current message or tombstone.
   An ordered index of live message keys per channel is rebuilt on restart.
   """
 
   use GenServer
 
-  alias Intercord.Gateway.Retro
+  alias Intercord.Gateway.{DiscordHistory, Retro}
 
   @page_size 50
   @window_ms 10_000
@@ -41,28 +41,51 @@ defmodule Intercord.Gateway.LabStore do
       origin: origin,
       sequence: 0,
       index: %{},
+      discord_ids: %{},
+      last_discord_id: nil,
       sent: [],
       limit: Keyword.get(opts, :limit, 10)
     }
 
-    restored =
+    {restored, timestamps} =
       :dets.foldl(
         fn
           {{^origin, _, _} = key, order, message}, acc ->
             # Existing lab rows predate edits and store the original message.
-            index(acc, key, order, message)
+            restore(acc, key, order, message)
 
           {{^origin, _, _} = key, order, message, _hash}, acc ->
-            index(acc, key, order, message)
+            restore(acc, key, order, message)
+
+          {{:deleted_creation_time, ^origin, order}, created_at}, {acc, times} ->
+            {acc, Map.put(times, order, {created_at, true})}
 
           _, acc ->
             acc
         end,
-        state,
+        {state, %{}},
         table
       )
 
+    # DETS has no iteration order. Replaying the sequence preserves IDs even
+    # when multiple posts share a millisecond or the system clock moved back.
+    restored =
+      Enum.reduce(Enum.sort(timestamps), restored, fn {order, {created_at, deleted}}, acc ->
+        assign_id(acc, order, created_at, deleted)
+      end)
+
     {:ok, restored}
+  end
+
+  defp restore({state, times}, key, order, message) do
+    time = {message && message.createdAt, is_nil(message)}
+    {index(state, key, order, message), Map.put_new(times, order, time)}
+  end
+
+  defp assign_id(state, order, created_at, deleted) do
+    id = DiscordHistory.next_guest_id(created_at, state.last_discord_id)
+    ids = Map.put(state.discord_ids, message_id(order), {id, deleted})
+    %{state | discord_ids: ids, last_discord_id: id}
   end
 
   @impl true
@@ -81,7 +104,14 @@ defmodule Intercord.Gateway.LabStore do
 
   def handle_call({:messages, channel}, _from, state) do
     tree = Map.get(state.index, channel, :gb_trees.empty())
-    {:reply, page(state.table, tree, []), state}
+
+    result =
+      with {:ok, messages} <- page(state.table, tree, []) do
+        keys = Enum.flat_map(messages, &[&1.id, &1[:replyTo]])
+        {:ok, messages, Map.take(state.discord_ids, keys)}
+      end
+
+    {:reply, result, state}
   end
 
   def handle_call({:post, channel, nonce, content, reply_to}, _from, state) do
@@ -138,7 +168,7 @@ defmodule Intercord.Gateway.LabStore do
                 {:edit, content} -> Map.merge(message, %{content: content, editedAt: timestamp()})
               end
 
-            persist(state, key, order, updated, hash)
+            persist(state, key, order, updated, hash, message.createdAt)
 
           _ ->
             {:reply, {:error, :service_unavailable}, state}
@@ -192,15 +222,36 @@ defmodule Intercord.Gateway.LabStore do
     end
   end
 
-  defp persist(state, key, order, message, hash) do
+  defp persist(state, key, order, message, hash, created_at \\ nil) do
     now = System.monotonic_time(:millisecond)
     sent = Enum.filter(state.sent, &(&1 > now - @window_ms))
 
     if length(sent) >= state.limit do
       {:reply, {:error, :too_many_requests}, state}
     else
-      with :ok <- :dets.insert(state.table, {key, order, message, hash}),
+      row = {key, order, message, hash}
+
+      # Keep the nonce row readable by older builds. A separate timestamp
+      # survives deletion without retaining the content of the parent.
+      rows =
+        if message,
+          do: [row],
+          else: [row, {{:deleted_creation_time, state.origin, order}, created_at}]
+
+      with :ok <- :dets.insert(state.table, rows),
            :ok <- :dets.sync(state.table) do
+        state =
+          cond do
+            order > state.sequence ->
+              assign_id(state, order, message.createdAt, false)
+
+            is_nil(message) ->
+              update_in(state.discord_ids[message_id(order)], &put_elem(&1, 1, true))
+
+            true ->
+              state
+          end
+
         state = index(%{state | sent: [now | sent]}, key, order, message)
         {:reply, {:ok, message || %{id: message_id(order)}}, state}
       else
