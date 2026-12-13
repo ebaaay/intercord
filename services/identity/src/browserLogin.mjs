@@ -161,11 +161,16 @@ function createLogin(options, paired) {
         };
     }
 
-    function retire(session) {
-        if (sessions.get(session.key) !== session) return;
+    // A native retirement needs only to drop the cookie binding, never call back into the router.
+    function detach(session) {
+        if (sessions.get(session.key) !== session) return false;
         sessions.delete(session.key);
         clearTimeout(session.timer);
-        session.slot.cancel();
+        return true;
+    }
+
+    function retire(session) {
+        if (detach(session)) session.slot.cancel();
     }
 
     // Browser review cannot extend the router's earlier native deadline.
@@ -178,6 +183,7 @@ function createLogin(options, paired) {
             // A failed shared clock retires every outstanding session.
         }
         if (!Number.isFinite(time) || time < last || time > Number.MAX_SAFE_INTEGER - lifetime) {
+            router?.invalidate();
             for (const session of sessions.values()) retire(session);
             return NaN;
         }
@@ -232,10 +238,10 @@ function createLogin(options, paired) {
                 if (sessions.has(id)) return unavailable();
                 const nonce = randomBytes(32).toString("base64url");
                 // Never replace a valid review for a stale or already consumed handle.
-                const slot = router ? router.pair(handle) : directSlot();
-                if (!slot) return bad();
+                const fresh = { key: id, nonce, deadline: start + lifetime };
+                fresh.slot = router ? router.pair(handle, () => detach(fresh)) : directSlot();
+                if (!fresh.slot) return bad();
                 if (session) retire(session);
-                const fresh = { key: id, slot, nonce, deadline: start + lifetime };
                 claimed = fresh;
                 sessions.set(id, fresh);
                 fresh.timer = setTimeout(() => retire(fresh), lifetime).unref();

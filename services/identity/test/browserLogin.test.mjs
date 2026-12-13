@@ -365,6 +365,62 @@ test("paired browser: cancellation, replacement, original expiry and disconnect 
     }
 });
 
+for (const action of ["cancellation", "replacement", "expiry"]) {
+    test("paired browser: native " + action + " releases full browser capacity", async t => {
+        guard(t);
+        const f = await pairedFixture(t);
+        const owners = Array.from({ length: action === "cancellation" ? 64 : 63 }, () => ({}));
+        const old = owners.map(owner => f.begin(owner));
+        f.clock.ms += 30_000; // Each review is younger than its native attempt.
+        const sibling = owners.length < 64 ? f.begin() : undefined;
+        const current = sibling && await f.approve(await sibling.pair(), bob);
+        const stale = await old[0].pair();
+        for (const request of old.slice(1)) await request.pair();
+
+        if (action === "cancellation") {
+            for (const request of old) request.cancel();
+        }
+        if (action === "expiry") f.clock.ms += 90_000;
+        // Only replacement reuses an owner. No new review should need a stale cookie to free its slot.
+        const fresh = owners.map(owner => f.begin(action === "replacement" ? owner : undefined));
+        const page = await fresh[0].pair();
+        for (const request of fresh.slice(1)) await request.pair();
+        denied(await f.send("/consent", stale.cookie, { action: "approve", nonce: stale.nonce }, { origin: login }));
+        const approved = await f.approve(page);
+        redirect(await f.send(approved.path, approved.cookie), "/complete");
+        assert.deepEqual(await fresh[0].redeem(), { destination: target, subject: alice.id });
+        if (sibling) {
+            redirect(await f.send(current.path, current.cookie), "/complete");
+            assert.deepEqual(await sibling.redeem(), { destination: target, subject: bob.id });
+        }
+    });
+}
+
+test("paired browser: HTTP clock rollback invalidates unpaired, reviewing and ready requests, then recovers", async t => {
+    guard(t);
+    const f = await pairedFixture(t);
+    const waiting = f.begin(), reviewing = f.begin(), ready = f.begin();
+    const { cookie, nonce } = await reviewing.pair();
+    const approved = await f.approve(await ready.pair());
+    redirect(await f.send(approved.path, approved.cookie), "/complete");
+
+    const form = { action: "approve", nonce }, headers = { origin: login };
+    f.clock.ms--;
+    assert.equal((await f.send("/consent", cookie, form, headers)).status, 503);
+    f.clock.ms++;
+    const old = await f.send("/pair", undefined, { handle: waiting.handle }, headers);
+    const result = await ready.redeem();
+    denied(old);
+    assert.equal(result, undefined);
+    denied(await f.send("/consent", cookie, form, headers));
+    assert.equal(await reviewing.redeem(), undefined);
+
+    const fresh = f.begin();
+    const current = await f.approve(await fresh.pair(), bob);
+    redirect(await f.send(current.path, current.cookie), "/complete");
+    assert.deepEqual(await fresh.redeem(), { destination: target, subject: bob.id });
+});
+
 test("import and construction never listen, and the fixture requires explicit configuration", async t => {
     guard(t);
     const complete = { ...config, mockFetch: () => {}, now: () => 0, publish: () => {} };
