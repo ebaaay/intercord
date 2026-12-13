@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 
+import { createAttemptRouter } from "./attemptRouter.mjs";
 import { callbackPath, createDiscordBroker } from "./discordBroker.mjs";
 
 const authorize = "https://discord.com/api/oauth2/authorize";
@@ -30,6 +31,18 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
+const pairingPage = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair a sign-in test</title>
+<main>
+<h1>Pair a sign-in test</h1>
+<p>This local simulation accepts a one-use test handle. You will review the destination before continuing.</p>
+<form method="post" action="/pair">
+<label>Test handle <input name="handle" autocomplete="off" spellcheck="false" required maxlength="43"></label>
+<button type="submit">Review</button>
+</form>
+</main></html>`;
+
 function consentPage({ name, domain, origin, communityId }, nonce) {
     return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -52,15 +65,14 @@ function consentPage({ name, domain, origin, communityId }, nonce) {
 </main></html>`;
 }
 
-function reply(res, status, body = "", headers = {}) {
+function reply(res, status, body = "", headers = {}, formAction) {
     if (res.destroyed || res.headersSent) return;
-    const form = !!headers["Set-Cookie"];
     res.writeHead(status, {
-        "Content-Type": (form ? "text/html" : "text/plain") + "; charset=utf-8",
+        "Content-Type": (formAction ? "text/html" : "text/plain") + "; charset=utf-8",
         "Cache-Control": "no-store",
-        "Referrer-Policy": form ? "same-origin" : "no-referrer",
+        "Referrer-Policy": formAction ? "same-origin" : "no-referrer",
         "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action " +
-            (form ? "'self' " + authorize : "'none'"),
+            (formAction ?? "'none'"),
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
         ...headers
@@ -101,15 +113,21 @@ async function readForm(req, site) {
         body += chunk.toString("latin1");
     }
     const form = new URLSearchParams(body);
-    const action = form.get("action");
-    if (body.length !== Number(length) || form.size !== 2 || form.toString() !== body ||
-        (action !== "approve" && action !== "cancel")) return;
-    return { action, nonce: form.get("nonce") };
+    if (body.length === Number(length) && form.toString() === body) return form;
 }
 
 // Deliberately unbound. Only a loopback test owns a listener. The simulated
 // registration, display fields and dependencies never come from the request.
 export function createBrowserLogin(options = {}) {
+    return createLogin(options, false);
+}
+
+// Only the test caller receives the native API. No HTTP route can start or redeem a native request.
+export function createPairedBrowserLogin(options = {}) {
+    return createLogin(options, true);
+}
+
+function createLogin(options, paired) {
     if (options.mode === undefined) return;
     const { mode, clientId, clientSecret, mockFetch, now, publish } = options;
     const site = options.env?.INTERCORD_OAUTH_ORIGIN;
@@ -117,6 +135,7 @@ export function createBrowserLogin(options = {}) {
     const { name, domain: discovery, origin, communityId } = options.destination ?? {};
     const label = typeof name === "string" ? name.trim() : "";
     if (mode !== "fixture" || !host || options.redirectUri !== undefined || typeof now !== "function" ||
+        (paired && publish !== undefined) ||
         !label || Array.from(label).length > 100 || /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ||
         !canonicalDomain(discovery) || !canonicalHost(origin) ||
         typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId)) {
@@ -126,19 +145,31 @@ export function createBrowserLogin(options = {}) {
     const redirectUri = site + callbackPath;
     const destination = { name: label, domain: discovery, origin, communityId };
     const sessions = new Map();
-    const broker = createDiscordBroker({ clientId, clientSecret, redirectUri, mockFetch, now: clock, publish });
+    const config = { clientId, clientSecret, redirectUri, mockFetch, now: clock };
+    const router = paired ? createAttemptRouter({ ...config, mode, destination }) : undefined;
+    const broker = paired ? undefined : createDiscordBroker({ ...config, publish });
     let disposed = false;
     let last = 0;
+
+    // Give the original single-sink fixture the same private slot interface.
+    function directSlot() {
+        const browser = {};
+        return {
+            approve: async () => (await broker.begin(browser, destination))?.authorizationUrl,
+            finish: query => broker.finish(browser, redirectUri + "?" + query),
+            cancel: () => broker.cancel(browser)
+        };
+    }
 
     function retire(session) {
         if (sessions.get(session.key) !== session) return;
         sessions.delete(session.key);
         clearTimeout(session.timer);
-        broker.cancel(session.browser);
+        session.slot.cancel();
     }
 
-    // The deadline starts at the consent GET, not the later approval. Sweep
-    // inside the broker's clock too, especially at its final publication fence.
+    // Browser review cannot extend the router's earlier native deadline.
+    // Sweep inside the broker's clock too, especially at its final publication fence.
     function clock() {
         let time;
         try {
@@ -160,6 +191,7 @@ export function createBrowserLogin(options = {}) {
     function dispose() {
         disposed = true;
         for (const session of sessions.values()) retire(session);
+        router?.dispose();
     }
 
     async function handler(req, res) {
@@ -179,47 +211,63 @@ export function createBrowserLogin(options = {}) {
             if (method === "GET" && outcomes.has(url)) return reply(res, 200, outcomes.get(url));
             const key = browserKey(headers);
             if (key === null) return bad();
-            const start = clock();
+            if (router && method === "GET" && url === "/pair") return reply(res, 200, pairingPage, {}, "'self'");
+            let start = clock();
             if (!Number.isFinite(start)) return unavailable();
             const session = sessions.get(key);
 
-            if (method === "GET" && url === "/consent") {
-                if (session) retire(session);
-                if (sessions.size >= capacity) return unavailable();
+            const pairing = router && method === "POST" && url === "/pair";
+            if (pairing || (!router && method === "GET" && url === "/consent")) {
+                let handle;
+                if (router) {
+                    const form = await readForm(req, site);
+                    if (disposed) return unavailable();
+                    handle = form?.get("handle");
+                    start = clock();
+                    if (form?.size !== 1 || !/^[\w-]{43}$/.test(handle) || !Number.isFinite(start) ||
+                        sessions.get(key) !== session || res.destroyed) return bad();
+                }
+                if (!session && sessions.size >= capacity) return unavailable();
                 const id = randomBytes(32).toString("base64url");
+                if (sessions.has(id)) return unavailable();
                 const nonce = randomBytes(32).toString("base64url");
-                const fresh = { key: id, browser: {}, nonce, deadline: start + lifetime };
+                // Never replace a valid review for a stale or already consumed handle.
+                const slot = router ? router.pair(handle) : directSlot();
+                if (!slot) return bad();
+                if (session) retire(session);
+                const fresh = { key: id, slot, nonce, deadline: start + lifetime };
                 claimed = fresh;
                 sessions.set(id, fresh);
                 fresh.timer = setTimeout(() => retire(fresh), lifetime).unref();
                 return reply(res, 200, consentPage(destination, nonce), {
                     "Set-Cookie": cookieName + "=" + id + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=120"
-                });
+                }, "'self' " + authorize);
             }
             if (!session) return bad();
 
             if (method === "POST" && url === "/consent" && session.nonce) {
                 const form = await readForm(req, site);
                 if (disposed) return unavailable();
-                if (!form || form.nonce !== session.nonce || !Number.isFinite(clock()) ||
+                const action = form?.get("action");
+                if (form?.size !== 2 || (action !== "approve" && action !== "cancel") ||
+                    form.get("nonce") !== session.nonce || !Number.isFinite(clock()) ||
                     sessions.get(key) !== session || res.destroyed) return bad();
                 // Claim after the complete bounded body, before the async digest.
                 claimed = session;
                 session.nonce = undefined;
-                if (form.action === "cancel") {
+                if (action === "cancel") {
                     retire(session);
                     return redirect("/cancelled");
                 }
-                const prompt = await broker.begin(session.browser, destination);
-                if (!prompt || sessions.get(key) !== session || !prompt.authorizationUrl.startsWith(authorize + "?")) {
-                    // The form can expire in begin's clock check just before
-                    // the broker reserves its slot. Retire that prompt too.
-                    prompt?.cancel();
+                const location = await session.slot.approve();
+                if (!location?.startsWith(authorize + "?") || sessions.get(key) !== session) {
+                    // The review can expire just before the broker reserves its slot.
+                    session.slot.cancel();
                     retire(session);
                     return redirect("/failed");
                 }
-                session.state = new URL(prompt.authorizationUrl).searchParams.get("state");
-                return redirect(prompt.authorizationUrl);
+                session.state = new URL(location).searchParams.get("state");
+                return redirect(location);
             }
 
             if (method !== "GET" || !session.state || !url.startsWith(callbackPath + "?") ||
@@ -232,7 +280,7 @@ export function createBrowserLogin(options = {}) {
             // Pass the original raw query to the broker for issuer/code checks.
             claimed = session;
             session.state = undefined;
-            const accepted = await broker.finish(session.browser, redirectUri + "?" + query);
+            const accepted = await session.slot.finish(query);
             retire(session);
             return redirect(accepted ? "/complete" : "/failed");
         } catch {
@@ -241,5 +289,5 @@ export function createBrowserLogin(options = {}) {
         }
     }
 
-    return { handler, dispose };
+    return router ? { native: router.native, handler, dispose } : { handler, dispose };
 }
