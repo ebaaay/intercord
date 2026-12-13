@@ -1,0 +1,145 @@
+//! A private, synthetic checkpoint for these two test processes only. Never
+//! expose it as a backup format or export real credentials or invite digests.
+
+use super::{expected, replica, rows};
+use mongodb::{
+    bson::{doc, oid::ObjectId, Document},
+    error::Result,
+    options::{ReadConcern, WriteConcern},
+    sync::Client,
+};
+use std::{
+    fs::File,
+    io::{Read, Write},
+    path::Path,
+};
+
+const LIMIT: usize = 64 * 1024;
+
+fn encode(image: &Document) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image.to_writer(&mut bytes).unwrap();
+    bytes
+}
+
+pub(super) fn capture(client: &Client, path: &Path, expires: i64, winner: &str) -> Result<()> {
+    let source = replica::id(client)?;
+    let mut session = client.start_session().run()?;
+    let image = session
+        .start_transaction()
+        .read_concern(ReadConcern::snapshot())
+        .write_concern(WriteConcern::majority())
+        .and_run(|session| {
+            let mut image = doc! {
+                "version": 1, "source": source, "expires": expires, "winner": winner
+            };
+            // One snapshot, not a sequence of independent majority reads.
+            for name in ["policies", "invites", "members", "audit"] {
+                let mut cursor = rows(client, name)
+                    .find(doc! {})
+                    .session(&mut *session)
+                    .run()?;
+                image.insert(
+                    name,
+                    cursor.iter(&mut *session).collect::<Result<Vec<_>>>()?,
+                );
+            }
+            Ok(image)
+        })?;
+    // No file side effects inside the retryable transaction callback.
+    let bytes = encode(&image);
+    assert!(decode(&bytes).is_some(), "unexpected source fixture");
+    File::create_new(path).unwrap().write_all(&bytes).unwrap();
+    Ok(())
+}
+
+struct Checkpoint {
+    source: ObjectId,
+    expires: i64,
+    winner: &'static str,
+    collections: Vec<(&'static str, Vec<Document>)>,
+}
+
+fn decode(bytes: &[u8]) -> Option<Checkpoint> {
+    if bytes.len() > LIMIT {
+        return None;
+    }
+    let image = Document::from_reader(bytes).ok()?;
+    if image.get_i32("version").ok()? != 1 || encode(&image) != bytes {
+        return None;
+    }
+    let source = image.get_object_id("source").ok()?;
+    let expires = image.get_i64("expires").ok()?;
+    let winner = match image.get_str("winner").ok()? {
+        "alice" => "alice",
+        "bob" => "bob",
+        _ => return None,
+    };
+    let mut collections = Vec::new();
+    // Compare to the independent test oracle, but restore the captured rows.
+    let oracle = expected(expires, Some(winner), true);
+    if image.len() != 4 + oracle.len() {
+        return None;
+    }
+    for (name, wanted) in oracle {
+        let actual = image
+            .get_array(name)
+            .ok()?
+            .iter()
+            .map(|row| row.as_document().cloned())
+            .collect::<Option<Vec<_>>>()?;
+        if actual.len() != wanted.len() || !wanted.iter().all(|row| actual.contains(row)) {
+            return None;
+        }
+        collections.push((name, actual));
+    }
+    Some(Checkpoint {
+        source,
+        expires,
+        winner,
+        collections,
+    })
+}
+
+fn import(client: &Client, target: ObjectId, bytes: &[u8]) -> Result<Option<(i64, &'static str)>> {
+    let Some(point) = decode(bytes) else {
+        return Ok(None);
+    };
+    assert_ne!(target, point.source, "source replica set was reused");
+    let mut session = client.start_session().run()?;
+    session
+        .start_transaction()
+        .write_concern(WriteConcern::majority())
+        .and_run(|session| {
+            for (name, records) in &point.collections {
+                rows(client, name)
+                    .insert_many(records)
+                    .session(&mut *session)
+                    .run()?;
+            }
+            Ok(())
+        })?;
+    Ok(Some((point.expires, point.winner)))
+}
+
+pub(super) fn restore(client: &Client, path: &Path) -> Result<(i64, &'static str)> {
+    let target = replica::id(client)?;
+    let db = client.database("intercord_test");
+    assert!(db.list_collection_names().run()?.is_empty());
+    let mut bytes = Vec::new();
+    File::open(path)
+        .unwrap()
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert!(!bytes.is_empty() && bytes.len() <= LIMIT);
+
+    // Reject both a short file and valid BSON missing a committed audit event.
+    assert!(import(client, target, &bytes[..bytes.len() - 1])?.is_none());
+    let mut incomplete = Document::from_reader(&bytes[..]).unwrap();
+    incomplete.get_array_mut("audit").unwrap().pop().unwrap();
+    assert!(import(client, target, &encode(&incomplete))?.is_none());
+    assert!(db.list_collection_names().run()?.is_empty());
+
+    Ok(import(client, target, &bytes)?.expect("valid checkpoint must restore"))
+}

@@ -9,6 +9,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { rootCertificates } from "node:tls";
 
+import { changeDraft, deliverDraft, updateChannelDraft } from "../plugin/draft.ts";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 
 const token = "fake-for-local-tests-".repeat(2);
@@ -409,13 +410,67 @@ test("sends replies, edits, and deletes through the same authenticated channel",
     assert.equal(requests[7].headers["Content-Type"], undefined);
 });
 
-test("only a negotiated Discord delete accepts an empty 204 response", async t => {
-    const wire = {
-        id: "9007199254740993", intercord_id: message.id, channel_id: "21",
-        author: { id: "22", username: member.id, global_name: member.name, discriminator: "0", avatar: null },
-        flags: 0, mentions: [], mention_roles: [], attachments: [], embeds: [], mention_everyone: false,
-        content: message.content, timestamp: message.createdAt, edited_timestamp: null, type: 0
+const wire = {
+    id: "9007199254740993", intercord_id: message.id, channel_id: "21",
+    author: { id: "22", username: member.id, global_name: member.name, discriminator: "0", avatar: null },
+    flags: 0, mentions: [], mention_roles: [], attachments: [], embeds: [], mention_everyone: false,
+    content: message.content, timestamp: message.createdAt, edited_timestamp: null, type: 0
+};
+
+test("a lost native reply keeps its nonce through deletion and denial, not the next post", async t => {
+    const reference = { channel_id: wire.channel_id, message_id: wire.id };
+    const replay = {
+        ...wire, id: "9007199254740994", intercord_id: "guest-2", type: 19, content: "Reply",
+        message_reference: { ...reference, intercord_id: wire.intercord_id }, referenced_message: null
     };
+    const next = { ...wire, id: "9007199254740995", intercord_id: "guest-3", content: "Next" };
+    const requests = simulate(t, [
+        reply(local), reply({ ...metadata, messageActions: { version: 1 } }),
+        reply({ channels: [{ ...text, discordId: wire.channel_id }], members: [{ ...member, discordId: wire.author.id }] }),
+        reply([wire]), { chunks: [] }, { status: 204, chunks: [] }, { status: 403, chunks: [] }, reply(replay), reply(next)
+    ]);
+    await lab.community(null, args[1]);
+    const [parent] = await lab.history(...args);
+    let drafts = new Map([[text.id, { text: "Reply", reply: parent }]]);
+    const current = () => drafts.get(text.id);
+    const update = change => { drafts = updateChannelDraft(drafts, text.id, change); };
+    const saved = [];
+    const submit = () => deliverDraft(current(), update, async ({ text, reply }, nonce) => {
+        saved.push(await lab.send(...args, text, nonce, reply?.id, reply?.discordId));
+    });
+
+    assert.equal(await submit(), false); // Empty response: the write may already have committed.
+    const nonce = current().failedNonce;
+    assert.equal(requests.at(-1).method, "POST");
+    assert.ok(nonce);
+    await lab.remove(...args, parent.id, parent.discordId);
+    assert.equal(await submit(), false); // Permission denied, without a fallback write.
+    assert.equal(requests.at(-1).method, "POST");
+    assert.equal(current().failedNonce, nonce);
+    assert.equal(saved.length, 0);
+    assert.equal(await submit(), true);
+    assert.equal(saved[0].parentDeleted, true);
+    assert.equal(saved[0].replyTo, parent.id);
+    assert.equal(current().text, "");
+    assert.equal(current().failedNonce, undefined);
+    update(changeDraft(current(), "Next", current().reply));
+    assert.equal(await submit(), true);
+    assert.equal(saved[1].id, next.intercord_id);
+
+    const path = `/api/v10/channels/${wire.channel_id}/messages`;
+    assert.deepEqual(requests.slice(4).map(r => [r.method, r.path]), [
+        ["POST", path], ["DELETE", path + "/" + wire.id], ["POST", path], ["POST", path], ["POST", path]
+    ]);
+    for (const r of requests.slice(4)) assert.equal(r.headers.Authorization, "Bearer " + token);
+    const posts = requests.filter(r => r.method === "POST").map(r => JSON.parse(r.body));
+    const body = { content: "Reply", nonce, enforce_nonce: true, message_reference: reference };
+    assert.deepEqual(posts.slice(0, 3), [body, body, body]);
+    assert.ok(posts[3].nonce);
+    assert.notEqual(posts[3].nonce, nonce);
+    assert.deepEqual(posts[3], { content: "Next", nonce: posts[3].nonce, enforce_nonce: true });
+});
+
+test("only a negotiated Discord delete accepts an empty 204 response", async t => {
     const empty = { status: 204, chunks: [] };
     const requests = simulate(t, [
         ...opening(local), empty,

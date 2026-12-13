@@ -1,7 +1,7 @@
 //! Bootstrap only the fresh, loopback-only processes started by run-mongo-it.sh.
 
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, oid::ObjectId, Document},
     error::Result,
     sync::{Client, Database},
 };
@@ -18,7 +18,7 @@ fn hello(node: &Database) -> Result<Document> {
     node.run_command(doc! { "hello": 1 }).run()
 }
 
-pub fn start() -> Result<Client> {
+pub fn start(phase: &str) -> Result<(Client, PathBuf)> {
     assert_eq!(env::var("INTERCORD_MONGO_TEST").as_deref(), Ok("1"));
     let dir = PathBuf::from(env::var("INTERCORD_MONGO_DIR").unwrap());
     assert!(dir.is_absolute());
@@ -48,7 +48,7 @@ pub fn start() -> Result<Client> {
             .unwrap()
             .get_str("dbPath")
             .unwrap();
-        assert_eq!(PathBuf::from(path), dir.join(port.to_string()));
+        assert_eq!(PathBuf::from(path), dir.join(phase).join(port.to_string()));
         let state = hello(&node)?;
         assert_eq!(state.get_bool("isreplicaset"), Ok(true));
         assert!(!state.contains_key("setName"));
@@ -82,8 +82,23 @@ pub fn start() -> Result<Client> {
         sleep(Duration::from_millis(250));
     }
 
-    Client::with_uri_str(format!(
+    let client = Client::with_uri_str(format!(
         "mongodb://localhost:27017,localhost:27018,localhost:27019/?replicaSet={SET}\
         &serverSelectionTimeoutMS=10000&readConcernLevel=majority&w=majority"
-    ))
+    ))?;
+    Ok((client, dir.join("admission.bson")))
+}
+
+pub fn id(client: &Client) -> Result<ObjectId> {
+    let reply = client
+        .database("admin")
+        .run_command(doc! { "replSetGetConfig": 1 })
+        .run()?;
+    Ok(reply
+        .get_document("config")
+        .unwrap()
+        .get_document("settings")
+        .unwrap()
+        .get_object_id("replicaSetId")
+        .unwrap())
 }
