@@ -2,7 +2,7 @@
 
 A useful first contribution might be a five-line reproduction of a channel history bug, a correction to a setup step you tried, or a test showing that two communities with the same channel ID stay separate. You can report a problem without volunteering to fix it.
 
-Intercord has three moving parts. A Vencord plugin renders communities, an operator runs a Phoenix gateway, and a Rust workspace currently validates storage configuration. The [compatibility roadmap](docs/compatibility-roadmap.md) lists the work in order and gives acceptance checks.
+Intercord spans several workspaces. A Vencord plugin renders communities, the identity service tests sign-in offline, an operator runs a Phoenix gateway, and a Rust workspace currently validates storage configuration. The [compatibility roadmap](docs/compatibility-roadmap.md) lists the work in order and gives acceptance checks.
 
 ## Choose a starting point
 
@@ -45,15 +45,18 @@ git fetch upstream
 git switch -c fix/community-selection upstream/main
 ```
 
-Run the affected suite once before editing. Record existing failures in the issue, including your runtime versions. The automated suites work without a Discord account, a private guest token or a live database. Install only the toolchains you need. CI runs all three.
+Run the affected suite once before editing. Record existing failures in the issue, including your runtime versions. The automated suites work without a Discord account, a private guest token or a live database. Install only the toolchains you need. CI runs all four suites.
 
 | Area | Local setup and checks from the repository root |
 | --- | --- |
-| [Client](apps/vencord/README.md) | Node.js 22.18 or newer. CI uses Node 24. Run `npm ci` and `npm test`. |
+| [Client](apps/vencord/README.md) | Node.js 22.18 or newer. CI uses Node 24. Run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test`. |
+| [Identity](services/identity/README.md) | Node.js 24 or newer. Run `npm ci --prefix services/identity --ignore-scripts`, `npm test --prefix services/identity` and the root lint and formatting checks. |
 | [Gateway](services/elixir/gateway) | CI uses Elixir 1.18 and OTP 27. Run `mix deps.get --check-locked` and `mix test`. |
-| [Storage](services/storage) | Use stable Rust and run `cargo test --workspace`. |
+| [Storage](services/storage) | Use stable Rust and run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` `cargo test --workspace` and `node --test services/storage/test/recovery.test.mjs` (Node 24+). |
 | [Protocol](packages/protocol) | Run both client and gateway suites. Compare the [sample discovery document](packages/protocol/examples/discovery.json) with the producer and consumer. |
 | Docs or setup | Follow the edited steps in a clean environment where practical. Check the links and state what you could verify. |
+
+The standalone TypeScript check covers protocol and client modules that build without Vencord. The [configuration](tsconfig.json) excludes TSX and four modules that require the host. Run the [Vencord build](apps/vencord/README.md) for those changes. ESLint checks the client, protocol, services and tools, including TSX.
 
 For a gateway smoke test run `mix run --no-halt`, then open [local discovery](http://127.0.0.1:4000/.well-known/communities). For a live UI check, follow the [plugin setup](apps/vencord/README.md) and use synthetic communities. The [private lab](deploy/README.md) is optional and shares one guest identity across clients.
 
@@ -80,7 +83,7 @@ For a similar change, explain which input triggered it, what the old code did an
 | Discovery or transport | Which origin receives the request, what data it receives and what happens when a response is rejected. Web access must stay confined to its configured host. |
 | Roles or channel visibility | A permitted case and a denied case at the gateway. Hiding a client control alone cannot enforce permissions. |
 | History, message IDs or replies | Legacy and newer channels, a missing parent, and IDs larger than JavaScript's safe integer range where relevant. Record whether old clients still work. |
-| Pins, read state or selection | Two communities with overlapping IDs. Check account switching if the state is per account. |
+| Sidebar servers, read state or selection | Two communities with overlapping IDs. Check account switching if the state is per account. |
 | Sidebar, menus or editor | Host and build, before and after screenshots with sample data, keyboard behavior and returning to Discord. Check the relevant desktop or web build. |
 | Installation or build tooling | The files created, required permissions, network access and what happens when a required input is absent. |
 
@@ -107,6 +110,8 @@ git push -u origin HEAD
 ## Request review and respond
 
 Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md). Link the agreed issue, explain the cause in your own words, and include commands, results and limitations. Fill in the AI disclosure even when the answer is “None”. Mark work in progress as a draft. A draft still needs an agreed scope.
+
+Keep the template headings. Put `Closes #123` on its own line under **Agreed change**, using an open issue labeled **ready for PR** in this repository. For a factual Markdown correction outside `.github/`, use `Factual docs correction` on its own line and quote the incorrect text with `> `. Fill both cells of at least one row in **Verification** and complete **AI assistance**. The `pr-policy` check reads the description again on edits. If the issue label changes, edit the description or ask for a rerun. Maintainers may omit the issue. Dependabot uses the dependency review process.
 
 A maintainer checks scope and evidence before approving a fork workflow. Waiting for run approval is normal. Green checks alone do not establish correctness. During review, answer questions about the code directly, push fixes to the same branch and summarize what changed. Refresh screenshots and rerun affected checks after revisions. Avoid rewriting commits under active review unless requested.
 

@@ -1,6 +1,6 @@
 # Maintaining Intercord
 
-The repository owner makes scope, release and merge decisions. Anyone can contribute a reproduction, review a design or test a branch. The owner is responsible for the final review of outside changes. For GitHub permissions and the transition to multiple maintainers, see [public launch](public-launch.md).
+The repository owner makes scope, release and merge decisions. Anyone can contribute a reproduction, review a design or test a branch. The owner is responsible for the final review of outside changes. A passing automated policy check only confirms that the required information was supplied. For GitHub permissions and the transition to multiple maintainers, see [public launch](public-launch.md).
 
 ## Triage an issue
 
@@ -31,6 +31,10 @@ Read the linked issue and compare its acceptance note with the diff. Check the d
 ### 2. Inspect before approving a run
 
 Review the complete diff, including workflow files, package scripts, lockfiles, Mix tasks, Rust build scripts, tests and changes to repository policies. Fork workflow approval permits code execution. Use an isolated environment without real accounts, signing keys, personal browser profiles or production data. Recheck new commits before running them.
+
+For changes to the PR policy, run `node --test .github/pr-policy.test.mjs`. The check reads the proposed workflow and scripts from the PR merge revision. Review those files yourself before trusting the result. Rerun after any issue label change and recheck the current PR description before merging.
+
+Dependabot opens scheduled updates for Actions, npm, Mix and Cargo. Its PRs skip the human submission template and still require CI and maintainer review. Check the upstream release, license and lockfile diff. For Actions, match the full commit SHA to the upstream release before approving.
 
 ### 3. Check behavior
 
