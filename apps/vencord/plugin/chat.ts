@@ -1,6 +1,22 @@
 import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
 
+export interface Role {
+    id: string;
+    name: string;
+    position: number;
+    color: string | null;
+    hoist: boolean;
+    permissions: string;
+}
+
+export interface PermissionOverwrite {
+    id: string;
+    type: "role" | "member";
+    allow: string;
+    deny: string;
+}
+
 export interface Channel {
     id: string;
     name: string;
@@ -8,6 +24,9 @@ export interface Channel {
     topic: string;
     type: "text" | "announcement";
     latestMessageId?: string;
+    permissionOverwrites?: PermissionOverwrite[];
+    guestPermissions?: string;
+    publicPermissions?: string;
 }
 
 export interface Member {
@@ -15,6 +34,16 @@ export interface Member {
     name: string;
     role: string;
     color: string;
+    roleIds?: string[];
+    roles?: Role[];
+    roleId?: string;
+}
+
+interface Directory {
+    channels: Channel[];
+    members: Member[];
+    roles?: Role[];
+    ownerId?: string;
 }
 
 export interface Message {
@@ -41,32 +70,115 @@ function label(value: unknown, limit = 100, allowEmpty = false) {
     return value.trim();
 }
 
-function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T) {
+function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T,
+    key: (item: T) => string = item => item.id) {
     if (!Array.isArray(doc) || doc.length > max) throw new Error("Invalid community list");
     const items = doc.map(parse);
-    if (new Set(items.map(item => item.id)).size !== items.length) throw new Error("Duplicate identifier");
+    if (new Set(items.map(key)).size !== items.length) throw new Error("Duplicate identifier");
     return items;
 }
 
-function parseChannel(doc: unknown): Channel {
+function permissions(value: unknown) {
+    if (typeof value !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(value) || BigInt(value) >= 1n << 64n) {
+        throw new Error("Invalid permissions");
+    }
+    return value;
+}
+
+function color(value: unknown) {
+    if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error("Invalid color");
+    return value;
+}
+
+function parseRole(doc: unknown): Role {
+    if (!record(doc) || typeof doc.hoist !== "boolean" || typeof doc.position !== "number" ||
+        !Number.isInteger(doc.position) || doc.position < 0 || doc.position >= 250 ||
+        (doc.id === "everyone") !== (doc.position === 0)) throw new Error("Invalid role");
+    return {
+        id: identifier(doc.id), name: label(doc.name), position: doc.position, hoist: doc.hoist,
+        color: doc.color === null ? null : color(doc.color), permissions: permissions(doc.permissions)
+    };
+}
+
+function parseOverwrite(doc: unknown, roles: Map<string, Role>, members: Set<string>): PermissionOverwrite {
+    if (!record(doc) || (doc.type !== "role" && doc.type !== "member")) throw new Error("Invalid overwrite");
+    const id = identifier(doc.id);
+    if (!(doc.type === "role" ? roles : members).has(id)) throw new Error("Unknown overwrite target");
+    const allow = permissions(doc.allow);
+    const deny = permissions(doc.deny);
+    if (BigInt(allow) & (1n << 3n)) throw new Error("Cannot grant administrator in a channel");
+    if (BigInt(allow) & BigInt(deny)) throw new Error("Conflicting overwrite");
+    return { id, type: doc.type, allow, deny };
+}
+
+function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Role>): Channel {
     if (!record(doc) || (doc.type !== "text" && doc.type !== "announcement")) throw new Error("Invalid channel");
+    if (!roles && ("permissionOverwrites" in doc || "guestPermissions" in doc || "publicPermissions" in doc)) {
+        throw new Error("Missing roles");
+    }
     return {
         id: identifier(doc.id), name: label(doc.name), category: label(doc.category),
         topic: label(doc.topic, 1024, true), type: doc.type,
+        ...roles && {
+            permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
+                item => item.type + ":" + item.id),
+            publicPermissions: permissions(doc.publicPermissions),
+            guestPermissions: permissions(doc.guestPermissions)
+        },
         ...doc.latestMessageId !== undefined && { latestMessageId: identifier(doc.latestMessageId) }
     };
 }
 
-function parseMember(doc: unknown): Member {
-    if (!record(doc) || typeof doc.color !== "string" || !/^#[0-9a-f]{6}$/i.test(doc.color)) {
-        throw new Error("Invalid member");
+function parseMember(doc: unknown, index?: Map<string, Role>): Member {
+    if (!record(doc)) throw new Error("Invalid member");
+    const id = identifier(doc.id);
+    const name = label(doc.name);
+    if (!index) {
+        if ("roleIds" in doc) throw new Error("Missing roles");
+        return { id, name, role: label(doc.role), color: color(doc.color) };
     }
-    return { id: identifier(doc.id), name: label(doc.name), role: label(doc.role), color: doc.color };
+    const roles = list(doc.roleIds, index.size - 1, value => {
+        const role = index.get(identifier(value));
+        if (!role || role.id === "everyone") throw new Error("Invalid role assignment");
+        return role;
+    }).sort((a, b) => b.position - a.position);
+    const group = roles.find(role => role.hoist);
+    return {
+        id, name, roles, roleIds: roles.map(role => role.id),
+        roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
+        color: roles.find(role => role.color)?.color ?? "#C0C5CE"
+    };
 }
 
-export function parseChannels(doc: unknown) {
+export function parseChannels(doc: unknown): Directory {
     if (!record(doc)) throw new Error("Invalid channel directory");
-    return { channels: list(doc.channels, 200, parseChannel), members: list(doc.members, 1000, parseMember) };
+    const roles = "roles" in doc ? list(doc.roles, 250, parseRole).sort((a, b) => b.position - a.position) : undefined;
+    const index = roles && new Map(roles.map(role => [role.id, role]));
+    if (roles && (!index?.has("everyone") || new Set(roles.map(role => role.position)).size !== roles.length)) {
+        throw new Error("Invalid role hierarchy");
+    }
+    const members = list(doc.members, 1000, item => parseMember(item, index));
+    const ids = new Set(members.map(member => member.id));
+    const channels = list(doc.channels, 200, item => parseChannel(item, ids, index)).filter(canRead);
+    if (!roles && !("ownerId" in doc)) return { channels, members };
+    const ownerId = identifier(doc.ownerId);
+    if (!roles || !ids.has(ownerId)) throw new Error("Invalid owner");
+    return { channels, members, roles, ownerId };
+}
+
+// VIEW_CHANNEL, SEND_MESSAGES and READ_MESSAGE_HISTORY for the lab writer.
+// Anonymous reads are authorized separately by the community server.
+const READ_PERMISSIONS = (1n << 10n) | (1n << 16n);
+const POST_PERMISSIONS = READ_PERMISSIONS | (1n << 11n);
+
+export function canRead(channel: Channel) {
+    return channel.publicPermissions === undefined ||
+        (BigInt(channel.publicPermissions) & READ_PERMISSIONS) === READ_PERMISSIONS;
+}
+
+export function canPost(channel: Channel) {
+    return channel.type === "text" && canRead(channel) && (channel.guestPermissions === undefined ||
+        (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
 }
 
 function messageContent(value: unknown) {
@@ -162,7 +274,7 @@ export function createChat(connect: (address: string) => Connection) {
         const data = Date.now() < saved.expires ? saved.data : await load(session, saved.data);
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
-        if (write && (!connection.canSend || channel.type !== "text")) throw new Error("Read-only channel");
+        if (write && (!connection.canSend || !canPost(channel))) throw new Error("Read-only channel");
         const host = new URL(data.origin).hostname;
         const suffix = write && write.method !== "POST" ? "/" + write.messageId : "";
         const path = `/v1/channels/${channel.id}/messages${suffix}`;
