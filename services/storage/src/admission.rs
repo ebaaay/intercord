@@ -113,15 +113,17 @@ fn valid_origin(origin: &str) -> bool {
         })
 }
 
+/// Shape only. This does not establish identity, consent or membership.
+pub fn valid_member(member: Member<'_>) -> bool {
+    valid_origin(member.scope.origin)
+        && valid_id(member.scope.community_id)
+        && valid_id(member.id)
+        && member.id != "guest"
+}
+
 // Shared shape and counter checks only. A well-formed receipt is not proof of admission.
 pub(crate) fn active_generation(request: Request<'_>) -> Option<i64> {
-    let member = request.member;
-    if request.previous_generation < 0
-        || !valid_origin(member.scope.origin)
-        || !valid_id(member.scope.community_id)
-        || !valid_id(member.id)
-        || member.id == "guest"
-    {
+    if request.previous_generation < 0 || !valid_member(request.member) {
         return None;
     }
 

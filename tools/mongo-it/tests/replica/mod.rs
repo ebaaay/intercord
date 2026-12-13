@@ -3,6 +3,7 @@
 use mongodb::{
     bson::{doc, oid::ObjectId, Document},
     error::Result,
+    options::ClientOptions,
     sync::{Client, Database},
 };
 use std::{
@@ -82,11 +83,18 @@ pub fn start(phase: &str) -> Result<(Client, PathBuf)> {
         sleep(Duration::from_millis(250));
     }
 
-    let client = Client::with_uri_str(format!(
+    Ok((
+        Client::with_options(options()?)?,
+        dir.join("admission.bson"),
+    ))
+}
+
+pub(super) fn options() -> Result<ClientOptions> {
+    ClientOptions::parse(format!(
         "mongodb://localhost:27017,localhost:27018,localhost:27019/?replicaSet={SET}\
         &serverSelectionTimeoutMS=10000&readConcernLevel=majority&w=majority"
-    ))?;
-    Ok((client, dir.join("admission.bson")))
+    ))
+    .run()
 }
 
 pub fn id(client: &Client) -> Result<ObjectId> {

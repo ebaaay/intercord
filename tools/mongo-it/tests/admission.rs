@@ -1,6 +1,7 @@
-//! Exercise the production planner with a test-only, invite-only MongoDB write path.
+//! Exercise the admission planner with a synthetic writer and, separately, the private adapter.
 //! There is no identity check, gateway integration or session issuance here.
 
+mod adapter;
 mod drill;
 mod replica;
 

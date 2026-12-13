@@ -16,7 +16,7 @@ Generations and timestamps (Unix milliseconds) use nonnegative signed 64-bit val
 
 A proposal grants no rights. A future adapter must atomically recheck the prior owner, both active generations and the ownership revision, then replace the owner and record the audit event. Serialize transfers with departures; never let an owner leave without resolving ownership. Advance the revision even if ownership returns to the same member, and never reuse it across restores. The [tests](src/ownership/tests.rs) model both write orders, not a live transaction or a transfer endpoint.
 
-## What a future MongoDB adapter must prove
+## Membership transaction contract
 
 In the [last-use test](src/admission/tests.rs), Alice and Bob both get `Commit` for one remaining invite use. Race those joins on a [replica set](../../docs/server-design.md#two-storage-engines-one-observable-contract). Exactly one must succeed.
 
@@ -24,8 +24,8 @@ Recheck policy, inactive member generation and the full invite at commit, includ
 
 ## Opt-in MongoDB transaction test
 
-The separate [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) runs the [test package](../../tools/mongo-it/Cargo.toml) against a disposable, loopback-only replica set on a GitHub-hosted runner. It uses `workflow_dispatch` for manual runs and runs automatically for changes to the harness itself. The Rust driver is a dev dependency of that separate workspace only; normal builds and tests still need no MongoDB installation, credentials or network access to a database.
+The separate [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) runs the [test package](../../tools/mongo-it/Cargo.toml) against a disposable, loopback-only replica set on a GitHub-hosted runner. It runs automatically only when the private adapter or its harness changes. For changes limited to the default planner, use `workflow_dispatch` to run it manually. The driver is isolated in the separate test workspace and [private membership adapter](../storage-mongo/README.md). Root builds and tests still need no MongoDB installation, credentials or database connection. Phoenix does not call the adapter.
 
-The test covers one winner of a concurrent last-use race, rollback before commit, and retry after the caller loses the successful response. It also saves the committed synthetic rows from one database snapshot, stops the source replica set and restores them into a fresh replica set. The restored invite counts and retry receipts must still agree, and incomplete snapshots must be rejected before writing.
+The workflow tests the private adapter for atomic join, one winner for the last invite use, and retries without another invite debit or audit event. The separate logical restore drill saves the committed synthetic rows from one database snapshot, stops the source replica set and restores them into a fresh replica set. The restored invite counts and retry receipts must still agree, and incomplete snapshots must be rejected before writing.
 
-This drill is not a production adapter, an operator backup format, a failover test or a restore on a fresh Intercord host.
+These tests do not establish production failover, an operator backup format or restore on a fresh Intercord host.
