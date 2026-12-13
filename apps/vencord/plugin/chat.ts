@@ -265,7 +265,9 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[])
 }
 
 type Write =
-    | { method: "POST"; body: ReturnType<typeof parseSend>; }
+    | { method: "POST"; body: ReturnType<typeof parseSend> | {
+        content: string; nonce: string; enforce_nonce: true; message_reference?: { channel_id: string; message_id: string; };
+    }; }
     | { method: "PATCH"; messageId: string; body: { content: string; }; }
     | { method: "DELETE"; messageId: string; body?: never; };
 
@@ -279,10 +281,31 @@ type Community = Awaited<ReturnType<typeof resolveCommunity>> & ReturnType<typeo
 const CACHE_MS = 5 * 60 * 1000;
 const MAX_COMMUNITIES = 32;
 
+// IPC supplies both IDs, but a 204 response cannot confirm which local row
+// was removed. Bind targets to validated history or acknowledgements first.
+function messageTargets() {
+    const ids = new Map<string, string>();
+    const key = (channel: Channel, id: string) => `${channel.id}:${channel.discordId}:${id}`;
+    return {
+        remember(channel: Channel, message: Message) {
+            if (!message.discordId) return;
+            const k = key(channel, message.id);
+            ids.delete(k);
+            ids.set(k, message.discordId);
+            if (ids.size > 1024) ids.delete(ids.keys().next().value!);
+        },
+        verify(channel: Channel, id: string, discordId?: string) {
+            const wire = snowflake(discordId);
+            if (ids.get(key(channel, id)) !== wire) throw new Error("Unknown message target");
+            return wire;
+        }
+    };
+}
+
 // Bind channel access to the verified directory, never to URLs supplied by IPC.
-// Only the directory is cached. Each operation gets a fresh transport deadline.
+// Message bodies stay out of the cache. Each operation gets a fresh deadline.
 export function createChat(connect: (address: string) => Connection) {
-    const cache = new Map<string, { data: Community; expires: number; }>();
+    const cache = new Map<string, { data: Community; expires: number; targets: ReturnType<typeof messageTargets>; }>();
 
     function open(address: string) {
         const { domain, slug } = parseAddress(address);
@@ -293,7 +316,8 @@ export function createChat(connect: (address: string) => Connection) {
 
     function identityChanged(previous: Community, current: Awaited<ReturnType<typeof resolveCommunity>>) {
         return previous.origin !== current.origin || previous.id !== current.id ||
-            previous.guildSnapshot?.id !== current.guildSnapshot?.id;
+            previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
+            previous.messageActions?.version !== current.messageActions?.version;
     }
 
     async function lookup({ key, connection }: ReturnType<typeof open>) {
@@ -315,28 +339,55 @@ export function createChat(connect: (address: string) => Connection) {
                 info.guildSnapshot, info.id, info.name)
             : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
         const data = { ...info, ...parseChannels(directory) };
+        if (info.messageActions && data.channels.some(channel => !channel.discordId)) {
+            throw new Error("Missing channel Discord ID for message actions");
+        }
+        const prior = cache.get(key);
+        const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
         cache.delete(key);
         if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
-        cache.set(key, { data, expires: Date.now() + CACHE_MS });
-        return data;
+        const entry = { data, expires: Date.now() + CACHE_MS, targets };
+        cache.set(key, entry);
+        return entry;
     }
 
-    async function messages(address: string, origin: string, id: string, channelId: string, write?: Write) {
+    async function messages(address: string, origin: string, id: string, channelId: string) {
         const session = open(address);
         const { connection } = session;
         const saved = cache.get(session.key);
         if (!saved || saved.data.origin !== origin || saved.data.id !== id) throw new Error("Unverified community");
-        const data = Date.now() < saved.expires ? saved.data : await load(session, saved.data);
+        const { data, targets } = Date.now() < saved.expires ? saved : await load(session, saved.data);
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
-        if (write && (!connection.canSend || !canPost(channel))) throw new Error("Read-only channel");
         const host = new URL(data.origin).hostname;
-        const suffix = write && write.method !== "POST" ? "/" + write.messageId : "";
-        const path = !write && channel.discordId
-            ? `/api/v10/channels/${channel.discordId}/messages?limit=50`
-            : `/v1/channels/${channel.id}/messages${suffix}`;
-        const doc = await connection.request(host, path, write ? 16 * 1024 : 1024 * 1024, write);
-        return { doc, members: data.members, channel };
+        const wire = data.messageActions ? snowflake(channel.discordId) : undefined;
+        const legacy = `/v1/channels/${channel.id}/messages`;
+        const api = `/api/v10/channels/${channel.discordId}/messages`;
+        return {
+            wire,
+            async history() {
+                const doc = await connection.request(host, channel.discordId ? api + "?limit=50" : legacy, 1024 * 1024);
+                if (!channel.discordId) return parseHistory(doc, data.members);
+                const page = parseDiscordHistory(doc, channel.discordId, data.members);
+                if (wire) for (const message of page) targets.remember(channel, message);
+                return page;
+            },
+            target(local: string, remote?: string) {
+                return wire ? targets.verify(channel, identifier(local), remote) : identifier(local);
+            },
+            write(write: Write) {
+                if (!connection.canSend || !canPost(channel)) throw new Error("Read-only channel");
+                const suffix = write.method === "POST" ? "" : "/" + write.messageId;
+                return connection.request(host, (wire ? api : legacy) + suffix, 16 * 1024, write);
+            },
+            acknowledgement(doc: unknown) {
+                if (!wire) return parseMessage(doc, data.members);
+                const [message] = parseDiscordHistory([doc], wire, data.members);
+                if (message.authorId !== "guest") throw new Error("Unexpected write author");
+                return message;
+            },
+            remember: (message: Message) => targets.remember(channel, message)
+        };
     }
 
     return {
@@ -345,37 +396,46 @@ export function createChat(connect: (address: string) => Connection) {
         },
         async community(address: string) {
             const session = open(address);
-            const data = await load(session);
+            const { data } = await load(session);
             return { ...structuredClone(data), canSend: session.connection.canSend };
         },
         async history(address: string, origin: string, id: string, channelId: string) {
-            const { doc, members, channel } = await messages(address, origin, id, channelId);
-            return channel.discordId ? parseDiscordHistory(doc, channel.discordId, members) : parseHistory(doc, members);
+            return (await messages(address, origin, id, channelId)).history();
         },
-        async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string) {
-            const { doc, members } = await messages(address, origin, id, channelId, {
-                method: "POST", body: parseSend(content, nonce, replyTo)
-            });
-            const message = parseMessage(doc, members);
+        async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
+            replyTo?: string, replyDiscordId?: string) {
+            const local = parseSend(content, nonce, replyTo);
+            const room = await messages(address, origin, id, channelId);
+            if (room.wire && !replyTo && replyDiscordId !== undefined) throw new Error("Unexpected reply target");
+            const body = room.wire ? {
+                content, nonce, enforce_nonce: true as const,
+                ...replyTo && { message_reference: { channel_id: room.wire, message_id: room.target(replyTo, replyDiscordId) } }
+            } : local;
+            const doc = await room.write({ method: "POST", body });
+            const message = room.acknowledgement(doc);
             // Replaying a nonce after an edit returns the current version.
-            if (message.replyTo !== replyTo || (!message.editedAt && message.content !== content)) {
+            if (message.replyTo !== replyTo || (!message.editedAt && message.content !== content) ||
+                (room.wire && replyTo && (!record(doc) || !record(doc.message_reference) || doc.message_reference.message_id !== replyDiscordId))) {
                 throw new Error("Unexpected message acknowledgement");
+            }
+            room.remember(message);
+            return message;
+        },
+        async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string) {
+            const room = await messages(address, origin, id, channelId);
+            const doc = await room.write({
+                method: "PATCH", messageId: room.target(messageId, messageDiscordId), body: { content: messageContent(content) }
+            });
+            const message = room.acknowledgement(doc);
+            if (message.id !== messageId || message.content !== content || (room.wire && message.discordId !== messageDiscordId)) {
+                throw new Error("Unexpected edit acknowledgement");
             }
             return message;
         },
-        async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string) {
-            const { doc, members } = await messages(address, origin, id, channelId, {
-                method: "PATCH", messageId: identifier(messageId), body: { content: messageContent(content) }
-            });
-            const message = parseMessage(doc, members);
-            if (message.id !== messageId || message.content !== content) throw new Error("Unexpected edit acknowledgement");
-            return message;
-        },
-        async remove(address: string, origin: string, id: string, channelId: string, messageId: string) {
-            const { doc } = await messages(address, origin, id, channelId, {
-                method: "DELETE", messageId: identifier(messageId)
-            });
-            if (!record(doc) || doc.id !== messageId) throw new Error("Unexpected deletion acknowledgement");
+        async remove(address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string) {
+            const room = await messages(address, origin, id, channelId);
+            const doc = await room.write({ method: "DELETE", messageId: room.target(messageId, messageDiscordId) });
+            if (room.wire ? doc !== undefined : !record(doc) || doc.id !== messageId) throw new Error("Unexpected deletion acknowledgement");
             return { id: messageId };
         }
     };

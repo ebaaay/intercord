@@ -1,5 +1,6 @@
 import { parseAddress, parseDiscovery, parseMetadata } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
+import { record } from "./validation";
 
 type GetJson = (hostname: string, path: string) => Promise<unknown>;
 
@@ -10,5 +11,12 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const guildSnapshot = parseSnapshotMetadata(metadata);
-    return { domain, origin, id, name, ...guildSnapshot && { guildSnapshot } };
+    let messageActions: { version: 1; } | undefined;
+    if (record(metadata) && "messageActions" in metadata) {
+        if (!record(metadata.messageActions) || metadata.messageActions.version !== 1) {
+            throw new Error("Unsupported message actions");
+        }
+        messageActions = { version: 1 };
+    }
+    return { domain, origin, id, name, ...guildSnapshot && { guildSnapshot }, ...messageActions && { messageActions } };
 }
