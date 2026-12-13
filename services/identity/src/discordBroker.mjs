@@ -11,7 +11,7 @@ const provider = Object.freeze({
     authorization_response_iss_parameter_supported: true
 });
 const userEndpoint = "https://discord.com/api/v10/users/@me";
-const callbackPath = "/oauth/discord/callback";
+export const callbackPath = "/oauth/discord/callback";
 const lifetimeMs = 120_000;
 const capacity = 64;
 

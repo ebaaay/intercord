@@ -1,10 +1,7 @@
 import { randomBytes } from "node:crypto";
 
-import { createDiscordBroker } from "./discordBroker.mjs";
+import { callbackPath, createDiscordBroker } from "./discordBroker.mjs";
 
-const host = "login.example";
-const site = "https://" + host;
-const callback = "/oauth/discord/callback";
 const authorize = "https://discord.com/api/oauth2/authorize";
 const cookieName = "__Host-IntercordLogin";
 const lifetime = 120_000;
@@ -20,6 +17,12 @@ function canonicalDomain(value) {
         !/^\d+\.\d+\.\d+\.\d+$/.test(value) &&
         value.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
         URL.canParse("https://" + value) && new URL("https://" + value).hostname === value;
+}
+
+function canonicalHost(origin) {
+    if (typeof origin !== "string" || !origin.startsWith("https://")) return;
+    const host = origin.slice(8);
+    if (canonicalDomain(host)) return host;
 }
 
 function escapeHtml(value) {
@@ -86,7 +89,7 @@ function browserKey(headers) {
     return key;
 }
 
-async function readForm(req) {
+async function readForm(req, site) {
     const headers = req.headersDistinct;
     const length = single(headers, "content-length");
     if (single(headers, "origin") !== site ||
@@ -108,17 +111,19 @@ async function readForm(req) {
 // registration, display fields and dependencies never come from the request.
 export function createBrowserLogin(options = {}) {
     if (options.mode === undefined) return;
-    const { mode, clientId, clientSecret, redirectUri, mockFetch, now, publish } = options;
+    const { mode, clientId, clientSecret, mockFetch, now, publish } = options;
+    const site = options.env?.INTERCORD_OAUTH_ORIGIN;
+    const host = canonicalHost(site);
     const { name, domain: discovery, origin, communityId } = options.destination ?? {};
     const label = typeof name === "string" ? name.trim() : "";
-    if (mode !== "fixture" || redirectUri !== site + callback || typeof now !== "function" ||
+    if (mode !== "fixture" || !host || options.redirectUri !== undefined || typeof now !== "function" ||
         !label || Array.from(label).length > 100 || /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ||
-        !canonicalDomain(discovery) || typeof origin !== "string" || !origin.startsWith("https://") ||
-        !canonicalDomain(origin.slice(8)) ||
+        !canonicalDomain(discovery) || !canonicalHost(origin) ||
         typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId)) {
         throw new Error("Invalid browser login configuration");
     }
 
+    const redirectUri = site + callbackPath;
     const destination = { name: label, domain: discovery, origin, communityId };
     const sessions = new Map();
     const broker = createDiscordBroker({ clientId, clientSecret, redirectUri, mockFetch, now: clock, publish });
@@ -194,7 +199,7 @@ export function createBrowserLogin(options = {}) {
             if (!session) return bad();
 
             if (method === "POST" && url === "/consent" && session.nonce) {
-                const form = await readForm(req);
+                const form = await readForm(req, site);
                 if (disposed) return unavailable();
                 if (!form || form.nonce !== session.nonce || !Number.isFinite(clock()) ||
                     sessions.get(key) !== session || res.destroyed) return bad();
@@ -217,9 +222,9 @@ export function createBrowserLogin(options = {}) {
                 return redirect(prompt.authorizationUrl);
             }
 
-            if (method !== "GET" || !session.state || !url.startsWith(callback + "?") ||
+            if (method !== "GET" || !session.state || !url.startsWith(callbackPath + "?") ||
                 site.length + url.length > 8192 || url.includes("#")) return bad();
-            const query = url.slice(callback.length + 1);
+            const query = url.slice(callbackPath.length + 1);
             const states = new URLSearchParams(query).getAll("state");
             if (query.startsWith("?") || states.length !== 1 || states[0] !== session.state) return bad();
 
