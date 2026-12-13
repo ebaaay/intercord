@@ -17,7 +17,7 @@ const target = { origin: "https://chat.example", communityId: "retro" };
 const destination = { ...target, name: "Arcade & Friends", domain: "games.example" };
 const config = {
     mode: "fixture", clientId: "101", clientSecret: "synthetic-client-secret",
-    redirectUri: login + callback, destination
+    env: { INTERCORD_OAUTH_ORIGIN: login }, destination
 };
 const alice = { code: "alice-code", access: "alice-access", id: "810000000000000001" };
 const bob = { code: "bob-code", access: "bob-access", id: "810000000000000002" };
@@ -49,9 +49,12 @@ function fixture(t, options) {
     return loopback(t, options);
 }
 
-async function loopback(t, { pause, failSink, name = destination.name, now, publish, nativeValues = [] } = {}) {
+async function loopback(t, {
+    pause, failSink, name = destination.name, now, publish, nativeValues = [], env = config.env
+} = {}) {
+    const site = env.INTERCORD_OAUTH_ORIGIN;
     const clock = { ms: 1000 };
-    const calls = [], received = [];
+    const calls = [], received = [], tokenRedirects = [];
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
     let nativeDataSent = false;
     const privateValues = [
@@ -73,6 +76,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
         }
         if (operation === token) {
             const form = new URLSearchParams(init.body);
+            tokenRedirects.push(form.getAll("redirect_uri"));
             const user = [alice, bob].find(user => user.code === form.get("code"));
             privateValues.push(form.get("code_verifier"), init.headers.authorization.slice(6));
             return Response.json({
@@ -94,7 +98,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
 
     const configured = { ...destination, name };
     const app = await create(t, {
-        ...config, destination: configured, mockFetch, now: now ?? (() => clock.ms),
+        ...config, env, destination: configured, mockFetch, now: now ?? (() => clock.ms),
         publish: publish ?? collect
     });
     // The display and approval must use the same configuration snapshot.
@@ -120,7 +124,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
     // The Host header models a trusted HTTPS frontend. No TLS, browser, DNS,
     // redirect following or real provider connection is involved here.
     async function send(path, cookie, form, extra = {}, signal = AbortSignal.timeout(5000)) {
-        const headers = { host: "login.example", ...extra };
+        const headers = { host: new URL(site).host, ...extra };
         if (cookie) headers.cookie = cookie;
         const body = form && new URLSearchParams(form).toString();
         if (form) {
@@ -161,11 +165,11 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
     }
 
     async function approve({ cookie, nonce }, user = alice) {
-        const res = await send("/consent", cookie, { action: "approve", nonce }, { origin: login });
+        const res = await send("/consent", cookie, { action: "approve", nonce }, { origin: site });
         assert.equal(res.status, 303);
         const url = new URL(res.headers.location);
         assert.equal(url.origin + url.pathname, discord + "/api/oauth2/authorize");
-        assert.equal(url.searchParams.get("redirect_uri"), config.redirectUri);
+        assert.deepEqual(url.searchParams.getAll("redirect_uri"), [site + callback]);
         assert.equal(url.searchParams.get("scope"), "identify");
         const state = url.searchParams.get("state");
         assert.ok(/^[\w-]{43}$/.test(state));
@@ -193,7 +197,7 @@ async function loopback(t, { pause, failSink, name = destination.name, now, publ
         return { signal, disconnect, finish: () => { release.resolve(); return pending; } };
     }
 
-    return { clock, calls, received, prompt, approve, send, hold, dispose: app.dispose };
+    return { clock, calls, received, tokenRedirects, prompt, approve, send, hold, dispose: app.dispose };
 }
 
 function redirect(response, path) {
@@ -213,9 +217,48 @@ test("import and construction never listen, and the fixture requires explicit co
     assert.equal(await create(t), undefined);
     assert.equal(await create(t, { ...complete, mode: undefined }), undefined);
     for (const change of [
-        { mode: "other" }, { mockFetch: undefined }, { redirectUri: target.origin + callback },
+        { mode: "other" }, { mockFetch: undefined }, { env: undefined }, { redirectUri: target.origin + callback },
         { destination: { ...destination, communityId: "" } }
     ]) await assert.rejects(create(t, { ...complete, ...change }), /Invalid/);
+});
+
+test("the OAuth origin must be a canonical HTTPS domain, not a full redirect URI", async t => {
+    guard(t);
+    const options = { ...config, mockFetch: () => {}, now: () => 0, publish: () => {} };
+    for (const value of [
+        undefined, null, "", 123, "login.example", "http://login.example", "ftp://login.example", "https://localhost",
+        "https://Login.example", "https://login.example.", "https://127.0.0.1", "https://[::1]",
+        "https://user:pass@login.example", login + ":443", login + ":8443", login + "/", login + callback,
+        login + "/path", login + "?query", login + "#fragment", login + " ", login + "\n"
+    ]) {
+        const env = { INTERCORD_OAUTH_ORIGIN: value };
+        await assert.rejects(create(t, { ...options, env }), { message: "Invalid browser login configuration" });
+    }
+});
+
+test("switching the OAuth origin pins each handler, approval and token exchange to its own host", async t => {
+    guard(t);
+    const env = { INTERCORD_OAUTH_ORIGIN: login };
+    const first = await loopback(t, { env });
+    const next = "https://signin.second.example";
+    env.INTERCORD_OAUTH_ORIGIN = next;
+    const second = await loopback(t, { env });
+
+    for (const [f, site, other] of [[first, login, next], [second, next, login]]) {
+        const page = await f.prompt();
+        const { cookie, nonce } = page;
+        denied(await f.send("/consent", cookie, { action: "approve", nonce }, { origin: other }));
+        const { path } = await f.approve(page);
+        denied(await f.send(path, cookie, undefined, {
+            host: new URL(other).host, "x-forwarded-host": new URL(site).host
+        }));
+        denied(await f.send(path.replace(callback, callback + "/"), cookie));
+        assert.deepEqual(f.calls, []);
+        redirect(await f.send(path, cookie, undefined, { "x-forwarded-host": new URL(other).host }), "/complete");
+        assert.deepEqual(f.calls, [token, profile]);
+        assert.deepEqual(f.tokenRedirects, [[site + callback]]);
+        assert.deepEqual(f.received, [[target, alice.id]]);
+    }
 });
 
 test("consent uses the trimmed 100-code-point desktop metadata boundary", async t => {
