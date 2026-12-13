@@ -20,4 +20,6 @@ Recheck policy, inactive member generation and the full invite at commit, includ
 
 The separate [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) runs the [test package](../../tools/mongo-it/Cargo.toml) against a disposable, loopback-only replica set on a GitHub-hosted runner. It uses `workflow_dispatch` for manual runs and runs automatically for changes to the harness itself. The Rust driver is a dev dependency of that separate workspace only; normal builds and tests still need no MongoDB installation, credentials or network access to a database.
 
-The test covers one winner of a concurrent last-use race, rollback before commit, and retry after the caller loses the successful response. This is not a production adapter, a failover test or a backup and restore check.
+The test covers one winner of a concurrent last-use race, rollback before commit, and retry after the caller loses the successful response. It also saves the committed synthetic rows from one database snapshot, stops the source replica set and restores them into a fresh replica set. The restored invite counts and retry receipts must still agree, and incomplete snapshots must be rejected before writing.
+
+This drill is not a production adapter, an operator backup format, a failover test or a restore on a fresh Intercord host.
