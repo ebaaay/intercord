@@ -11,28 +11,39 @@ The gateway exposes no membership routes or capability. The following components
 - [MembershipAdmission](../services/elixir/gateway/lib/gateway/membership_admission.ex) assumes a trusted caller has verified identity and eligibility for the exact operator and community. `recover` reads membership without joining. `admit` permits direct joins by policy or redeems a limited-use, expiring invite in the same operation that records membership. An invalid invite never falls back to direct admission. An exact retry returns the active result without spending another use. `leave` changes the revision so a delayed retry cannot rejoin the member. The same in-memory process owns memberships, invites and sessions. Restarting loses all three.
 - [HostSessions](../services/elixir/gateway/lib/gateway/host_sessions.ex) asks that process to issue a session for a verified host-local member ID and the expected active revision. The owner checks the revision and stores the token digest in one operation. Every use checks scope, expiry and current membership. Revoking one device leaves the others signed in. Leaving by live session or verified identity ends the membership and all its sessions in that community.
 - [IdentityResume](../services/elixir/gateway/lib/gateway/identity_resume.ex) can issue a new session only for an active member. It never joins or redeems an invite. Trusted callbacks must verify and consume a single-use proof for the approved operator and community, then map the issuer and subject to an eligible host member. A consumed proof stays spent if a later step fails. Issuance rechecks proof expiry and the membership revision.
-- The [native consent guard](../apps/vencord/plugin/hostConsent.ts) binds one approval to the local account, domain, operator and community. The caller must report every change through `observe`, including logout. Only the current prompt can apply a matching result, once and synchronously. The [desktop session helper](../apps/vencord/plugin/hostSessions.ts) holds the credential in memory. Clearing it locally does not revoke it on the host.
+- The [desktop coordinator](../apps/vencord/plugin/hostSessionCoordinator.ts) requires an independently verified host member ID. The local Discord account cannot establish it. Each [approval](../apps/vencord/plugin/hostConsent.ts) permits one local exchange, which receives only the operator origin and community ID. The result must match that destination and member.
 
-The [lifecycle](../services/elixir/gateway/test/host_sessions_test.exs), [resume](../services/elixir/gateway/test/identity_resume_test.exs) and [consent](../apps/vencord/test/hostConsent.test.mjs) tests use synthetic inputs. They exercise local state changes, not live sign-in or message authorization.
+Starting another attempt clears the previous [local session](../apps/vencord/plugin/hostSessions.ts), even for the same member. Cancellation or failure cannot restore it. Canceling a prompt after success leaves the new session intact. Report every change of account, domain, operator, community or member through `observe`, including logout. Switching away and back invalidates pending approvals and installed sessions. Local `logout()` does not contact the host.
+
+The [gateway handoff](../services/elixir/gateway/test/identity_handoff_test.exs) and [desktop coordinator](../apps/vencord/test/hostSessionCoordinator.test.mjs) tests model the same exchange separately. The host reports 899,959 ms remaining. Desktop subtracts the full 120 ms round trip, leaving at most 899,839 ms. It rounds elapsed time up and stops accepting the session at the earlier of its wall-clock and monotonic deadlines.
+
+The [lifecycle](../services/elixir/gateway/test/host_sessions_test.exs), [resume](../services/elixir/gateway/test/identity_resume_test.exs), [consent](../apps/vencord/test/hostConsent.test.mjs) and [session](../apps/vencord/test/hostSessions.test.mjs) tests do not exercise live sign-in or message authorization.
 
 ## Proposed desktop join flow
 
 1. **Check the destination.** Require a supported membership capability. For `games.example/retro`, use [anonymous discovery](server-design.md#joining-by-name) and check whether direct admission is open. An invite can instead name an unlisted community. Verify the operator and invited ID without listing the community publicly. Keep the expiring secret in the link fragment until redemption, out of pins, logs and referrers.
 2. **Ask for consent.** Show the community name, canonical domain, exact HTTPS operator origin and immutable community ID. Explain what profile data the operator receives and that it can read ordinary messages. Canceling consumes no invite. A changed origin or ID requires new consent.
 3. **Verify identity, then decide admission.** Only the [proposed login service](discord-backend.md#proposed-first-release) handles Discord OAuth credentials. The host verifies the issuer and expiry of a single-use assertion for this operator and community, then checks bans and join policy. Submit the invite in a request body after consent. Commit redemption and membership together. If confirmation is lost, use fresh proof to recover the same membership without spending another invite use.
-4. **Issue a host session.** The offline grant reports `remaining_ms` separately from the credential. A desktop exchange must account for transit time when deriving `expiresAtMs`. The host enforces expiry. Keep credentials in the native process. On account switch, clear the old account's handles and discard late responses for that account.
+4. **Issue a host session.** Establish the expected host member before resuming. Keep credentials in the native process. The host enforces expiry independently of the client's local deadline.
 
 For v1 and v10, the host derives authorship from the session and checks current membership and permissions on every action. Scope send retries by community, channel, author and nonce. Never retry as Lab guest. Keep the public live feed anonymous and [Vencord Web](../apps/vencord/README.md#desktop-and-web-access) read-only on its configured host.
 
-## What ends access?
+## Proposed desktop states
 
-| Action | Result |
+These are UI requirements, not messages shown today. An unsuccessful local check alone cannot tell the client whether the host revoked a session.
+
+| Event | Display and behavior |
 | --- | --- |
-| Unpin | Remove the bookmark. Membership and sessions stay unchanged. |
-| Sign out, revoke or expire one session | End only that session. Signing in again resumes the same membership if still active. |
-| Leave | Confirm the community, end membership and revoke all that member's sessions there. Preserve past authorship. Rejoining requires fresh admission. |
+| Resume requested | **Sign in to {community}?** Show the member and destination. Offer **Continue** and **Cancel**. Before starting a replacement, warn **Starting over disconnects this device.** |
+| Approved | **Signing in...** Show **Signed in as {member}** only after installing the matching result. |
+| Canceled or replaced | Dismiss the old prompt. Ignore late replies, including errors. Never restore the old session. |
+| Failed exchange | **Couldn't sign in. Try again.** Do not automatically join or retry. |
+| Known local expiry | **Session expired. Sign in again.** Membership can still be active. |
+| Local logout or uncertain host outcome | **Disconnected on this device.** If departure was requested, add **Couldn't confirm you left {community}.** |
+| Host confirms revocation | **Signed out on this device.** Membership and other devices are unaffected. |
+| Host confirms departure | **You left {community}.** End membership and all sessions there. Preserve past authorship. Rejoining requires fresh admission. |
 
-Stop member-only updates and replay when access ends. If the host is offline, report a local disconnect without claiming revocation or departure.
+Stop member-only updates and replay on loss of access. Ask **Leave {community}?** before requesting departure. **Unpin** removes the bookmark without leaving.
 
 ## Open checks before advertising membership
 
