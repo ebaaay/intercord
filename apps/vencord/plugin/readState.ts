@@ -1,7 +1,7 @@
 import * as DataStore from "@api/DataStore";
 import { useLayoutEffect, useMemo, useState } from "@webpack/common";
 
-import type { Channel } from "./chat";
+import type { Channel, Message } from "./chat";
 
 interface Preferences {
     seen: Map<string, string>;
@@ -122,12 +122,12 @@ export function createReadTracker(channels: Channel[]) {
         unread = next;
     }
 
-    function acknowledge(id: string, message: string, advertised?: string) {
+    function acknowledge(id: string, message: string, page?: ReadonlySet<string>) {
         if (!latest.has(id)) return false;
-        // An acknowledgement queued during hydration covers what was visible
-        // then, not a different tail announced while storage was unavailable.
+        // Directory and history advance independently. Opaque IDs cannot be
+        // ordered: only a match or a row in the observed page proves coverage.
         const current = latest.get(id);
-        const coversTail = current === advertised || current === message;
+        const coversTail = current === undefined || current === message || page?.has(current);
         if (!coversTail && !unread.has(id)) return false;
         const cleared = coversTail && unread.delete(id);
         if (!cleared && seen.get(id) === message) return false;
@@ -136,10 +136,11 @@ export function createReadTracker(channels: Channel[]) {
     }
 
     const actions = {
-        markRead(channelId: string, messageId: string) {
-            const advertised = latest.get(channelId);
+        markRead(channelId: string, messageId: string, page?: readonly Pick<Message, "id">[]) {
+            // Queue only IDs, and only for the page ending at the observed row.
+            const covered = page?.at(-1)?.id === messageId ? new Set(page.map(m => m.id)) : undefined;
             change(() => {
-                if (acknowledge(channelId, messageId, advertised)) save?.();
+                if (acknowledge(channelId, messageId, covered)) save?.();
             });
         },
         markAll() {
@@ -148,7 +149,7 @@ export function createReadTracker(channels: Channel[]) {
                 let changed = false;
                 for (const id of unread) {
                     const message = advertised.get(id);
-                    if (message && acknowledge(id, message, message)) changed = true;
+                    if (message && acknowledge(id, message)) changed = true;
                 }
                 if (changed) save?.();
             });

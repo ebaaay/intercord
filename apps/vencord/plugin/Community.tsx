@@ -195,7 +195,7 @@ function groupingRecord(message: Message) {
 }
 
 function Transcript({ ids, record, messages, channel, people, filter, actions, find, markRead }: {
-    markRead: (channel: string, message: string) => void;
+    markRead: ReturnType<typeof useReadState>["markRead"];
     find: (name: string) => void;
     ids: ViewIds;
     record: ChannelRecord;
@@ -215,10 +215,10 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
     }, [messages, needle]);
 
     const tail = useRef<HTMLDivElement>(null);
-    const latest = messages.at(-1)?.id;
     useLayoutEffect(() => {
-        if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest));
-    }, [channel.id, latest, markRead, needle]);
+        const latest = messages.at(-1)?.id;
+        if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest, messages));
+    }, [channel.id, messages, markRead, needle]);
 
     let groupId = "";
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log"
@@ -390,7 +390,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
 }
 
 function Conversation({ markRead, room, draft, update, expanded, toggle }: {
-    markRead: (channel: string, message: string) => void;
+    markRead: ReturnType<typeof useReadState>["markRead"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
 }) {
     const { channel, server, ids } = room;
