@@ -18,5 +18,13 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageActions = { version: 1 };
     }
-    return { domain, origin, id, name, ...guildSnapshot && { guildSnapshot }, ...messageActions && { messageActions } };
+    let liveDelivery: { version: 1; } | undefined;
+    if (record(metadata) && "liveDelivery" in metadata) {
+        if (!record(metadata.liveDelivery) || metadata.liveDelivery.version !== 1) throw new Error("Unsupported live delivery");
+        liveDelivery = { version: 1 };
+    }
+    return {
+        domain, origin, id, name, ...guildSnapshot && { guildSnapshot },
+        ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery }
+    };
 }

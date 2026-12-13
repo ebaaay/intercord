@@ -2,9 +2,11 @@ import { X509Certificate } from "node:crypto";
 import dns from "node:dns";
 import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
+import WebSocket from "ws";
 
 import { type Connection, createChat } from "./chat";
 import { lab } from "./lab";
+import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
 
 const LAB_HOST = "intercord.test";
@@ -121,6 +123,63 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
 }
 
 const chat = createChat(connect);
+
+function subscribe(address: string, origin: string, id: string, channel: string) {
+    const target = chat.liveTarget(address, origin, id, channel);
+    const route = lab && parseAddress(address).domain === LAB_HOST ? lab : undefined;
+    if (route && target.host !== LAB_HOST) throw new Error("Unexpected lab origin");
+    return liveBridge((query, handlers) => {
+        const { host, path } = chat.liveTarget(address, origin, id, channel);
+        const socket = new WebSocket(`wss://${route?.ip ?? host}${path}${query}`, {
+            agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
+            maxPayload: 1024, perMessageDeflate: false, rejectUnauthorized: true,
+            ...route ? { ca: route.ca, servername: LAB_HOST, headers: { Host: LAB_HOST } } : { lookup: publicLookup }
+        });
+        socket.on("message", (data, binary) => binary ? handlers.close() : handlers.message(data.toString()));
+        socket.on("close", handlers.close);
+        socket.on("error", () => handlers.close());
+        socket.on("unexpected-response", (_request, response) => {
+            response.destroy();
+            handlers.close([403, 404].includes(response.statusCode ?? 0) ? 1008 : undefined);
+        });
+        return { send: text => socket.send(text), close: () => socket.terminate() };
+    });
+}
+
+type Sender = Pick<Electron.WebContents, "once" | "removeListener">;
+type Watch = ReturnType<typeof liveBridge> & { key: string; };
+const watches = new WeakMap<Sender, Watch>();
+
+export function watch({ sender }: { sender: Sender; }, key: string, address: string, origin: string, id: string, channel: string) {
+    if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key)) throw new Error("Invalid subscription");
+    const bridge = subscribe(address, origin, id, channel);
+    watches.get(sender)?.stop();
+    let lease: ReturnType<typeof setTimeout>;
+    function stop() {
+        clearTimeout(lease);
+        sender.removeListener("destroyed", stop);
+        watches.delete(sender);
+        bridge.stop();
+    }
+    function wait() {
+        clearTimeout(lease);
+        lease = setTimeout(stop, 60_000);
+        return bridge.wait();
+    }
+    watches.set(sender, { key, wait, stop });
+    sender.once("destroyed", stop);
+    return wait();
+}
+
+export async function nextUpdate({ sender }: { sender: Sender; }, key: string) {
+    const current = watches.get(sender);
+    return current && current.key === key ? current.wait() : "closed" as const;
+}
+
+export function unwatch({ sender }: { sender: Sender; }, key: string) {
+    const current = watches.get(sender);
+    if (current && current.key === key) current.stop();
+}
 
 export async function discover(_event: unknown, address: string) {
     return chat.discover(address);

@@ -17,11 +17,13 @@ const configs = { lab: route, readonly: { ...route, token: "short" }, invalid: {
 // Match Vencord's extensionless imports and exercise staged configurations in memory.
 const hooks = registerHooks({
     resolve(specifier, context, next) {
+        if (specifier === "ws" && context.parentURL.endsWith("?lab"))
+            return next("data:text/javascript,export default class Socket { constructor(...args) { return globalThis.testLiveSocket(...args) } }");
         if (specifier === "./lab" && new URL(context.parentURL).search) {
             const config = configs[new URL(context.parentURL).search.slice(1)];
             return next("data:text/javascript," + encodeURIComponent("export const lab = " + JSON.stringify(config)));
         }
-        return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+        return next(context.parentURL.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
 const { discover, community, history, send, edit, remove } = await import("../plugin/native.ts");
@@ -145,6 +147,59 @@ const local = { ...example, origin: "https://intercord.test" };
 const reply = data => ({ chunks: [json(data)] });
 const opening = doc => [doc, metadata, directory].map(reply);
 const args = [null, "intercord.test/retro", local.origin, id, text.id];
+
+test("desktop watches one verified channel per window without sending credentials", async t => {
+    const event = { sender: new EventEmitter() };
+    const key = crypto.randomUUID();
+    const live = { ...metadata, liveDelivery: { version: 1 } };
+    const requests = simulate(t, [
+        ...opening(local), reply(local), reply({ ...metadata, liveDelivery: { version: 2 } }),
+        ...[local, live, directory].map(reply)
+    ]);
+    const sockets = [];
+    globalThis.testLiveSocket = (url, options) => {
+        const socket = Object.assign(new EventEmitter(), {
+            url, options, terminate() { this.closed = true; }
+        });
+        sockets.push(socket);
+        return socket;
+    };
+    t.after(() => { lab.unwatch(event, key); delete globalThis.testLiveSocket; });
+    const watch = (...params) => lab.watch(event, key, ...params);
+    await lab.community(null, args[1]);
+    assert.throws(() => watch(...args.slice(1)), /Unverified/);
+    await assert.rejects(lab.community(null, args[1]), /Unsupported live/);
+    await lab.community(null, args[1]);
+    assert.throws(() => watch(...args.slice(1, -1), "../other"), /Unverified/);
+    assert.throws(() => watch(args[1], example.origin, id, text.id), /Unverified/);
+    assert.equal(sockets.length, 0);
+    const first = watch(...args.slice(1));
+    const [socket] = sockets;
+    assert.equal(socket.url, "wss://" + route.ip + "/v1/channels/general/live");
+    assert.equal(socket.options.followRedirects, false);
+    assert.equal(socket.options.ca, route.ca);
+    assert.equal(socket.options.servername, "intercord.test");
+    assert.deepEqual(socket.options.headers, { Host: "intercord.test" });
+    assert.equal(requests.length, 8);
+    const emit = (op, seq) => socket.emit("message", JSON.stringify({ op, epoch: "boot", seq, kind: "update" }), false);
+    emit("ready", 0);
+    assert.equal(await first, "refresh");
+    emit("event", 1);
+    emit("event", 2);
+    assert.equal(await lab.nextUpdate(event, key), "refresh");
+    const pending = lab.nextUpdate(event, key);
+    const replacement = crypto.randomUUID();
+    const next = lab.watch(event, replacement, ...args.slice(1));
+    assert.equal(await pending, "closed");
+    assert.equal(socket.closed, true);
+    lab.unwatch(event, key);
+    assert.equal(sockets[1].closed, undefined);
+    sockets[1].emit("close", 1008);
+    assert.equal(await next, "revoked");
+    event.sender.emit("destroyed");
+    assert.equal(await lab.nextUpdate(event, replacement), "closed");
+    assert.equal(event.sender.listenerCount("destroyed"), 0);
+});
 
 test("polls the verified channel anonymously without repeating discovery", async t => {
     const requests = simulate(t, [

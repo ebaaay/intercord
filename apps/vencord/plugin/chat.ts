@@ -391,6 +391,14 @@ export function createChat(connect: (address: string) => Connection) {
     }
 
     return {
+        liveTarget(address: string, origin: string, id: string, channelId: string) {
+            const { key } = open(address);
+            const entry = cache.get(key);
+            if (!entry || Date.now() >= entry.expires || !entry.data.liveDelivery ||
+                entry.data.origin !== origin || entry.data.id !== id ||
+                !entry.data.channels.some(channel => channel.id === channelId)) throw new Error("Unverified live channel");
+            return { host: new URL(entry.data.origin).hostname, path: `/v1/channels/${channelId}/live` };
+        },
         async discover(address: string) {
             return lookup(open(address));
         },
