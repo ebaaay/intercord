@@ -14,23 +14,26 @@ defmodule Intercord.Gateway.MembershipAdmission do
   operation: leave requires a new decision to join. Revisions are local
   concurrency markers, not credentials. Restart forgets all state.
 
-  No sessions are issued or invalidated here. A future session authority must
-  check active membership and bind issuance to its revision in one transaction,
-  invalidating that revision on leave. Do not pass a snapshot to HostSessions.
+  HostSessions sends only session digests to this process. Issuance and every
+  use check the exact active membership revision. Leaving by verified identity
+  or by a live session ends that membership and its sessions in one transition.
+  Admission and recovery never issue a session.
   """
 
   use GenServer
 
   @max_uses 1000
-  @max_ttl_seconds 86_400
+  @max_invite_seconds 86_400
+  @max_session_seconds 3600
   @cleanup_ms 60_000
   @denied {:error, :denied}
+  @unauthorized {:error, :unauthorized}
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @doc "Create an operator invite for 1..1000 admissions and 1..86400 seconds."
   def create_invite(store, scope, uses, ttl_seconds)
-      when uses in 1..@max_uses and ttl_seconds in 1..@max_ttl_seconds do
+      when uses in 1..@max_uses and ttl_seconds in 1..@max_invite_seconds do
     # Keep the raw invite out of server state, requests, replies and traces.
     token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
     digest = :crypto.hash(:sha256, token)
@@ -73,7 +76,17 @@ defmodule Intercord.Gateway.MembershipAdmission do
     if is_map(policies) and map_size(policies) > 0 and Enum.all?(policies, &valid_policy?/1) and
          is_function(clock, 0) do
       Process.send_after(self(), :cleanup, @cleanup_ms)
-      {:ok, %{policies: policies, clock: clock, initial: make_ref(), members: %{}, invites: %{}}}
+
+      state = %{
+        policies: policies,
+        clock: clock,
+        initial: make_ref(),
+        members: %{},
+        invites: %{},
+        sessions: %{}
+      }
+
+      {:ok, state}
     else
       {:stop, :invalid_config}
     end
@@ -89,6 +102,22 @@ defmodule Intercord.Gateway.MembershipAdmission do
     end
   end
 
+  def handle_call({:session, action, scope, digest}, _from, state) do
+    now = state.clock.()
+
+    with %{key: {^scope, id} = key, revision: revision, expires_at: deadline}
+         when now < deadline <- state.sessions[digest],
+         {^revision, {_, _}} = row <- state.members[key] do
+      case action do
+        :authenticate -> {:reply, {:ok, id}, state}
+        :revoke -> {:reply, :ok, %{state | sessions: Map.delete(state.sessions, digest)}}
+        :leave -> transition({:leave, revision}, key, row, state)
+      end
+    else
+      _ -> {:reply, @unauthorized, state}
+    end
+  end
+
   def handle_call({{scope, id} = key, command}, _from, state) do
     if Map.has_key?(state.policies, scope) and valid_id?(id) and id != "guest" do
       row = Map.get(state.members, key, {state.initial, :inactive})
@@ -101,9 +130,11 @@ defmodule Intercord.Gateway.MembershipAdmission do
   @impl true
   def handle_info(:cleanup, state) do
     now = state.clock.()
-    invites = Map.reject(state.invites, fn {_, invite} -> invite.expires_at <= now end)
+    expired? = fn {_, entry} -> entry.expires_at <= now end
+    invites = Map.reject(state.invites, expired?)
+    sessions = Map.reject(state.sessions, expired?)
     Process.send_after(self(), :cleanup, @cleanup_ms)
-    {:noreply, %{state | invites: invites}}
+    {:noreply, %{state | invites: invites, sessions: sessions}}
   end
 
   # A row pairs its current revision with :inactive or the last accepted request.
@@ -115,8 +146,16 @@ defmodule Intercord.Gateway.MembershipAdmission do
     {:reply, {:ok, id, revision}, state}
   end
 
+  defp transition({:issue, revision, digest, ttl}, key, {revision, {_, _}}, state)
+       when ttl in 1..@max_session_seconds do
+    session = %{key: key, revision: revision, expires_at: state.clock.() + ttl * 1000}
+    {:reply, :ok, put_in(state.sessions[digest], session)}
+  end
+
   defp transition({:leave, revision}, key, {revision, {_, _}}, state) do
-    {:reply, :ok, put_in(state.members[key], {make_ref(), :inactive})}
+    members = Map.put(state.members, key, {make_ref(), :inactive})
+    sessions = Map.reject(state.sessions, fn {_, session} -> session.key == key end)
+    {:reply, :ok, %{state | members: members, sessions: sessions}}
   end
 
   # Only an identical admission against the same still-active row is a retry.
@@ -158,7 +197,7 @@ defmodule Intercord.Gateway.MembershipAdmission do
     end
   end
 
-  # Same canonical origin and identifier contract as the gateway and HostSessions.
+  # Same canonical origin and identifier contract as the gateway.
   defp valid_policy?({{"https://" <> host, community}, policy})
        when byte_size(host) <= 253 and policy in [:direct, :invite_only] do
     label = ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
