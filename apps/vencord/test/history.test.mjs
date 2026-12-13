@@ -76,6 +76,19 @@ test("distinguishes an off-page parent from an explicitly deleted parent", async
     assert.deepEqual(await chat.history(...args, channel.id), []);
 });
 
+test("a page cannot both list a parent and mark it deleted", async () => {
+    const orphan = { ...reply, referenced_message: null };
+    const sibling = { ...orphan, id: "9007199254740994", intercord_id: "sibling" };
+    const older = { ...message, id: "9007199254740991", intercord_id: "older" };
+    const { chat, requests } = await fixture([orphan, message], [sibling, orphan, older]);
+    await assert.rejects(chat.history(...args, channel.id), /Deleted reply parent/);
+    const page = await chat.history(...args, channel.id);
+    assert.deepEqual(page.map(row => [row.id, row.parentDeleted]), [
+        ["older", undefined], ["reply", true], ["sibling", true]
+    ]);
+    assert.deepEqual(requests.map(req => req.path), [path, path]);
+});
+
 test("rejects invalid or ambiguous directory identities", () => {
     for (const discordId of [0, 1, "0", "01", "-1", "18446744073709551616", null, "1/2"]) {
         assert.throws(() => parseChannels({ ...directory, channels: [{ ...channel, discordId }] }));

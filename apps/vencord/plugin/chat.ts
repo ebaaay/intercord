@@ -232,6 +232,8 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[])
         return { id, discordId };
     }
 
+    // Newest first: a reply always precedes its parent if both are on the page.
+    const deletedParents = new Set<string>();
     let previousId: bigint | undefined;
     return list(doc, 50, item => {
         if (!record(item) || item.channel_id !== channelId || !record(item.author) ||
@@ -249,12 +251,14 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[])
         const currentId = BigInt(discordId);
         if (previousId !== undefined && currentId >= previousId) throw new Error("Invalid message order");
         previousId = currentId;
+        if (deletedParents.has(id)) throw new Error("Deleted reply parent in history");
         let replyTo: string | undefined;
         if (item.type === 19) {
             if (!record(reference) || reference.channel_id !== channelId) throw new Error("Invalid reply reference");
             const parent = bind(reference.intercord_id, reference.message_id);
             if (BigInt(parent.discordId) >= currentId) throw new Error("Invalid reply target");
             replyTo = parent.id;
+            if (item.referenced_message === null) deletedParents.add(parent.id);
         } else if (item.type !== 0 || reference !== undefined) {
             throw new Error("Invalid message type");
         }
