@@ -4,14 +4,15 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 
 ## Current status
 
-Snapshot of [main at 1312f69](https://github.com/ebaaay/intercord/commit/1312f69817989a0930e72c52fe52a0e9d1a39e66):
+Snapshot of [main at d10b918](https://github.com/ebaaay/intercord/commit/d10b918fc2159d9b4182d6d318be806c0a044b03):
 
 - **1–4.** The Retro Games lab serves Discord-shaped history, guild snapshots and shared guest message actions. Desktop clients receive live message changes in the open channel. Discovery still uses v1. Live role and channel events remain open.
 - **5.** Vesktop checks covered native message controls. [Reliability tests](https://github.com/ebaaay/intercord/pull/3) cover delayed updates, drafts and retries. Full keyboard, menu and accessibility coverage across desktop and web remains open.
-- **6.** In progress. [Host membership](https://github.com/ebaaay/intercord/pull/4), [desktop consent and sessions](https://github.com/ebaaay/intercord/pull/5), [issuer pinning](https://github.com/ebaaay/intercord/pull/6) and the [mock Discord OAuth broker](https://github.com/ebaaay/intercord/pull/7) run offline. [PR #8](https://github.com/ebaaay/intercord/pull/8) added loopback HTTP tests for consent and a simulated callback. No live Discord sign-in or per-member posting is available.
-- **7 onward.** Planned. The lab's local storage and sample roles do not implement the full features below.
+- **6.** In progress. [Host membership](https://github.com/ebaaay/intercord/pull/4), [desktop consent and sessions](https://github.com/ebaaay/intercord/pull/5), [issuer pinning](https://github.com/ebaaay/intercord/pull/6) and the [mock Discord OAuth broker](https://github.com/ebaaay/intercord/pull/7) run offline. [PR #10](https://github.com/ebaaay/intercord/pull/10) tests [HTTP consent](https://github.com/ebaaay/intercord/pull/8) and the [private handoff](https://github.com/ebaaay/intercord/pull/9) together on loopback, with one handler per attempt and simulated Discord replies. Live sign-in still needs [an exact HTTPS callback registered with Discord](../services/identity/README.md#gates-before-public-sign-in), a real browser test over TLS and delivery to the desktop. Members cannot post as themselves yet.
+- **7.** The [storage crate](../services/storage/src/lib.rs) checks backend names. It does not connect to a database or restore backups.
+- **8 onward.** Planned. The lab's sample roles do not implement the full features below.
 
-**Milestone 6 after #8.** The [offline handoff tests](../services/identity/README.md#offline-native-handoff) show that two requests for the same community can finish in reverse order without swapping user IDs. The HTTP handler still has no connection to the desktop.
+**Milestone 7 preparation.** Run `node --test services/storage/test/recovery.test.mjs` from the repository root. The [tests](../services/storage/test/recovery.test.mjs) rebuild in-memory indexes from a [synthetic snapshot](../services/storage/fixtures/recovery-v1.json). In the rebuilt data, Bob is a former member and still the author of his post. His invite is spent and the session list is empty. This does not verify database durability, permission enforcement or a restore on a fresh host.
 
 ## Priority order
 
