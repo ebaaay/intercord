@@ -1,6 +1,6 @@
 # Offline sign-in fixtures
 
-This package tests browser consent, a simulated Discord OAuth exchange and a separate native handoff. It does not sign anyone in, join a community or issue a host session. There is no public login service.
+This package tests browser consent, a simulated Discord OAuth exchange and an in-process native handoff. It does not sign anyone in, join a community or issue a host session. There is no public login service.
 
 ## Run the fixtures
 
@@ -27,13 +27,15 @@ The [broker](src/discordBroker.mjs) passes only the approved destination and syn
 
 Run `node --test test/nativeHandoff.test.mjs` from `services/identity`. The [tests](test/nativeHandoff.test.mjs) start two requests for the same community. The second broker finishes first, but each caller receives only its own synthetic user ID (`202` or `303`). Redeeming the same result again returns `undefined`.
 
-The [handoff](src/nativeHandoff.mjs) runs in one Node process, separate from the HTTP handler and the desktop.
+These tests call the [handoff](src/nativeHandoff.mjs) directly, without an HTTP handler or a desktop client.
 
 1. `begin(owner, approved, challenge)` binds a local owner object to the approved operator origin, community ID and an S256 challenge. Use a fresh verifier, separate from the broker's PKCE verifier for Discord.
 2. Give the request's `publish` callback to one mock broker attempt only. Never install it on the shared HTTP handler. The destination alone cannot identify the request.
 3. After publication, the first `redeem(owner, requestId, verifier)` with the matching owner and request ID consumes the attempt, even if the verifier is wrong. Verification must succeed before the two-minute deadline set by `begin`. The trusted caller receives only `{ destination, subject }`, not a signed host assertion.
 
 Starting over with the same owner replaces the previous request. The caller must cancel on logout or any account or destination change, even if the user switches back.
+
+**Loopback check.** Run `node --test --test-name-pattern="native handoff" test/browserLogin.test.mjs` from the same directory. The [tests](test/browserLogin.test.mjs) pair each native request with a separate HTTP handler and simulate Discord's replies. When two requests for one community finish in reverse order, each caller can redeem only its own result, once. If the native request expires or is canceled during profile lookup, the callback redirects to `/failed` even while browser consent is valid. This does not test shared routing, a real browser, TLS or desktop delivery.
 
 ## Gates before public sign-in
 

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, request } from "node:http";
 import { Server } from "node:net";
 import { text } from "node:stream/consumers";
 import test from "node:test";
+
+import { createNativeHandoff } from "../src/nativeHandoff.mjs";
 
 const login = "https://login.example";
 const callback = "/oauth/discord/callback";
@@ -41,17 +44,26 @@ function guard(t) {
     });
 }
 
-async function fixture(t, { pause, failSink, name = destination.name, now } = {}) {
+function fixture(t, options) {
     guard(t);
+    return loopback(t, options);
+}
+
+async function loopback(t, { pause, failSink, name = destination.name, now, publish, nativeValues = [] } = {}) {
     const clock = { ms: 1000 };
     const calls = [], received = [];
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let nativeDataSent = false;
     const privateValues = [
-        config.clientSecret, ...Object.values(alice), ...Object.values(bob),
+        ...nativeValues, config.clientSecret, ...Object.values(alice), ...Object.values(bob),
         "private-refresh", "private-name", "private-sink-error", "private-denial"
     ];
 
     async function mockFetch(url, init) {
+        if (nativeValues.length) {
+            const outgoing = JSON.stringify([url, [...new Headers(init.headers)], String(init.body)]);
+            nativeDataSent ||= nativeValues.some(value => outgoing.includes(value));
+        }
         const operation = init.method + " " + url;
         calls.push(operation);
         if (operation === pause) {
@@ -75,13 +87,15 @@ async function fixture(t, { pause, failSink, name = destination.name, now } = {}
         throw new Error("Unexpected provider operation");
     }
 
+    function collect(...args) {
+        received.push(args);
+        if (failSink) throw new Error("private-sink-error");
+    }
+
     const configured = { ...destination, name };
     const app = await create(t, {
         ...config, destination: configured, mockFetch, now: now ?? (() => clock.ms),
-        publish: (...args) => {
-            received.push(args);
-            if (failSink) throw new Error("private-sink-error");
-        }
+        publish: publish ?? collect
     });
     // The display and approval must use the same configuration snapshot.
     configured.origin = "https://other.example";
@@ -95,6 +109,7 @@ async function fixture(t, { pause, failSink, name = destination.name, now } = {}
         server.closeAllConnections();
         await closed;
         assert.equal(server.listening, false);
+        assert.equal(nativeDataSent, false, "Native data in a mock provider request");
     });
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
@@ -259,6 +274,75 @@ test("crossed callbacks and an in-flight duplicate preserve both rightful browse
     redirect(await slow.finish(), "/complete");
     assert.deepEqual(f.calls, [token, token, profile, profile]);
     assert.deepEqual(f.received, [[target, bob.id], [target, alice.id]]);
+});
+
+// The trusted test caller pairs one native request with one loopback handler.
+// No request identifier, verifier or challenge is supplied by the browser.
+function nativeFixture(t) {
+    guard(t);
+    const clock = { ms: 0 };
+    const now = () => clock.ms;
+    const handoff = createNativeHandoff({ now });
+    t.after(handoff.dispose);
+    const nativeValues = [];
+
+    function begin() {
+        const owner = {};
+        const verifier = randomBytes(32).toString("base64url");
+        const challenge = createHash("sha256").update(verifier).digest("base64url");
+        const { requestId, publish, cancel } = handoff.begin(owner, target, challenge);
+        nativeValues.push(requestId, verifier, challenge);
+        let opened = false;
+        async function open(user, pause) {
+            assert.ok(!opened, "One browser per native request");
+            opened = true;
+            const f = await loopback(t, { now, pause, publish, nativeValues });
+            const browser = await f.approve(await f.prompt(), user);
+            return { ...browser, calls: f.calls, send: f.send, hold: () => f.hold(browser) };
+        }
+        return { open, cancel, redeem: () => handoff.redeem(owner, requestId, verifier) };
+    }
+    return { clock, begin };
+}
+
+test("native handoff: two HTTP consents for one destination complete in reverse order", async t => {
+    const { begin } = nativeFixture(t);
+    const first = begin(), second = begin();
+    const a = await first.open(alice, profile);
+    const b = await second.open(bob);
+
+    denied(await a.send(b.path, a.cookie));
+    denied(await b.send(a.path, b.cookie));
+    assert.deepEqual([a.calls, b.calls], [[], []]);
+    const slow = await a.hold();
+    redirect(await b.send(b.path, b.cookie), "/complete");
+    assert.equal((await a.send("/complete")).status, 200); // A static page is not a handoff.
+    assert.equal(await first.redeem(), undefined);
+    assert.deepEqual(await second.redeem(), { destination: target, subject: bob.id });
+    assert.equal(await second.redeem(), undefined);
+
+    assert.equal(slow.signal.aborted, false);
+    redirect(await slow.finish(), "/complete");
+    assert.deepEqual(await first.redeem(), { destination: target, subject: alice.id });
+    assert.equal(await first.redeem(), undefined);
+    assert.deepEqual([a.calls, b.calls], [[token, profile], [token, profile]]);
+});
+
+test("native handoff: cancellation and expiry reject late profiles while browser consent remains valid", async t => {
+    const { clock, begin } = nativeFixture(t);
+    for (const action of ["expire", "cancel"]) {
+        const request = begin();
+        clock.ms += 30_000;
+        const browser = await request.open(alice, profile);
+        const slow = await browser.hold();
+        if (action === "cancel") request.cancel();
+        else clock.ms += 90_000; // Only the native request has reached its deadline.
+        assert.equal(slow.signal.aborted, false);
+        redirect(await slow.finish(), "/failed");
+        assert.equal(await request.redeem(), undefined);
+        denied(await browser.send(browser.path, browser.cookie));
+        assert.deepEqual(browser.calls, [token, profile]);
+    }
 });
 
 test("a replacement rotates the cookie and outlives its predecessor's late response", async t => {
