@@ -4,7 +4,7 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 
 ## Priority order
 
-**Next up is live delivery.** The Retro Games lab serves Discord-shaped history, guild snapshots and message actions. Discovery still uses v1. The list runs from highest to lowest priority. Later milestones describe acceptance criteria, including features that already work in part.
+**Next up is native interaction coverage.** The Retro Games lab serves Discord-shaped history, guild snapshots and message actions. Desktop clients subscribe to live changes in the open channel. Discovery still uses v1. The list runs from highest to lowest priority. Later milestones describe acceptance criteria, including features that already work in part.
 
 | Milestone | Deliverable | Acceptance check |
 | --- | --- | --- |
@@ -93,3 +93,11 @@ node tools/check-actions.mjs
 ```
 
 The [integration test](../tools/check-actions.mjs) runs a temporary loopback gateway with a fresh credential and storage file. It exercises the Vencord adapter, compares v1 history, retries writes, checks denials and deletes a parent while preserving its reply. In Vesktop, hover and right-click exposed the message controls. Reply opened the composer, edit opened the inline editor and delete opened a confirmation dialog. The live controls were canceled without modifying shared history.
+
+## Verify live delivery
+
+Hosts advertise `liveDelivery.version` 1. The desktop helper opens an anonymous WebSocket at `wss://{operator}/v1/channels/{local_channel_id}/live`. The socket reports creates, edits and deletions. Each notification triggers an authorized history refresh. The stream carries no message bodies or credentials.
+
+The gateway keeps the last 32 notifications per channel in memory. A reconnect supplies `epoch` and `seq` to replay missed changes. A restart or an expired cursor produces a reset. The plugin refreshes history and the directory after reconnecting. A denied subscription removes the channel from the open view. The lab currently loads role and channel configuration at startup. Independent live role and channel events remain future work.
+
+Run the message action check above to exercise two simultaneous clients, heartbeats, channel isolation, replay of a missed deletion, a gateway restart and revoked access. In the lab, Vesktop reconnected after restarting the gateway with #nintendo open. Vencord Web continues polling because browser WebSockets can send cookies automatically.

@@ -1,5 +1,7 @@
 # Intercord for Vencord
 
+Before building, install the desktop WebSocket dependency in the Vencord checkout with `pnpm add -w -D ws@8.23.2 @types/ws@8.18.2`.
+
 Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/userplugins/intercord/`. For Discord desktop, run `pnpm build` and use Vencord's installer for your client. For Vesktop, run `pnpm build --standalone` and point its custom Vencord location at the resulting `dist` directory. For a browser extension, configure the operator first and run `pnpm buildWeb --standalone`. Enable **Intercord** under Vencord → Plugins and restart the client.
 
 ## Pin and open a community
@@ -15,7 +17,8 @@ Saving a bookmark alone makes no request to the community. Pin names and address
 
 - Expand or collapse categories and switch channels in the sidebar. Right-click a channel to pin it to the top of its category, mute it, mark it read or copy the community address. The server menu can mark all channels read or hide muted channels. The plugin stores the last channel, read markers and mute preferences locally per account and community.
 - Toggle the member list from the channel header. Click a member, message author or avatar to see their roles. The highest hoisted role sets the member group. Color comes from the highest colored role. Right-click a member or author to search by name or copy their name or Intercord ID.
-- Search matches text and author names in the latest 50 messages of the selected channel. Use Ctrl+F or Cmd+F from the conversation. The plugin polls that channel roughly every four seconds while the window is visible. It refreshes roles and channel permissions every minute and when the client becomes visible. The gateway checks each request independently.
+- Search matches text and author names in the latest 50 messages of the selected channel. Use Ctrl+F or Cmd+F from the conversation.
+- Desktop clients subscribe to live changes in the selected channel when supported. During an outage, on older hosts and in the browser, the plugin polls the visible channel about every four seconds. It refreshes roles and permissions every minute, after reconnecting and when the client becomes visible. The gateway checks each request independently.
 - Right-click a message to copy text or its Intercord ID. In a [write-enabled desktop lab](../../deploy/README.md), use the editor to post up to 2,000 characters in text channels. Hover to reply or edit. Right-click or open More for Delete. Holding Shift exposes Delete in the toolbar and skips confirmation when clicked. Everyone using the shared guest can edit or delete any guest post. Sample messages, announcement channels and channels where the guest lacks posting rights are read-only. Operators can [configure the lab policy](../../deploy/README.md#configure-retro-games-roles).
 
 ## Desktop and web access
