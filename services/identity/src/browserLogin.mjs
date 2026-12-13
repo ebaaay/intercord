@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { createAttemptRouter } from "./attemptRouter.mjs";
+import { createAttemptRouter, createCanaryAttemptRouter } from "./attemptRouter.mjs";
 import { callbackPath, createDiscordBroker } from "./discordBroker.mjs";
 
 const authorize = "https://discord.com/api/oauth2/authorize";
@@ -31,35 +31,47 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
-const pairingPage = `<!doctype html>
+function pairingPage(canary) {
+    const explanation = canary
+        ? "Use only the one-use handle from your own Intercord app. Review the destination before continuing to Discord."
+        : "This local simulation accepts a one-use test handle. You will review the destination before continuing.";
+    return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pair a sign-in test</title>
 <main>
 <h1>Pair a sign-in test</h1>
-<p>This local simulation accepts a one-use test handle. You will review the destination before continuing.</p>
+<p>${explanation}</p>
 <form method="post" action="/pair">
 <label>Test handle <input name="handle" autocomplete="off" spellcheck="false" required maxlength="43"></label>
 <button type="submit">Review</button>
 </form>
 </main></html>`;
+}
 
-function consentPage({ name, domain, origin, communityId }, nonce) {
+function consentPage({ name, domain, origin, communityId }, nonce, canary) {
+    const intro = canary
+        ? "This test opens Discord for real authorization. It does not join a community or start a host session."
+        : "This local simulation does not sign you in or join a community.";
+    const disclosure = canary
+        ? "Discord’s identify permission shares your basic profile with the Intercord login service. " +
+            "Only your Discord ID and the destination shown above go to the app that started this check, not to the operator."
+        : "The test requests Discord’s identify permission. Only the test user ID and destination go to the private test callback.";
     return `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Review the sign-in test</title>
 <main>
 <h1>Review the sign-in test</h1>
-<p>This local simulation does not sign you in or join a community.</p>
+<p>${intro}</p>
 <dl>
 <dt>Community</dt><dd><bdi>${escapeHtml(name)}</bdi></dd>
 <dt>Discovery domain</dt><dd>${escapeHtml(domain)}</dd>
 <dt>Operator</dt><dd>${escapeHtml(origin)}</dd>
 <dt>Community ID</dt><dd>${escapeHtml(communityId)}</dd>
 </dl>
-<p>The test requests Discord’s identify permission. Only the test user ID and destination go to the private test callback.</p>
+<p>${disclosure}</p>
 <form method="post" action="/consent">
 <input type="hidden" name="nonce" value="${nonce}">
-<button type="submit" name="action" value="approve">Continue test</button>
+<button type="submit" name="action" value="approve">${canary ? "Continue to Discord" : "Continue test"}</button>
 <button type="submit" name="action" value="cancel">Cancel</button>
 </form>
 </main></html>`;
@@ -119,23 +131,33 @@ async function readForm(req, site) {
 // Deliberately unbound. Only a loopback test owns a listener. The simulated
 // registration, display fields and dependencies never come from the request.
 export function createBrowserLogin(options = {}) {
-    return createLogin(options, false);
+    return createLogin(options, "direct");
 }
 
 // Only the test caller receives the native API. No HTTP route can start or redeem a native request.
 export function createPairedBrowserLogin(options = {}) {
-    return createLogin(options, true);
+    return createLogin(options, "paired");
 }
 
-function createLogin(options, paired) {
-    if (options.mode === undefined) return;
-    const { mode, clientId, clientSecret, mockFetch, now, publish } = options;
-    const site = options.env?.INTERCORD_OAUTH_ORIGIN;
+// An unmounted, paired-only canary. Never mount the native API or accept a
+// caller-supplied sink. Neither fixture constructor can select this branch.
+export function createDiscordCanary(options) {
+    const fields = ["mode", "clientId", "loginOrigin", "destination", "fetch", "now"];
+    if (!options || typeof options !== "object" || Reflect.ownKeys(options).length !== fields.length ||
+        !fields.every(key => Object.hasOwn(options, key))) throw new Error("Invalid canary configuration");
+    return createLogin(options, "canary");
+}
+
+function createLogin(options, kind) {
+    const canary = kind === "canary";
+    if (!canary && options.mode === undefined) return;
+    const { mode, clientId, now } = options;
+    const site = canary ? options.loginOrigin : options.env?.INTERCORD_OAUTH_ORIGIN;
     const host = canonicalHost(site);
     const { name, domain: discovery, origin, communityId } = options.destination ?? {};
     const label = typeof name === "string" ? name.trim() : "";
-    if (mode !== "fixture" || !host || options.redirectUri !== undefined || typeof now !== "function" ||
-        (paired && publish !== undefined) ||
+    if (mode !== (canary ? "discord-staging" : "fixture") || !host || typeof now !== "function" ||
+        (!canary && options.redirectUri !== undefined) || (kind === "paired" && options.publish !== undefined) ||
         !label || Array.from(label).length > 100 || /[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name) ||
         !canonicalDomain(discovery) || !canonicalHost(origin) ||
         typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId)) {
@@ -145,9 +167,14 @@ function createLogin(options, paired) {
     const redirectUri = site + callbackPath;
     const destination = { name: label, domain: discovery, origin, communityId };
     const sessions = new Map();
-    const config = { clientId, clientSecret, redirectUri, mockFetch, now: clock };
-    const router = paired ? createAttemptRouter({ ...config, mode, destination }) : undefined;
-    const broker = paired ? undefined : createDiscordBroker({ ...config, publish });
+    let router, broker;
+    if (canary) {
+        router = createCanaryAttemptRouter({ mode, clientId, loginOrigin: site, destination, fetch: options.fetch, now: clock });
+    } else {
+        const config = { clientId, clientSecret: options.clientSecret, redirectUri, mockFetch: options.mockFetch, now: clock };
+        if (kind === "paired") router = createAttemptRouter({ ...config, mode, destination });
+        else broker = createDiscordBroker({ ...config, publish: options.publish });
+    }
     let disposed = false;
     let last = 0;
 
@@ -214,10 +241,13 @@ function createLogin(options, paired) {
             if (req.socket.remoteAddress !== "127.0.0.1" || req.socket.localAddress !== "127.0.0.1" ||
                 single(headers, "host") !== host || headers["transfer-encoding"] || headers["content-encoding"] ||
                 (method === "GET" && headers["content-length"] && single(headers, "content-length") !== "0")) return bad();
-            if (method === "GET" && outcomes.has(url)) return reply(res, 200, outcomes.get(url));
+            if (method === "GET" && outcomes.has(url)) {
+                const message = canary && url === "/complete" ? "Return to Intercord to check the result." : outcomes.get(url);
+                return reply(res, 200, message);
+            }
             const key = browserKey(headers);
             if (key === null) return bad();
-            if (router && method === "GET" && url === "/pair") return reply(res, 200, pairingPage, {}, "'self'");
+            if (router && method === "GET" && url === "/pair") return reply(res, 200, pairingPage(canary), {}, "'self'");
             let start = clock();
             if (!Number.isFinite(start)) return unavailable();
             const session = sessions.get(key);
@@ -245,7 +275,7 @@ function createLogin(options, paired) {
                 claimed = fresh;
                 sessions.set(id, fresh);
                 fresh.timer = setTimeout(() => retire(fresh), lifetime).unref();
-                return reply(res, 200, consentPage(destination, nonce), {
+                return reply(res, 200, consentPage(destination, nonce, canary), {
                     "Set-Cookie": cookieName + "=" + id + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=120"
                 }, "'self' " + authorize);
             }

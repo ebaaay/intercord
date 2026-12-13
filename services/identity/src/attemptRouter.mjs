@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 
-import { createDiscordBroker } from "./discordBroker.mjs";
+import { callbackPath, createDiscordBroker, createStagedDiscordBroker, validStagingClient } from "./discordBroker.mjs";
 import { createNativeHandoff } from "./nativeHandoff.mjs";
 
 const lifetimeMs = 120_000;
@@ -13,7 +13,21 @@ export function createAttemptRouter(options = {}) {
     const { mode, now, clientId, clientSecret, redirectUri, mockFetch } = options;
     if (mode !== "fixture" || typeof now !== "function" || typeof mockFetch !== "function" || mockFetch === globalThis.fetch)
         throw new Error("Invalid attempt router configuration");
-    const { origin, communityId } = options.destination ?? {};
+    const brokerFor = (clock, publish) => createDiscordBroker({ clientId, clientSecret, redirectUri, mockFetch, now: clock, publish });
+    return createRouter(options.destination, now, redirectUri, brokerFor);
+}
+
+// Staging is never selected by a fixture option. Only the private router can
+// supply the per-attempt publication sink, deadline clock and browser slot.
+export function createCanaryAttemptRouter({ mode, clientId, loginOrigin, fetch, now, destination } = {}) {
+    if (!validStagingClient(mode, clientId, loginOrigin, fetch) || typeof now !== "function")
+        throw new Error("Invalid canary router configuration");
+    const brokerFor = (clock, publish) => createStagedDiscordBroker({ mode, clientId, loginOrigin, fetch, now: clock, publish });
+    return createRouter(destination, now, loginOrigin + callbackPath, brokerFor);
+}
+
+function createRouter(approved, now, redirectUri, brokerFor) {
+    const { origin, communityId } = approved ?? {};
     const destination = Object.freeze({ origin, communityId });
     const owners = new Map(), handles = new Map();
     const handoff = createNativeHandoff({ now: clock });
@@ -71,9 +85,7 @@ export function createAttemptRouter(options = {}) {
         try {
             const handle = randomBytes(32).toString("base64url");
             if (handles.has(handle) || handle === request.requestId) return request.cancel();
-            const broker = createDiscordBroker({
-                clientId, clientSecret, redirectUri, mockFetch, now: clock, publish: request.publish
-            });
+            const broker = brokerFor(clock, request.publish);
             const attempt = { owner, request, handle, broker, deadline: start + lifetimeMs };
             attempt.timer = setTimeout(() => retire(attempt), lifetimeMs).unref();
             owners.set(owner, attempt);

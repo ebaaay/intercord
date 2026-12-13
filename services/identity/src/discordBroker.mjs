@@ -36,12 +36,17 @@ export function createDiscordBroker({ clientId, clientSecret, redirectUri, mockF
     return createBroker({ clientId, redirectUri, request: mockFetch, now, publish, authenticate: oauth.ClientSecretBasic(clientSecret) });
 }
 
+// The canary router checks the same pinned client before accepting native requests.
+export function validStagingClient(mode, clientId, loginOrigin, fetch) {
+    return mode === "discord-staging" && snowflake(clientId) && canonicalOrigin(loginOrigin) && typeof fetch === "function";
+}
+
 // Only a trusted staging caller may opt in. No default fetch, secret, alternate
 // endpoints, redirect override, environment read or listener. See ../discord-staging.md.
 export function createStagedDiscordBroker(options = {}) {
     const fields = ["mode", "clientId", "loginOrigin", "fetch", "now", "publish"];
     const { mode, clientId, loginOrigin, fetch, now, publish } = options ?? {};
-    if (mode !== "discord-staging" || !canonicalOrigin(loginOrigin) || typeof fetch !== "function" ||
+    if (!validStagingClient(mode, clientId, loginOrigin, fetch) ||
         Reflect.ownKeys(options).length !== fields.length || !fields.every(key => Object.hasOwn(options, key))) {
         throw new Error("Invalid broker configuration");
     }
