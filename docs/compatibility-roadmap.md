@@ -4,7 +4,7 @@ Intercord hosts the community. A Vencord adapter translates the operator's data 
 
 ## Priority order
 
-**Next up is the guild snapshot.** The list runs from highest to lowest priority. Milestone 1 is implemented for the Retro Games lab. The plugin still uses the v1 directory for community metadata and v1 routes for writing messages. Later milestones describe acceptance criteria, including features that already work in part.
+**Next up is message actions.** The Retro Games lab serves Discord-shaped history and guild snapshots. The plugin still uses v1 for discovery and message writes. The list runs from highest to lowest priority. Later milestones describe acceptance criteria, including features that already work in part.
 
 | Milestone | Deliverable | Acceptance check |
 | --- | --- | --- |
@@ -58,3 +58,19 @@ rm "$page"
 The [checker](../tools/check-serein.mjs) requires Git, Node, Cargo, a linker and the clean revision linked above. The first run permits Cargo dependency downloads. Subsequent runs default to offline mode. The [Rust check](../tools/check-serein.rs) deserializes the page using Serein's own `MessageDto`, converts each row into its model and verifies IDs, content, edits and reply metadata. No Discord credentials are needed. Keep real history files out of source control.
 
 The first lab run compared both history endpoints across all 12 channels. Serein decoded a four-message sample with an edited reply and a deleted parent. Vesktop displayed the updated history. Desktop and web builds compiled, with live client verification limited to Vesktop.
+
+## Verify a guild snapshot
+
+When community metadata advertises `guildSnapshot.version` 1, the plugin fetches `GET /api/v10/guilds/{guildSnapshot.id}` from the same operator. The response includes the owner, roles, members, visible categories and channels, permission overwrites and effective permissions. History uses the same channel and user IDs. Only hosts that omit the capability use the legacy directory. Malformed or inaccessible snapshots fail closed.
+
+Reuse the gateway, community and Serein checkout from the history check above.
+
+```sh
+guild=$(curl -fsS "$gateway/v1/communities/$community" | jq -er '.guildSnapshot | select(.version == 1) | .id')
+snapshot=$(mktemp)
+curl -fsS "$gateway/api/v10/guilds/$guild" -o "$snapshot"
+node tools/check-serein.mjs /path/to/clean/Serein "$snapshot"
+rm "$snapshot"
+```
+
+Serein decoded 4 categories, 12 channels, 5 roles and 9 members in Retro Games and checked effective channel permissions. In Vesktop, switching between #general and #nintendo loaded the corresponding histories. Collapsing Platforms hid five channels and expanding it restored them. The owner popout showed Owner and Member. Automated tests cover overlapping IDs across hosts and duplicate category names. Each open pin allocates its own local IDs for Discord components.
