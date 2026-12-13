@@ -145,10 +145,12 @@ check("missing, duplicate, writable, shared, wrong-owner or changed files fail b
 
 check("noncanonical config, duplicate pins, unsupported overrides and malformed material are refused", async (_, run) => {
     const source = fixture().config.toString();
+    assert.equal(source[0], "{");
+    const insertAfterBrace = fragment => "{" + fragment + source.slice(1);
     for (const raw of [
-        source.replace("{", '{"mode":"readiness",'), source.replace("{", '{"clientSecret":"unused",'),
+        insertAfterBrace('"mode":"readiness",'), insertAfterBrace('"clientSecret":"unused",'),
         source.replace("readiness", "operator-check"), source.replace(certSha256, "f".repeat(64)),
-        source.replace(issuer, issuer + "/"), source.replace("{", "{ "), source + "\n", "null\n", "[]\n", "\uFEFF" + source
+        source.replace(issuer, issuer + "/"), insertAfterBrace(" "), source + "\n", "null\n", "[]\n", "\uFEFF" + source
     ]) {
         const f = fixture();
         Object.assign(f.records.get(3), { bytes: Buffer.from(raw), size: BigInt(Buffer.byteLength(raw)) });
