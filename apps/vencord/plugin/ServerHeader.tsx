@@ -2,6 +2,8 @@ import { findByPropsLazy, findComponentByCodeLazy, findCssClassesLazy, findExpor
 import { useEffect, useMemo } from "@webpack/common";
 import type { MouseEvent } from "react";
 
+import { handleInviteKey } from "./headerKeys";
+
 const GuildHeader = findComponentByCodeLazy("communityInfoVisible:", "animationOverlayHeight:", "disableBannerAnimation:");
 const guilds = findByPropsLazy("dangerouslyConstructGuildRecordFromUntypedObject");
 const spring = findByPropsLazy("Controller", "animated");
@@ -30,13 +32,7 @@ export function ServerHeader({ guildId, name, onMenu, onInvite }: Props) {
             event.stopPropagation();
             onInvite();
         }
-    }} onKeyDownCapture={event => {
-        if ((event.key === "Enter" || event.key === " ") && intercept(event.target)) {
-            event.stopPropagation();
-            event.preventDefault();
-            onInvite();
-        }
-    }}>
+    }} onKeyDownCapture={event => handleInviteKey(event, () => intercept(event.target), onInvite)}>
         <GuildHeader guild={guild} controller={controller} onClick={onMenu} onContextMenu={onMenu}
             renderBanner={false} bannerVisible={false} disableBannerAnimation aria-expanded={false}>
             <Chevron size="xs" color="currentColor" />
