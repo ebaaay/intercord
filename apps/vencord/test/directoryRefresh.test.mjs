@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { setImmediate } from "node:timers/promises";
+import test from "node:test";
+import { createDirectoryRefresh } from "../plugin/directoryRefresh.ts";
+
+const original = {
+    id: "retro", origin: "https://games.example", guildSnapshot: { id: "1" },
+    messageActions: { version: 1 }, channels: [{ id: "general", name: "general" }]
+};
+const renamed = { ...original, channels: [{ id: "general", name: "lobby" }] };
+
+function fixture() {
+    const requests = [];
+    const applied = [];
+    const page = { hidden: false };
+    const resume = { current: undefined };
+    function watch(previous) {
+        return createDirectoryRefresh(previous, () => {
+            const request = Promise.withResolvers();
+            requests.push(request);
+            return request.promise;
+        }, next => applied.push(next), () => page.hidden, resume);
+    }
+    return { requests, applied, page, watch, ...watch(original) };
+}
+
+test("a reconnect during a directory read gets one trailing refresh, even after failure", async () => {
+    for (const first of [original, undefined]) {
+        const { refresh, requests, applied } = fixture();
+        refresh();
+        for (let i = 0; i < 10; i++) refresh();
+        assert.equal(requests.length, 1);
+        if (first) requests[0].resolve(first);
+        else requests[0].reject(new Error("offline"));
+        await setImmediate();
+        assert.equal(requests.length, 2);
+        requests[1].resolve(renamed);
+        await setImmediate();
+        assert.deepEqual(applied, [renamed]);
+        assert.equal(requests.length, 2);
+    }
+});
+
+test("apply a channel removal immediately and hand a queued reconnect to that exact replacement", async () => {
+    const { refresh, requests, applied, watch, stop } = fixture();
+    const empty = { ...original, channels: [] };
+    refresh();
+    refresh();
+    requests[0].resolve(empty);
+    await setImmediate();
+    assert.deepEqual(applied, [empty]);
+    stop();
+    refresh();
+    assert.equal(requests.length, 1);
+
+    const replacement = watch(applied[0]);
+    assert.equal(requests.length, 2);
+    replacement.refresh();
+    replacement.refresh();
+    requests[1].reject(new Error("offline"));
+    await setImmediate();
+    assert.equal(requests.length, 3);
+    requests[2].resolve(renamed);
+    await setImmediate();
+    assert.deepEqual(applied, [empty, renamed]);
+    watch(renamed);
+    assert.equal(requests.length, 3);
+});
+
+test("a notice between update and effect cleanup belongs to the replacement", async () => {
+    const { refresh, requests, applied, watch, stop } = fixture();
+    refresh();
+    requests[0].resolve(renamed);
+    await setImmediate();
+    assert.deepEqual(applied, [renamed]);
+    refresh();
+    refresh();
+    assert.equal(requests.length, 1);
+    stop();
+    const replacement = watch(renamed);
+    assert.equal(requests.length, 2);
+    requests[1].reject(new Error("offline"));
+    await setImmediate();
+    assert.deepEqual(applied, [renamed]);
+    assert.equal(requests.length, 2);
+    replacement.stop();
+});
+
+test("a different effect does not inherit a reconnect for an unrelated snapshot", async () => {
+    const { refresh, requests, applied, watch } = fixture();
+    refresh();
+    refresh();
+    requests[0].resolve(renamed);
+    await setImmediate();
+    assert.deepEqual(applied, [renamed]);
+    watch({ ...renamed });
+    assert.equal(requests.length, 1);
+});
+
+test("a hidden or stopped directory does not start a queued read", async () => {
+    for (const stopped of [false, true]) {
+        const { refresh, requests, applied, stop, page } = fixture();
+        refresh();
+        refresh();
+        if (stopped) stop();
+        else page.hidden = true;
+        requests[0].resolve(original);
+        await setImmediate();
+        refresh();
+        assert.equal(requests.length, 1);
+        if (!stopped) {
+            page.hidden = false;
+            refresh();
+            assert.equal(requests.length, 2);
+            stop();
+            requests[1].resolve(renamed);
+            await setImmediate();
+        }
+        assert.deepEqual(applied, []);
+    }
+});
+
+test("identity changes stop the directory immediately, even with a queued reconnect", async () => {
+    for (const change of [{ id: "other" }, { origin: "https://other.example" },
+        { guildSnapshot: { id: "2" } }, { messageActions: undefined }]) {
+        const { refresh, requests, applied } = fixture();
+        refresh();
+        refresh();
+        requests[0].resolve({ ...original, ...change });
+        await setImmediate();
+        refresh();
+        assert.equal(requests.length, 1);
+        assert.deepEqual(applied, [undefined]);
+    }
+});
