@@ -30,6 +30,18 @@ cargo test --workspace
 
 The TypeScript tests use Node's built-in type stripping. No Discord account, OAuth credentials or running database is required. Start the gateway with `mix run --no-halt` and check `http://127.0.0.1:4000/.well-known/communities`. See the [Debian lab setup](deploy/README.md) for a Vesktop walkthrough over TLS.
 
+## Contributing
+
+Start with [the contribution guide](CONTRIBUTING.md). Wait for a maintainer to mark an issue **ready for PR** before submitting code. Include evidence that you tested the change and disclose any AI assistance.
+
+Read the [AI assistance policy](AI_POLICY.md) for disclosure examples and the [maintainer guide](docs/maintaining.md) for review criteria. Follow the [code of conduct](CODE_OF_CONDUCT.md) and [report security issues privately](SECURITY.md).
+
+## Licensing
+
+Intercord is licensed under the [GNU AGPL version 3 only](LICENSE) (`AGPL-3.0-only`), except for [apps/vencord](apps/vencord), which uses the [GNU GPL version 3 or later](apps/vencord/plugin/LICENSE) (`GPL-3.0-or-later`). Third-party material retains its own terms.
+
+Self-hosting and paid managed hosting are both permitted. See [licensing and hosting](docs/licensing.md) for source obligations and [contribution terms](CONTRIBUTING.md#contribution-terms) before submitting a patch.
+
 ## Design notes
 
 - [Server discovery, hosting and channel semantics](docs/server-design.md)

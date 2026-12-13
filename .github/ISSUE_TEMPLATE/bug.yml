@@ -1,0 +1,43 @@
+name: Bug report
+description: Report an observed problem with a reproducible example.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing reports first. For possible data exposure or permission problems, use [private reporting](https://github.com/ebaaay/intercord/security/advisories/new).
+        If that form is unavailable, enter only "Private reporting unavailable" in the required fields. Use a generic title. Omit all technical details.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Where did you see it?
+      description: Include the commit or build, affected component, OS and relevant runtime or host versions. Say whether you tried current main.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Smallest reproduction
+      description: Use sample data. Include any required settings and whether it happens every time.
+      placeholder: |
+        1. Open Retro Games in the desktop client.
+        2. Select a channel and switch to another community.
+        3. Return to Retro Games.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What did you expect and what happened instead?
+      description: Describe the effect on your work. Separate your observations from guesses about the cause.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Additional evidence
+      description: A last working revision, short error or cropped screenshot can help. Remove messages, private hosts, account details and credentials.
+  - type: input
+    id: assistance
+    attributes:
+      label: AI assistance, if used
+      description: Name the tool and its role. State which observations you verified yourself.

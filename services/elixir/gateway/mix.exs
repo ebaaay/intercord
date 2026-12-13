@@ -4,6 +4,7 @@ defmodule Intercord.Gateway.MixProject do
   def project do
     [
       app: :gateway,
+      package: [licenses: ["AGPL-3.0-only"]],
       version: "0.1.0",
       elixir: "~> 1.17",
       build_path: "../../../_build",

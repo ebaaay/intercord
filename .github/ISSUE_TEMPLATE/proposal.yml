@@ -1,0 +1,41 @@
+name: Change proposal
+description: Agree on a feature, refactor or other change before implementation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [the roadmap](https://github.com/ebaaay/intercord/blob/main/docs/compatibility-roadmap.md) and existing issues.
+        Wait for **ready for PR** and maintainer confirmation before starting work.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Who encounters the problem and what do they do today?
+      description: Give one concrete example. Include links to related issues or roadmap entries where helpful.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: What is the smallest useful change?
+      description: Describe the approach, an alternative you considered and what should stay out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: How would a reviewer know it works?
+      description: Give an expected result and one failure or boundary case. Mention the relevant clients or gateway versions.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: What could break?
+      description: Consider compatibility, privacy, operator setup, new dependencies and licenses. Explain briefly if there is no expected impact.
+    validations:
+      required: true
+  - type: input
+    id: assistance
+    attributes:
+      label: AI assistance, if used
+      description: Name the tool and its role. Mention any research you independently checked.

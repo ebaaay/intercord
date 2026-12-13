@@ -2,6 +2,8 @@
 
 Before building, install the desktop WebSocket dependency in the Vencord checkout with `pnpm add -w -D ws@8.23.2 @types/ws@8.18.2`.
 
+This workspace is licensed under the [GNU GPL version 3 or later](plugin/LICENSE) (`GPL-3.0-or-later`). Keep the license with the plugin when copying it into a Vencord checkout.
+
 Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/userplugins/intercord/`. For Discord desktop, run `pnpm build` and use Vencord's installer for your client. For Vesktop, run `pnpm build --standalone` and point its custom Vencord location at the resulting `dist` directory. For a browser extension, configure the operator first and run `pnpm buildWeb --standalone`. Enable **Intercord** under Vencord → Plugins and restart the client.
 
 ## Pin and open a community
