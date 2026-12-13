@@ -14,9 +14,9 @@ Saving a bookmark alone makes no request to the community. Pin names and address
 ## Browse channels and messages
 
 - Expand or collapse categories and switch channels in the sidebar. Right-click a channel to pin it to the top of its category, mute it, mark it read or copy the community address. The server menu can mark all channels read or hide muted channels. The plugin stores the last channel, read markers and mute preferences locally per account and community.
-- Toggle the member list from the channel header. Right-click a member to search by name or copy their name or Intercord ID.
-- Search matches text and author names in the latest 50 messages of the selected channel. Use Ctrl+F or Cmd+F from the conversation. The plugin polls that channel roughly every four seconds while the window is visible.
-- Right-click a message to copy text or its Intercord ID. In a [write-enabled desktop lab](../../deploy/README.md), use the editor to post up to 2,000 characters in text channels. Hover to reply or edit. Right-click or open More for Delete. Holding Shift exposes Delete in the toolbar and skips confirmation when clicked. Everyone using the shared guest can edit or delete any guest post. Sample messages and announcement channels are read-only.
+- Toggle the member list from the channel header. Click a member, message author or avatar to see their roles. The highest hoisted role sets the member group. Color comes from the highest colored role. Right-click a member or author to search by name or copy their name or Intercord ID.
+- Search matches text and author names in the latest 50 messages of the selected channel. Use Ctrl+F or Cmd+F from the conversation. The plugin polls that channel roughly every four seconds while the window is visible. It refreshes roles and channel permissions every minute and when the client becomes visible. The gateway checks each request independently.
+- Right-click a message to copy text or its Intercord ID. In a [write-enabled desktop lab](../../deploy/README.md), use the editor to post up to 2,000 characters in text channels. Hover to reply or edit. Right-click or open More for Delete. Holding Shift exposes Delete in the toolbar and skips confirmation when clicked. Everyone using the shared guest can edit or delete any guest post. Sample messages, announcement channels and channels where the guest lacks posting rights are read-only. Operators can [configure the lab policy](../../deploy/README.md#configure-retro-games-roles).
 
 ## Desktop and web access
 

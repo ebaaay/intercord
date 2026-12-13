@@ -1,0 +1,23 @@
+{
+  "roles": [
+    {
+      "id": "speedrunner",
+      "name": "Speedrunner",
+      "position": 5,
+      "color": "#FDB301",
+      "hoist": false,
+      "permissions": "0"
+    }
+  ],
+  "assignments": {
+    "kit": ["member", "speedrunner"]
+  },
+  "permissionOverwrites": {
+    "high-scores": [
+      { "type": "member", "id": "guest", "allow": "0", "deny": "2048" }
+    ],
+    "collections": [
+      { "type": "role", "id": "everyone", "allow": "0", "deny": "1024" }
+    ]
+  }
+}

@@ -74,3 +74,19 @@ The build records the file path. The desktop process reads the token at startup.
 The gateway enables guest storage only outside tests with a `.test` origin and an `INTERCORD_LAB_TOKEN` of 32–128 ASCII letters, digits, underscores or hyphens. The default file is `~/.intercord/retro.dets` under the service account. Set `INTERCORD_LAB_PATH` in `lab.env` to override it. To disable guest access, remove the token setting and restart the gateway. This hides persisted guest history and leaves the file on disk.
 
 Vencord Web cannot use the lab route, custom CA or guest token. See [web access](../apps/vencord/README.md#desktop-and-web-access) for single-host read-only builds.
+
+## Configure Retro Games roles
+
+The gateway loads roles at startup. The built-in roster has five roles in ascending order, @everyone, Guest, Member, Moderator and Owner. Every member implicitly has @everyone. An operator can add roles, change role definitions, assign multiple roles and override channel permissions. The shared guest has no role administration endpoint.
+
+To try the [example policy](retro-roles.example.json), put the file at a path readable by the service account, such as `/home/intercord/deploy/retro-roles.example.json`. Add the following line to the systemd environment file `/etc/intercord/lab.env`, preserving the token line.
+
+```sh
+INTERCORD_RETRO_ROLES_PATH=/home/intercord/deploy/retro-roles.example.json
+```
+
+Restart `intercord-gateway`. The example gives kitkat a gold Speedrunner role while keeping them in the Member group. It makes #high-scores read-only for the guest and removes #collections from public access. Remove the environment setting and restart to restore defaults. Invalid configurations stop startup. Check `journalctl -u intercord-gateway` if the service fails to start.
+
+Each role definition replaces the role with the same ID. Use a unique position from 0 through 249, reserving 0 for `everyone`. Each listed member's assignment array and each listed channel's overwrite array replace their defaults. Omitted entries keep their defaults. The highest colored role sets the display color. The highest role with `hoist` enabled determines the member group.
+
+Permission masks are unsigned decimal strings using [Discord permission bits](https://docs.discord.com/developers/topics/permissions). View Channel is `1024`, Send Messages is `2048` and Read Message History is `65536`. A public reader needs View and History. A guest write also requires the guest token and all three bits on a public text channel. Channel overwrites apply first to @everyone, then to assigned roles together, then to the member. Within each tier, allows win over denies from other entries. Hidden history has no private member access path in this sample.
