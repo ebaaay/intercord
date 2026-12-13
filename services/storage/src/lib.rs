@@ -1,5 +1,6 @@
-//! Host configuration and admission rules shared by the future database adapters.
+//! Host configuration, admission and ownership rules shared by the future database adapters.
 pub mod admission;
+pub mod ownership;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Backend {
