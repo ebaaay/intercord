@@ -22,7 +22,7 @@ defmodule Intercord.Gateway.ChatController do
   def channels(conn, _params), do: error(conn, :not_found)
 
   def messages(conn, %{"channel_id" => channel}) do
-    with {:ok, _} <- Retro.channel(channel),
+    with :ok <- Retro.authorize(channel, :history),
          {:ok, recent} <- recent(channel) do
       history = Enum.take(Retro.messages(channel) ++ recent, -50)
       conn |> put_resp_header("cache-control", "no-store") |> json(history)
@@ -66,13 +66,7 @@ defmodule Intercord.Gateway.ChatController do
   end
 
   defp authorize(conn, channel) do
-    with :ok <- authenticate(conn),
-         {:ok, %{type: "text"}} <- Retro.channel(channel) do
-      :ok
-    else
-      {:ok, _channel} -> {:error, :forbidden}
-      {:error, _} = error -> error
-    end
+    with :ok <- authenticate(conn), do: Retro.authorize(channel, :send)
   end
 
   defp authenticate(conn) do

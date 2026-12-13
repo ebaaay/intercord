@@ -1,16 +1,18 @@
 defmodule Intercord.Gateway.Retro do
-  @moduledoc "Public Retro Games sample. All channels and their history are world-readable."
+  @moduledoc "Retro Games sample with a fixed roster and operator-configured permissions."
+
+  alias Intercord.Gateway.{RoleConfig, Roles}
 
   @members [
-    {"mina", "Mina", "Owner", "#F6B15E"},
-    {"sol", "Solstice", "Moderator", "#47C9A2"},
-    {"nico", "Nico", "Moderator", "#47C9A2"},
-    {"kit", "kitkat", "Member", "#9DA9FF"},
-    {"ren", "Ren", "Member", "#9DA9FF"},
-    {"jules", "Jules", "Member", "#9DA9FF"},
-    {"pax", "pixelpax", "Member", "#9DA9FF"},
-    {"leo", "Leo", "Member", "#9DA9FF"},
-    {"guest", "Lab guest", "Guest", "#C0C5CE"}
+    {"mina", "Mina", ["owner", "member"]},
+    {"sol", "Solstice", ["moderator", "member"]},
+    {"nico", "Nico", ["moderator", "member"]},
+    {"kit", "kitkat", ["member"]},
+    {"ren", "Ren", ["member"]},
+    {"jules", "Jules", ["member"]},
+    {"pax", "pixelpax", ["member"]},
+    {"leo", "Leo", ["member"]},
+    {"guest", "Lab guest", ["guest"]}
   ]
 
   @channels [
@@ -27,23 +29,6 @@ defmodule Intercord.Gateway.Retro do
     {"hardware", "Workshop", "Repairs, mods, displays and keeping old gear running."},
     {"collections", "Workshop", "Recent finds, shelf tours and preservation projects."}
   ]
-
-  @directory %{
-    members:
-      Enum.map(@members, fn {id, name, role, color} ->
-        %{id: id, name: name, role: role, color: color}
-      end),
-    channels:
-      Enum.map(@channels, fn {name, category, topic} ->
-        %{
-          id: name,
-          name: name,
-          category: category,
-          topic: topic,
-          type: if(name == "announcements", do: "announcement", else: "text")
-        }
-      end)
-  }
 
   @conversations %{
     "announcements" => [
@@ -144,24 +129,38 @@ defmodule Intercord.Gateway.Retro do
 
   def id, do: "0194ad36-298f-7b7a-aee5-a860e50fef23"
 
-  def directory(latest \\ %{}) do
-    channels =
-      Enum.map(@directory.channels, fn channel ->
-        fixture = List.last(messages(channel.id))
+  def load!(nil), do: RoleConfig.build!(%{}, @members, @channels)
 
-        case Map.get(latest, channel.id, fixture && fixture.id) do
-          nil -> channel
-          id -> Map.put(channel, :latestMessageId, id)
-        end
-      end)
-
-    %{@directory | channels: channels}
+  def load!(path) do
+    path |> RoleConfig.read!() |> RoleConfig.build!(@members, @channels)
   end
 
-  def channel(id) do
-    case Enum.find(@directory.channels, &(&1.id == id)) do
-      nil -> {:error, :not_found}
-      channel -> {:ok, channel}
+  def directory(latest \\ %{}) do
+    directory = Application.fetch_env!(:gateway, :retro_directory)
+
+    channels =
+      for channel <- directory.channels, Roles.allowed?(channel.publicPermissions, :history) do
+        fixture = List.last(messages(channel.id))
+        Map.put(channel, :latestMessageId, Map.get(latest, channel.id, fixture.id))
+      end
+
+    %{directory | channels: channels}
+  end
+
+  def authorize(id, action) do
+    directory = Application.fetch_env!(:gateway, :retro_directory)
+
+    case Enum.find(directory.channels, &(&1.id == id)) do
+      nil ->
+        {:error, :not_found}
+
+      channel ->
+        readable = Roles.allowed?(channel.publicPermissions, :history)
+        writable = channel.type == "text" and Roles.allowed?(channel.guestPermissions, :send)
+
+        if readable and (action == :history or (action == :send and writable)),
+          do: :ok,
+          else: {:error, :forbidden}
     end
   end
 

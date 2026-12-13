@@ -106,6 +106,44 @@ defmodule Intercord.Gateway.ChatTest do
       refute Enum.any?(history(), &(&1["authorId"] == "guest"))
     end
 
+    test "enforces public and guest permissions on every route", %{tmp_dir: tmp} do
+      original = Application.fetch_env!(:gateway, :retro_directory)
+      on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)
+      sent = json_response(send_message(@body), 200)
+      target = @path <> "/" <> sent["id"]
+      path = Path.join(tmp, "roles.json")
+      grant = %{type: "member", id: "guest", allow: "68608", deny: "0"}
+
+      for {type, id, bit} <- [
+            {"role", "everyone", "1024"},
+            {"role", "everyone", "65536"},
+            {"member", "guest", "1024"},
+            {"member", "guest", "65536"},
+            {"member", "guest", "2048"}
+          ] do
+        deny = %{type: type, id: id, allow: "0", deny: bit}
+        general = if type == "role", do: [deny, grant], else: [deny]
+        config = %{permissionOverwrites: %{general: general, announcements: [grant]}}
+        File.write!(path, Jason.encode!(config))
+        Application.put_env(:gateway, :retro_directory, Retro.load!(path))
+
+        if type == "role" do
+          assert json_response(get(build_conn(), @path), 403)
+          refute latest()
+          directory = json_response(get(build_conn(), @directory), 200)
+          refute Enum.any?(directory["channels"], &(&1["id"] == "general"))
+        else
+          assert latest() == sent["id"]
+          assert List.last(history()) == sent
+        end
+
+        assert json_response(send_message(@body), 403)
+        assert json_response(patch(client(), target, Jason.encode!(%{content: "edit"})), 403)
+        assert json_response(delete(client(), target), 403)
+        assert json_response(send_message(@body, "/v1/channels/announcements/messages"), 403)
+      end
+    end
+
     test "requires bounded JSON, rejects author and route overrides and ignores query input" do
       assert json_response(post(client(), @path, "{"), 400)
       assert json_response(post(client(), @path, String.duplicate("x", 16_385)), 413)

@@ -23,6 +23,10 @@ config :gateway, Intercord.Gateway.Endpoint,
   url: [scheme: "https", host: host, port: 443],
   http: [ip: {127, 0, 0, 1}, port: port]
 
+if config_env() != :test do
+  config :gateway, :retro_roles_path, System.get_env("INTERCORD_RETRO_ROLES_PATH")
+end
+
 # The private Debian lab also runs a compiled prod build. Never enable its
 # shared guest on a public domain, or open the operator's file during tests.
 token = System.get_env("INTERCORD_LAB_TOKEN", "")
