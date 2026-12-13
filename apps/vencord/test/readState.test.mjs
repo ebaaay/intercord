@@ -308,6 +308,152 @@ test("an observed page covers lagging directory updates without moving the read 
     }
 });
 
+test("a confirmed tail deletion stays read across visits, regardless of page, directory or acknowledgement order", async t => {
+    const original = [...advancedPage, { id: "m3" }];
+    const listing = latestMessageId => [{ id: "general", latestMessageId }];
+    for (const pending of [false, true]) {
+        for (const order of ["ack page list", "ack list page", "page ack list", "list ack page", "page list ack", "list page ack"]) {
+            const key = "deleted-tail-" + pending + order;
+            const room = createReadTracker(listing("m3"));
+            const close = room.subscribe(key, () => {});
+            if (!pending) await setImmediate();
+            const { markRead, confirmDeleted } = room.snapshot();
+            markRead("general", "m3", original);
+            const steps = {
+                ack: () => confirmDeleted("general", "m3"),
+                page: () => markRead("general", "m2", advancedPage),
+                list: () => room.updateChannels(listing("m2"))
+            };
+            for (const step of order.split(" ")) steps[step]();
+            markRead("general", "m3", original); // A late intersection must not restore the deleted marker.
+            await setImmediate();
+            assert.equal((await store.get(key)).seen.get("general"), "m2", key);
+            assert.equal(room.snapshot().unread.size, 0);
+            close();
+
+            const reopened = createReadTracker(listing("m2"));
+            t.after(reopened.subscribe(key, () => {}));
+            await setImmediate();
+            assert.equal(reopened.snapshot().unread.size, 0, key);
+            reopened.updateChannels(listing("m4"));
+            assert.ok(reopened.snapshot().unread.has("general"));
+        }
+    }
+});
+
+const fullPage = Array.from({ length: 50 }, (_, i) => ({ id: "m" + (i + 1) }));
+const backfilledPage = [{ id: "m0" }, ...fullPage.slice(0, -1)];
+
+test("a late intersection after a full backfill cannot restore a deleted read marker", async t => {
+    const listing = latestMessageId => [{ id: "general", latestMessageId }];
+    for (const pending of [false, true]) {
+        const key = "deleted-backfill-" + pending;
+        const room = createReadTracker(listing("m50"));
+        const close = room.subscribe(key, () => {});
+        if (!pending) await setImmediate();
+        const { markRead, confirmDeleted } = room.snapshot();
+        markRead("general", "m50", fullPage);
+        confirmDeleted("general", "m50");
+        room.updateChannels(listing("m49"));
+        markRead("general", "m49", backfilledPage);
+        markRead("general", "m50", fullPage);
+        await setImmediate();
+        assert.equal((await store.get(key)).seen.get("general"), "m49");
+        close();
+
+        const reopened = createReadTracker(listing("m49"));
+        t.after(reopened.subscribe(key, () => {}));
+        await setImmediate();
+        assert.equal(reopened.snapshot().unread.size, 0);
+    }
+});
+
+test("a lagging advertisement after a full backfill neither resurrects a deletion nor hides a new arrival", async t => {
+    const listing = latestMessageId => [{ id: "general", latestMessageId }];
+    for (const pending of [false, true]) {
+        const key = "deleted-directory-" + pending;
+        const room = createReadTracker(listing("m48"));
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        const { markRead, confirmDeleted, markAll } = room.snapshot();
+        markRead("general", "m50", fullPage);
+        confirmDeleted("general", "m50");
+        markRead("general", "m49", backfilledPage);
+        room.updateChannels(listing("m50"));
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        markAll();
+        assert.equal((await store.get(key)).seen.get("general"), "m49");
+
+        room.updateChannels(listing("m49"));
+        assert.equal(room.snapshot().unread.size, 0);
+        room.updateChannels(listing("m51"));
+        assert.ok(room.snapshot().unread.has("general"));
+        room.updateChannels(listing("m50"));
+        markRead("general", "m50", fullPage);
+        assert.ok(room.snapshot().unread.has("general"));
+        assert.equal((await store.get(key)).seen.get("general"), "m49");
+        markAll();
+        assert.equal((await store.get(key)).seen.get("general"), "m51");
+    }
+});
+
+test("a shortened page alone proves no deletion; confirmed deletions skip removed rows and never read a new arrival", async t => {
+    const key = "confirmed-deletions";
+    const room = createReadTracker([{ id: "general", latestMessageId: "m3" }]);
+    t.after(room.subscribe(key, () => {}));
+    await setImmediate();
+    const { markRead, confirmDeleted } = room.snapshot();
+    markRead("general", "m3", [...advancedPage, { id: "m3" }]);
+    room.updateChannels([{ id: "general", latestMessageId: "m2" }]);
+    markRead("general", "m2", advancedPage);
+    assert.equal((await store.get(key)).seen.get("general"), "m3");
+
+    room.updateChannels([{ id: "general", latestMessageId: "m4" }]);
+    confirmDeleted("other", "m3");
+    confirmDeleted("general", "m2");
+    assert.equal((await store.get(key)).seen.get("general"), "m3");
+    confirmDeleted("general", "m3");
+    assert.equal((await store.get(key)).seen.get("general"), "m1");
+    assert.ok(room.snapshot().unread.has("general"));
+});
+
+test("deleting the only observed row does not acknowledge an unseen predecessor", async t => {
+    for (const pending of [false, true]) {
+        const key = "no-predecessor-" + pending;
+        await store.set(key, { seen: new Map([["general", "m1"]]) });
+        const room = createReadTracker([{ id: "general", latestMessageId: "m3" }]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        room.snapshot().markRead("general", "m3", [{ id: "m3" }]);
+        const writes = store.writes.length;
+        room.snapshot().confirmDeleted("general", "m3");
+        await setImmediate();
+        assert.equal((await store.get(key)).seen.get("general"), pending ? "m1" : "m3");
+        assert.equal(store.writes.length, writes);
+        room.updateChannels([{ id: "general", latestMessageId: "m2" }]);
+        assert.ok(room.snapshot().unread.has("general"));
+    }
+});
+
+test("a late deletion cannot replace a newer saved read or write after cleanup", async () => {
+    const key = "late-delete";
+    await store.set(key, { seen: new Map([["general", "m4"]]) });
+    const room = createReadTracker([{ id: "general", latestMessageId: "m3" }]);
+    const close = room.subscribe(key, () => {});
+    const { markRead, confirmDeleted } = room.snapshot();
+    markRead("general", "m3", [...advancedPage, { id: "m3" }]);
+    room.updateChannels([{ id: "general", latestMessageId: "m4" }]);
+    confirmDeleted("general", "m3");
+    await setImmediate();
+    assert.equal((await store.get(key)).seen.get("general"), "m4");
+    markRead("general", "m4", [...advancedPage, { id: "m4" }]);
+    close();
+    const writes = store.writes.length;
+    confirmDeleted("general", "m4");
+    assert.equal(store.writes.length, writes);
+});
+
 test("a disjoint visible page is remembered until the directory confirms it", async t => {
     for (const pending of [false, true]) {
         const key = "disjoint-" + pending;

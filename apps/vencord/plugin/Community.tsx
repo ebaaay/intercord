@@ -55,6 +55,7 @@ type Directory = Awaited<ReturnType<typeof Native.community>>;
 type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
+    confirmDeleted: ReturnType<typeof useReadState>["confirmDeleted"];
 };
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
@@ -68,7 +69,7 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
-function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked, refreshDirectory }: Room) {
+function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked, refreshDirectory, confirmDeleted }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const sync = useMemo(createHistorySync, []);
@@ -176,13 +177,15 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
             refresh
         );
     }
-    function remove(message: Message) {
-        return sync.write(
+    async function remove(message: Message) {
+        await sync.write(
             () => Native.remove(address, origin, id, channel.id, message.id, message.discordId),
             deleted => setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
                 m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m)),
             refresh
         );
+        // A faster history poll can suppress the page update, not the verified deletion.
+        confirmDeleted(channel.id, message.id);
     }
     return { messages, offline, send, edit, remove, refresh };
 }
@@ -538,6 +541,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
         }
     }}>
             {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel, refreshDirectory,
+                confirmDeleted: read.confirmDeleted,
                 revoked: () => {
                     setServer(current => current && { ...current, channels: current.channels.filter(c => c.id !== channel.id) });
                     select(server.channels.find(c => c.id !== channel.id));
