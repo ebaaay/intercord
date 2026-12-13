@@ -19,6 +19,7 @@ import type { MouseEvent } from "react";
 import { captureCategory } from "./Category";
 import { bindMessageMenu, messageMenuPatches } from "./MessageMenu";
 import { bindNativeMessage, nativeMessagePatches } from "./nativeMessage";
+import { bindReplyBar, replyBarPatch } from "./replyBar";
 import { bindChannelMenu, channelMenuPatch } from "./ChannelMenu";
 import { bindMemberList, memberListPatch } from "./MemberList";
 import { bindSidebar, sidebarPatch } from "./GuildSidebar";
@@ -225,7 +226,7 @@ export default definePlugin({
     dependencies: ["UserSettingsAPI"],
     authors: [{ name: "Intercord", id: 0n }],
     settings,
-    patches: [...nativeMessagePatches, ...messageMenuPatches, sidebarPatch, memberListPatch, channelMenuPatch, {
+    patches: [...nativeMessagePatches, ...messageMenuPatches, replyBarPatch, sidebarPatch, memberListPatch, channelMenuPatch, {
         find: ".setGuildsTree(",
         replacement: { match: groupMap, replace: "$self.renderRail($&)" }
     }, {
@@ -275,6 +276,7 @@ export default definePlugin({
         }
     }],
     bindNativeMessage,
+    bindReplyBar,
     bindMessageMenu,
     bindChannelMenu,
     bindMemberList,
