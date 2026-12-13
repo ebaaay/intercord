@@ -1,0 +1,125 @@
+// From the repository root on Linux, run MIX_ENV=prod mix compile, then
+// node tools/check-actions.mjs. The check owns its gateway and temporary store.
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {randomBytes} from "node:crypto";
+import {once} from "node:events";
+import {mkdtemp, rm} from "node:fs/promises";
+import {createServer} from "node:net";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createInterface} from "node:readline";
+
+const probe = createServer().listen(0, "127.0.0.1");
+await once(probe, "listening");
+const {port} = probe.address();
+probe.close();
+await once(probe, "close");
+
+const dir = await mkdtemp(join(tmpdir(), "intercord-actions-"));
+const token = randomBytes(32).toString("hex");
+const origin = `https://actions-${randomBytes(8).toString("hex")}.test`;
+const env = {
+  ...process.env, MIX_ENV: "prod", PORT: String(port), INTERCORD_ORIGIN: origin,
+  INTERCORD_LAB_PATH: join(dir, "chat.dets"), INTERCORD_LAB_TOKEN: token
+};
+delete env.INTERCORD_RETRO_ROLES_PATH;
+
+// Mix evaluates the expression once the endpoint has started. Closing stdin
+// also lets the disposable instance exit if the parent goes away.
+const child = spawn("mix", [
+  "run", "--no-compile", "--no-deps-check", "-e", 'IO.puts("actions-ready"); IO.read(:line)'
+], {env, stdio: ["pipe", "pipe", "inherit"]});
+const stopped = new Promise(resolve => child.once("close", resolve));
+const timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
+try {
+  const output = createInterface({input: child.stdout});
+  await new Promise((resolve, reject) => {
+    child.once("error", reject);
+    output.on("line", line => {
+      if (line === "actions-ready") resolve();
+    });
+    output.once("close", () => reject(new Error("Gateway exited before startup")));
+  });
+  await checkActions();
+  console.log("Message actions passed (v1 parity, replay, permissions, edits, replies and deletion).");
+} finally {
+  child.stdin.end();
+  await stopped;
+  clearTimeout(timeout);
+  await rm(dir, {recursive: true, force: true});
+}
+
+async function request(path, method = "GET", body, status = 200, signed = method !== "GET") {
+  const headers = {};
+  if (signed) headers.authorization = "Bearer " + token;
+  if (body) headers["content-type"] = "application/json";
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method, body: JSON.stringify(body), headers, redirect: "error", signal: AbortSignal.timeout(5000)
+  });
+  assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
+  if (status === 204) return assert.equal(await response.text(), "");
+  return response.json();
+}
+
+async function checkActions() {
+  const discovery = await request("/.well-known/communities");
+  assert.equal(discovery.origin, origin);
+  const community = await request("/v1/communities/" + discovery.communities.retro);
+  assert.deepEqual(community.messageActions, {version: 1});
+  const guild = await request("/api/v10/guilds/" + community.guildSnapshot.id);
+  const channel = name => guild.channels.find(c => c.intercord_id === name).id;
+  const messages = name => `/api/v10/channels/${channel(name)}/messages`;
+  const path = messages("general");
+  const legacy = "/v1/channels/general/messages";
+  const initial = await request(path);
+  const initialLegacy = await request(legacy);
+  const fixture = path + "/" + initial[0].id;
+  const post = {content: "New high score! 🎮", nonce: "parent", enforce_nonce: true};
+  const edit = {content: "Updated high score"};
+  await request(path, "POST", post, 401, false);
+  await request(messages("announcements"), "POST", post, 403);
+  await request(fixture, "PATCH", edit, 403);
+  await request(fixture, "DELETE", undefined, 403);
+
+  const parent = await request(path, "POST", post);
+  assert.equal(parent.channel_id, channel("general"));
+  assert.equal(parent.author.username, "guest");
+  assert.equal(parent.content, post.content);
+  assert.deepEqual(await request(path, "POST", post), parent);
+  await request(path, "POST", {...post, ...edit}, 409);
+  const original = await request(legacy, "POST", {content: post.content, nonce: post.nonce});
+  assert.equal(original.id, parent.intercord_id);
+  assert.equal(original.createdAt, parent.timestamp);
+  assert.deepEqual(await request(path), [parent, ...initial]);
+
+  const target = path + "/" + parent.id;
+  const edited = await request(target, "PATCH", edit);
+  assert.equal(edited.id, parent.id);
+  assert.equal(edited.content, edit.content);
+  assert.ok(edited.edited_timestamp);
+  assert.deepEqual(await request(path, "POST", post), edited);
+  const replyBody = {
+    content: "Congratulations!", nonce: "reply", enforce_nonce: true,
+    message_reference: {channel_id: parent.channel_id, message_id: parent.id}
+  };
+  const reply = await request(path, "POST", replyBody);
+  assert.equal(reply.type, 19);
+  assert.equal(reply.message_reference.message_id, parent.id);
+  assert.equal(reply.message_reference.intercord_id, original.id);
+  assert.deepEqual(await request(path), [reply, edited, ...initial]);
+  const [updated, response] = (await request(legacy)).slice(-2);
+  assert.equal(updated.editedAt, edited.edited_timestamp);
+  assert.equal(updated.content, edit.content);
+  assert.equal(response.id, reply.intercord_id);
+  assert.equal(response.replyTo, original.id);
+
+  await request(target, "DELETE", undefined, 204);
+  await request(path, "POST", post, 410);
+  const orphan = {...reply, referenced_message: null};
+  assert.deepEqual(await request(path), [orphan, ...initial]);
+  assert.deepEqual(await request(path, "POST", replyBody), orphan);
+  await request(path + "/" + reply.id, "DELETE", undefined, 204);
+  assert.deepEqual(await request(path), initial);
+  assert.deepEqual(await request(legacy), initialLegacy);
+}
