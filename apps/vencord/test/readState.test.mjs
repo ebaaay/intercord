@@ -273,6 +273,134 @@ test("a directory already ahead of the page stays unread before and after hydrat
     }
 });
 
+test("an observed page covers lagging directory updates without moving the read marker backwards", async t => {
+    const { tail, visibility, observers } = readViewport(t);
+    visibility(false);
+    const page = [...advancedPage, { id: "m3" }];
+    for (const pending of [false, true]) {
+        const key = "lagging-directory-" + pending;
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        const { markRead, markAll } = room.snapshot();
+        const advertise = latestMessageId => room.updateChannels([{ id: "general", latestMessageId }]);
+        observeReadTail(tail, "", () => markRead("general", "m3", page));
+        observers.at(-1).intersect(1);
+        markRead("general", "m3", [{ id: "m3" }]);
+        advertise("m2");
+        if (pending) markAll();
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+
+        const writes = store.writes.length;
+        markAll();
+        markRead("general", "m2"); // A channel menu can also hold an older advertised ID.
+        advertise("m3");
+        assert.equal(room.snapshot().unread.size, 0);
+        advertise("m4");
+        markRead("general", "m2", advancedPage);
+        assert.ok(room.snapshot().unread.has("general"));
+        assert.equal(store.writes.length, writes);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+        markAll();
+        assert.equal((await store.get(key)).seen.get("general"), "m4");
+    }
+});
+
+test("a disjoint visible page is remembered until the directory confirms it", async t => {
+    for (const pending of [false, true]) {
+        const key = "disjoint-" + pending;
+        await store.set(key, { seen: new Map([["general", "m1"]]) });
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        room.snapshot().markRead("general", "m3", [{ id: "m3" }]);
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m1");
+        room.updateChannels([{ id: "general", latestMessageId: "m3" }]);
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m3");
+    }
+});
+
+test("a queued read still saves its captured marker when storage and the directory both move", async t => {
+    for (const action of ["one", "all", "observed"]) {
+        const key = "queued-advance-" + action;
+        await store.set(key, { seen: new Map([["general", "m1"]]) });
+        const room = createReadTracker([{ id: "general", latestMessageId: "m2" }]);
+        t.after(room.subscribe(key, () => {}));
+        if (action === "one") room.snapshot().markRead("general", "m2");
+        else if (action === "all") room.snapshot().markAll();
+        else room.snapshot().markRead("general", "m2", [{ id: "m2" }]);
+        room.updateChannels([{ id: "general", latestMessageId: "m3" }]);
+        await setImmediate();
+        assert.equal((await store.get(key)).seen.get("general"), "m2");
+        assert.ok(room.snapshot().unread.has("general"));
+    }
+});
+
+test("a queued explicit read can gain same-tail coverage but cannot undo a saved later read", async t => {
+    for (const [next, stored, expected] of [["m1", "m0", "m2"], ["m3", "m3", "m3"]]) {
+        const key = "queued-proof-" + next;
+        await store.set(key, { seen: new Map([["general", stored]]) });
+        const room = createReadTracker([{ id: "general", latestMessageId: "m2" }]);
+        t.after(room.subscribe(key, () => {}));
+        room.snapshot().markAll();
+        room.snapshot().markRead("general", "m2", advancedPage);
+        room.updateChannels([{ id: "general", latestMessageId: next }]);
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), expected);
+    }
+});
+
+test("a narrower or rolling page does not lose proof of the current advertisement", async t => {
+    for (const pending of [false, true]) {
+        const key = "rolling-" + pending;
+        await store.set(key, { seen: new Map([["general", "m0"]]) });
+        const room = createReadTracker([channels[0]]);
+        t.after(room.subscribe(key, () => {}));
+        if (!pending) await setImmediate();
+        const page = Array.from({ length: 51 }, (_, i) => ({ id: "m" + (i + 1) }));
+        const { markRead } = room.snapshot();
+        markRead("general", "m50", page.slice(0, 50));
+        markRead("general", "m50", page.slice(49, 50));
+        markRead("general", "m51", page.slice(1));
+        await setImmediate();
+        assert.equal(room.snapshot().unread.size, 0);
+        assert.equal((await store.get(key)).seen.get("general"), "m51");
+        room.updateChannels([{ id: "general", latestMessageId: "m52" }]);
+        assert.ok(room.snapshot().unread.has("general"));
+    }
+});
+
+test("a storage outage retains only the latest observed page for each present channel", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const key = "read-outage";
+    store.failures.add(key);
+    t.after(() => store.failures.delete(key));
+    const room = createReadTracker(channels);
+    t.after(room.subscribe(key, () => {}));
+    await setImmediate();
+    const writes = store.writes.length;
+    const { markRead } = room.snapshot();
+    for (let i = 2; i <= 100; i++) {
+        markRead("general", "m" + i, [{ id: "m" + (i - 1) }, { id: "m" + i }]);
+    }
+    markRead("news", "n2", [{ id: "n1" }, { id: "n2" }]);
+    room.updateChannels([{ id: "general", latestMessageId: "m99" }]);
+    store.failures.delete(key);
+    t.mock.timers.tick(1000);
+    await setImmediate();
+    assert.equal(room.snapshot().unread.size, 0);
+    assert.equal(store.writes.length, writes + 1);
+    assert.deepEqual((await store.get(key)).seen, new Map([["general", "m100"]]));
+    room.updateChannels([{ id: "general", latestMessageId: "m100" }, channels[1]]);
+    assert.deepEqual([...room.snapshot().unread], ["news"]);
+});
+
 // Run the actual hook across directory replacements. No React dependency is
 // needed here: memo slots, effect cleanup and state invalidation are enough.
 function readHook(t) {

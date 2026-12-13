@@ -102,6 +102,10 @@ export function createReadTracker(channels: Channel[]) {
     let unread = new Set<string>();
     let save: (() => void) | undefined;
     const pending: (() => void)[] = [];
+    // Keep one marker and at most one ID-only history page per listed channel,
+    // even across an extended storage outage. Pages never enter preferences.
+    const early = new Map<string, { message: string; advertised?: string; }>();
+    const observed = new Map<string, { ids: ReadonlySet<string>; tail?: string; }>();
 
     // History and preferences load independently. Replay early actions after
     // hydration so a fast history response can't overwrite saved preferences.
@@ -112,47 +116,82 @@ export function createReadTracker(channels: Channel[]) {
 
     function refreshUnread(previous?: typeof latest) {
         const next = new Set<string>();
+        let changed = false;
         for (const [id, message] of latest) {
-            // A live history read can be ahead of the directory. A repeated
-            // advertisement is not evidence that a new message arrived.
             if (!message) continue;
+            const page = observed.get(id);
+            if (page?.ids.has(message)) {
+                // A disjoint page may not have proved progress at intersection.
+                // Once the directory agrees, persist its tail, not a lagging row.
+                if (page.tail && !save) early.set(id, { message: page.tail, advertised: message });
+                else if (page.tail && seen.get(id) !== page.tail) {
+                    seen.set(id, page.tail);
+                    changed = true;
+                }
+                continue;
+            }
+            if (!save || early.get(id)?.advertised === message) continue;
+            // The same advertisement is not a new arrival even if a rolling
+            // page has since moved past the previously acknowledged row.
             const isUnread = previous?.get(id) === message ? unread.has(id) : seen.get(id) !== message;
             if (isUnread) next.add(id);
         }
         unread = next;
+        return changed;
+    }
+
+    function advance(id: string, message: string, page?: ReadonlySet<string>, advertised?: string) {
+        const queued = early.get(id);
+        const prior = save ? seen.get(id) : queued?.message;
+        const current = latest.get(id);
+        const coversTail = current === undefined || current === message || page?.has(current);
+        // A confirmed early read can advance an older stored marker, but
+        // never undo a saved read of an arrival after that action.
+        const confirmed = advertised && (advertised === current || prior !== current);
+        if (!coversTail && !confirmed && prior && !page?.has(prior)) return false;
+        if (!save) {
+            early.set(id, { message, advertised: coversTail ? current : queued?.advertised });
+            return true;
+        }
+        const cleared = coversTail && unread.delete(id);
+        if (!cleared && prior === message) return false;
+        seen.set(id, message);
+        return true;
     }
 
     function acknowledge(id: string, message: string, page?: ReadonlySet<string>) {
         if (!latest.has(id)) return false;
-        // Directory and history advance independently. Opaque IDs cannot be
-        // ordered: only a match or a row in the observed page proves coverage.
-        const current = latest.get(id);
-        const coversTail = current === undefined || current === message || page?.has(current);
-        if (!coversTail && !unread.has(id)) return false;
-        const cleared = coversTail && unread.delete(id);
-        if (!cleared && seen.get(id) === message) return false;
-        seen.set(id, message);
+        const previous = observed.get(id);
+        if (previous?.ids.has(message)) {
+            // Neither a covered earlier row nor a shorter copy of the same
+            // page should discard stronger evidence from the visible tail.
+            if (previous.tail !== message || !page || [...page].every(row => previous.ids.has(row))) return false;
+        }
+        if (latest.get(id) === message) {
+            const queued = early.get(id);
+            const covered = save ? !unread.has(id) : queued?.advertised === message;
+            const marker = save ? seen.get(id) : queued?.message;
+            if (covered && marker !== message) return false;
+        }
+        if (page) observed.set(id, { ids: page, tail: message });
+        if (!advance(id, message, page)) return false;
+        // An explicit read supersedes any earlier pending promotion, but its
+        // observed rows are still known read if the directory falls behind.
+        if (!page && previous) previous.tail = undefined;
         return true;
     }
 
     const actions = {
         markRead(channelId: string, messageId: string, page?: readonly Pick<Message, "id">[]) {
-            // Queue only IDs, and only for the page ending at the observed row.
-            const covered = page?.at(-1)?.id === messageId ? new Set(page.map(m => m.id)) : undefined;
-            change(() => {
-                if (acknowledge(channelId, messageId, covered)) save?.();
-            });
+            const covered = page?.at(-1)?.id === messageId ? new Set(page.slice(-50).map(m => m.id)) : undefined;
+            if (acknowledge(channelId, messageId, covered)) save?.();
         },
         markAll() {
-            const advertised = latest;
-            change(() => {
-                let changed = false;
-                for (const id of unread) {
-                    const message = advertised.get(id);
-                    if (message && acknowledge(id, message)) changed = true;
-                }
-                if (changed) save?.();
-            });
+            let changed = false;
+            for (const [id, message] of latest) {
+                if (message && (!save || unread.has(id)) && acknowledge(id, message)) changed = true;
+            }
+            if (changed) save?.();
         },
         togglePin(channelId: string) {
             change(() => {
@@ -182,9 +221,13 @@ export function createReadTracker(channels: Channel[]) {
                 latest.has(c.id) && latest.get(c.id) === c.latestMessageId)) return false;
             const previous = latest;
             latest = new Map(channels.map(c => [c.id, c.latestMessageId]));
-            if (!save) return false;
-            refreshUnread(previous);
-            return true;
+            for (const id of previous.keys()) {
+                if (latest.has(id)) continue;
+                early.delete(id);
+                observed.delete(id);
+            }
+            if (refreshUnread(previous)) save?.();
+            return !!save;
         },
         subscribe(key: string, notify: () => void) {
             const stop = hydrate<Preferences>(key, stored => {
@@ -192,11 +235,17 @@ export function createReadTracker(channels: Channel[]) {
                 pinned = stored?.pinned ?? new Set();
                 muted = stored?.muted ?? new Set();
                 hideMuted = stored?.hideMuted ?? false;
-                refreshUnread();
                 save = () => {
                     DataStore.set(key, { seen, pinned, muted, hideMuted }).catch(() => {});
                     notify();
                 };
+                let changed = false;
+                for (const [id, { message, advertised }] of early) {
+                    const page = observed.get(id);
+                    if (advance(id, message, page?.tail === message ? page.ids : undefined, advertised)) changed = true;
+                }
+                if (refreshUnread() || changed) save();
+                early.clear();
                 for (const action of pending.splice(0)) action();
                 notify();
             });
@@ -204,6 +253,8 @@ export function createReadTracker(channels: Channel[]) {
                 stop();
                 save = undefined;
                 pending.length = 0;
+                early.clear();
+                observed.clear();
             };
         },
         // Visibility may be temporary. Hide absent channels without deleting
