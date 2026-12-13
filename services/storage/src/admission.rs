@@ -113,19 +113,10 @@ fn valid_origin(origin: &str) -> bool {
         })
 }
 
-/// None denies the request. A failed conditional write must be re-evaluated
-/// against fresh state with the original request, never a refreshed generation.
-pub fn plan<'a>(
-    policy: Policy<'a>,
-    request: Request<'a>,
-    current: Membership<'a>,
-    invite: Option<Invite<'a>>,
-    now_unix_ms: i64,
-) -> Option<Plan<'a>> {
+// Shared shape and counter checks only. A well-formed receipt is not proof of admission.
+pub(crate) fn active_generation(request: Request<'_>) -> Option<i64> {
     let member = request.member;
-    if now_unix_ms < 0
-        || request.previous_generation < 0
-        || member.scope != policy.scope
+    if request.previous_generation < 0
         || !valid_origin(member.scope.origin)
         || !valid_id(member.scope.community_id)
         || !valid_id(member.id)
@@ -136,9 +127,23 @@ pub fn plan<'a>(
 
     // Leave must still be possible at the highest active generation.
     let generation = request.previous_generation.checked_add(1)?;
-    if generation == i64::MAX {
+    (generation != i64::MAX).then_some(generation)
+}
+
+/// None denies the request. A failed conditional write must be re-evaluated
+/// against fresh state with the original request, never a refreshed generation.
+pub fn plan<'a>(
+    policy: Policy<'a>,
+    request: Request<'a>,
+    current: Membership<'a>,
+    invite: Option<Invite<'a>>,
+    now_unix_ms: i64,
+) -> Option<Plan<'a>> {
+    let member = request.member;
+    if now_unix_ms < 0 || member.scope != policy.scope {
         return None;
     }
+    let generation = active_generation(request)?;
     match current {
         // A receipt survives exhaustion, expiry and removal of the invite.
         Membership::Active {
