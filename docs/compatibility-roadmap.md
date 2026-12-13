@@ -1,6 +1,6 @@
 # Discord compatibility roadmap
 
-Intercord hosts the community. A Vencord adapter translates the operator's data into records that Discord's local components can display. Discord account credentials, membership, network connections and shared stores stay separate. Intercord discovery and host authorization remain the entry point on every client.
+Intercord hosts the community. The first [client integration](client-integrations.md), a Vencord adapter, translates the operator's data into records that Discord's local components can display. Discord account credentials, membership, network connections and shared stores stay separate. Intercord discovery and host authorization remain the entry point on every client.
 
 ## Current status
 
@@ -87,7 +87,7 @@ node tools/check-serein.mjs /path/to/clean/Serein "$snapshot"
 rm "$snapshot"
 ```
 
-Serein decoded 4 categories, 12 channels, 5 roles and 9 members in Retro Games and checked effective channel permissions. In Vesktop, switching between #general and #nintendo loaded the corresponding histories. Collapsing Platforms hid five channels and expanding it restored them. The owner popout showed Owner and Member. Automated tests cover overlapping IDs across hosts and duplicate category names. Each open pin allocates its own local IDs for Discord components.
+Serein decoded 4 categories, 12 channels, 5 roles and 9 members in Retro Games and checked effective channel permissions. In Vesktop, switching between #general and #nintendo loaded the corresponding histories. Collapsing Platforms hid five channels and expanding it restored them. The owner popout showed Owner and Member. Automated tests cover overlapping IDs across hosts and duplicate category names. Each open server allocates its own local IDs for Discord components.
 
 ## Verify message actions
 

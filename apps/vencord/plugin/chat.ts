@@ -182,6 +182,7 @@ export function canPost(channel: Channel) {
 
 function messageContent(value: unknown) {
     if (typeof value !== "string" || value.length > 4000 || !value.trim() || Array.from(value).length > 2000 ||
+        // eslint-disable-next-line no-control-regex -- Reject control characters except tabs and line breaks.
         /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\p{Cs}]/u.test(value)) throw new Error("Invalid message content");
     return value;
 }

@@ -39,7 +39,7 @@ function Management({ edit, move, unpin }: Actions) {
             </Menu.MenuItem>
         </Menu.MenuGroup>
         <Menu.MenuGroup>
-            <Menu.MenuItem id="intercord-unpin" label={label("J2TBi3")} color="danger" action={unpin} />
+            <Menu.MenuItem id="intercord-unpin" label="Remove from sidebar" color="danger" action={unpin} />
         </Menu.MenuGroup>
     </>;
 }

@@ -42,7 +42,7 @@ pnpm build --standalone --dev
 
 Staging overwrites the Intercord plugin files in the target checkout. The desktop plugin uses the supplied address and CA only for `intercord.test` and verifies that name over TLS for discovery, directory and message requests. Other domains retain the public network policy. Rebuild if the IP or CA changes. To restore the default build, copy the complete original plugin directory back, including the empty lab configuration, and rebuild.
 
-Load the resulting `dist` directory in Vesktop and restart. Enable Intercord, open **Pin a community**, give it a name, enter `intercord.test/retro` and choose **Look up community**. Expect **Retro Games** and **https://intercord.test**. Choose **Pin**, click the new icon and check that **#general** shows recent messages. Switch channels, toggle the member list and press Escape to return to Discord.
+Load the resulting `dist` directory in Vesktop and restart. Enable Intercord, open **Add a server**, give it a name, enter `intercord.test/retro` and choose **Look up server**. Expect **Retro Games** and **https://intercord.test**. Choose **Add to sidebar**, click the new icon and check that **#general** shows recent messages. Switch channels, toggle the member list and press Escape to return to Discord.
 
 ## Optional shared guest for desktop testing
 

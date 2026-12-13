@@ -11,6 +11,18 @@
   },
   "scripts": {
     "test": "node --test apps/vencord/test/*.test.mjs",
-    "check:sidebar": "node tools/check-sidebar.mjs"
+    "check:sidebar": "node tools/check-sidebar.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint --max-warnings 0 apps packages services tools",
+    "format:check": "eslint --config eslint.format.mjs --max-warnings 0 apps packages services tools"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@stylistic/eslint-plugin": "6.1.0",
+    "@types/node": "22.20.8",
+    "eslint": "10.17.0",
+    "globals": "17.15.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
   }
 }

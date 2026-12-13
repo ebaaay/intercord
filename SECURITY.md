@@ -21,7 +21,7 @@ Intercord is experimental. Fixes target the latest revision of `main`. There are
 
 | Surface | Behavior to keep in mind |
 | --- | --- |
-| Desktop plugin | Opening a community contacts its operator. A lookup can expose the user's IP address. Saving a bookmark alone should make no request. |
+| Desktop plugin | Opening a community contacts its operator. A lookup can expose the user's IP address. Adding a server to the sidebar alone should make no request. |
 | Vencord Web | Builds are read-only and use one configured host. Web requests omit credentials. |
 | Phoenix gateway | The sample community is intentional. The gateway is responsible for channel permissions. |
 | Private desktop lab | Every installation with the same guest token shares one identity. Those installations can edit the same guest posts. The lab provides no per-person isolation. |

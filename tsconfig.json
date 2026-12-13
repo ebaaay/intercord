@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "preserve",
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true
+  },
+  "include": ["apps/vencord/**/*.ts", "packages/protocol/**/*.ts"],
+  // The UI (.tsx) and these modules need Vencord's aliases and host types.
+  "exclude": [
+    "apps/vencord/plugin/api.ts",
+    "apps/vencord/plugin/nativeMessage.ts",
+    "apps/vencord/plugin/readState.ts",
+    "apps/vencord/plugin/replyBar.ts"
+  ]
+}

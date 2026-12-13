@@ -146,7 +146,10 @@ function subscribe(address: string, origin: string, id: string, channel: string)
     });
 }
 
-type Sender = Pick<Electron.WebContents, "once" | "removeListener">;
+interface Sender {
+    once(event: "destroyed", listener: () => void): void;
+    removeListener(event: "destroyed", listener: () => void): void;
+}
 type Watch = ReturnType<typeof liveBridge> & { key: string; };
 const watches = new WeakMap<Sender, Watch>();
 
