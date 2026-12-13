@@ -4,15 +4,15 @@ Intercord hosts the community. The first [client integration](client-integration
 
 ## Current status
 
-Snapshot of [main at 4298523](https://github.com/ebaaay/intercord/commit/4298523ef900976b59d442e534740b01f4d0c25d):
+Implemented and tested work is listed below; the priority table defines what each milestone still needs.
 
 - **1–4.** The Retro Games lab serves Discord-shaped history, guild snapshots and shared guest message actions. Desktop clients receive live message changes in the open channel. Discovery still uses v1. Live role and channel events remain open.
 - **5.** Vesktop checks covered native message controls. [Reliability tests](https://github.com/ebaaay/intercord/pull/3) cover delayed updates, drafts and retries. Full keyboard, menu and accessibility coverage across desktop and web remains open.
 - **6.** In progress. [Host membership](https://github.com/ebaaay/intercord/pull/4), [desktop consent and sessions](https://github.com/ebaaay/intercord/pull/5), [issuer pinning](https://github.com/ebaaay/intercord/pull/6) and the [mock Discord OAuth broker](https://github.com/ebaaay/intercord/pull/7) run offline. [PR #10](https://github.com/ebaaay/intercord/pull/10) tests [HTTP consent](https://github.com/ebaaay/intercord/pull/8) and the [private handoff](https://github.com/ebaaay/intercord/pull/9) together on loopback, with one handler per attempt and simulated Discord replies. Live sign-in still needs [an exact HTTPS callback registered with Discord](../services/identity/README.md#gates-before-public-sign-in), a real browser test over TLS and delivery to the desktop. Members cannot post as themselves yet.
-- **7.** In progress. The [recovery tests (#11)](https://github.com/ebaaay/intercord/pull/11) rebuild indexes in memory from a [synthetic snapshot](../services/storage/fixtures/recovery-v1.json). The [Rust admission planner (#13)](https://github.com/ebaaay/intercord/pull/13) proposes a conditional write without recording a join or spending an invite use. The [storage crate](../services/storage/README.md) has no database adapter and cannot persist memberships or restore backups.
+- **7.** In progress. The [recovery tests (#11)](https://github.com/ebaaay/intercord/pull/11) rebuild indexes in memory from a [synthetic snapshot](../services/storage/fixtures/recovery-v1.json). The [Rust admission planner (#13)](https://github.com/ebaaay/intercord/pull/13) proposes a conditional write without recording a join or spending an invite use. The [opt-in MongoDB test](../services/storage/README.md#opt-in-mongodb-transaction-test) exercises admission transactions on a disposable replica set. The storage crate still has no production database adapter, and restoring a backup on a fresh host remains untested.
 - **8 onward.** Planned. The lab's sample roles do not implement the full features below.
 
-**Milestone 7 checks.** From the repository root, run `node --test services/storage/test/recovery.test.mjs` (Node.js 24+) and `cargo test --workspace` (stable Rust).
+**Milestone 7 checks.** From the repository root, run `node --test services/storage/test/recovery.test.mjs` (Node.js 24+) and `cargo test --workspace` (stable Rust). The [MongoDB integration workflow](../.github/workflows/mongo-integration.yml) runs separately on GitHub Actions.
 
 ## Priority order
 
