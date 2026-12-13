@@ -1,15 +1,22 @@
 import ErrorBoundary from "@components/ErrorBoundary";
 import { copyWithToast, getIntlMessageFromHash as label } from "@utils/discord";
 import type { Patch } from "@utils/types";
-import { extractAndLoadChunksLazy, findByCodeLazy } from "@webpack";
+import { extractAndLoadChunks, findByCodeLazy } from "@webpack";
 import { ContextMenuApi, Menu, useMemo } from "@webpack/common";
 import type { ComponentProps, MouseEvent, ReactElement, ReactNode } from "react";
 
 import type { Channel } from "./chat";
 import type { useReadState } from "./readState";
 
-const loadChannelMenu = extractAndLoadChunksLazy(["testShouldSkipTutorial"],
-    /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/);
+let loading: Promise<boolean> | undefined;
+
+// A rejected lazy loader stays cached for the lifetime of the client. Share
+// only the in-flight request so the next right click can retry after an outage.
+function loadChannelMenu() {
+    return loading ??= extractAndLoadChunks(["testShouldSkipTutorial"],
+        /Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\);return .{0,80}?\}\)\};renderChannelInfo\(/)
+        .finally(() => { loading = undefined; });
+}
 
 type Group = "mark-as-read-or-favorite" | "channel-actions" | "notifications" | "developer-actions";
 type Renderer = (groups: Record<Group, ReactNode>) => ReactElement;
@@ -52,7 +59,9 @@ interface Props {
 // Only carry presentation across the boundary. In particular, discard the
 // Discord duration submenu and every native callback, including nested actions.
 type ItemElement = ReactElement<ComponentProps<typeof Menu.MenuItem>, typeof Menu.MenuItem>;
-function localItem({ type: Item, props }: ItemElement, action: () => void, text?: string) {
+function localItem(item: ItemElement | null | undefined, action: () => void, text?: string) {
+    if (!item) return null;
+    const { type: Item, props } = item;
     const { id, label, color, icon, leadingAccessory } = props;
     return <Item key={id} id={id} label={text ?? label} color={color} icon={icon} leadingAccessory={leadingAccessory} action={action} />;
 }
@@ -83,11 +92,11 @@ export function openChannelMenu(event: MouseEvent, props: Props) {
     event.preventDefault();
     event.stopPropagation();
     ContextMenuApi.openContextMenuLazy(event, async () => {
-        const loaded = await loadChannelMenu().catch(() => false);
+        if (!renderMenu) await loadChannelMenu().catch(() => false);
         const fallback = () => <Menu.Menu navId="intercord-channel" onClose={ContextMenuApi.closeContextMenu}>
             <Menu.MenuItem id="unavailable" label="Channel menu unavailable in this Discord build" disabled />
         </Menu.Menu>;
-        if (!loaded || !renderMenu) return fallback;
+        if (!renderMenu) return fallback;
         return () => <ErrorBoundary fallback={fallback}><ChannelMenu {...props} /></ErrorBoundary>;
     });
 }

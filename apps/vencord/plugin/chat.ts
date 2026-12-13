@@ -60,6 +60,7 @@ export interface Message {
     createdAt: string;
     editedAt?: string;
     replyTo?: string;
+    parentDeleted?: true;
 }
 
 function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T,
@@ -259,7 +260,8 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[])
         return {
             id, discordId, authorId: member.id, content: messageContent(item.content), createdAt: timestamp(item.timestamp),
             ...item.edited_timestamp !== null && { editedAt: timestamp(item.edited_timestamp) },
-            ...replyTo !== undefined && { replyTo }
+            ...replyTo !== undefined && { replyTo },
+            ...replyTo !== undefined && item.referenced_message === null && { parentDeleted: true as const }
         };
     }).reverse();
 }

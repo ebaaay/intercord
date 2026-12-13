@@ -89,6 +89,10 @@
     flex-shrink: 0;
 }
 
+.ic-quote {
+    display: contents;
+}
+
 .ic-reference {
     margin: 12px 16px 0 72px;
     color: var(--text-muted);
@@ -96,10 +100,6 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-}
-
-.ic-reference:hover {
-    color: var(--text-strong);
 }
 
 .ic-welcome {
