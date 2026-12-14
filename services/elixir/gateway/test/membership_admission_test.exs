@@ -35,12 +35,11 @@ defmodule Intercord.Gateway.MembershipAdmissionTest do
     assert {:ok, "alice", ^rejoined} = Admission.recover(s, @open, "alice")
   end
 
-  test "only one of two concurrent members can redeem the last use", %{store: s} do
-    {:ok, token} = Admission.create_invite(s, @club, 1, 60)
+  defp race(s, token, ids) do
     parent = self()
 
     tasks =
-      for id <- ["alice", "bob"] do
+      for id <- ids do
         before_join = inactive(s, @club, id)
 
         Task.async(fn ->
@@ -54,7 +53,12 @@ defmodule Intercord.Gateway.MembershipAdmissionTest do
 
     for %{pid: pid} <- tasks, do: assert_receive({:ready, ^pid}, 1000)
     for %{pid: pid} <- tasks, do: send(pid, :go)
-    results = Task.await_many(tasks)
+    Task.await_many(tasks)
+  end
+
+  test "only one of two concurrent members can redeem the last use", %{store: s} do
+    {:ok, token} = Admission.create_invite(s, @club, 1, 60)
+    results = race(s, token, ["alice", "bob"])
 
     assert [{winner, request, active}] =
              for({id, rev, {:ok, id, current}} <- results, do: {id, rev, current})
@@ -64,6 +68,25 @@ defmodule Intercord.Gateway.MembershipAdmissionTest do
     assert {:ok, ^winner, ^active} = Admission.admit(s, @club, winner, request, {:invite, token})
     assert {:error, :denied} = Admission.admit(s, @club, loser, pending, {:invite, token})
     assert {:inactive, ^pending} = Admission.recover(s, @club, loser)
+  end
+
+  test "concurrent identical joins share one receipt and spend one use", %{store: s} do
+    {:ok, token} = Admission.create_invite(s, @club, 2, 60)
+    method = {:invite, token}
+
+    assert [
+             {"alice", request, {:ok, "alice", active}},
+             {"alice", request, {:ok, "alice", active}}
+           ] = race(s, token, ["alice", "alice"])
+
+    assert {:ok, "alice", ^active} = Admission.recover(s, @club, "alice")
+    assert :ok = Admission.leave(s, @club, "alice", active)
+    assert {:error, :denied} = Admission.admit(s, @club, "alice", request, method)
+
+    bob = inactive(s, @club, "bob")
+    carol = inactive(s, @club, "carol")
+    assert {:ok, "bob", _} = Admission.admit(s, @club, "bob", bob, method)
+    assert {:error, :denied} = Admission.admit(s, @club, "carol", carol, method)
   end
 
   test "a retry and recovery never spend a second use or consume another invite", %{store: s} do
