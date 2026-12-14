@@ -13,7 +13,7 @@ import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
-import { MemberRoles, openMemberMenu } from "./MemberRoles";
+import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
 import { handleSubmitKey, quickDelete } from "./messageKeys";
 import { ChatMessage } from "./nativeMessage";
@@ -54,7 +54,7 @@ interface Props {
     member?: Member;
     parent?: Message;
     parentMember?: Member;
-    find: (name: string) => void;
+    find: FindMessages;
     groupId: string;
     actions?: {
         edit: (message: Message, content: string) => Promise<void>;
