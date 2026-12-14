@@ -72,6 +72,37 @@ defmodule Intercord.Gateway.RolesTest do
     assert Roles.permissions(roles, nil, "mina", deny) == "0"
   end
 
+  test "a custom administrator role bypasses a send denial without changing the owner" do
+    roster = [{"mina", "Mina", []}, {"kit", "Kit", []}, {"guest", "Guest", ["guest"]}]
+    deny = %{@deny | "type" => "role", "id" => "everyone"}
+
+    for {mask, admin?} <- [{"0", false}, {"8", true}] do
+      config = %{
+        "roles" => [%{@tag_role | "permissions" => mask}],
+        "assignments" => %{"kit" => ["member", "collector"]},
+        "permissionOverwrites" => %{"general" => [deny]}
+      }
+
+      directory = RoleConfig.build!(config, roster, [{"general", "Games", ""}])
+      roles = Map.new(directory.roles, &{&1.id, &1})
+      members = Map.new(directory.members, &{&1.id, &1})
+      [channel] = directory.channels
+      assert directory.ownerId == "mina"
+      assert members["mina"].roleIds == []
+      assert members["kit"].roleIds == ["collector", "member"]
+
+      for {id, can_send?} <- [{"mina", true}, {"kit", admin?}, {"guest", false}] do
+        member = Map.fetch!(members, id)
+        base = Roles.permissions(roles, member, directory.ownerId, [])
+        assert Roles.allowed?(base, :send)
+
+        bits = Roles.permissions(roles, member, directory.ownerId, channel.permissionOverwrites)
+        assert Roles.allowed?(bits, :history)
+        assert Roles.allowed?(bits, :send) == can_send?
+      end
+    end
+  end
+
   test "everyone, aggregate role, then member overwrites apply in order", %{path: path} do
     entries = [
       %{@deny | "type" => "role", "id" => "everyone"},
