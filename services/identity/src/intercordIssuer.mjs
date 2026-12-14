@@ -1,0 +1,309 @@
+// Unmounted issuer for one verified destination. Keep this service separate
+// from the operator and private canary. The native exchange is one-use here;
+// only the host can enforce one-use consumption of the signed proof's jti.
+import { createHash, createHmac, createPrivateKey, createPublicKey, createSecretKey, randomBytes, sign, timingSafeEqual } from "node:crypto";
+import { isIP } from "node:net";
+import { TLSSocket } from "node:tls";
+import { types } from "node:util";
+
+import { createNativeHandoff } from "./nativeHandoff.mjs";
+
+const lifetime = 120_000;
+const nativeStart = "/v1/native/attempts";
+const nativeCancel = "/v1/native/cancel";
+const nativeRedeem = "/v1/native/redeem";
+const identityCookie = "__Host-IntercordIdentity";
+const reviewCookie = "__Host-IntercordReview";
+const cookieFlags = "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=";
+const token = () => randomBytes(32).toString("base64url");
+const single = (headers, name) => headers[name]?.length === 1 ? headers[name][0] : undefined;
+const opaque = value => typeof value === "string" && value.length === 43 &&
+    Buffer.from(value, "base64url").toString("base64url") === value;
+const digest = value => createHash("sha256").update(value).digest();
+const only = (value, names) => value && typeof value === "object" && !Array.isArray(value) &&
+    Reflect.ownKeys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
+
+function domain(value) {
+    return typeof value === "string" && value.length <= 253 && value.includes(".") && !isIP(value) &&
+        value.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+        URL.canParse("https://" + value) && new URL("https://" + value).hostname === value;
+}
+
+function site(value) {
+    return typeof value === "string" && value.startsWith("https://") && domain(value.slice(8));
+}
+
+function validLabel(name) {
+    return typeof name === "string" && name.trim() && name.length <= 100 &&
+        !/[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name);
+}
+
+function label(value) {
+    return "<bdi>" + value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") + "</bdi>";
+}
+
+function readCookie(headers, name) {
+    const pairs = single(headers, "cookie")?.split(";").map(pair => pair.trim())
+        .filter(pair => pair.split("=", 1)[0].trim() === name);
+    if (!pairs?.length) return;
+    if (pairs.length !== 1 || !pairs[0].startsWith(name + "=")) return null;
+    const value = pairs[0].slice(name.length + 1);
+    return opaque(value) ? value : null;
+}
+
+async function read(req, native) {
+    const headers = req.headersDistinct;
+    const length = single(headers, "content-length");
+    const type = native ? "application/json" : "application/x-www-form-urlencoded";
+    if (!/^[1-9]\d{0,3}$/.test(length ?? "") || Number(length) > 1024 ||
+        single(headers, "content-type")?.toLowerCase().replace(/;\s*charset=utf-8$/, "") !== type) return;
+    let body = "";
+    for await (const chunk of req) {
+        if (body.length + chunk.length > Number(length)) return;
+        body += chunk.toString("latin1");
+    }
+    if (body.length !== Number(length) || !/^[ -~]+$/.test(body)) return;
+    if (native) {
+        const parsed = JSON.parse(body);
+        // Canonical wire format: never accept duplicate or escaped field names.
+        return JSON.stringify(parsed) === body ? parsed : undefined;
+    }
+    const form = new URLSearchParams(body);
+    if (form.toString() === body && form.size === new Set(form.keys()).size) return Object.fromEntries(form);
+}
+
+const pairing = '<h1>Pair your Intercord app</h1><p>Only enter a code from your own device. You have two minutes from starting sign-in.</p>' +
+    '<form method="post" action="/pair"><label>One-time code <input name="handle" autocomplete="off" ' +
+    'spellcheck="false" required minlength="43" maxlength="43"></label><button>Review</button></form>';
+
+function html(content) {
+    return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+        "<title>Intercord ID</title><main>" + content + "</main></html>";
+}
+
+// Trusted startup only. The session resolver must authenticate a server-owned
+// __Host-IntercordIdentity session on each form, returning {subject,
+// displayName, signal} or nothing. Abort that signal on logout, expiry or an
+// account change. Use fresh independent secrets and a UTC millisecond clock.
+// Neither the operator, the native request nor a form can choose an identity.
+export function createIntercordIssuer(options) {
+    const { issuer, destination, signingSeed, memberKey, verifySession, now } = options ?? {};
+    const { name, domain: discovery, origin, communityId } = destination ?? {};
+    if (!only(options, ["issuer", "destination", "signingSeed", "memberKey", "verifySession", "now"]) ||
+        !site(issuer) || !site(origin) || origin === issuer || !domain(discovery) ||
+        !validLabel(name) ||
+        typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId) ||
+        ![signingSeed, memberKey].every(k => Buffer.isBuffer(k) && k.length === 32 && k.some(Boolean)) ||
+        timingSafeEqual(signingSeed, memberKey) || [verifySession, now].some(f => typeof f !== "function" || types.isAsyncFunction(f))) {
+        throw new Error("Invalid issuer configuration");
+    }
+    const aliasKey = createSecretKey(memberKey);
+    // RFC 8410 Ed25519 PKCS#8 prefix followed by the 32-byte private seed.
+    const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), signingSeed]);
+    const signingKey = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
+    der.fill(0);
+    const publicKey = Buffer.from(createPublicKey(signingKey).export({ format: "jwk" }).x, "base64url");
+    const approved = Object.freeze({ origin, communityId });
+    const title = label(name);
+    const owners = new Map(), handles = new Map(), reviews = new Map();
+    const handoff = createNativeHandoff({ now: clock });
+    let last = 0, disposed = false;
+
+    function retire(a) {
+        if (owners.get(a.request.requestId) !== a) return;
+        owners.delete(a.request.requestId);
+        handles.delete(a.handle);
+        reviews.delete(a.review);
+        clearTimeout(a.timer);
+        a.signal?.removeEventListener("abort", a.cancel);
+        a.request.cancel();
+    }
+
+    function dispose() {
+        disposed = true;
+        for (const attempt of owners.values()) retire(attempt);
+        handoff.dispose();
+    }
+
+    function clock() {
+        let ms;
+        try {
+            if (!disposed) ms = now();
+            if (types.isPromise(ms)) ms.catch(() => {});
+        } catch {
+            // An unavailable clock invalidates every outstanding attempt.
+        }
+        if (!Number.isSafeInteger(ms) || ms <= 0 || ms < last || ms > Number.MAX_SAFE_INTEGER - lifetime) {
+            dispose();
+            return NaN;
+        }
+        last = ms;
+        for (const a of owners.values()) {
+            if (a.deadline <= ms || a.until <= performance.now() || a.signal?.aborted) retire(a);
+        }
+        return ms;
+    }
+
+    function issue(a, result, iat, exp) {
+        // Scope the pseudonym independently of the rotating signing key.
+        const scoped = JSON.stringify(["ic-member-v1", issuer, origin, communityId, result.subject]);
+        const sub = "m_" + createHmac("sha256", aliasKey).update(scoped).digest("base64url");
+        const claims = {
+            iss: issuer, aud: origin, community_id: communityId, sub, jti: token(), iat, exp, intent: a.intent
+        };
+        const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const proof = input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
+        return { member_id: sub, origin, community_id: communityId, proof };
+    }
+
+    async function native(path, fields, ms, send, deny) {
+        if (path === nativeStart) {
+            if (!only(fields, ["origin", "community_id", "intent", "challenge"]) || fields.origin !== origin ||
+                fields.community_id !== communityId || !["join", "resume"].includes(fields.intent) || !opaque(fields.challenge)) return deny();
+            if (owners.size >= 64) return deny(503);
+            const owner = {};
+            const request = handoff.begin(owner, approved, fields.challenge);
+            if (!request) return deny(503);
+            const handle = token();
+            if (owners.has(request.requestId) || handles.has(handle) || handle === request.requestId) {
+                request.cancel();
+                return deny(503);
+            }
+            const a = {
+                owner, request, handle, challenge: fields.challenge, intent: fields.intent,
+                deadline: ms + lifetime, until: performance.now() + lifetime
+            };
+            a.cancel = () => retire(a);
+            a.timer = setTimeout(a.cancel, lifetime).unref();
+            owners.set(request.requestId, a);
+            handles.set(handle, a);
+            return send({ request_id: request.requestId, pairing_handle: handle });
+        }
+
+        if (!only(fields, ["request_id", "verifier"]) || !opaque(fields.request_id) || !opaque(fields.verifier)) return deny();
+        const a = owners.get(fields.request_id);
+        if (!a) return deny();
+        if (!timingSafeEqual(digest(fields.verifier), Buffer.from(a.challenge, "base64url"))) {
+            if (path === nativeRedeem && a.phase === "ready") retire(a);
+            return deny();
+        }
+        if (path === nativeCancel) {
+            retire(a);
+            return send({ state: "cancelled" });
+        }
+        if (a.phase === "redeeming") return deny();
+        if (a.phase !== "ready") return send({ state: "pending" });
+        a.phase = "redeeming";
+        try {
+            const result = await handoff.redeem(a.owner, fields.request_id, fields.verifier);
+            const iat = clock();
+            if (!result || owners.get(fields.request_id) !== a || result.destination.origin !== origin ||
+                result.destination.communityId !== communityId) return deny();
+            // A slow or frozen wall clock must not extend the native approval.
+            const remaining = Math.floor(a.until - performance.now());
+            const exp = Math.min(a.deadline, iat + Math.min(60_000, remaining));
+            return exp > iat ? send(issue(a, result, iat, exp)) : deny();
+        } finally {
+            retire(a);
+        }
+    }
+
+    function browser(path, fields, headers, send, deny) {
+        const credential = readCookie(headers, identityCookie);
+        if (!credential) return deny();
+        const session = verifySession(credential);
+        if (types.isPromise(session)) session.catch(() => {});
+        if (!session || !(session.signal instanceof AbortSignal) || session.signal.aborted || !validLabel(session.displayName) ||
+            typeof session.subject !== "string" || !/^[1-9][0-9]{0,19}$/.test(session.subject) ||
+            BigInt(session.subject) >= 1n << 64n || session.displayName.includes(session.subject) || !Number.isFinite(clock())) return deny();
+        const reviewKey = readCookie(headers, reviewCookie);
+        if (reviewKey === null) return deny();
+        const previous = reviews.get(reviewKey);
+        if (path === "/pair") {
+            if (!only(fields, ["handle"]) || !opaque(fields.handle)) return deny();
+            const a = handles.get(fields.handle);
+            if (!a) return deny();
+            const review = token(), nonce = token();
+            if (reviews.has(review)) return deny(503);
+            if (previous) retire(previous);
+            handles.delete(a.handle);
+            a.handle = undefined;
+            a.review = review;
+            a.nonce = nonce;
+            a.signal = session.signal;
+            a.binding = digest(credential);
+            a.subject = session.subject;
+            session.signal.addEventListener("abort", a.cancel, { once: true });
+            reviews.set(review, a);
+            const intent = a.intent === "join"
+                ? "Sign in to join. Joining requires a separate confirmation in the app." : "Resume an existing membership only.";
+            return send(html("<h1>Sign in to " + title + "?</h1><p>Account: " + label(session.displayName) + "</p>" +
+                "<p>Discovery domain: " + discovery + "</p>" +
+                "<p>Operator: " + origin + "</p><p>Community: " + communityId + "</p><p>" + intent + "</p>" +
+                "<p>The operator receives a community-specific member ID and can read ordinary messages. " +
+                "Your provider ID and credentials are not shared. Cancel if you did not start this request.</p>" +
+                '<form method="post" action="/consent"><input type="hidden" name="nonce" value="' + nonce + '">' +
+                '<button name="action" value="approve">Approve sign-in</button><button name="action" value="cancel">Cancel</button></form>'),
+            reviewCookie + "=" + review + cookieFlags + "120");
+        }
+
+        const a = previous;
+        if (!only(fields, ["nonce", "action"]) || !["approve", "cancel"].includes(fields.action) ||
+            !a || fields.nonce !== a.nonce || a.signal !== session.signal || a.subject !== session.subject ||
+            !timingSafeEqual(a.binding, digest(credential))) return deny();
+        reviews.delete(a.review);
+        const clear = reviewCookie + "=" + cookieFlags + "0";
+        if (fields.action === "cancel") {
+            retire(a);
+            return send(html("<h1>Sign-in cancelled</h1>"), clear);
+        }
+        try {
+            a.request.publish(approved, a.subject);
+            a.subject = undefined;
+            a.phase = "ready";
+            return send(html("<h1>Return to Intercord to finish signing in</h1>"), clear);
+        } catch {
+            retire(a);
+            return deny();
+        }
+    }
+
+    async function handler(req, res) {
+        const { socket, url, method, headersDistinct: headers } = req;
+        const isNative = [nativeStart, nativeCancel, nativeRedeem].includes(url);
+        function respond(status, body, cookie) {
+            if (res.destroyed || res.headersSent) return;
+            const json = typeof body !== "string";
+            res.writeHead(status, {
+                "Content-Type": (json ? "application/json" : "text/html") + "; charset=utf-8",
+                "Cache-Control": "no-store", "Referrer-Policy": json ? "no-referrer" : "same-origin",
+                "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+                ...(cookie ? { "Set-Cookie": cookie } : {})
+            });
+            res.end(json ? JSON.stringify(body) : body);
+        }
+        const send = (body, cookie) => respond(200, body, cookie);
+        const deny = (status = 403) => respond(status, isNative ? { state: "denied" } : html("Sign-in unavailable."));
+        try {
+            if (!(socket instanceof TLSSocket) || !socket.encrypted || !["TLSv1.2", "TLSv1.3"].includes(socket.getProtocol()) ||
+                socket.servername !== issuer.slice(8) || single(headers, "host") !== socket.servername || req.httpVersion !== "1.1" ||
+                headers.authorization || headers["content-encoding"] || headers["transfer-encoding"] || headers.upgrade || headers.expect) return deny();
+            if (disposed) return deny(503);
+            if (method === "GET" && url === "/pair") return send(html(pairing));
+            if (method !== "POST" || (!isNative && url !== "/pair" && url !== "/consent")) return deny(400);
+            if (isNative ? headers.origin || headers.cookie || Object.keys(headers).some(k => k.startsWith("sec-fetch-"))
+                : single(headers, "origin") !== issuer) return deny();
+            const fields = await read(req, isNative);
+            if (!fields || res.destroyed) return deny(400);
+            const ms = clock();
+            if (!Number.isFinite(ms)) return deny(503);
+            if (isNative) return await native(url, fields, ms, send, deny);
+            return browser(url, fields, headers, send, deny);
+        } catch {
+            return deny(400);
+        }
+    }
+
+    return Object.freeze({ handler, publicKey, dispose });
+}

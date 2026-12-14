@@ -1,0 +1,127 @@
+defmodule Intercord.Gateway.MemberStore do
+  @moduledoc """
+  One private length-prefixed connection to the scoped Mongo worker. No shell,
+  TCP listener, second authorization cache, or automatic retry of a mutation.
+  """
+
+  use GenServer
+
+  @timeout 5_000
+  @max_request 16_384
+  @max_reply 1_048_576
+  @unavailable {:error, 503}
+  @errors %{
+    "unauthorized" => 401,
+    "denied" => 403,
+    "conflict" => 409,
+    "invalid" => 422,
+    "rate_limited" => 429
+  }
+
+  def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
+
+  def request(command) do
+    with {:ok, bytes} <- Jason.encode(command),
+         true <- byte_size(bytes) <= @max_request,
+         pid when is_pid(pid) <- Process.whereis(__MODULE__),
+         {:message_queue_len, n} when n < 32 <- Process.info(pid, :message_queue_len) do
+      deadline = System.monotonic_time(:millisecond) + @timeout
+
+      case GenServer.call(pid, {deadline, bytes}, @timeout + 500) do
+        %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
+        %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
+        _ -> @unavailable
+      end
+    else
+      false -> {:error, 413}
+      _ -> @unavailable
+    end
+  catch
+    :exit, _ -> @unavailable
+  end
+
+  @impl true
+  def init(config) do
+    Process.flag(:trap_exit, true)
+    send(self(), :connect)
+    {:ok, Map.put(config, :port, nil)}
+  end
+
+  @impl true
+  def handle_info(:connect, %{port: nil} = state) do
+    port = open(state.executable)
+    reply = if port, do: exchange(port, ~s({"op":"ping"}), @timeout)
+
+    case reply do
+      %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct}
+      when origin == state.origin and id == state.community and is_boolean(direct) ->
+        {:noreply, %{state | port: port}}
+
+      _ ->
+        {:noreply, disconnect(%{state | port: port})}
+    end
+  end
+
+  # An exit, interrupted call or unsolicited frame discards the stream. A
+  # delayed response can never become the result of another user's request.
+  def handle_info({port, _}, %{port: port} = state) when is_port(port),
+    do: {:noreply, disconnect(state)}
+
+  def handle_info({:EXIT, port, _}, %{port: port} = state) when is_port(port),
+    do: {:noreply, disconnect(state)}
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  @impl true
+  def handle_call({deadline, bytes}, _from, state) do
+    remaining = deadline - System.monotonic_time(:millisecond)
+
+    if state.port && remaining > 0 do
+      case exchange(state.port, bytes, remaining) do
+        nil -> {:reply, nil, disconnect(state)}
+        reply -> {:reply, reply, state}
+      end
+    else
+      {:reply, nil, state}
+    end
+  end
+
+  defp open(path) do
+    Port.open({:spawn_executable, String.to_charlist(path)}, [
+      :binary,
+      :use_stdio,
+      :exit_status,
+      {:packet, 4}
+    ])
+  rescue
+    _ -> nil
+  end
+
+  defp exchange(port, bytes, timeout) do
+    if Port.command(port, bytes, [:nosuspend]) do
+      receive do
+        {^port, {:data, data}} when byte_size(data) <= @max_reply ->
+          case Jason.decode(data) do
+            {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> reply
+            _ -> nil
+          end
+
+        {^port, _} ->
+          nil
+
+        {:EXIT, ^port, _} ->
+          nil
+      after
+        timeout -> nil
+      end
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp disconnect(state) do
+    if state.port && Port.info(state.port), do: Port.close(state.port)
+    Process.send_after(self(), :connect, 1_000)
+    %{state | port: nil}
+  end
+end

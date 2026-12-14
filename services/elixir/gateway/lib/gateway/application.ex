@@ -1,10 +1,31 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, Retro}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, Retro}
 
   @impl true
   def start(_type, _args) do
+    # As with the guest lab, a test runner with the HTTP server disabled
+    # must not read an operator's real keys or launch its persistence worker.
+    profile = if Application.fetch_env!(:gateway, Endpoint)[:server], do: MemberConfig.load!()
+
+    children =
+      case profile do
+        nil ->
+          Application.delete_env(:gateway, :membership)
+          demo_children()
+
+        config ->
+          Application.put_env(:gateway, :membership, config)
+          [{MemberStore, Map.take(config, [:origin, :community, :executable])}, Endpoint]
+      end
+
+    # A store restart can straddle a durable write and its notification.
+    # Start fresh stream epochs and disconnect existing sockets in that case.
+    Supervisor.start_link(children, strategy: :rest_for_one, name: Intercord.Gateway.Supervisor)
+  end
+
+  defp demo_children do
     directory = Retro.load!(Application.get_env(:gateway, :retro_roles_path))
     Application.put_env(:gateway, :retro_directory, directory)
 
@@ -14,11 +35,6 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    # A store restart can straddle a durable write and its notification.
-    # Start fresh stream epochs and disconnect existing sockets in that case.
-    Supervisor.start_link(stores ++ [LiveFeed, Endpoint],
-      strategy: :rest_for_one,
-      name: Intercord.Gateway.Supervisor
-    )
+    stores ++ [LiveFeed, Endpoint]
   end
 end

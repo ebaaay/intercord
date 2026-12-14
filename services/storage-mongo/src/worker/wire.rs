@@ -1,0 +1,154 @@
+use super::{digest, Failure};
+use intercord_storage::admission::{InviteDigest, Method};
+use serde::{de::Error as _, Deserialize, Deserializer};
+use serde_json::{json, Value};
+use std::io::{self, Read, Write};
+
+#[derive(Clone, Copy)]
+pub(super) struct Digest(pub [u8; 32]);
+
+impl<'de> Deserialize<'de> for Digest {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(input)?;
+        digest(&raw)
+            .map(Self)
+            .ok_or_else(|| D::Error::custom("invalid digest"))
+    }
+}
+
+// Absence requests direct admission. In particular, null is not direct.
+fn direct() -> Method {
+    Method::Direct
+}
+
+fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
+    Ok(Method::Invite(InviteDigest(Digest::deserialize(input)?.0)))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Command {
+    Ping {},
+    Resume {
+        member: String,
+        proof: Digest,
+        expires: i64,
+        session: Digest,
+    },
+    Join {
+        member: String,
+        proof: Digest,
+        expires: i64,
+        session: Digest,
+        revision: i64,
+        #[serde(default = "direct", deserialize_with = "invite")]
+        invite: Method,
+    },
+    Auth {
+        session: Digest,
+    },
+    Revoke {
+        session: Digest,
+    },
+    Leave {
+        session: Digest,
+    },
+    Post {
+        session: Digest,
+        channel: String,
+        nonce: String,
+        content: String,
+    },
+    History {
+        session: Digest,
+        channel: String,
+    },
+}
+
+pub(super) fn serve(
+    mut input: impl Read,
+    mut output: impl Write,
+    mut dispatch: impl FnMut(Command) -> Result<Value, Failure>,
+) -> io::Result<()> {
+    // One request in flight, no unsolicited replies or output before a frame.
+    loop {
+        let mut header = [0_u8; 4];
+        if input.read(&mut header[..1])? == 0 {
+            return Ok(());
+        }
+        input.read_exact(&mut header[1..])?;
+        let len = u32::from_be_bytes(header) as usize;
+        if !(1..=16 * 1024).contains(&len) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut body = vec![0; len];
+        input.read_exact(&mut body)?;
+        let result = serde_json::from_slice::<Command>(&body)
+            .map_err(|_| Failure::Invalid)
+            .and_then(&mut dispatch)
+            .unwrap_or_else(|error| json!({"ok":false, "error":error}));
+        let bytes = serde_json::to_vec(&result)?;
+        if bytes.len() > 1024 * 1024 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        output.write_all(&(bytes.len() as u32).to_be_bytes())?;
+        output.write_all(&bytes)?;
+        output.flush()?;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_malformed_or_ambiguous_commands() {
+        let good = json!({"op":"join","member":"member","proof":"a".repeat(64),
+            "expires":5,"session":"b".repeat(64),"revision":0});
+        assert!(matches!(
+            serde_json::from_value::<Command>(good.clone()),
+            Ok(Command::Join {
+                invite: Method::Direct,
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("invite", Value::Null),
+            ("invite", json!("")),
+            ("proof", json!("A".repeat(64))),
+            ("revision", json!(true)),
+            ("op", json!("resume")),
+            ("origin", json!("https://other.test")),
+        ] {
+            let mut cmd = good.clone();
+            cmd[key] = bad;
+            assert!(serde_json::from_value::<Command>(cmd).is_err());
+        }
+        for input in [r#"{"op":"ping","extra":0}"#, r#"{"op":"ping","op":"ping"}"#] {
+            assert!(serde_json::from_str::<Command>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn packet_four_is_bounded_and_bad_json_does_not_desynchronize() {
+        let mut bytes = vec![];
+        for payload in [r#"{"op":"ping"}"#, "?", r#"{"op":"ping"}"#] {
+            bytes.extend((payload.len() as u32).to_be_bytes());
+            bytes.extend(payload.as_bytes());
+        }
+        let mut replies = vec![];
+        serve(bytes.as_slice(), &mut replies, |_| Ok(json!({"ok":true}))).unwrap();
+        let mut input = replies.as_slice();
+        for ok in [true, false, true] {
+            let mut header = [0; 4];
+            input.read_exact(&mut header).unwrap();
+            let (frame, tail) = input.split_at(u32::from_be_bytes(header) as usize);
+            assert_eq!(serde_json::from_slice::<Value>(frame).unwrap()["ok"], ok);
+            input = tail;
+        }
+        assert!(input.is_empty());
+        for bad in [vec![0, 0], vec![0, 0, 0, 1], vec![0, 0, 64, 1]] {
+            assert!(serve(bad.as_slice(), vec![], |_| unreachable!()).is_err());
+        }
+    }
+}

@@ -1,0 +1,239 @@
+import { Button } from "@components/Button";
+import { Paragraph } from "@components/Paragraph";
+import { useLayoutEffect, useRef, useState } from "@webpack/common";
+import type { ReactNode } from "react";
+
+import { membership, type MembershipObservation, type MembershipStatus } from "./api";
+
+type Destination = Extract<MembershipObservation, { state: "ready"; }>;
+type Bridge = NonNullable<typeof membership>;
+
+export interface MemberVisit {
+    visit: string;
+    domain: string;
+    origin: string;
+    id: string;
+    memberId: string;
+    memberLabel: string;
+    check: () => void;
+    disconnect: () => void;
+    signOut: () => void;
+}
+
+interface Prompt {
+    state: "prompt";
+    destination?: Destination;
+    title: string;
+    detail: string;
+    action?: { label: string; run: () => void; };
+    dismiss: () => void;
+    cancel: boolean;
+}
+
+type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; };
+
+interface Props {
+    accountId: string;
+    address: string;
+    onClose: () => void;
+    children: (session?: MemberVisit) => ReactNode;
+}
+
+// The native bridge owns verification, proof, admission and host credentials.
+// Each prompt, click and asynchronous result also belongs to one visible visit.
+function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, "children">,
+    display: (view: View) => void, retry: () => void, required: { current: boolean; }) {
+    const visit = crypto.randomUUID();
+    let retired = false;
+    let destination: Destination | undefined;
+    let current: View | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+
+    function show(next: View) {
+        clearTimeout(timer);
+        current = next;
+        display(next);
+    }
+
+    function close() {
+        current = undefined;
+        clearTimeout(timer);
+        if (retired) return;
+        retired = true;
+        bridge.close(visit).catch(() => {});
+    }
+
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false) {
+        const screen: Prompt = {
+            state: "prompt", destination, title, detail, cancel,
+            action: action && {
+                label: action.label,
+                run: () => { if (current === screen) action.run(); }
+            },
+            dismiss() {
+                if (current !== screen) return;
+                if (cancel) bridge.cancel(visit).catch(() => {});
+                close();
+                onClose();
+            }
+        };
+        show(screen);
+        return screen;
+    }
+
+    function ended(title: string, detail: string) {
+        close();
+        prompt(title, detail, { label: "Check again", run() {
+            close();
+            retry();
+        } });
+    }
+
+    function disconnected() {
+        ended("Disconnected on this device", "Sign in again to check your membership.");
+    }
+
+    // Poll only local status. An uncertain response must never replay an exchange
+    // or submit another join. Switching screens also invalidates any pending poll.
+    function watch(screen: View, delay: number, accept: (status: MembershipStatus) => void) {
+        let busy = false;
+        async function check() {
+            if (busy || current !== screen) return;
+            clearTimeout(timer);
+            busy = true;
+            const status = await bridge.status(visit).catch(() => undefined);
+            if (current !== screen) return;
+            busy = false;
+            if (!status) return disconnected();
+            accept(status);
+            if (current === screen) timer = setTimeout(check, delay);
+        }
+        timer = setTimeout(check, delay);
+        return check;
+    }
+
+    function expired() {
+        ended("Session expired", "Sign in again to check your membership.");
+    }
+
+    function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
+        const { memberId } = status;
+        const memberLabel = "Member " + memberId.slice(2, 10);
+        function verify(next: MembershipStatus) {
+            if (next.state === "expired") return expired();
+            if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected();
+        }
+        if (status.state === "inactive") {
+            const screen = prompt("You're not a member yet",
+                host.direct
+                    ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
+                    : "This community isn't accepting direct joins.",
+                host.direct ? { label: "Join community", run: () => exchange(host, memberId) } : undefined, true);
+            watch(screen, 5000, verify);
+            return;
+        }
+
+        const screen: View = { state: "active", session: {
+            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id,
+            check: () => check(),
+            disconnect: () => { if (current === screen) disconnected(); },
+            async signOut() {
+                if (current !== screen) return;
+                const waiting = prompt("Signing out", "Disconnecting this device.");
+                const confirmed = await bridge.signOut(visit).catch(() => false);
+                if (current !== waiting) return;
+                if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
+                else disconnected();
+            }
+        } };
+        show(screen);
+        const check = watch(screen, 5000, verify);
+    }
+
+    async function exchange(host: Destination, joining?: string) {
+        const screen = joining
+            ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
+            : prompt("Signing in", "Continue in your browser using the code from the desktop prompt.", undefined, true);
+        function result(status: MembershipStatus) {
+            if (current !== screen || status.state === "pending") return;
+            if (status.state === "expired") return expired();
+            if (status.state === "disconnected") return disconnected();
+            if ((status.state === "active" || status.state === "inactive") && /^m_[A-Za-z0-9_-]{43}$/.test(status.memberId) &&
+                (!joining || status.state === "active" && status.memberId === joining)) {
+                ready(host, status);
+            } else if (joining) {
+                ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
+            } else {
+                ended("Couldn't sign in", "Check the destination and try again.");
+            }
+        }
+        const status = await (joining
+            ? bridge.join(visit, host.origin, host.id)
+            : bridge.signIn(visit, host.origin, host.id)).catch(() => ({ state: "failed" as const }));
+        if (current !== screen) return;
+        if (status.state === "pending") watch(screen, 750, result);
+        else result(status);
+    }
+
+    const loading = prompt("Checking community", address, undefined, true);
+    bridge.observe(visit, accountId, address).catch(() => undefined).then(host => {
+        if (current !== loading) return;
+        // After consent is offered, a retry must never silently downgrade this
+        // selection to anonymous access or the guest composer.
+        if (host?.state === "unsupported" && !required.current) return show({ state: "public" });
+        if (host?.state !== "ready") {
+            return ended("Couldn't verify this community", "Check the address. Member access requires a configured desktop test build.");
+        }
+        required.current = true;
+        destination = host;
+        prompt("Intercord ID test sign-in",
+            "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
+            "member ID and can read ordinary messages. " + (host.direct
+                ? "If you're new, you'll confirm before joining." : "Only existing members can sign in."),
+            { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
+    });
+    return close;
+}
+
+function MembershipPrompt({ screen }: { screen: Prompt; }) {
+    const heading = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => {
+        const focus = document.activeElement;
+        if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"]')) heading.current?.focus();
+    }, [screen]);
+    const { destination } = screen;
+    return <main className="ic-membership">
+        <section>
+            <h2 ref={heading} tabIndex={-1}><bdi>{screen.title}</bdi></h2>
+            {destination && <dl>
+                <dt>Community</dt><dd><bdi>{destination.name}</bdi></dd>
+                <dt>Domain</dt><dd><bdi>{destination.domain}</bdi></dd>
+                <dt>Operator</dt><dd><bdi>{destination.origin}</bdi></dd>
+                <dt>Community ID</dt><dd><bdi>{destination.id}</bdi></dd>
+            </dl>}
+            <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
+            <div className="ic-membership-buttons">
+                {screen.action && <Button onClick={screen.action.run}>{screen.action.label}</Button>}
+                <Button variant="secondary" onClick={screen.dismiss}>{screen.cancel ? "Cancel" : "Close"}</Button>
+            </div>
+        </section>
+    </main>;
+}
+
+export function Membership({ address, accountId, onClose, children }: Props) {
+    const required = useRef(false);
+    const [attempt, retry] = useState(0);
+    const [view, display] = useState<View>();
+    useLayoutEffect(() => {
+        if (!membership) return;
+        function dismiss() {
+            const pin = document.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+            onClose();
+            pin?.focus();
+        }
+        return openVisit(membership, { accountId, address, onClose: dismiss }, display, () => retry(i => i + 1), required);
+    }, [address, accountId, onClose, attempt]);
+    if (!membership || view?.state === "public") return children();
+    if (view?.state === "active") return children(view.session);
+    return view ? <MembershipPrompt screen={view} /> : null;
+}

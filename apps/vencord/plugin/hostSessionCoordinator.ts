@@ -116,7 +116,7 @@ export function createHostSessionCoordinator({ now, exchange, operate }: Depende
         return { approve, cancel };
     }
 
-    function use(current?: Scope) {
+    function use(current?: Scope, operation: Dependencies["operate"] = operate) {
         observe(current);
         const active = installed;
         const scope = selected;
@@ -128,7 +128,7 @@ export function createHostSessionCoordinator({ now, exchange, operate }: Depende
             active.last = at;
             // Trusted synchronous operation only. Never forward a callback
             // result, credential, provider diagnostic or exception to a caller.
-            const result = active.handle.withCredential(scope, credential => operate(destination(scope), credential));
+            const result = active.handle.withCredential(scope, credential => operation(destination(scope), credential));
             if (result === undefined) return true;
         } catch {
             // Fail closed below, without disturbing a superseding operation.

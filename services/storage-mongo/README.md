@@ -1,8 +1,16 @@
 # Private MongoDB membership adapter
 
-This library stores admission decisions. It is not a running service, a login path or a session store. The Phoenix gateway does not call it.
+The library stores admission decisions. The separate `intercord-mongo` executable is a private child of one trusted gateway, not a login endpoint. It accepts length-prefixed JSON on stdin and writes only length-prefixed replies to stdout (four-byte big-endian lengths; 16 KiB request and 1 MiB response limits). Never expose this pipe to a client: the gateway must verify the issuer, subject, intended host and community, purpose, eligibility, consent and expiry.
 
 Run `cargo test --locked --manifest-path services/storage-mongo/Cargo.toml` from the repository root. That workspace pins the [official Rust driver](https://docs.rs/crate/mongodb/3.10.2) (Apache-2.0). Root workspace builds do not include it. The [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) exercises the adapter on a disposable replica set.
+
+## Running the private port
+
+Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The last is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections and proof-expiry index were found. It never provisions or repairs a database.
+
+The gateway submits a pairwise member pseudonym, a digest of a verified one-use proof (at most 120 seconds remaining) and a fresh bearer digest. A proof is spent even when admission later fails. Resume never joins. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, records the event and fences concurrent posts. Every authorized operation rechecks the current revision in its transaction.
+
+This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
 ## Calling the store
 
@@ -14,13 +22,17 @@ A trusted host selects the sync client, database and fixed operator origin and c
 
 ## Private data contract
 
-Use a complete, validated database on a replica set. The adapter does not initialize policies, issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. A digest is 32 bytes of generic BSON binary.
+Use a complete, validated database on a replica set. The adapter does not initialize policies, issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
 
 | Collection | Key, in order | Other fields |
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64) | event: joined |
+| audit | member (full member key), generation (int64) | event: joined or left |
+| proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
+| chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt |
+| nonces | origin, community, channel, author, nonce | seq (int64), hash (SHA-256 hex of UTF-8 content) |
 
-An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure. Before live use, departure must advance the generation, clear the receipt and invalidate sessions atomically. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.
+An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.

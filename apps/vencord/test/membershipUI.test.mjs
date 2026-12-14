@@ -1,0 +1,291 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
+import { createHistorySync, guardHistoryWrite } from "../plugin/historySync.ts";
+import { address, alice, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
+
+const { canPost } = await import("../plugin/chat.ts");
+const active = { state: "active", memberId: alice };
+const inactive = { state: "inactive", memberId: alice };
+
+function compile(name, extra) {
+    const source = readFileSync(new URL("../plugin/" + name, import.meta.url), "utf8");
+    return ts.transpileModule(source + "\nexport { " + extra + " };", {
+        fileName: name,
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
+    }).outputText;
+}
+const admission = compile("Membership.tsx", "openVisit, MembershipPrompt");
+const community = compile("Community.tsx", "loadDirectory, Conversation");
+
+// Run the real click, status, history and editor callbacks with synthetic IPC.
+// No network, host credentials, Discord runtime or real timers are involved.
+function fixture(overrides = {}, api = {}, accountId = "123") {
+    const calls = [];
+    const client = Object.fromEntries(Object.entries({
+        observe: () => destination, signIn: () => inactive, join: () => active,
+        status: () => active, close() {}, cancel() {}, signOut: () => true, ...overrides
+    }).map(([key, implementation]) => [key, async (...args) => {
+        calls.push([key, ...args]);
+        return implementation(...args);
+    }]));
+    const states = [];
+    const timers = new Set();
+    const cleanup = [];
+    const stub = () => {};
+    const host = {
+        api, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
+        useRef: current => ({ current }), useMemo: make => make(),
+        useState(initial) {
+            const i = states.push(initial) - 1;
+            return [initial, next => { states[i] = typeof next === "function" ? next(states[i]) : next; }];
+        },
+        useLayoutEffect(run) { cleanup.push(run()); },
+        useEffect(run) { cleanup.push(run()); },
+        findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
+        findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
+        useChannelRecord: stub, classes: stub, canPost, hasReplyTarget,
+        createHistorySync, guardHistoryWrite, deliverDraft
+    };
+    function load(code) {
+        const exports = {};
+        const document = { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } };
+        runInNewContext(code, {
+            exports, document, crypto, require: () => host,
+            React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
+            setTimeout(fn, ms) {
+                const timer = { fn, ms };
+                timers.add(timer);
+                return timer;
+            },
+            clearTimeout(timer) { timers.delete(timer); }
+        });
+        return exports;
+    }
+    const { openVisit, MembershipPrompt } = load(admission);
+    const { loadDirectory, Conversation } = load(community);
+    let screen, close;
+    const required = { current: false };
+    function start() {
+        close = openVisit(client, { accountId, address, onClose: () => { screen = undefined; } },
+            next => { screen = next; }, start, required);
+    }
+    start();
+    function find(node, match) {
+        if (match(node)) return node;
+        for (const child of node?.children ?? []) {
+            const found = find(child, match);
+            if (found) return found;
+        }
+    }
+    return {
+        get screen() { return screen; },
+        calls, timers, states, close() { close(); cleanup.forEach(fn => fn?.()); },
+        directory: () => loadDirectory(address, screen.session),
+        action(label) {
+            const view = MembershipPrompt({ screen });
+            return find(view, item => item?.type === "button" && item.children[0] === label)?.onClick;
+        },
+        async tick(ms) {
+            const timer = [...timers].find(t => t.ms === ms);
+            assert.ok(timer, "No scheduled check for " + ms);
+            timers.delete(timer);
+            await timer.fn();
+        },
+        conversation(server, text, refresh = assert.fail) {
+            const { session } = screen;
+            const room = {
+                address, server, session, channel: server.channels[0],
+                revoked: session.disconnect, refreshDirectory: { current: refresh }
+            };
+            const view = Conversation({ room, draft: { text }, update: stub });
+            const form = view.chat.children.find(child => child?.room);
+            const footer = form.type(form);
+            const editor = find(footer, item => item?.type?.name === "DiscordComposer");
+            const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
+            return { editor: editor.type(editor), signOut: exit.onClick };
+        }
+    };
+}
+
+function desktop(account) {
+    const event = { sender: new EventEmitter() };
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "status", "community", "history", "send"];
+    const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
+    return fixture(bridge, bridge, account);
+}
+
+async function settle(ui) {
+    for (let i = 0; i < 32; i++) {
+        await setImmediate();
+        if (ui.screen?.state === "active") return;
+        if (ui.screen.title === "Checking community") continue;
+        if (![...ui.timers].some(t => t.ms === 750)) return;
+        await ui.tick(750);
+    }
+    assert.fail("Timed out in " + ui.screen.title);
+}
+
+test("two isolated UI owners join, exchange, refresh, sign out independently and restore both authors after simulated session loss", async t => {
+    const lab = hostFixture(t);
+    async function sign(account, member, joining) {
+        const ui = desktop(account);
+        await settle(ui);
+        const initial = lab.requests.length;
+        assert.deepEqual(ui.screen.destination, destination);
+        assert.match(ui.screen.detail, /simulated identities/);
+        const approve = ui.action("Sign in to join");
+        approve();
+        approve();
+        await settle(ui);
+        assert.ok(!lab.requests.slice(initial).some(r => r.path.endsWith("/channels") || r.path.endsWith("/messages")));
+        if (joining) {
+            assert.equal(ui.screen.title, "You're not a member yet");
+            assert.ok(!lab.members.has(member));
+            const join = ui.action("Join community");
+            join();
+            join();
+            await settle(ui);
+        }
+        assert.equal(ui.screen.session?.memberId, member, ui.screen.title);
+        return ui;
+    }
+    async function open(ui, text) {
+        const current = await ui.directory();
+        // Reflect the refreshed directory in the roster ref retained by the mounted history hook.
+        let refresh;
+        const chat = ui.conversation(current, text, () => {
+            refresh = ui.directory().then(data => current.members.splice(0, current.members.length, ...data.members));
+        });
+        await setImmediate();
+        assert.equal(chat.editor.accessibilityLabel, "Message #general as Member " + current.memberId.slice(2, 10));
+        return { ...chat, refreshed: () => refresh };
+    }
+    const a = await sign("101", alice, true);
+    const ac = await open(a, "Alice says hello");
+    assert.equal((await ac.editor.onSubmit()).shouldClear, true);
+    const b = await sign("102", bob, true);
+    const bc = await open(b, "Hi Alice");
+    assert.equal(b.states[0][0].authorId, alice);
+    assert.equal((await bc.editor.onSubmit()).shouldClear, true);
+    await a.tick(4000);
+    assert.equal(a.states[0].length, 1, "don't render an unknown member against a stale roster");
+    assert.ok(ac.refreshed());
+    await ac.refreshed();
+    await a.tick(4000);
+    await b.tick(4000);
+    const expected = [[alice, "Alice says hello"], [bob, "Hi Alice"]];
+    const view = ui => Array.from(ui.states[0], row => [row.authorId, row.content]);
+    assert.deepEqual(view(a), expected);
+    assert.deepEqual(view(b), expected);
+    assert.equal(lab.sessions.size, 2);
+    await ac.signOut();
+    assert.equal(a.screen.title, "Signed out on this device");
+    assert.equal(lab.sessions.size, 1);
+    await b.tick(4000);
+    assert.deepEqual(view(b), expected);
+    // This models a session reset, not a database or gateway restart.
+    lab.sessions.clear();
+    await b.tick(4000);
+    await setImmediate();
+    assert.equal(b.screen.title, "Disconnected on this device");
+    a.close();
+    b.close();
+    const ar = await sign("101", alice, false);
+    const br = await sign("102", bob, false);
+    await open(ar, "");
+    await open(br, "");
+    assert.deepEqual(view(ar), expected);
+    assert.deepEqual(view(br), expected);
+    assert.equal(lab.requests.filter(r => r.path.endsWith("/membership/join")).length, 2);
+    assert.equal(lab.requests.filter(r => r.path.endsWith("/messages") && r.method === "POST").length, 2);
+    assert.equal(lab.requests.filter(r => r.path.endsWith("/membership/resume")).length, 4);
+    ar.close();
+    br.close();
+    for (const ui of [a, b, ar, br]) assert.equal(ui.timers.size, 0);
+});
+
+test("failed and ambiguous joins retire the offer; a fresh sign-in recovers a committed membership", async () => {
+    for (const join of [() => ({ state: "active", memberId: bob }), () => { throw new Error("Untrusted transport detail"); }]) {
+        let attempts = 0;
+        const ui = fixture({ signIn: () => ++attempts === 1 ? inactive : active, join });
+        await setImmediate();
+        ui.action("Sign in to join")();
+        await setImmediate();
+        ui.action("Join community")();
+        await setImmediate();
+        assert.equal(ui.screen.title, "Couldn't confirm your join");
+        assert.equal(ui.action("Join community"), undefined);
+        ui.action("Check again")();
+        await setImmediate();
+        const visits = ui.calls.filter(([key]) => key === "observe");
+        assert.notEqual(visits[0][1], visits[1][1]);
+        ui.action("Sign in to join")();
+        await setImmediate();
+        assert.equal(ui.screen.session.memberId, alice);
+        assert.equal(ui.calls.filter(([key]) => key === "join").length, 1);
+        ui.close();
+    }
+});
+
+test("cancellation and account changes invalidate old prompts and late identity results", async () => {
+    for (const cancel of [true, false]) {
+        const delayed = Promise.withResolvers();
+        const ui = fixture({ signIn: () => delayed.promise });
+        await setImmediate();
+        const approve = ui.action("Sign in to join");
+        approve();
+        if (cancel) ui.action("Cancel")();
+        else ui.close();
+        approve();
+        delayed.resolve(active);
+        await setImmediate();
+        assert.equal(ui.screen?.session, undefined);
+        assert.equal(ui.timers.size, 0);
+        assert.deepEqual(ui.calls.map(([key]) => key), cancel ? ["observe", "signIn", "cancel", "close"] : ["observe", "signIn", "close"]);
+    }
+});
+
+test("closed admission, failed discovery and expired sessions do not enter public or member chat", async () => {
+    const closed = fixture({ observe: () => ({ ...destination, direct: false }) });
+    const failed = fixture({ observe: () => ({ state: "failed" }) });
+    const ordinary = fixture({ observe: () => ({ state: "unsupported" }) });
+    let lookup = 0;
+    const existing = fixture({ signIn: () => active, status: () => ({ state: "expired" }),
+        observe: () => lookup++ === 0 ? destination : { state: "unsupported" } });
+    await setImmediate();
+    assert.equal(ordinary.screen.state, "public");
+    assert.equal(failed.screen.title, "Couldn't verify this community");
+    closed.action("Sign in")();
+    existing.action("Sign in to join")();
+    await setImmediate();
+    assert.equal(closed.action("Join community"), undefined);
+    assert.match(closed.screen.detail, /isn't accepting/);
+    await existing.tick(5000);
+    assert.equal(existing.screen.title, "Session expired");
+    existing.action("Check again")();
+    await setImmediate();
+    assert.equal(existing.screen.state, "prompt");
+    for (const ui of [closed, failed, ordinary, existing]) ui.close();
+});
+
+test("directory scope mismatches disconnect before any history is shown", async () => {
+    for (const changed of [{ id: "other" }, { origin: "https://elsewhere.example" }, { domain: "elsewhere.example" },
+        { memberId: undefined }, { memberId: bob }, { members: [{ id: bob }] }]) {
+        const ui = fixture({ signIn: () => active }, {
+            async community() { return { ...destination, memberId: alice, members: [{ id: alice }], ...changed }; }
+        });
+        await setImmediate();
+        ui.action("Sign in to join")();
+        await setImmediate();
+        await assert.rejects(ui.directory(), /session changed/);
+        assert.equal(ui.screen.title, "Disconnected on this device");
+        ui.close();
+    }
+});

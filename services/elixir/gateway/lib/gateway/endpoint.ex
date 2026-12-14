@@ -1,6 +1,7 @@
 defmodule Intercord.Gateway.Endpoint do
   use Phoenix.Endpoint, otp_app: :gateway
 
+  plug(Intercord.Gateway.MemberGateway)
   plug(:public_reads)
   plug(Intercord.Gateway.Router)
 

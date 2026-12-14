@@ -1,0 +1,307 @@
+defmodule Intercord.Gateway.MemberGateway do
+  @moduledoc """
+  Opt-in, private member API. This plug owns the entire endpoint in member mode:
+  unsupported routes cannot fall through to demo, v10 or anonymous live reads.
+  """
+
+  @behaviour Plug
+  import Plug.Conn
+  import Phoenix.Controller, only: [json: 2]
+  alias Intercord.Gateway
+  alias Intercord.Gateway.{MemberProof, MemberStore, Retro}
+
+  @community "/v1/communities/" <> Retro.id()
+  @messages "/v1/channels/general/messages"
+  @max_revision 9_007_199_254_740_991
+  @max_body 16_384
+
+  @impl true
+  def init(opts), do: opts
+
+  @impl true
+  def call(conn, _opts) do
+    case Application.fetch_env(:gateway, :membership) do
+      :error ->
+        conn
+
+      {:ok, config} ->
+        conn = put_resp_header(conn, "cache-control", "no-store")
+
+        case route(conn, config, conn.method, conn.request_path) do
+          {:ok, :empty} ->
+            send_resp(conn, 204, "")
+
+          {:ok, data} ->
+            json(conn, data)
+
+          {:error, code} ->
+            conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
+        end
+        |> halt()
+    end
+  end
+
+  defp route(%{query_string: query}, _, _, _) when query != "", do: {:error, 400}
+
+  defp route(_, config, "GET", "/health") do
+    with {:ok, _} <- policy(config) do
+      {:ok, %{status: "ok", membership: %{version: 1, storage: "mongo"}}}
+    end
+  end
+
+  # The service binds only to 127.0.0.1 behind its own TLS proxy. The operator
+  # origin and community never come from forwarded headers or request bodies.
+  defp route(conn, config, method, path) do
+    if "https://" <> conn.host == config.origin and
+         get_req_header(conn, "x-forwarded-proto") == ["https"] do
+      dispatch(conn, config, method, path)
+    else
+      {:error, 404}
+    end
+  end
+
+  defp dispatch(_, config, "GET", "/.well-known/communities"),
+    do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
+
+  defp dispatch(_, config, "GET", @community) do
+    with {:ok, direct} <- policy(config) do
+      {:ok,
+       %{id: config.community, name: Retro.name(), membership: %{version: 1, direct: direct}}}
+    end
+  end
+
+  defp dispatch(conn, config, "POST", @community <> "/membership/resume") do
+    with {:ok, %{"proof" => assertion} = fields} when map_size(fields) == 1 <- body(conn),
+         {:ok, proof} <- MemberProof.verify(config, assertion) do
+      exchange(config, proof, %{op: "resume"})
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 422}
+    end
+  end
+
+  defp dispatch(conn, config, "POST", @community <> "/membership/join") do
+    with {:ok, %{"admission" => offer, "revision" => revision} = fields}
+         when revision in 0..@max_revision <- body(conn),
+         {:ok, command} <- join_command(fields, revision),
+         {:ok, proof} <- MemberProof.accept(config, offer, revision) do
+      exchange(config, proof, command)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 422}
+    end
+  end
+
+  defp dispatch(conn, _, "DELETE", path)
+       when path in [@community <> "/membership/session", @community <> "/membership"] do
+    op = if path == @community <> "/membership", do: "leave", else: "revoke"
+
+    with {:ok, session} <- bearer(conn),
+         {:ok, response} when map_size(response) == 0 <-
+           MemberStore.request(%{op: op, session: session}) do
+      {:ok, :empty}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"members" => members, "messages" => messages}} <-
+           MemberStore.request(%{op: "history", channel: "general", session: session}),
+         true <- valid_history?(members, messages) do
+      {:ok, if(path == @messages, do: messages, else: directory(members, messages))}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "POST", @messages) do
+    # Authorize before reading content. The worker rechecks the live session
+    # and current write policy in the transaction that derives the author.
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"active" => true, "member" => author}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- post_command(fields, session),
+         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
+           MemberStore.request(command),
+         true <-
+           is_boolean(replay) and message["content"] == command.content and
+             valid_message?(message) do
+      {:ok, message}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(_, _, _, _), do: {:error, 404}
+
+  defp policy(config) do
+    case MemberStore.request(%{op: "ping"}) do
+      {:ok, %{"origin" => origin, "communityId" => id, "direct" => direct}}
+      when origin == config.origin and id == config.community and is_boolean(direct) ->
+        {:ok, direct}
+
+      _ ->
+        {:error, 503}
+    end
+  end
+
+  defp join_command(fields, revision) when map_size(fields) == 2,
+    do: {:ok, %{op: "join", revision: revision}}
+
+  defp join_command(%{"invite" => invite} = fields, revision) when map_size(fields) == 3 do
+    if MemberProof.token?(invite),
+      do: {:ok, %{op: "join", revision: revision, invite: MemberProof.digest(invite)}},
+      else: {:error, 422}
+  end
+
+  defp join_command(_, _), do: {:error, 422}
+
+  defp exchange(config, proof, command) do
+    credential = MemberProof.mint()
+    member = proof.member
+
+    # Identity-proof and offer redemption use distinct one-use namespaces.
+    request =
+      Map.merge(command, %{
+        member: member,
+        proof: MemberProof.digest([command.op, 0, proof.jti]),
+        expires: proof.expires,
+        session: MemberProof.digest(credential)
+      })
+
+    case MemberStore.request(request) do
+      {:ok, %{"member" => ^member, "active" => true, "revision" => rev, "expires" => expires}}
+      when rev in 1..@max_revision and is_integer(expires) ->
+        remaining = expires - System.system_time(:millisecond) - 1
+
+        if remaining in 1..900_000 do
+          metadata = %{
+            origin: config.origin,
+            community_id: config.community,
+            member_id: member,
+            remaining_ms: remaining
+          }
+
+          {:ok, %{metadata: metadata, credential: credential}}
+        else
+          {:error, 503}
+        end
+
+      {:ok, %{"member" => ^member, "active" => false, "revision" => revision}}
+      when command.op == "resume" and revision in 0..@max_revision ->
+        remaining = proof.expires - System.system_time(:millisecond) - 1
+
+        if proof.intent == "join" and remaining in 1..120_000 do
+          {:ok,
+           %{
+             state: "inactive",
+             member_id: member,
+             revision: revision,
+             admission: MemberProof.offer(config, proof, revision),
+             remaining_ms: remaining
+           }}
+        else
+          {:error, 403}
+        end
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, 503}
+    end
+  end
+
+  defp bearer(conn) do
+    with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
+         true <- MemberProof.token?(token) do
+      {:ok, MemberProof.digest(token)}
+    else
+      _ -> {:error, 401}
+    end
+  end
+
+  defp body(conn) do
+    with [type] <- get_req_header(conn, "content-type"),
+         {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
+      case read_body(conn, length: @max_body, read_length: @max_body) do
+        {:ok, data, _} when byte_size(data) <= @max_body -> decode(data)
+        {:error, _} -> {:error, 400}
+        _ -> {:error, 413}
+      end
+    else
+      _ -> {:error, 415}
+    end
+  end
+
+  defp decode(data) do
+    with {:ok, %Jason.OrderedObject{values: pairs}} <-
+           Jason.decode(data, objects: :ordered_objects),
+         fields = Map.new(pairs),
+         true <- map_size(fields) == length(pairs) do
+      {:ok, fields}
+    else
+      _ -> {:error, 400}
+    end
+  end
+
+  defp post_command(%{"content" => content, "nonce" => nonce} = fields, session)
+       when map_size(fields) == 2 and is_binary(nonce) do
+    if Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, nonce) and valid_content?(content),
+      do:
+        {:ok, %{op: "post", session: session, channel: "general", nonce: nonce, content: content}},
+      else: {:error, 422}
+  end
+
+  defp post_command(_, _), do: {:error, 422}
+
+  defp valid_content?(content) do
+    is_binary(content) and String.trim(content) != "" and
+      length(String.to_charlist(content)) <= 2000 and
+      not Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content)
+  end
+
+  defp valid_history?(members, messages) do
+    is_list(members) and length(members) <= 256 and Enum.all?(members, &MemberProof.member?/1) and
+      is_list(messages) and length(messages) <= 50 and
+      Enum.all?(messages, &(valid_message?(&1) and &1["authorId"] in members))
+  end
+
+  defp valid_message?(
+         %{"id" => id, "authorId" => author, "content" => body, "createdAt" => time} = message
+       )
+       when map_size(message) == 4 and is_binary(id) and is_binary(time) do
+    MemberProof.member?(author) and valid_content?(body) and
+      Regex.match?(~r/\Amsg-[1-9][0-9]{0,19}\z/, id) and
+      Regex.match?(~r/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/, time) and
+      match?({:ok, _, 0}, DateTime.from_iso8601(time))
+  end
+
+  defp valid_message?(_), do: false
+
+  defp directory(ids, messages) do
+    members =
+      Enum.map(ids, fn id ->
+        %{id: id, name: "Member " <> binary_part(id, 2, 8), role: "Members", color: "#C0C5CE"}
+      end)
+
+    channel = %{
+      id: "general",
+      name: "general",
+      category: "Text channels",
+      topic: "",
+      type: "text"
+    }
+
+    case List.last(messages) do
+      nil -> %{channels: [channel], members: members}
+      last -> %{channels: [Map.put(channel, :latestMessageId, last["id"])], members: members}
+    end
+  end
+end

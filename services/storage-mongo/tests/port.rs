@@ -1,0 +1,240 @@
+#![cfg(target_os = "linux")]
+#[path = "port/fixture.rs"]
+mod fixture;
+
+use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
+use mongodb::{
+    bson::{doc, DateTime, Document},
+    sync::Database,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+};
+
+struct Port(Child);
+
+fn command(host: &Fixture) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+    cmd.env_clear();
+    host.configure(&mut cmd);
+    cmd
+}
+
+fn check(host: &Fixture, expected: bool) {
+    let output = command(host).arg("--check").output().unwrap();
+    assert_eq!(output.status.success(), expected);
+    assert!(output.stderr.is_empty() && output.stdout.is_empty());
+}
+
+impl Port {
+    fn start(host: &Fixture) -> Self {
+        let mut worker = Self(
+            command(host)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(
+            worker.send(json!({"op":"ping"}))
+                == json!({
+                    "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true
+                })
+        );
+        worker
+    }
+
+    fn send(&mut self, message: Value) -> Value {
+        let body = serde_json::to_vec(&message).unwrap();
+        let input = self.0.stdin.as_mut().unwrap();
+        input.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
+        input.write_all(&body).unwrap();
+        input.flush().unwrap();
+        let output = self.0.stdout.as_mut().unwrap();
+        let mut header = [0; 4];
+        output.read_exact(&mut header).unwrap();
+        let n = u32::from_be_bytes(header);
+        assert!((1..=1024 * 1024).contains(&n));
+        let mut bytes = vec![0; n as usize];
+        output.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn reject(&mut self, request: Value, expected: &str) {
+        assert!(self.send(request) == json!({"ok":false,"error":expected}));
+    }
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+        let mut errors = vec![];
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut errors)
+            .unwrap();
+        assert!(errors.is_empty(), "unexpected stderr from storage child");
+    }
+}
+
+fn hash(seed: &str) -> String {
+    hex::encode(Sha256::digest(seed.as_bytes()))
+}
+
+fn proof(member: &str, seed: &str, revision: Option<i64>) -> Value {
+    let mut body = json!({"op":"resume","member":member,"proof":hash(&format!("proof.{seed}")),
+        "expires":DateTime::now().timestamp_millis()+115_000,"session":hash(seed)});
+    if let Some(generation) = revision {
+        body["op"] = json!("join");
+        body["revision"] = json!(generation);
+    }
+    body
+}
+
+fn post(seed: &str, content: &str) -> Value {
+    json!({"op":"post","session":hash(seed),"channel":"general","nonce":"shared","content":content})
+}
+
+fn history(seed: &str) -> Value {
+    json!({"op":"history","session":hash(seed),"channel":"general"})
+}
+
+fn persisted(db: &Database) {
+    for (name, n) in [("messages", 2), ("nonces", 2), ("members", 2), ("audit", 2)] {
+        assert_eq!(
+            db.collection::<Document>(name)
+                .count_documents(doc! {})
+                .run()
+                .checked(),
+            n
+        );
+    }
+    let policy = db
+        .collection::<Document>("policies")
+        .find_one(doc! {"_id":key()})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(policy.get_i64("joins"), Ok(2));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn two_members_and_restart() {
+    let mut fixture = Fixture::create();
+    check(&fixture, true);
+    let a = format!("m_{}", "a".repeat(43));
+    let b = format!("m_{}", "b".repeat(43));
+    let mut first = Port::start(&fixture);
+    let mut second = Port::start(&fixture);
+    let join_a = proof(&a, "a", Some(0));
+    let join_b = proof(&b, "b", Some(0));
+    for member in [&a, &b] {
+        let seed = format!("{member}.new");
+        assert!(
+            first.send(proof(member, &seed, None))
+                == json!({"ok":true,"active":false,"member":member,"revision":0})
+        );
+        first.reject(history(&seed), "unauthorized");
+    }
+    assert!(first.send(join_a.clone())["revision"] == 1);
+    assert!(second.send(join_b.clone())["revision"] == 1);
+    second.reject(join_a.clone(), "denied");
+    assert!(first.send(proof(&a, "a-retry", Some(0)))["revision"] == 1);
+    let unused = proof(&a, "collision", None);
+    let mut collision = unused.clone();
+    collision["session"] = json!(hash("a"));
+    first.reject(collision, "denied");
+    first.reject(unused, "denied");
+
+    // Same actor and nonce from two distinct authenticated processes.
+    assert!(second.send(proof(&a, "another-a", None))["active"] == true);
+    let (one, retry) = std::thread::scope(|s| {
+        let first = s.spawn(|| first.send(post("a", "one 🟢")));
+        let retry = second.send(post("another-a", "one 🟢"));
+        (first.join().unwrap(), retry)
+    });
+    assert!(one["message"] == retry["message"]);
+    assert!(matches!(
+        (one["replay"].as_bool(), retry["replay"].as_bool()),
+        (Some(true), Some(false)) | (Some(false), Some(true))
+    ));
+
+    let two = second.send(post("b", "two"));
+    assert!(two["replay"] == false);
+    assert!(one["message"]["authorId"] == a && two["message"]["authorId"] == b);
+    assert!(one["message"]["id"] != two["message"]["id"]);
+    first.reject(post("a", "changed"), "conflict");
+    let expected = json!({"ok":true,"members":[a,b],"messages":[one["message"],two["message"]]});
+    assert!(first.send(history("a")) == expected && second.send(history("b")) == expected);
+    persisted(&fixture.database());
+
+    drop(first);
+    drop(second);
+    fixture.stop();
+    check(&fixture, false);
+    fixture.start();
+    persisted(&fixture.database());
+    check(&fixture, true);
+    let mut fresh = Port::start(&fixture);
+    fresh.reject(history("a"), "unauthorized");
+    fresh.reject(post("b", "two"), "unauthorized");
+    fresh.reject(join_a, "denied");
+    fresh.reject(join_b, "denied");
+    for (member, seed) in [(&a, "newA"), (&b, "newB")] {
+        let resume = fresh.send(proof(member, seed, None));
+        assert!(resume["active"] == true && resume["member"] == *member && resume["revision"] == 1);
+        assert!(fresh.send(history(seed)) == expected);
+    }
+    let replay = fresh.send(post("newA", "one 🟢"));
+    assert!(replay["replay"] == true && replay["message"] == one["message"]);
+    persisted(&fixture.database());
+
+    let mut other = Port::start(&fixture);
+    assert!(other.send(proof(&a, "other", None))["active"] == true);
+    assert!(fresh.send(json!({"op":"leave","session":hash("newA")}))["ok"] == true);
+    other.reject(history("other"), "unauthorized");
+    other.reject(post("other", "one 🟢"), "unauthorized");
+    fresh.reject(proof(&a, "stale", Some(0)), "denied");
+    assert!(fresh.send(proof(&a, "departed", None))["revision"] == 2);
+    assert!(fresh.send(history("newB")) == expected);
+    assert!(fresh.send(proof(&a, "rejoin", Some(2)))["revision"] == 3);
+    assert!(fresh.send(json!({"op":"revoke","session":hash("rejoin")}))["ok"] == true);
+    fresh.reject(history("rejoin"), "unauthorized");
+    assert!(fresh.send(history("newB")) == expected);
+
+    // A new author's budget is independent of both prior authors. An
+    // identical retry is free even after all ten writes have committed.
+    let c = format!("m_{}", "c".repeat(43));
+    assert!(fresh.send(proof(&c, "rate", Some(0)))["active"] == true);
+    let mut request = post("rate", "limited");
+    for i in 0..10 {
+        request["nonce"] = json!(format!("n{i}"));
+        assert!(fresh.send(request.clone())["replay"] == false);
+    }
+    assert!(fresh.send(request)["replay"] == true);
+    fresh.reject(post("rate", "limited"), "rate_limited");
+
+    let db = fixture.database();
+    db.collection::<Document>("policies")
+        .update_one(doc! {"_id":key()}, doc! {"$set":{"direct":false}})
+        .run()
+        .checked();
+    assert!(fresh.send(json!({"op":"ping"}))["direct"] == false);
+    let d = format!("m_{}", "d".repeat(43));
+    fresh.reject(proof(&d, "closed", Some(0)), "denied");
+    db.collection::<Document>("chat_counters")
+        .delete_one(doc! {"_id":key()})
+        .run()
+        .checked();
+    fresh.reject(history("newB"), "unavailable");
+    fresh.reject(post("newB", "two"), "unavailable");
+    check(&fixture, false);
+}

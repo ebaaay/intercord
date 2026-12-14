@@ -18,6 +18,7 @@ import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
 import { api as Native, live } from "./api";
+import type { MemberVisit } from "./Membership";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
@@ -51,6 +52,7 @@ const input = findCssClassesLazy("channelTextArea", "scrollableContainer", "them
 interface Props {
     address: string;
     accountId: string;
+    session?: MemberVisit;
     reads: Map<string, ReturnType<typeof useReadState>>;
     sidebar: HTMLElement;
     onMenu: (event: MouseEvent) => void;
@@ -59,10 +61,25 @@ interface Props {
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
 type Room = {
-    ids: ViewIds; address: string; server: Directory; channel: Channel;
+    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
+
+async function loadDirectory(address: string, session?: MemberVisit) {
+    try {
+        const data = session ? await Native.community(address, session.visit) : await Native.community(address);
+        if (data.memberId !== session?.memberId || session && (data.domain !== session.domain ||
+            data.id !== session.id || data.origin !== session.origin || !data.members.some(m => m.id === session.memberId))) {
+            session?.disconnect();
+            throw new Error("Community session changed");
+        }
+        return data;
+    } catch (error) {
+        session?.check();
+        throw error;
+    }
+}
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     const { key, currentTarget, target } = event;
@@ -75,12 +92,14 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
-function useHistory({ address, server: { origin, id, liveDelivery }, channel, revoked, refreshDirectory, beginDelete }: Room) {
+function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory, beginDelete }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const sync = useMemo(createHistorySync, []);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
+    const people = useRef(members);
+    people.current = members;
     const onRevoked = useRef(revoked);
     onRevoked.current = revoked;
     useLayoutEffect(() => {
@@ -92,7 +111,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
         let timer: ReturnType<typeof setTimeout>;
         let busy = false;
         let queued = false;
-        let streaming = !!live && !!liveDelivery;
+        let streaming = !session && !!live && !!liveDelivery;
         const key = crypto.randomUUID();
         function revoke() {
             viewOpen.current = false;
@@ -137,11 +156,17 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
             let success = false;
             try {
                 const accept = sync.beginRead();
-                const page = await Native.history(address, origin, id, channel.id);
+                const page = await Native.history(address, origin, id, channel.id, session?.visit);
                 if (stopped) return;
                 if (page === "revoked") return revoke();
                 if (!accept()) {
                     queued = true;
+                    return;
+                }
+                // A second member can join and post between directory polls. Don't
+                // render their message against a roster that can't identify them.
+                if (session && page.some(m => !people.current.some(person => person.id === m.authorId))) {
+                    refreshDirectory.current();
                     return;
                 }
                 // The server returns a complete recent page, including edits and deletions.
@@ -154,7 +179,10 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                 setOffline(false);
                 success = true;
             } catch {
-                if (!stopped) setOffline(true);
+                if (!stopped) {
+                    session?.check();
+                    setOffline(true);
+                }
             } finally {
                 busy = false;
                 if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
@@ -172,7 +200,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", poll);
         };
-    }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory]);
+    }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
 
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
@@ -180,14 +208,24 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
     }
     function send({ text, reply, failedNonce }: Draft, nonce: string) {
         return sync.write(
-            () => Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId),
+            async () => {
+                const saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
+                if (session && saved.authorId !== session.memberId) {
+                    session.disconnect();
+                    throw new Error("Unexpected sender");
+                }
+                return saved;
+            },
             saved => setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(-50)),
             refresh, !!failedNonce
-        );
+        ).catch(error => {
+            session?.check();
+            throw error;
+        });
     }
     function edit(message: Message, content: string) {
         return sync.write(
-            () => Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
+            () => Native.edit(address, origin, id, channel.id, message.id, content, message.discordId, session?.visit),
             saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),
             refresh
         );
@@ -195,7 +233,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
     async function remove(message: Message) {
         const confirmDeleted = beginDelete(channel.id, message.id);
         await sync.write(
-            () => Native.remove(address, origin, id, channel.id, message.id, message.discordId),
+            () => Native.remove(address, origin, id, channel.id, message.id, message.discordId, session?.visit),
             deleted => setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
                 m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m)),
             refresh
@@ -282,8 +320,8 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
     </div>;
 }
 
-function DiscordComposer({ name, draft, change, submit }: {
-    name: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
+function DiscordComposer({ name, audience, draft, change, submit }: {
+    name: string; audience: string; draft: Draft; change: (text: string) => void; submit: () => Promise<boolean>;
 }) {
     // Use Discord's form editor. Never mount a Discord channel send action, uploads or commands.
     const channel = useMemo(() => makeChannel({ id: "0", type: 1 }), []);
@@ -293,7 +331,7 @@ function DiscordComposer({ name, draft, change, submit }: {
         disableAutoFocus: true
     }), []);
     return <TextArea className="ic-native-editor" channel={channel} type={type}
-        placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} publicly as Lab guest`}
+        placeholder={`Message #${name}`} accessibilityLabel={`Message #${name} ${audience}`}
         maxCharacterCount={2000} textValue={draft.text}
         onChange={(_rich: unknown, text: string) => { if (typeof text === "string" && !draft.sending) change(text); }}
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
@@ -303,7 +341,9 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
     clearSearch?: () => void;
     room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
-    const { channel, server } = room;
+    const { channel, server, session } = room;
+    const sender = session?.memberLabel ?? "Lab guest";
+    const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, reply } = draft;
     const sending = !!draft.sending;
     useEffect(() => {
@@ -388,7 +428,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
         </div>}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div inert={sending}>
-                <DiscordComposer name={channel.name} draft={draft} change={text => update(changeDraft(draft, text, reply))}
+                <DiscordComposer name={channel.name} audience={audience} draft={draft} change={text => update(changeDraft(draft, text, reply))}
                     submit={submit} />
             </div>}
         </ErrorBoundary>}
@@ -396,7 +436,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             <div className={classes("ic-editor", input.themedBackground, input.scrollableContainer)}>
                 {canSend ? <>
                     <textarea ref={editor} rows={1} placeholder={`Message #${channel.name}`} value={text}
-                        aria-label={`Message #${channel.name} publicly as Lab guest`} readOnly={sending}
+                        aria-label={`Message #${channel.name} ${audience}`} readOnly={sending}
                         onChange={e => update(changeDraft(draft, e.target.value, reply))}
                         onKeyDown={e => {
                             handleSubmitKey(e, submit);
@@ -411,9 +451,10 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
                 </> : <span>{server.canSend ? "You don’t have permission to send messages in this channel." : "This community is read-only."}</span>}
             </div>
         </div>}
-        {canSend && <div className="ic-identity">
-            <span>{sending ? "Sending" : "Posting"} publicly as <strong>Lab guest</strong> · <bdi>{server.origin}</bdi></span>
+        {(canSend || session) && <div className="ic-identity">
+            <span>{sending ? "Sending" : session ? "Signed in" : "Posting"}{!session && " publicly"} as <strong><bdi>{sender}</bdi></strong> · <bdi>{server.origin}</bdi></span>
             {remaining < 100 && <span role="status">{remaining}</span>}
+            {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.signOut}>Sign out</Button>}
         </div>}
     </footer>;
 }
@@ -425,7 +466,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
     const { messages, offline, send, refresh, edit, remove } = useHistory(room);
-    const actions = server.canSend && canPost(channel) ? {
+    const actions = !room.session && server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
             // A context menu can stay open while delivery settles.
             update(current => changeDraft(current, current.text, message));
@@ -463,7 +504,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             </main>} />;
 }
 
-function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props) {
+function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite }: Props) {
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
@@ -472,7 +513,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     const channel = view?.channel;
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
-    const read = useReadState(accountId, address, server);
+    const read = useReadState(session ? null : accountId, address, server);
     useLayoutEffect(() => {
         visible.current = server;
         if (!server) return;
@@ -489,8 +530,9 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     useEffect(() => {
         if (!source) return;
         // A local revoke changes the visible channels, not the lifetime of an in-flight poll.
-        const { refresh: check, stop } = createDirectoryRefresh(source, () => Native.community(address), (next, started) => {
+        const { refresh: check, stop } = createDirectoryRefresh(source, () => loadDirectory(address, session), (next, started) => {
             if (!next) {
+                session?.disconnect();
                 setView(undefined);
                 setFailed(true);
                 return;
@@ -513,18 +555,20 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             clearInterval(timer);
             document.removeEventListener("visibilitychange", check);
         };
-    }, [address, source]);
+    }, [address, source, session]);
 
     useEffect(() => {
         let stopped = false;
         setFailed(false);
-        Native.community(address).then(data => {
+        loadDirectory(address, session).then(data => {
             if (stopped) return;
-            const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
-            lastChannel.current = trackLastChannel(key, saved => {
+            const open = (saved?: string) => {
                 const initial = data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
                 setView({ source: data, server: data, channel: initial ?? data.channels[0], ...syncChannelDrafts(data.channels) });
-            });
+            };
+            if (session) return open();
+            const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
+            lastChannel.current = trackLastChannel(key, open);
         }).catch(() => {
             if (!stopped) setFailed(true);
         });
@@ -533,7 +577,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             lastChannel.current?.stop();
             lastChannel.current = null;
         };
-    }, [address, accountId, attempt]);
+    }, [address, accountId, attempt, session]);
 
     useEffect(() => {
         if (!server || !channel) return;
@@ -562,9 +606,9 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
     }}>
-            {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, refreshDirectory,
+            {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                 beginDelete: read.beginDelete,
-                revoked: () => setView(current => {
+                revoked: session?.disconnect ?? (() => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;
                     const channels = current.server.channels.filter(c => c.id !== channel.id);
                     return {
@@ -572,7 +616,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
                         channel: current.channel?.id === channel.id ? channels[0] : current.channel,
                         ...syncChannelDrafts(channels, current)
                     };
-                })
+                }))
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 draft={view.drafts.get(draftKey) ?? { text: "" }}
@@ -586,11 +630,12 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>
                         <Button onClick={() => retry(i => i + 1)}>Retry</Button>
                     </> : server ? "No channels are available." : "Opening community…"}
+                    {session && <Button variant="secondary" onClick={session.signOut}>Sign out</Button>}
                 </div>}
         </div>
     </>;
 }
 
 export function Community(props: Props) {
-    return <Session key={props.accountId + ":" + props.address} {...props} />;
+    return <Session key={props.session?.visit ?? props.accountId + ":" + props.address} {...props} />;
 }

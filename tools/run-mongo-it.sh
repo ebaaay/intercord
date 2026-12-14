@@ -83,3 +83,11 @@ run_phase adapter adapter::atomic_admission
 grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
 grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
 grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
+
+# Exercise the gateway's real executable against an isolated authenticated
+# single-member replica, including a crash/restart on its own data directory.
+TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
+    timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
+        --test port -- --ignored --exact two_members_and_restart --color never | tee "$work/port.result"
+grep -Fxq 'test two_members_and_restart ... ok' "$work/port.result"
+grep -q '^test result: ok\. 1 passed;' "$work/port.result"

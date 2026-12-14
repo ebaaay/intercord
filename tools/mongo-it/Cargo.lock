@@ -731,8 +731,14 @@ version = "0.1.0"
 name = "intercord-storage-mongo"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "intercord-storage",
  "mongodb",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "zeroize",
 ]
 
 [[package]]

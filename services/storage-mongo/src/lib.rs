@@ -1,8 +1,11 @@
 //! Private, synchronous MongoDB membership adapter. A trusted caller selects the
 //! database and scope, verifies identity, eligibility and consent, and hashes
-//! encoded invites. No result is a session or proof of authorization.
+//! encoded invites. No Store result is itself proof of authorization.
 
 mod rows;
+mod worker;
+
+pub use worker::run_port;
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
@@ -96,6 +99,16 @@ impl<'a> Store<'a> {
     /// Request an explicit join. Replay the same request after a lost response,
     /// never a refreshed generation or a different admission method.
     pub fn admit(&self, request: Request<'_>) -> Result<Admission, StoreError> {
+        self.admit_checked(request, |_, _| Ok(()))
+    }
+
+    // The port can veto a new admission inside the transaction (e.g. an
+    // expired assertion or a full community). Exact retries do not write.
+    fn admit_checked(
+        &self,
+        request: Request<'_>,
+        before_commit: impl Fn(&mut ClientSession, bool) -> MongoResult<()>,
+    ) -> Result<Admission, StoreError> {
         self.transaction(request.member, |session, state| {
             // An exact retry does not depend on the invite still existing.
             let invite = match (state.membership, request.method) {
@@ -118,7 +131,9 @@ impl<'a> Store<'a> {
                     spend,
                     ..
                 }) => {
+                    let first = !state.persisted;
                     self.commit(session, state, receipt, generation, spend)?;
+                    before_commit(session, first)?;
                     Ok(Admission::Committed(generation))
                 }
             }

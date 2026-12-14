@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+import { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, first, base, fixture } from "./desktopFixture.mjs";
+
+async function waitFor(event, visit, expected) {
+    for (let i = 0; i < 40; i++) {
+        await setImmediate();
+        const result = await native.status(event, visit);
+        if (result.state !== "pending") return assert.deepEqual(result, expected);
+    }
+    assert.fail("still pending");
+}
+
+async function signIn(event, visit, member, state = "inactive") {
+    assert.deepEqual(await native.observe(event, visit, member === alice ? "101" : "102", address), first);
+    assert.deepEqual(await native.signIn(event, visit, origin, id), { state: "pending" });
+    await waitFor(event, visit, { state, memberId: member });
+}
+
+async function join(event, visit, member) {
+    assert.deepEqual(await native.join(event, visit, origin, id), { state: "pending" });
+    await waitFor(event, visit, { state: "active", memberId: member });
+    const directory = await native.community(event, address, visit);
+    assert.equal(directory.memberId, member);
+    assert.equal(directory.canSend, true);
+    return directory;
+}
+
+test("two independent native owners authenticate, join separately and read both authors without sharing a credential", async t => {
+    const { requests, members, sessions } = fixture(t);
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    assert.equal(members.size, 0);
+    await assert.rejects(native.community(a, address, aliceVisit));
+    assert.equal((await join(a, aliceVisit, alice)).members.length, 1);
+    await signIn(b, bobVisit, bob);
+    assert.equal(members.size, 1);
+    assert.equal((await join(b, bobVisit, bob)).members.length, 2);
+    const before = requests.length;
+    await assert.rejects(native.community(b, address, aliceVisit));
+    await assert.rejects(native.history(a, address, origin, "other", "general", aliceVisit));
+    await assert.rejects(native.send(a, address, origin, id, "general", "hey", "same", "parent", undefined, aliceVisit));
+    assert.equal(requests.length, before);
+    const thread = [address, origin, id, "general"];
+    const one = await native.send(a, ...thread, "hello", "same", undefined, undefined, aliceVisit);
+    const two = await native.send(b, ...thread, "hi", "same", undefined, undefined, bobVisit);
+    assert.deepEqual([one.authorId, two.authorId], [alice, bob]);
+    assert.deepEqual(await native.history(a, ...thread, aliceVisit), [one, two]);
+    assert.deepEqual(await native.history(b, ...thread, bobVisit), [one, two]);
+    assert.equal(await native.signOut(a, aliceVisit), true);
+    assert.equal(sessions.size, 1);
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "disconnected" });
+    await assert.rejects(native.history(a, ...thread, aliceVisit));
+    assert.deepEqual(await native.history(b, ...thread, bobVisit), [one, two]);
+    await signIn(a, aliceVisit, alice, "active");
+    assert.equal(requests.filter(r => r.path.endsWith("/join")).length, 2);
+    assert.deepEqual((await native.community(a, address, aliceVisit)).members.map(({ id }) => id), [alice, bob]);
+    assert.deepEqual(await native.history(a, ...thread, aliceVisit), [one, two]);
+    a.sender.emit("destroyed");
+    await assert.rejects(native.history(a, ...thread, aliceVisit));
+    await native.close(b, bobVisit);
+});
+
+test("an ordinary build cannot select a test issuer or fall back from required membership", async t => {
+    const { metadata, requests } = fixture(t, { ordinary: true });
+    const e = { sender: new EventEmitter() };
+    const lookup = () => ordinary.observe(e, aliceVisit, "101", address);
+    assert.deepEqual(await lookup(), { state: "failed" });
+    assert.deepEqual(await ordinary.signIn(e, aliceVisit, origin, id), { state: "failed" });
+    await assert.rejects(ordinary.community(e, address), /Membership required/);
+    for (const invalid of [null, { version: 2, direct: true }, { version: 1, direct: 1 },
+        { version: 1, direct: true, issuer: "https://operator.example" }]) {
+        metadata.membership = invalid;
+        assert.deepEqual(await lookup(), { state: "failed" });
+    }
+    delete metadata.membership;
+    assert.deepEqual(await lookup(), { state: "unsupported" });
+    assert.ok(requests.length > 0 && requests.every(r => r.method === "GET" && !r.auth));
+    assert.equal(e.sender.listenerCount("destroyed"), 0);
+});
+
+test("invalid approval and unsupported destination cannot start pairing or join", async t => {
+    const { requests, metadata } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    assert.deepEqual(await native.observe(e, aliceVisit, "guest", address), { state: "failed" });
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", "other.example"), { state: "failed" });
+    assert.equal(requests.length, 0);
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+    assert.deepEqual(await native.signIn(e, aliceVisit, "https://other.example", id), { state: "failed" });
+    assert.deepEqual(await native.signIn(e, aliceVisit, origin, "different"), { state: "failed" });
+    assert.deepEqual(await native.join(e, aliceVisit, origin, id), { state: "failed" });
+    assert.equal(requests.length, 2);
+    delete metadata.membership;
+    assert.deepEqual(await native.observe(e, bobVisit, "102", address), { state: "failed" });
+    assert.equal(e.sender.listenerCount("destroyed"), 0);
+});
+
+test("switching accounts during browser pairing cancels the old attempt without waiting for the dialog", async t => {
+    const dialog = Promise.withResolvers(), shown = Promise.withResolvers();
+    let calls = 0;
+    const { requests, attempts } = fixture(t, { pair: signal => {
+        if (++calls === 1) {
+            shown.resolve(signal);
+            return dialog.promise;
+        }
+    } });
+    const e = { sender: new EventEmitter() };
+    await native.observe(e, aliceVisit, "101", address);
+    await native.signIn(e, aliceVisit, origin, id);
+    const signal = await shown.promise;
+    await native.observe(e, bobVisit, "102", address);
+    await setImmediate();
+    assert.equal(signal.aborted, true);
+    assert.equal(attempts.size, 0);
+    assert.equal(requests.filter(r => r.path.endsWith("/cancel")).length, 1);
+    await native.close(e, aliceVisit);
+    await native.signIn(e, bobVisit, origin, id);
+    // The browser's first completed authorization is Alice, independent of
+    // the Discord account ID supplied with this new renderer visit.
+    await waitFor(e, bobVisit, { state: "inactive", memberId: alice });
+    dialog.resolve();
+    await setImmediate();
+    assert.equal(requests.filter(r => r.path.endsWith("/redeem")).length, 1);
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+    await native.close(e, bobVisit);
+});
+
+test("a delayed grant after cancellation cannot be installed even after returning to the account", async t => {
+    const options = { delay: base + "/membership/join" };
+    fixture(t, options);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await native.join(e, aliceVisit, origin, id);
+    await setImmediate();
+    assert.equal(typeof options.release, "function");
+    await native.cancel(e, aliceVisit);
+    await native.observe(e, bobVisit, "101", address);
+    options.release();
+    await setImmediate();
+    await assert.rejects(native.community(e, address, aliceVisit));
+    await assert.rejects(native.community(e, address, bobVisit));
+    await native.close(e, bobVisit);
+});
+
+test("inactive revision and active credentials have separate, non-renewable native lifetimes", async t => {
+    let wall = Date.now();
+    t.mock.method(Date, "now", () => wall);
+    const { requests } = fixture(t);
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await signIn(b, bobVisit, bob);
+    await join(b, bobVisit, bob);
+    wall += 60_000;
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "expired" });
+    assert.deepEqual(await native.status(b, bobVisit), { state: "expired" });
+    wall -= 60_000;
+    assert.deepEqual(await native.join(a, aliceVisit, origin, id), { state: "failed" });
+    await assert.rejects(native.history(b, address, origin, id, "general", bobVisit));
+    assert.equal(requests.filter(r => r.path.endsWith("/join")).length, 1);
+});
+
+test("resume-only consent on a closed host permits an existing account but no admission", async t => {
+    const { metadata, members, requests } = fixture(t);
+    metadata.membership.direct = false;
+    members.add(alice);
+    const e = { sender: new EventEmitter() };
+    for (const [visit, account] of [[aliceVisit, "101"], [bobVisit, "102"]]) {
+        assert.deepEqual(await native.observe(e, visit, account, address), { ...first, direct: false });
+        await native.signIn(e, visit, origin, id);
+        await waitFor(e, visit, visit === aliceVisit ? { state: "active", memberId: alice } : { state: "failed" });
+    }
+    assert.deepEqual(await native.join(e, bobVisit, origin, id), { state: "failed" });
+    assert.ok(!requests.some(r => r.path.endsWith("/join")));
+});
+
+for (const [label, options] of [
+    ["unexpected pairing fields", { begin: { credential: "not-projected" } }],
+    ["issuer changes the community", { issuer: { community_id: "other" } }],
+    ["issuer returns a local account instead of a pseudonym", { issuer: { member_id: "101" } }],
+    ["issuer sends a malformed proof", { issuer: { proof: "not-a-proof" } }],
+    ["host substitutes another member", { offer: { member_id: bob } }],
+    ["host offers a negative revision", { offer: { revision: -1 } }],
+    ["host adds a credential to an inactive offer", { offer: { credential: "not-projected" } }],
+    ["host offer already expired", { offer: { remaining_ms: 0 } }]
+]) {
+    test("no renderer proof or membership for " + label, async t => {
+        const { members, requests } = fixture(t, options);
+        const e = { sender: new EventEmitter() };
+        assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+        assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "pending" });
+        await waitFor(e, aliceVisit, { state: "failed" });
+        assert.equal(members.size, 0);
+        assert.ok(!requests.some(r => r.auth || r.path.endsWith("/join")));
+        if (!options.offer) assert.ok(!requests.some(r => r.path.endsWith("/resume")));
+    });
+}
+
+test("a host cannot substitute an active grant for another actor", async t => {
+    const { requests } = fixture(t, { grant: { member_id: bob } });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await native.join(e, aliceVisit, origin, id);
+    await waitFor(e, aliceVisit, { state: "failed" });
+    await assert.rejects(native.community(e, address, aliceVisit));
+    assert.ok(!requests.some(r => r.auth));
+});
+
+test("a changed destination cannot receive an authorized request and retires the old view", async t => {
+    const { metadata, requests } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const before = requests.length;
+    metadata.membership.direct = false;
+    await assert.rejects(native.community(e, address, aliceVisit));
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+    await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit));
+    assert.ok(!requests.slice(before).some(r => r.auth));
+});
+
+test("revoked history stops the private view; no retries as an anonymous or lab guest", async t => {
+    const { sessions, requests } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    sessions.clear();
+    const before = requests.length;
+    assert.equal(await native.history(e, address, origin, id, "general", aliceVisit), "revoked");
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+    await assert.rejects(native.send(e, address, origin, id, "general", "late", "n", undefined, undefined, aliceVisit));
+    assert.equal(requests.length, before + 1);
+    assert.ok(requests.at(-1).auth);
+});
+
+test("unconfirmed logout still deletes the device session without claiming a remote revoke", async t => {
+    fixture(t, { revokeFailure: true });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    assert.equal(await native.signOut(e, aliceVisit), false);
+    await assert.rejects(native.community(e, address, aliceVisit));
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+});
+
+test("a sender cannot claim a different acknowledgement author or leak its credential in message text", async t => {
+    const options = { ack: { authorId: bob } };
+    const { members, sessions } = fixture(t, options);
+    members.add(bob);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const send = () => native.send(e, address, origin, id, "general", "test", "unique", undefined, undefined, aliceVisit);
+    await assert.rejects(send(), /Unexpected member acknowledgement/);
+    options.ack = { content: [...sessions.keys()][0].slice(7) };
+    await assert.rejects(send(), /Member request failed/);
+});
+
+test("a member-only roster cannot name a public Discord user", async t => {
+    const options = {};
+    fixture(t, options);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    options.member = { discordId: "9001" };
+    await assert.rejects(native.community(e, address, aliceVisit));
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+});

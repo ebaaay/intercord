@@ -1,0 +1,158 @@
+// Node-only acceptance adapter. It exercises the actual Vencord native IPC
+// handlers, not Electron UI or Discord. Never bundle this fixture in a plugin.
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { registerHooks } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
+
+const address = "intercord.test/retro", origin = "https://intercord.test";
+const id = "0194ad36-298f-7b7a-aee5-a860e50fef23", channel = "general";
+const actors = ["alice", "bob"];
+const mounting = new Map();
+
+// Consume the private test route exactly once during module resolution.
+// A normal plugin build imports the disabled identityLab.ts instead.
+export function takeTestRoute(key) {
+    const route = mounting.get(key);
+    mounting.delete(key);
+    if (!route) throw new Error("No such test client");
+    return route;
+}
+
+async function loadDesktop(route) {
+    const key = randomUUID();
+    const directory = new URL("../plugin/", import.meta.url).href;
+    const entry = directory + "native.ts?" + key;
+    const config = 'import { takeTestRoute } from ' + JSON.stringify(import.meta.url) +
+        '; export const identityLab = takeTestRoute(' + JSON.stringify(key) + ');';
+    const hooks = registerHooks({
+        resolve(specifier, context, next) {
+            if (context.parentURL === entry && specifier === "./identityLab") {
+                return next("data:text/javascript," + encodeURIComponent(config), context);
+            }
+            return next(context.parentURL?.startsWith(directory) && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+        }
+    });
+    mounting.set(key, route);
+    try {
+        return await import(entry);
+    } finally {
+        mounting.delete(key);
+        hooks.deregister();
+    }
+}
+
+async function client(native, slot, expectedMember) {
+    const event = { sender: new EventEmitter() };
+    const visit = randomUUID();
+    const accountId = String(slot + 1);
+    const close = () => event.sender.emit("destroyed");
+    async function settle() {
+        const signal = AbortSignal.timeout(30_000);
+        while (true) {
+            const result = await native.status(event, visit);
+            if (result.state !== "pending") return result;
+            await delay(20, undefined, { signal });
+        }
+    }
+    const directory = () => native.community(event, address, visit);
+    try {
+        const result = await native.observe(event, visit, accountId, address);
+        assert.deepEqual(result, { state: "ready", domain: "intercord.test", origin, id, name: "Retro Games", direct: true });
+        assert.equal((await native.signIn(event, visit, origin, id)).state, "pending");
+        let session = await settle();
+        if (!expectedMember) {
+            assert.equal(session.state, "inactive");
+            const offered = session.memberId;
+            assert.equal((await native.join(event, visit, origin, id)).state, "pending");
+            session = await settle();
+            assert.equal(session.memberId, offered);
+        } else {
+            // There is deliberately no Join branch after backend replacement.
+            assert.equal(session.memberId, expectedMember);
+        }
+        assert.equal(session.state, "active");
+        const { memberId } = session;
+        const server = await directory();
+        assert.equal(server.memberId, memberId);
+        assert.equal(server.canSend, true);
+        assert.ok(server.channels.some(entry => entry.id === channel));
+        return {
+            memberId, directory, close,
+            history: () => native.history(event, address, origin, id, channel, visit),
+            send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
+            status: () => native.status(event, visit),
+            signOut: () => native.signOut(event, visit)
+        };
+    } catch {
+        close();
+        throw new Error("Desktop sign-in or membership check failed for " + actors[slot]);
+    }
+}
+
+export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network, issuer }) {
+    if (!gatewayCA || !issuer?.ca || !issuer?.pair || (network !== undefined && network !== "isolated-compose") ||
+        (network === "isolated-compose" && gatewayPort !== 443)) throw new Error("Invalid desktop test route");
+    const gateway = { ca: gatewayCA, port: gatewayPort, network };
+    const clients = [];
+    const messages = [];
+    const members = [];
+    const bridges = [];
+    for (const actor of actors) {
+        // The separate synthetic browser is already authenticated by the
+        // issuer fixture. The native client never sees a browser cookie.
+        bridges.push(await loadDesktop({
+            gateway, issuer: { ca: issuer.ca, port: issuer.port },
+            pair: handle => issuer.pair(handle, actor)
+        }));
+    }
+
+    function close() {
+        for (const c of clients.splice(0)) c.close();
+    }
+
+    async function checkHistories() {
+        for (const c of clients) assert.deepEqual(await c.history(), messages);
+    }
+
+    return {
+        async beforeRestart() {
+            assert.equal(clients.length, 0);
+            const nonce = randomUUID();
+            for (const [slot, native] of bridges.entries()) {
+                const c = await client(native, slot);
+                clients.push(c);
+                members.push(c.memberId);
+                const content = "Synthetic desktop message " + (slot + 1);
+                const sent = await c.send(content, nonce);
+                assert.equal(sent.content, content);
+                assert.equal(sent.authorId, c.memberId);
+                assert.deepEqual(await c.send(content, nonce), sent);
+                await assert.rejects(c.send(content + " changed", nonce), { message: "Unexpected HTTP status 409" });
+                messages.push(sent);
+            }
+            assert.equal(new Set(members).size, 2);
+            assert.notEqual(messages[0].id, messages[1].id);
+            await checkHistories();
+            return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
+        },
+        async afterRestart({ gatewayCA: renewed }) {
+            assert.ok(renewed);
+            assert.equal(clients.length, 2);
+            gateway.ca = renewed;
+            for (const c of clients) {
+                await assert.rejects(c.directory(), { message: "Unexpected HTTP status 401" });
+                assert.deepEqual(await c.status(), { state: "disconnected" });
+            }
+            close();
+            for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
+            await checkHistories();
+            assert.equal(await clients[0].signOut(), true);
+            assert.deepEqual(await clients[1].history(), messages);
+            assert.equal(await clients[1].signOut(), true);
+            return { users: 2, messages: 2, rejoined: 0, stale: 401, preserved: true };
+        },
+        close
+    };
+}

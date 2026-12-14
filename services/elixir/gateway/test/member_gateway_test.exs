@@ -1,0 +1,414 @@
+defmodule Intercord.Gateway.MemberGatewayTest do
+  use ExUnit.Case, async: false
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+
+  alias Intercord.Gateway.{MemberConfig, MemberStore}
+  @endpoint Intercord.Gateway.Endpoint
+  @id Intercord.Gateway.Retro.id()
+  @origin "https://intercord.test"
+  @issuer "https://id.intercord.test"
+  @community "/v1/communities/#{@id}"
+  @messages "/v1/channels/general/messages"
+
+  setup do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+
+    config = %{
+      origin: @origin,
+      community: @id,
+      issuer: @issuer,
+      public: public,
+      key: :crypto.strong_rand_bytes(32)
+    }
+
+    Process.register(self(), MemberStore)
+    :error = Application.fetch_env(:gateway, :membership)
+    Application.put_env(:gateway, :membership, config)
+    on_exit(fn -> Application.delete_env(:gateway, :membership) end)
+    %{private: private}
+  end
+
+  defp request do
+    build_conn()
+    |> Map.put(:host, "intercord.test")
+    |> put_req_header("x-forwarded-proto", "https")
+    |> put_req_header("content-type", "application/json")
+  end
+
+  test "membership mode never falls back to public sample, guest writes or anonymous live" do
+    for path <- [@messages, @community <> "/channels"] do
+      conn = get(request(), path)
+      assert json_response(conn, 401) == %{"error" => "Unauthorized"}
+      assert get_resp_header(conn, "access-control-allow-origin") == []
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+    end
+
+    assert get(request(), "/v1/channels/general/live").status == 404
+    assert get(request(), "/api/v10/channels/1/messages").status == 404
+    assert post(request(), @messages, "").status == 401
+  end
+
+  test "the configured operator must match; a scope mismatch is not a healthy member service" do
+    missing = request() |> delete_req_header("x-forwarded-proto")
+    assert get(missing, @community).status == 404
+    assert get(request(), "https://elsewhere.test" <> @community).status == 404
+
+    assert %{"origin" => @origin, "communities" => %{"retro" => @id}} =
+             get(request(), "/.well-known/communities") |> json_response(200)
+
+    health = Task.async(fn -> get(build_conn(), "/health") end)
+    answer(%{"op" => "ping"}, %{origin: "https://other.test", communityId: @id, direct: true})
+    assert Task.await(health).status == 503
+
+    metadata = Task.async(fn -> get(request(), @community) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+
+    assert Task.await(metadata) |> json_response(200) ==
+             %{
+               "id" => @id,
+               "name" => "Retro Games",
+               "membership" => %{"version" => 1, "direct" => false}
+             }
+  end
+
+  test "signed login is one operation, explicit admission another; two identities keep authorship",
+       %{private: key} do
+    alice = "m_" <> random()
+    bob = "m_" <> random()
+    a = join(key, alice)
+    b = join(key, bob)
+    refute a == b
+
+    first = send_message(alice, a, "hello from Alice", "msg-1")
+    second = send_message(bob, b, "hello from Bob", "msg-2")
+    history = %{members: [alice, bob], messages: [first, second]}
+
+    for token <- [a, b] do
+      command = %{"op" => "history", "channel" => "general", "session" => sha(token)}
+      task = Task.async(fn -> get(auth(token), @messages) end)
+      answer(command, history)
+      assert Task.await(task) |> json_response(200) == [first, second]
+
+      task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+      answer(command, history)
+
+      assert %{
+               "channels" => [%{"id" => "general", "latestMessageId" => "msg-2"}],
+               "members" => [%{"id" => ^alice}, %{"id" => ^bob}]
+             } =
+               Task.await(task) |> json_response(200)
+    end
+
+    for {path, op} <- [{"/membership/session", "revoke"}, {"/membership", "leave"}] do
+      task = Task.async(fn -> delete(auth(a), @community <> path) end)
+      answer(%{"op" => op, "session" => sha(a)}, %{})
+      assert Task.await(task).status == 204
+    end
+  end
+
+  test "nonmember cannot enroll via resume, or turn an invalid session into a post", %{
+    private: key
+  } do
+    member = "m_" <> random()
+    proof = issue(key, member, intent: "resume")
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, params} = command()
+    assert params["op"] == "resume"
+    respond(from, %{member: member, active: false, revision: 0})
+    assert Task.await(task) |> json_response(403) == %{"error" => "Forbidden"}
+
+    invalid = random()
+    task = Task.async(fn -> post(auth(invalid), @messages, "not even JSON") end)
+    answer(%{"op" => "auth", "session" => sha(invalid)}, %{ok: false, error: "unauthorized"})
+    assert Task.await(task).status == 401
+
+    for payload <- [
+          Jason.encode!(%{content: "a", nonce: "same", authorId: member}),
+          ~s({"content":"a","nonce":"a","nonce":"b"}),
+          Jason.encode!(%{content: "a", nonce: "bad value"}),
+          Jason.encode!(%{content: String.duplicate("a", 2001), nonce: "same"})
+        ] do
+      task = Task.async(fn -> post(auth(invalid), @messages, payload) end)
+      answer(%{"op" => "auth", "session" => sha(invalid)}, active(member))
+      assert Task.await(task).status in [400, 422]
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "only the pinned, intended, short-lived, host-local claims may reach storage", %{
+    private: key
+  } do
+    {_, other} = :crypto.generate_key(:eddsa, :ed25519)
+    member = "m_" <> random()
+    now = System.system_time(:millisecond)
+
+    for proof <- [
+          issue(other, member),
+          issue(key, member, iss: "https://other.test"),
+          issue(key, member, aud: "https://other.test"),
+          issue(key, member, community_id: "other"),
+          issue(key, "guest"),
+          issue(key, member, exp: now - 10),
+          issue(key, member, iat: now + 20_000),
+          issue(key, member, exp: now + 200_000),
+          issue(key, member, intent: "other"),
+          issue(key, member, extra: "discard")
+        ] do
+      assert resume(proof.token) |> json_response(401) == %{"error" => "Unauthorized"}
+    end
+
+    proof = issue(key, member)
+    assert resume(proof.token <> "=").status == 401
+
+    assert post(request(), @community <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
+             400
+
+    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 16_385)).status ==
+             413
+
+    assert post(
+             request(),
+             @community <> "/membership/join",
+             Jason.encode!(%{admission: proof.token, revision: 0})
+           ).status == 401
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "invalidated and fresh grants cannot be confused or redirected", %{private: key} do
+    member = "m_" <> random()
+    proof = issue(key, member, intent: "resume")
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, params} = command()
+    assert params["member"] == member
+    respond(from, active(member))
+    token = grant(Task.await(task), member, params["session"])
+
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, retry} = command()
+    assert retry["proof"] == params["proof"]
+    refute retry["session"] == params["session"]
+    respond(from, %{ok: false, error: "denied"})
+    assert Task.await(task).status == 403
+
+    history = Task.async(fn -> get(auth(token), @messages) end)
+
+    answer(%{"op" => "history", "channel" => "general", "session" => sha(token)}, %{
+      ok: false,
+      error: "denied"
+    })
+
+    assert Task.await(history).status == 403
+
+    fresh = issue(key, member, intent: "resume")
+    task = Task.async(fn -> resume(fresh.token) end)
+    {from, _} = command()
+    respond(from, active("m_" <> random()))
+    assert Task.await(task).status == 503
+  end
+
+  @tag :tmp_dir
+  test "partial, mixed guest or invalid profiles never fall back to the demo", %{tmp_dir: dir} do
+    key = Path.join(dir, "key")
+    public = Path.join(dir, "public")
+    secret = :crypto.strong_rand_bytes(32)
+    File.write!(key, secret)
+    File.chmod!(key, 0o400)
+    File.write!(public, :crypto.strong_rand_bytes(32))
+
+    env = %{
+      "INTERCORD_MEMBERSHIP" => "1",
+      "INTERCORD_ORIGIN" => @origin,
+      "INTERCORD_ID_ISSUER" => @issuer,
+      "INTERCORD_COMMUNITY_ID" => @id,
+      "INTERCORD_ID_PUBLIC_KEY_FILE" => public,
+      "INTERCORD_MEMBER_KEY_FILE" => key,
+      "INTERCORD_MEMBER_STORE" => __ENV__.file,
+      "INTERCORD_MONGO_URI_FILE" => Path.join(dir, "private-uri")
+    }
+
+    assert MemberConfig.load!(fn _ -> nil end) == nil
+    profile = MemberConfig.load!(&Map.get(env, &1))
+    assert profile.key == secret
+    refute inspect(profile) =~ inspect(secret)
+    File.chmod!(key, 0o644)
+    assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(env, &1)) end
+    File.chmod!(key, 0o400)
+
+    for changes <- [
+          %{"INTERCORD_MEMBERSHIP" => nil},
+          %{"INTERCORD_MEMBERSHIP" => "true"},
+          %{"INTERCORD_LAB_TOKEN" => random()},
+          %{"INTERCORD_ID_ISSUER" => @origin},
+          %{"INTERCORD_MEMBER_STORE" => "untrusted"},
+          %{"INTERCORD_ID_PUBLIC_KEY_FILE" => key},
+          %{"INTERCORD_COMMUNITY_ID" => "different"}
+        ] do
+      config = Map.merge(env, changes)
+      assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(config, &1)) end
+    end
+  end
+
+  defp issue(key, member, overrides \\ []) do
+    now = System.system_time(:millisecond)
+
+    claims = [
+      iss: @issuer,
+      aud: @origin,
+      community_id: @id,
+      sub: member,
+      jti: random(),
+      iat: now - 20,
+      exp: now + 60_000,
+      intent: "join"
+    ]
+
+    claims =
+      Enum.reduce(overrides, claims, fn {k, v}, acc -> List.keystore(acc, k, 0, {k, v}) end)
+
+    payload = claims |> Jason.OrderedObject.new() |> Jason.encode!() |> encode()
+    signed = "icp1." <> payload
+    signature = :crypto.sign(:eddsa, :none, signed, [key, :ed25519])
+    %{token: signed <> "." <> encode(signature), jti: claims[:jti], expires: claims[:exp]}
+  end
+
+  defp join(key, member) do
+    proof = issue(key, member)
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, params} = command()
+
+    assert params == %{
+             "op" => "resume",
+             "expires" => proof.expires,
+             "member" => member,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => params["session"]
+           }
+
+    respond(from, %{member: member, active: false, revision: 0})
+
+    assert %{
+             "state" => "inactive",
+             "admission" => offer,
+             "member_id" => ^member,
+             "remaining_ms" => remaining,
+             "revision" => 0
+           } =
+             inactive =
+             Task.await(task) |> json_response(200)
+
+    assert remaining in 1..60_000
+    refute Map.has_key?(inactive, "credential")
+    assert accept(offer, 1).status == 401
+    assert accept(offer <> "x", 0).status == 401
+
+    task = Task.async(fn -> accept(offer, 0) end)
+    {from, params} = command()
+
+    assert params == %{
+             "op" => "join",
+             "expires" => proof.expires,
+             "member" => member,
+             "proof" => sha(["join", 0, proof.jti]),
+             "session" => params["session"],
+             "revision" => 0
+           }
+
+    respond(from, active(member))
+    grant(Task.await(task), member, params["session"])
+  end
+
+  defp grant(conn, member, digest) do
+    assert %{
+             "credential" => token,
+             "metadata" => %{
+               "member_id" => ^member,
+               "origin" => @origin,
+               "community_id" => @id,
+               "remaining_ms" => remaining
+             }
+           } = json_response(conn, 200)
+
+    assert remaining in 1..900_000
+    assert sha(token) == digest
+    assert byte_size(token) == 43
+    token
+  end
+
+  defp send_message(author, token, content, id) do
+    session = sha(token)
+
+    task =
+      Task.async(fn ->
+        post(auth(token), @messages, Jason.encode!(%{nonce: "same", content: content}))
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(author))
+
+    message = %{
+      "id" => id,
+      "authorId" => author,
+      "content" => content,
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    answer(
+      %{
+        "op" => "post",
+        "session" => session,
+        "nonce" => "same",
+        "channel" => "general",
+        "content" => content
+      },
+      %{message: message, replay: false}
+    )
+
+    assert Task.await(task) |> json_response(200) == message
+    message
+  end
+
+  # Script the private worker boundary, not the verifier, HTTP calls or claims.
+  defp command do
+    assert_receive {:"$gen_call", from, {deadline, bytes}}, 1000
+    assert deadline > System.monotonic_time(:millisecond)
+    {from, Jason.decode!(bytes)}
+  end
+
+  defp answer(expected, reply) do
+    {from, params} = command()
+    assert params == expected
+    respond(from, reply)
+  end
+
+  defp respond(from, reply) do
+    wire = reply |> Map.put_new(:ok, true) |> Jason.encode!() |> Jason.decode!()
+    GenServer.reply(from, wire)
+  end
+
+  defp active(member),
+    do: %{
+      member: member,
+      revision: 1,
+      active: true,
+      expires: System.system_time(:millisecond) + 900_000
+    }
+
+  defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
+  defp random, do: encode(:crypto.strong_rand_bytes(32))
+  defp sha(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+  defp auth(token), do: request() |> put_req_header("authorization", "Bearer " <> token)
+
+  defp resume(proof),
+    do: post(request(), @community <> "/membership/resume", Jason.encode!(%{proof: proof}))
+
+  defp accept(offer, revision),
+    do:
+      post(
+        request(),
+        @community <> "/membership/join",
+        Jason.encode!(%{admission: offer, revision: revision})
+      )
+end
