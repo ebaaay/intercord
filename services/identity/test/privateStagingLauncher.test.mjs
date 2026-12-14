@@ -194,7 +194,8 @@ async function exchange(f, port) {
     assert.equal((await send(port, "/pair", { form: { handle }, aud: "c".repeat(64) })).status, 403);
     const review = await send(port, "/pair", { form: { handle } });
     assert.equal(review.status, 200);
-    assert.match(review.content, /https:\/\/chat\.example/);
+    const operator = review.content.match(/<dt>Operator<\/dt><dd>(.*?)<\/dd>/)?.[1];
+    assert.equal(operator?.replaceAll("<wbr>", ""), "https://chat.example");
     const cookie = review.headers["set-cookie"][0].split(";")[0];
     const nonce = review.content.match(/name="nonce" value="([\w-]{43})"/)[1];
     const consent = await send(port, "/consent", { form: { nonce, action: "approve" }, cookie });

@@ -34,6 +34,25 @@ function escapeHtml(value) {
         .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
+// Give narrow screens wrapping opportunities without changing copied text,
+// splitting a grapheme or allowing styles in the consent page's CSP.
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+function reviewText(value) {
+    // Complex scripts can render a single grapheme several letters wide.
+    // Budget by code point, leaving any oversized grapheme intact.
+    let html = "", used = 0;
+    for (const { segment } of graphemes.segment(value)) {
+        const length = Array.from(segment).length;
+        if (used && used + length > 8) {
+            html += "<wbr>";
+            used = 0;
+        }
+        html += escapeHtml(segment);
+        used += length;
+    }
+    return html;
+}
+
 const landing = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Intercord private sign-in check</title>
@@ -81,10 +100,10 @@ function consentPage({ name, domain, origin, communityId }, nonce, canary, stage
 <h1>Review the sign-in test</h1>
 <p>${intro}</p>
 <dl>
-<dt>Community</dt><dd><bdi>${escapeHtml(name)}</bdi></dd>
-<dt>Discovery domain</dt><dd>${escapeHtml(domain)}</dd>
-<dt>Operator</dt><dd>${escapeHtml(origin)}</dd>
-<dt>Community ID</dt><dd>${escapeHtml(communityId)}</dd>
+<dt>Community</dt><dd><bdi>${reviewText(name)}</bdi></dd>
+<dt>Discovery domain</dt><dd>${reviewText(domain)}</dd>
+<dt>Operator</dt><dd>${reviewText(origin)}</dd>
+<dt>Community ID</dt><dd>${reviewText(communityId)}</dd>
 </dl>
 <p>${disclosure}</p>
 <form method="post" action="/consent">

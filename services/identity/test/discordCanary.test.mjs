@@ -136,7 +136,7 @@ async function loopback(t, { createDiscordCanary }, listen, { failAt, pause, sco
             assert.equal(status, 200);
             assert.doesNotMatch(body, /simulation/i);
             for (const label of ["Arcade &amp; Friends", scope.origin, scope.communityId, "Discord", "identify", "Discord ID"]) {
-                assert.ok(body.includes(label));
+                assert.ok(body.replaceAll("<wbr>", "").includes(label));
             }
             const [cookie, ...flags] = headers["set-cookie"][0].split(/;\s*/);
             assert.match(cookie, /^__Host-IntercordLogin=[\w-]{43}$/);
