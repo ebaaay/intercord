@@ -346,10 +346,14 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
         footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }
     const author = reply && server.members.find(m => m.id === reply.authorId);
-    function jump() {
+    function jump(event?: MouseEvent) {
+        // Follow a keyboard jump unless focus moved while clearing a search.
+        const trigger = event?.detail === 0 ? event.currentTarget : null;
         const scroll = () => {
             const row = footer.current?.closest(".ic-community")?.querySelector("#ic-post-" + reply?.id);
             row?.scrollIntoView({ block: "center" });
+            if (row && trigger && row.ownerDocument.activeElement === trigger)
+                row.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
             return !!row;
         };
         if (!scroll() && clearSearch) {
