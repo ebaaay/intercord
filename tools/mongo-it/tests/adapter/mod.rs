@@ -12,7 +12,7 @@ use intercord_storage_mongo::{
     StoreError::{self, Corrupt, Denied, Unavailable},
 };
 use mongodb::{
-    bson::{doc, DateTime},
+    bson::{doc, DateTime, RawDocumentBuf},
     error::Result as MongoResult,
     event::{command::CommandEvent, EventHandler},
     sync::Client,
@@ -229,6 +229,22 @@ fn direct_admission(client: &Client) -> MongoResult<()> {
     Ok(())
 }
 
+// The fixture is quiescent outside the controlled races. Compare each
+// collection in stable key order without normalizing BSON types or fields.
+fn fixture_rows(client: &Client) -> MongoResult<Vec<Vec<RawDocumentBuf>>> {
+    ["policies", "invites", "members", "audit"]
+        .into_iter()
+        .map(|name| {
+            rows(client, name)
+                .clone_with_type::<RawDocumentBuf>()
+                .find(doc! {})
+                .sort(doc! { "_id": 1 })
+                .run()?
+                .collect()
+        })
+        .collect()
+}
+
 fn rejoin(client: &Client, original: Request, expires: i64) -> MongoResult<()> {
     let member = original.member;
     let store = Store::new(client, "intercord_test", member.scope);
@@ -258,6 +274,22 @@ fn rejoin(client: &Client, original: Request, expires: i64) -> MongoResult<()> {
         previous_generation: 2,
         method: Method::Invite(digest),
     };
+
+    // Fail the final insert, then remove only the test's reservation. The
+    // tombstone, both invite balances and all prior history must survive.
+    let before = fixture_rows(client)?;
+    let audit = rows(client, "audit");
+    let sentinel = doc! {
+        "_id": { "member": &id, "generation": 3_i64 },
+        "event": "reserved"
+    };
+    audit.insert_one(&sentinel).run()?;
+    let failed = store.admit(current);
+    assert_eq!(audit.delete_one(sentinel).run()?.deleted_count, 1);
+    assert_eq!(failed, Err(Unavailable));
+    assert!(fixture_rows(client)? == before, "partial rejoin persisted");
+    assert_eq!(store.recover(member), Ok(Inactive(2)));
+
     identical_race(current, 3)?;
     assert_eq!(store.recover(member), Ok(Active(3)));
     let removed = invites
@@ -274,11 +306,14 @@ fn rejoin(client: &Client, original: Request, expires: i64) -> MongoResult<()> {
         .find_one(doc! { "_id": key(member.scope), "joins": 2 })
         .run()?
         .is_some());
-    let audit = rows(client, "audit");
-    assert!(audit
-        .find_one(doc! { "_id": { "member": id, "generation": 3_i64 }, "event": "joined" })
-        .run()?
-        .is_some());
+    for generation in [1_i64, 3] {
+        assert!(audit
+            .find_one(
+                doc! { "_id": { "member": &id, "generation": generation }, "event": "joined" }
+            )
+            .run()?
+            .is_some());
+    }
     assert_eq!(audit.count_documents(doc! {}).run()?, 4);
     Ok(())
 }
