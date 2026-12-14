@@ -93,12 +93,32 @@ offline("pinned key and algorithm verify the original signed bytes", create => {
         head + "." + body + "." + signature.slice(2), signed(claims, header, previous),
         signed(claims, header, current, constants.RSA_PKCS1_PSS_PADDING),
         ...[
-            { alg: "none" }, { alg: "PS256" }, { alg: "HS256" }, { typ: "at+jwt" }, { typ: undefined },
+            { alg: "none" }, { alg: "PS256" }, { alg: "HS256" }, { typ: "at+jwt" }, { typ: null },
             { kid: "f".repeat(64) }, { kid: [header.kid] }, { kid: undefined }, { crit: ["custom"] },
             { jku: "https://keys.example" }, { jwk: current.jwk }
         ].map(change => signed(claims, { ...header, ...change }))
     ]) assert.equal(verify(headers(token)), false);
     assert.equal(verify(headers(assertion)), true);
+});
+
+offline("generic JWT media type is optional and does not replace signed application checks", create => {
+    const verify = create(config());
+    for (const typ of [undefined, "jwt", "JwT", "application/JWT", "APPLICATION/jwt"]) {
+        const jose = { ...header, typ };
+        assert.equal(verify(headers(signed(claims, jose))), true);
+        assert.equal(verify(headers(signed(claims, jose, previous))), false);
+        assert.equal(verify(headers(signed({ ...claims, type: "org" }, jose))), false);
+    }
+    for (const typ of [false, ["JWT"], {}, "", " JWT", "JWT\n", "application/jwt; charset=utf-8", "application/at+jwt", "ＪＷＴ"]) {
+        assert.equal(verify(headers(signed(claims, { ...header, typ }))), false);
+    }
+    const minimal = { alg: header.alg, kid: header.kid };
+    for (const extra of ["crit", "b64", "cty", "jku", "jwk", "x5u", "x5c", "x5t", "x5t#S256", "other"]) {
+        assert.equal(verify(headers(signed(claims, { ...minimal, [extra]: null }))), false);
+    }
+    const [head] = signed(claims, minimal).split(".");
+    const [, body, signature] = assertion.split(".");
+    assert.equal(verify(headers(head + "." + body + "." + signature)), false);
 });
 
 offline("identity-shaped application token for this exact team and one application only", create => {

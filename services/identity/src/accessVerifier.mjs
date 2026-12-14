@@ -67,7 +67,14 @@ function verifiedClaims(token, ring) {
     if (parts.length !== 3 || parts[0].length > 512 || parts[2].length > 683) return;
     const [head, body, signature] = parts;
     const jose = parseObject(head);
-    if (!exactFields(jose, ["alg", "typ", "kid"]) || jose.alg !== "RS256" || jose.typ !== "JWT") return;
+    // RFC 7519 §5.1 and RFC 7515 §4.1.9: generic typ is optional; accept
+    // only the two ASCII JWT media type spellings, never a different profile.
+    // The signed application claims below, not this hint, establish intent.
+    const shape = Object.hasOwn(jose, "typ")
+        ? exactFields(jose, ["alg", "typ", "kid"]) && typeof jose.typ === "string" &&
+            /^(?:application\/)?jwt$/i.test(jose.typ)
+        : exactFields(jose, ["alg", "kid"]);
+    if (!shape || jose.alg !== "RS256") return;
     const key = ring.get(jose.kid);
     if (!key) return;
     const pinned = { key, padding: constants.RSA_PKCS1_PADDING };
