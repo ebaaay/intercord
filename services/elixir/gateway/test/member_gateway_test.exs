@@ -108,6 +108,41 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
+  test "revoking one session leaves the other member able to send and read", %{private: key} do
+    alice = "m_" <> random()
+    bob = "m_" <> random()
+    a = join(key, alice)
+    b = join(key, bob)
+    alice_session = sha(a)
+    bob_session = sha(b)
+    first = send_message(alice, a, "hello from Alice", "msg-1")
+    denied = %{ok: false, error: "unauthorized"}
+
+    task = Task.async(fn -> delete(auth(a), @community <> "/membership/session") end)
+    answer(%{"op" => "revoke", "session" => alice_session}, %{})
+    assert Task.await(task).status == 204
+
+    task = Task.async(fn -> get(auth(a), @messages) end)
+    answer(%{"op" => "history", "channel" => "general", "session" => alice_session}, denied)
+    assert Task.await(task) |> json_response(401) == %{"error" => "Unauthorized"}
+
+    retry = Jason.encode!(%{nonce: "same", content: first["content"]})
+    task = Task.async(fn -> post(auth(a), @messages, retry) end)
+    answer(%{"op" => "auth", "session" => alice_session}, denied)
+    assert Task.await(task) |> json_response(401) == %{"error" => "Unauthorized"}
+    refute_received {:"$gen_call", _, _}
+
+    second = send_message(bob, b, "still here from Bob", "msg-2")
+    task = Task.async(fn -> get(auth(b), @messages) end)
+
+    answer(%{"op" => "history", "channel" => "general", "session" => bob_session}, %{
+      members: [alice, bob],
+      messages: [first, second]
+    })
+
+    assert Task.await(task) |> json_response(200) == [first, second]
+  end
+
   test "nonmember cannot enroll via resume, or turn an invalid session into a post", %{
     private: key
   } do
