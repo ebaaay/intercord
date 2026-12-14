@@ -8,6 +8,9 @@ const modules = {
     "@api/DataStore": `
         const data = new Map();
         export const failures = new Set();
+        export const rejectWrites = new Map();
+        export const pendingUpdates = new Map();
+        export const updates = [];
         export const reads = [];
         export const writes = [];
         export async function get(key) {
@@ -15,8 +18,17 @@ const modules = {
             if (failures.has(key)) throw new Error("Storage unavailable");
             return structuredClone(data.get(key));
         }
+        export async function update(key, updater) {
+            updates.push(key);
+            if (pendingUpdates.has(key)) await pendingUpdates.get(key);
+            return set(key, updater(structuredClone(data.get(key))));
+        }
         export async function set(key, value) {
             writes.push(key);
+            if (rejectWrites.has(key)) {
+                await rejectWrites.get(key);
+                throw new Error("Save failed");
+            }
             data.set(key, structuredClone(value));
         }
     `,
@@ -706,6 +718,183 @@ function readHook(t) {
 }
 
 const server = { domain: "games.example", origin: "https://chat.example", id: "retro", channels };
+
+test("a brief save outage recovers the latest local preferences and channel on the next visit", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const render = readHook(t);
+    const key = "intercord:read-state:saves:games.example:retro";
+    const lastKey = "intercord:last-channel:saves:games.example:retro";
+    const visit = () => render("saves", "games.example/retro", server);
+    await store.set(key, { seen: new Map([["news", "n1"]]) });
+    await store.set(lastKey, "general");
+    const opened = [];
+    const last = trackLastChannel(lastKey, id => opened.push(id));
+    visit();
+    await setImmediate();
+    // Recovery compares against successful saves, not just the initial read.
+    visit().togglePin("general");
+    last.choose("empty");
+    await setImmediate();
+
+    store.rejectWrites.set(key, true);
+    store.rejectWrites.set(lastKey, true);
+    const read = visit();
+    read.toggleMute("news");
+    read.toggleHide();
+    read.markRead("general", "m1");
+    last.choose("general");
+    last.choose("news");
+    await setImmediate();
+    const writes = store.writes.length;
+    store.rejectWrites.clear();
+    t.mock.timers.tick(999);
+    assert.equal(store.writes.length, writes);
+    t.mock.timers.tick(1);
+    await setImmediate();
+    last.stop();
+
+    render("another", "games.example/retro", server);
+    visit();
+    t.after(trackLastChannel(lastKey, id => opened.push(id)).stop);
+    await setImmediate();
+    assert.deepEqual(opened, ["general", "news"]);
+    const reopened = visit();
+    assert.deepEqual(reopened.muted, new Set(["news"]));
+    assert.ok(reopened.hideMuted);
+    assert.deepEqual(reopened.pinned, new Set(["general"]));
+    assert.equal(reopened.unread.size, 0);
+    assert.equal(store.writes.length, writes + 2);
+});
+
+test("new choices and closed sessions retire both queued retries and late failures", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const close of [false, true]) {
+        const key = "retry-" + close;
+        const lastKey = "last-" + key;
+        const tracker = createReadTracker(channels);
+        const stop = tracker.subscribe(key, () => {});
+        const last = trackLastChannel(lastKey, () => {});
+        await setImmediate();
+        const failure = Promise.withResolvers();
+        store.rejectWrites.set(key, failure.promise);
+        store.rejectWrites.set(lastKey, true);
+        tracker.snapshot().toggleHide();
+        last.choose("news");
+        await setImmediate();
+        store.rejectWrites.clear();
+        if (close) {
+            stop();
+            last.stop();
+        } else {
+            tracker.snapshot().toggleHide();
+            last.choose("general");
+        }
+        const writes = store.writes.length;
+        failure.resolve();
+        await setImmediate();
+        t.mock.timers.tick(60_000);
+        await setImmediate();
+        assert.equal(store.writes.length, writes);
+        assert.equal((await store.get(key))?.hideMuted, close ? undefined : false);
+        assert.equal(await store.get(lastKey), close ? undefined : "general");
+        stop();
+        last.stop();
+    }
+});
+
+test("a retry cannot overwrite a newer local choice from another open tab", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const change of ["toggleMute", "togglePin", "toggleHide", "markAll"]) {
+        const key = "shared-" + change;
+        const lastKey = "last-" + key;
+        const visit = () => {
+            const tracker = createReadTracker(channels);
+            t.after(tracker.subscribe(key, () => {}));
+            const last = trackLastChannel(lastKey, () => {});
+            t.after(last.stop);
+            return { tracker, last };
+        };
+        await store.set(key, { seen: new Map(), pinned: new Set(), muted: new Set(), hideMuted: false });
+        await store.set(lastKey, "general");
+        const first = visit();
+        const second = visit();
+        await setImmediate();
+        store.rejectWrites.set(key, true);
+        store.rejectWrites.set(lastKey, true);
+        first.tracker.snapshot().toggleHide();
+        first.last.choose("news");
+        await setImmediate();
+        store.rejectWrites.clear();
+
+        second.tracker.snapshot()[change]("empty");
+        second.last.choose("empty");
+        await setImmediate();
+        const saved = await store.get(key);
+        const writes = store.writes.length;
+        const updates = store.updates.length;
+        t.mock.timers.tick(1000);
+        await setImmediate();
+        t.mock.timers.tick(60_000);
+        await setImmediate();
+        assert.equal(store.updates.length, updates + 2);
+        assert.equal(await store.get(lastKey), "empty");
+        assert.deepEqual(await store.get(key), saved);
+        assert.equal(store.writes.length, writes);
+    }
+});
+
+test("a delayed retry rechecks the owner inside the transaction without stalling new choices", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const close of [false, true]) {
+        const key = "delayed-retry-" + close;
+        const last = trackLastChannel(key, () => {});
+        await setImmediate();
+        last.choose("general");
+        await setImmediate();
+        const gate = Promise.withResolvers();
+        store.rejectWrites.set(key, true);
+        last.choose("news");
+        await setImmediate();
+        store.rejectWrites.clear();
+        store.pendingUpdates.set(key, gate.promise);
+        t.mock.timers.tick(1000);
+        if (close) last.stop();
+        else last.choose("general");
+        await setImmediate();
+        assert.equal(await store.get(key), "general");
+        const writes = store.writes.length;
+        gate.resolve();
+        store.pendingUpdates.delete(key);
+        await setImmediate();
+        assert.equal(store.writes.length, writes);
+        last.stop();
+    }
+});
+
+test("a permanent write failure backs off and stops until the next choice", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const key = "permanent-write-outage";
+    const last = trackLastChannel(key, () => {});
+    t.after(last.stop);
+    await setImmediate();
+    store.rejectWrites.set(key, true);
+    last.choose("news");
+    await setImmediate();
+    for (const delay of [1000, 2000, 4000]) {
+        const writes = store.writes.length;
+        t.mock.timers.tick(delay - 1);
+        assert.equal(store.writes.length, writes);
+        t.mock.timers.tick(1);
+        await setImmediate();
+        assert.equal(store.writes.length, writes + 1);
+    }
+    store.rejectWrites.clear();
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.equal(await store.get(key), undefined);
+    last.choose("general");
+    assert.equal(await store.get(key), "general");
+});
 
 test("a directory refresh during hydration keeps queued pins and mutes in one subscription", async t => {
     const render = readHook(t);
