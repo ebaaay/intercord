@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleSearchKey, quickDelete, workspaceEscape } from "../plugin/messageKeys.ts";
+import { deliverDraft } from "../plugin/draft.ts";
+import { handleSearchKey, handleSubmitKey, quickDelete, workspaceEscape } from "../plugin/messageKeys.ts";
 
 test("Shift+Delete only applies to the focused message row", () => {
     const target = (role, focused = true) => ({
@@ -14,6 +15,40 @@ test("Shift+Delete only applies to the focused message row", () => {
     assert.equal(quickDelete(key, row, true), false);
     for (const modifier of ["altKey", "ctrlKey", "metaKey", "isComposing", "repeat"])
         assert.equal(quickDelete({ ...key, [modifier]: true }, row, false), false);
+});
+
+test("held Enter does not retry a failed write until a fresh press", async () => {
+    let draft = { text: "Hi", plain: true };
+    const attempts = [];
+    function update(change) {
+        draft = typeof change === "function" ? change(draft) : change;
+    }
+    async function send(_draft, nonce) {
+        attempts.push(nonce);
+        throw new Error("Offline");
+    }
+
+    for (const [repeat, count] of [[false, 1], [true, 1], [true, 1], [false, 2]]) {
+        let prevented = false;
+        let delivery;
+        handleSubmitKey({
+            key: "Enter", repeat, shiftKey: false, nativeEvent: { isComposing: false },
+            preventDefault() { prevented = true; }
+        }, () => { delivery = deliverDraft(draft, update, send); });
+        if (delivery) assert.equal(await delivery, false);
+        assert.ok(prevented);
+        assert.equal(attempts.length, count);
+    }
+    assert.equal(attempts[0], attempts[1]);
+});
+
+test("the submit handler leaves newlines, IME composition and other keys alone", () => {
+    for (const repeat of [false, true]) {
+        const event = { key: "Enter", repeat, nativeEvent: { isComposing: false }, preventDefault: assert.fail };
+        handleSubmitKey({ ...event, shiftKey: true }, assert.fail);
+        handleSubmitKey({ ...event, nativeEvent: { isComposing: true } }, assert.fail);
+        handleSubmitKey({ ...event, key: "Escape" }, assert.fail);
+    }
 });
 
 test("Escape clears a search only outside IME composition and passes through an empty search", () => {

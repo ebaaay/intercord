@@ -15,7 +15,7 @@ import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
-import { quickDelete } from "./messageKeys";
+import { handleSubmitKey, quickDelete } from "./messageKeys";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -98,14 +98,10 @@ function InlineEdit({ message, save, close }: {
     }
     return <div className="ic-inline-edit" onKeyDown={e => {
         e.stopPropagation();
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Escape" && !busy) {
+        if (e.key === "Escape" && !busy && !e.nativeEvent.isComposing) {
             e.preventDefault();
             close();
-        } else if (e.key === "Enter" && !e.shiftKey && e.target instanceof HTMLTextAreaElement) {
-            e.preventDefault();
-            submit();
-        }
+        } else if (e.target instanceof HTMLTextAreaElement) handleSubmitKey(e, submit);
     }}>
         <TextArea aria-label={getIntlMessage("EDIT_MESSAGE")} value={value} onChange={setValue}
             disabled={busy} autoFocus rows={1} autosize maxRows={10}

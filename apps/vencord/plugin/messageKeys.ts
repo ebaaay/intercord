@@ -8,9 +8,20 @@ export function quickDelete(key: Key, target: Pick<Element, "matches">, editing:
         target.matches('[role="article"]:focus');
 }
 
-type SearchKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault" | "stopPropagation"> & {
+type TextKeyEvent = Pick<KeyboardEvent, "key" | "preventDefault"> & {
     nativeEvent: Pick<KeyboardEvent, "isComposing">;
 };
+
+type SubmitKeyEvent = TextKeyEvent & Pick<KeyboardEvent, "shiftKey" | "repeat">;
+
+export function handleSubmitKey(e: SubmitKeyEvent, submit: () => void) {
+    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    // A failed write can re-enable the editor before Enter is released.
+    if (!e.repeat) submit();
+}
+
+type SearchKeyEvent = TextKeyEvent & Pick<KeyboardEvent, "stopPropagation">;
 
 export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (value: string) => void) {
     if (e.key !== "Escape") e.stopPropagation();

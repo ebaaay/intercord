@@ -20,7 +20,7 @@ import { api as Native, live } from "./api";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
-import { handleSearchKey } from "./messageKeys";
+import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
 import { createHistorySync } from "./historySync";
 import { createDirectoryRefresh } from "./directoryRefresh";
@@ -373,10 +373,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
                         aria-label={`Message #${channel.name} publicly as Lab guest`} readOnly={sending}
                         onChange={e => update(changeDraft(draft, e.target.value, reply))}
                         onKeyDown={e => {
-                            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                e.preventDefault();
-                                submit();
-                            }
+                            handleSubmitKey(e, submit);
                             if (e.key !== "Escape") e.stopPropagation();
                         }} />
                     <Tooltip text="Send message">
