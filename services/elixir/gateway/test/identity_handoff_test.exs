@@ -97,6 +97,39 @@ defmodule Intercord.Gateway.IdentityHandoffTest do
     assert {:ok, "bob"} = HostSessions.authenticate(owner, @retro, bob.credential)
   end
 
+  test "a failed delivery spends the proof but revokes only the undelivered session",
+       %{owner: owner, provider: provider} do
+    join(owner, @retro, "alice")
+    join(owner, @retro, "bob")
+    assert {:ok, alice} = IdentityResume.resume(owner, @retro, "p1", provider)
+    assert {:ok, bob} = IdentityResume.resume(owner, @retro, "p2", provider)
+    original = :sys.get_state(owner).sessions
+    assert map_size(original) == 2
+
+    # Fail the delivery clock only after Alice's second session is recorded.
+    # The provider's own clock stays fixed inside the lifetime of p5.
+    parent = self()
+
+    clock = fn ->
+      if map_size(:sys.get_state(owner).sessions) == 3 do
+        send(parent, :third_session_recorded)
+        :unavailable
+      else
+        provider.clock.()
+      end
+    end
+
+    broken = %{provider | clock: clock}
+    assert {:error, :denied} = IdentityResume.resume(owner, @retro, "p5", broken)
+    assert_received :third_session_recorded
+    assert :sys.get_state(owner).sessions === original
+
+    assert {:error, :denied} = IdentityResume.resume(owner, @retro, "p5", provider)
+    assert :sys.get_state(owner).sessions === original
+    assert {:ok, "alice"} = HostSessions.authenticate(owner, @retro, alice.credential)
+    assert {:ok, "bob"} = HostSessions.authenticate(owner, @retro, bob.credential)
+  end
+
   test "an eligible identity active elsewhere cannot resume a departed membership",
        %{owner: owner, provider: provider, time: time} do
     revision = join(owner, @retro, "alice")
