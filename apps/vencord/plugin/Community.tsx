@@ -26,7 +26,7 @@ import {
     type ChannelDrafts, type Draft, type DraftChange, type SendDraft
 } from "./draft";
 import { createHistorySync } from "./historySync";
-import { createDirectoryRefresh } from "./directoryRefresh";
+import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -442,12 +442,15 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
 function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props) {
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
-    const [view, setView] = useState<ChannelDrafts & { server: Directory; channel?: Channel; }>();
+    const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
+    const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useReadState(accountId, address, server);
     useLayoutEffect(() => {
+        visible.current = server;
         if (!server) return;
         reads.set(address, read);
         return () => { reads.delete(address); };
@@ -460,20 +463,24 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
     useEffect(() => {
-        if (!server) return;
-        const { refresh: check, stop } = createDirectoryRefresh(server, () => Native.community(address), next => {
+        if (!source) return;
+        // A local revoke changes the visible channels, not the lifetime of an in-flight poll.
+        const { refresh: check, stop } = createDirectoryRefresh(source, () => Native.community(address), (next, started) => {
             if (!next) {
                 setView(undefined);
                 setFailed(true);
                 return;
             }
-            // A revoke can retire this directory while the refresh is in flight.
-            setView(current => current?.server !== server ? current : {
-                server: next,
-                channel: next.channels.find(c => c.id === current.channel?.id) ?? next.channels[0],
-                ...syncChannelDrafts(next.channels, current)
+            setView(current => {
+                if (current?.source !== source) return current;
+                const server = reconcileDirectory(started, current.server, next);
+                return {
+                    source: next, server,
+                    channel: server.channels.find(c => c.id === current.channel?.id) ?? server.channels[0],
+                    ...syncChannelDrafts(server.channels, current)
+                };
             });
-        }, () => document.hidden, resumeDirectory);
+        }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
         document.addEventListener("visibilitychange", check);
@@ -482,7 +489,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             clearInterval(timer);
             document.removeEventListener("visibilitychange", check);
         };
-    }, [address, server]);
+    }, [address, source]);
 
     useEffect(() => {
         let stopped = false;
@@ -492,7 +499,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
             lastChannel.current = trackLastChannel(key, saved => {
                 const initial = data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
-                setView({ server: data, channel: initial ?? data.channels[0], ...syncChannelDrafts(data.channels) });
+                setView({ source: data, server: data, channel: initial ?? data.channels[0], ...syncChannelDrafts(data.channels) });
             });
         }).catch(() => {
             if (!stopped) setFailed(true);
@@ -516,6 +523,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={next => {
+                    if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
                 }} />} />, sidebar)}
@@ -536,7 +544,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
                     if (!current || current.owners.get(draftKey) !== owner) return current;
                     const channels = current.server.channels.filter(c => c.id !== channel.id);
                     return {
-                        server: { ...current.server, channels },
+                        source: current.source, server: { ...current.server, channels },
                         channel: current.channel?.id === channel.id ? channels[0] : current.channel,
                         ...syncChannelDrafts(channels, current)
                     };

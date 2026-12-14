@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
 import test from "node:test";
-import { createDirectoryRefresh } from "../plugin/directoryRefresh.ts";
+import { createDirectoryRefresh, reconcileDirectory } from "../plugin/directoryRefresh.ts";
 
 const original = {
     id: "retro", origin: "https://games.example", guildSnapshot: { id: "1" },
@@ -23,6 +23,33 @@ function fixture() {
     }
     return { requests, applied, page, watch, ...watch(original) };
 }
+
+test("an in-flight refresh respects revocation without discarding other removals or remaps", async () => {
+    const [general] = original.channels;
+    const games = { id: "games", discordId: "202" };
+    const source = { ...original, channels: [general, games] };
+    for (const channels of [[], [general, { ...games, discordId: "303" }]]) {
+        const response = Promise.withResolvers();
+        let current = source;
+        const { refresh } = createDirectoryRefresh(source, () => response.promise, (next, started) => {
+            current = reconcileDirectory(started, current, next);
+        }, () => false, { current: undefined }, () => current);
+        const pending = refresh();
+        current = { ...source, channels: [games] };
+        response.resolve({ ...source, channels });
+        await pending;
+        assert.deepEqual(current.channels, channels.slice(1));
+    }
+});
+
+test("a fresh read may restore a channel revoked before the read started", async () => {
+    let current = { ...original, channels: [] };
+    const { refresh } = createDirectoryRefresh(original, async () => structuredClone(original), (next, started) => {
+        current = reconcileDirectory(started, current, next);
+    }, () => false, { current: undefined }, () => current);
+    await refresh();
+    assert.deepEqual(current, original);
+});
 
 test("a reconnect during a directory read gets one trailing refresh, even after failure", async () => {
     for (const first of [original, undefined]) {
