@@ -220,14 +220,26 @@ test("private canary: protect every route, no fallback to cookie, forwarding hea
 
 test("private canary: HTTPS pairing, consent, callback and one private redemption", async t => {
     const f = await fixture(t, { version: "TLSv1.3" });
+    // An Access-approved visitor without the pairing cookie sees only instructions.
+    async function checkCompletionPage() {
+        const page = await f.send("/complete");
+        assert.equal(page.status, 200);
+        assert.equal(page.body, "Return to your private checker for the result.");
+        assert.equal(page.headers["referrer-policy"], "no-referrer");
+        assert.ok(!page.headers["set-cookie"] && !page.headers.location, "Unexpected cookie or redirect");
+    }
+
+    await checkCompletionPage();
     const attempt = await f.approve();
     const response = await attempt.finish();
     assert.equal(response.status, 303);
     assert.equal(response.headers.location, "/complete");
+    await checkCompletionPage();
     assert.equal((await attempt.finish()).status, 400);
     assert.deepEqual(await attempt.redeem(), {
         destination: { origin: destination.origin, communityId: destination.communityId }, subject: "9930101"
     });
+    await checkCompletionPage();
     assert.equal(await attempt.redeem(), undefined);
     assert.deepEqual(f.calls, ["https://discord.com/api/oauth2/token", "https://discord.com/api/v10/users/@me"]);
 });
