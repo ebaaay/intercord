@@ -7,7 +7,7 @@ import { copyToClipboard } from "@utils/clipboard";
 import { getIntlMessage } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { findByCodeLazy, findByPropsLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
-import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useMemo, useRef, useState } from "@webpack/common";
+import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
@@ -79,6 +79,11 @@ async function copy(text: string) {
 function InlineEdit({ message, save, close }: {
     message: Message; save: NonNullable<Props["actions"]>["edit"]; close: () => void;
 }) {
+    const mounted = useRef(false);
+    useLayoutEffect(() => {
+        mounted.current = true;
+        return () => { mounted.current = false; };
+    }, []);
     const [value, setValue] = useState(message.content);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
@@ -90,7 +95,8 @@ function InlineEdit({ message, save, close }: {
         setFailed(false);
         try {
             await save(message, value);
-            close();
+            // A newer editor may now own this row and its focus.
+            if (mounted.current) close();
         } catch {
             setBusy(false);
             setFailed(true);
@@ -228,7 +234,12 @@ function authorTarget(target: EventTarget) {
 export function DiscordMessage(props: Props) {
     const { message, member, actions, find } = props;
     const own = actions && message.authorId === "guest";
-    const [editing, setEditing] = useState(false);
+    const [editRequested, setEditRequested] = useState(false);
+    const editing = editRequested && !!own;
+    // A readable row can outlive posting rights. Don't restart its editor on a later grant.
+    useLayoutEffect(() => {
+        if (editRequested && !own) setEditRequested(false);
+    }, [editRequested, own]);
     const root = useRef<HTMLDivElement>(null);
     const author = useRef<HTMLElement | null>(null);
     const [showAuthor, setShowAuthor] = useState<"member" | "parent">();
@@ -248,7 +259,7 @@ export function DiscordMessage(props: Props) {
         else openModal(modal => <DeleteConfirmation {...props} modal={modal} />);
     }
     const handlers: MenuActions = {
-        edit: own ? () => setEditing(true) : undefined,
+        edit: own ? () => setEditRequested(true) : undefined,
         remove: own ? remove : undefined,
         reply: actions ? () => actions.reply(message) : undefined,
         copy: () => copy(message.content),
@@ -292,9 +303,9 @@ export function DiscordMessage(props: Props) {
                 <strong>{props.member?.name}</strong> {props.message.content}
             </div>}>
                 <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} />}
-                    editor={editing && own ? <InlineEdit message={message} save={actions.edit}
+                    editor={editing ? <InlineEdit message={message} save={actions.edit}
                         close={() => {
-                            setEditing(false);
+                            setEditRequested(false);
                             root.current?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
                         }} /> : undefined} />
             </ErrorBoundary>
