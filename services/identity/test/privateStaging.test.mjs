@@ -23,14 +23,14 @@ const signer = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const keys = [{ ...signer.publicKey.export({ format: "jwk" }), kid, alg: "RS256", use: "sig" }];
 const assertion = createAccessVerifier({ issuer, audience, keys, nowSeconds: () => epoch, keysExpireAt: epoch + 600 });
 
-function signed(aud) {
+function signed(aud, typ) {
     const claims = { iss: issuer, aud: [aud], sub: "synthetic", type: "app", iat: epoch, nbf: epoch, exp: epoch + 300 };
     const encode = value => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const content = encode({ alg: "RS256", typ: "JWT", kid }) + "." + encode(claims);
+    const content = encode({ alg: "RS256", typ, kid }) + "." + encode(claims);
     return content + "." + sign("sha256", Buffer.from(content), signer.privateKey).toString("base64url");
 }
 
-const accepted = signed(audience), denied = signed("c".repeat(64));
+const accepted = signed(audience, "JWT"), denied = signed("c".repeat(64), "JWT");
 const failure = { message: "Private staging unavailable" };
 const unavailable = () => { throw new Error("private failure"); };
 
@@ -174,6 +174,28 @@ check("resolves only after binding, no raw API, pinned certificate and fresh and
     await assert.rejects(send(port, { ca: other.ca }), { code: "CERT_SIGNATURE_FAILURE" });
     await assert.rejects(send(port, { minVersion: "TLSv1.2", maxVersion: "TLSv1.2" }), /protocol version/i);
     await assert.rejects(send(port, { ALPNProtocols: ["h2"] }), /application protocol/i);
+});
+
+check("resumed TLS checks the current Access assertion, including generic JWT media types", async t => {
+    const { port } = await setup(t);
+    const initial = signed(audience);
+    for (const [aud, expected] of [[audience, 200], ["c".repeat(64), 403]]) {
+        // Get a fresh ticket for each case; do not assume ticket reuse across clients.
+        const first = await send(port, { headers: { [field]: initial } });
+        assert.equal(first.reused, false);
+        assert.equal(first.status, 200);
+        assert.ok(first.ticket?.length);
+
+        const next = signed(aud, "application/JWT");
+        const resumed = await send(port, { session: first.ticket, headers: { [field]: next } });
+        assert.equal(resumed.reused, true);
+        assert.equal(resumed.status, expected);
+        for (const response of [first, resumed]) {
+            assert.equal(response.headers["cache-control"], "no-store");
+            const reply = JSON.stringify([response.headers, response.content]);
+            assert.ok(!reply.includes(initial) && !reply.includes(next), "Private response material");
+        }
+    }
 });
 
 check("peer pins and protocol limits reject before Access, including Expect, upgrades and CONNECT", async t => {
