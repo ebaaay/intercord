@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+import { createViewIds } from "../plugin/viewIds.ts";
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -181,4 +186,73 @@ test("matching snapshot IDs keep history authors, role presentation and visibili
         ["another.example", "/api/v10/channels/5/messages?limit=50"],
         ["chat.example", "/api/v10/channels/6/messages?limit=50"]
     ]);
+});
+
+test("member rows and role pills keep hoists, colors and IDs local to each snapshot view", async () => {
+    const member = { ...mod, intercord_id: "member", name: "Team", position: 2, color: 0x9DA9FF, intercord_color: "#9DA9FF" };
+    const owner = { ...mod, id: "8", intercord_id: "owner", name: "Team", position: 4 };
+    const speedrunner = {
+        ...mod, id: "9", intercord_id: "speedrunner", name: "Speedrunner", position: 5, hoist: false,
+        color: 0xFDB301, intercord_color: "#FDB301"
+    };
+    const roster = {
+        ...guild, owner_id: "12", roles: [everyone, member, owner, speedrunner],
+        members: [
+            { user, roles: [] },
+            { user: { ...user, id: "10", username: "ren", global_name: "Player 10" }, roles: [member.id] },
+            { user: { ...user, id: "11", username: "kit", global_name: "Player 2" }, roles: [member.id, speedrunner.id] },
+            { user: { ...user, id: "12", username: "mina", global_name: "Mina" }, roles: [member.id, owner.id] }
+        ]
+    };
+    const second = { ...roster, roles: [everyone, member, owner, { ...speedrunner, color: 0x123456, intercord_color: "#123456" }] };
+    const { chat } = fixture(discovery, metadata, roster, { ...discovery, origin: "https://another.example" }, metadata, second);
+    const first = await chat.community(address);
+    const other = await chat.community("other.example");
+
+    // Invoke the plugin's list and popout callbacks, stopping at the props supplied to Discord.
+    const host = {
+        findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}), findCssClassesLazy: () => ({}),
+        classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false
+    };
+    const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
+    function load(file, modules = {}) {
+        const source = readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8");
+        const { outputText } = ts.transpileModule(source, {
+            fileName: file,
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
+        });
+        const exports = {};
+        runInNewContext(outputText, { exports, React, require: name => modules[name] ?? host });
+        return exports;
+    }
+    const list = load("MemberList.tsx", { "./MemberRoles": load("MemberRoles.tsx") });
+    let view;
+    list.bindMemberList(function () { view = this; });
+    function check(server, ids, color) {
+        list.MemberList({ people: server.members, ids, channel: server.channels[0] });
+        const sections = Array.from(view.props.groups, (_, section) => view.renderSection({ section }));
+        assert.deepEqual(sections.map(s => [s.key, s.title, s.count]), [
+            ["owner", "Team", 1], ["member", "Team", 2], ["everyone", "Members", 1]
+        ]);
+        function row(section, index) {
+            const item = view.renderRow({ section, row: index, rowIndex: index });
+            const popout = item.type(item);
+            const { name } = popout.children[0]({}, { isShown: false });
+            const slot = popout.renderPopout();
+            const pills = slot.type(slot).children[1]?.children?.[0];
+            return { name: name.children[0], color: name.style.color, pills };
+        }
+        const kit = row(1, 0);
+        assert.deepEqual([kit.name, kit.color, row(1, 1).name], ["Player 2", color, "Player 10"]);
+        assert.equal(kit.pills.guild.id, ids.guild);
+        assert.deepEqual(Array.from(kit.pills.roles, r => [r.id, r.name, r.color]), [
+            [ids.role("speedrunner"), "Speedrunner", parseInt(color.slice(1), 16)], [ids.role("member"), "Team", 0x9DA9FF]
+        ]);
+        assert.equal(row(2, 0).pills, undefined);
+        return kit.pills.roles[0].id;
+    }
+    const ids = createViewIds();
+    const initial = check(first, ids, "#FDB301");
+    assert.notEqual(check(other, createViewIds(), "#123456"), initial);
+    assert.equal(check(first, ids, "#FDB301"), initial);
 });
