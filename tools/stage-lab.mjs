@@ -1,10 +1,11 @@
 import { X509Certificate } from "node:crypto";
-import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { isIPv4 } from "node:net";
 import { join, resolve } from "node:path";
 
 const [, , checkout, ip, certificate, guestFile] = process.argv;
-if (!checkout || !existsSync(join(checkout, "src/plugins")) || !isIPv4(ip) || !certificate) {
+if (!checkout || !isIPv4(ip) || !certificate ||
+    !statSync(join(checkout, "src/plugins"), { throwIfNoEntry: false })?.isDirectory()) {
     throw new Error("Usage: node tools/stage-lab.mjs <Vencord checkout> <lab IPv4> <Caddy root.crt> [guest token file]");
 }
 const root = new X509Certificate(readFileSync(certificate));
