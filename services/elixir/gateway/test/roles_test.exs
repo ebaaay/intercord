@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.RolesTest do
   use ExUnit.Case, async: true
 
-  alias Intercord.Gateway.{Retro, Roles}
+  alias Intercord.Gateway.{Retro, RoleConfig, Roles}
 
   @tag_role %{
     "id" => "collector",
@@ -35,6 +35,30 @@ defmodule Intercord.Gateway.RolesTest do
     assert kit.role == "Moderator"
     assert kit.color == "#123ABC"
     assert %{role: "Members", color: "#C0C5CE"} = Enum.find(directory.members, &(&1.id == "pax"))
+  end
+
+  test "operator role labels and assignments do not select the community owner" do
+    roster = [{"kit", "Kit", []}, {"mina", "Mina", ["owner"]}, {"guest", "Guest", ["guest"]}]
+
+    config = %{
+      "roles" => [%{@tag_role | "name" => "Owner", "hoist" => true}],
+      "assignments" => %{"mina" => [], "kit" => ["collector"]}
+    }
+
+    directory = RoleConfig.build!(config, roster, [])
+    roles = Map.new(directory.roles, &{&1.id, &1})
+    members = Map.new(directory.members, &{&1.id, &1})
+    assert directory.ownerId == "mina"
+    assert members["mina"].roleIds == []
+    assert %{role: "Owner", roleIds: ["collector"]} = members["kit"]
+
+    bits = Roles.permissions(roles, members["kit"], directory.ownerId, [])
+    assert Roles.allowed?(bits, :history)
+    refute Roles.allowed?(bits, :admin)
+
+    assert_raise ArgumentError, fn ->
+      RoleConfig.build!(Map.put(config, "ownerId", "kit"), roster, [])
+    end
   end
 
   test "owner and administrator bypass channel restrictions, independently of hierarchy" do
