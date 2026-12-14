@@ -1,6 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHistorySync } from "../plugin/historySync.ts";
+import { createHistorySync, guardHistoryWrite } from "../plugin/historySync.ts";
+
+test("a retained confirmation cannot start a write after its view closes", async () => {
+    const view = { current: true };
+    const pending = Promise.withResolvers();
+    const started = [];
+    const remove = id => {
+        started.push(id);
+        return id === "first" ? pending.promise : Promise.resolve();
+    };
+    const old = guardHistoryWrite(view, remove);
+    const first = old("first");
+    view.current = false;
+    await assert.rejects(old("late"), /Channel view is closed/);
+    const fresh = guardHistoryWrite({ current: true }, remove);
+    await fresh("new");
+    await assert.rejects(old("again"), /Channel view is closed/);
+    pending.resolve();
+    await first;
+    assert.deepEqual(started, ["first", "new"]);
+});
 
 test("a nonce replay outside the latest 50 refreshes history without appending or regressing the tail", async () => {
     const sync = createHistorySync();
