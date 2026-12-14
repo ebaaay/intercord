@@ -1,6 +1,6 @@
 # Offline Cloudflare Access check
 
-[`createAccessVerifier`](src/accessVerifier.mjs) is a narrow check for the sign-in test, not a general JWT library. It is **not wired into a listener**. It reads no environment, cookies or files and makes no requests. Run `node --test test/accessVerifier.test.mjs` from `services/identity` on Node 24 or newer. The [tests](test/accessVerifier.test.mjs) generate disposable RSA keys and synthetic claims in memory.
+[`createAccessVerifier`](src/accessVerifier.mjs) is a narrow check for the sign-in test, not a general JWT library. It **starts no listener**. It reads no environment, cookies or files and makes no requests. In `operator-check` mode, the [private staging launcher](private-staging-launcher.md#one-explicit-operator-check) connects the HTTPS listener to this verifier through the [Access key source](access-key-source.md). Run `node --test test/accessVerifier.test.mjs` from `services/identity` on Node 24 or newer. The [tests](test/accessVerifier.test.mjs) generate disposable RSA keys and synthetic claims in memory.
 
 The trusted caller supplies exactly:
 
