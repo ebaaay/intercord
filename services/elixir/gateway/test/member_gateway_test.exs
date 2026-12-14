@@ -143,6 +143,49 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert Task.await(task) |> json_response(200) == [first, second]
   end
 
+  test "a post denied by storage after successful auth cannot succeed", %{private: key} do
+    alice = "m_" <> random()
+    bob = "m_" <> random()
+    a = join(key, alice)
+    b = join(key, bob)
+    session = sha(a)
+    content = "Alice's pending message"
+    payload = Jason.encode!(%{nonce: "pending-a", content: content})
+    pending = Task.async(fn -> post(auth(a), @messages, payload) end)
+    {from, command} = command()
+    assert command == %{"op" => "auth", "session" => session}
+
+    # Hold the positive auth reply until the independent revoke has completed.
+    revoke = Task.async(fn -> delete(auth(a), @community <> "/membership/session") end)
+    answer(%{"op" => "revoke", "session" => session}, %{})
+    assert Task.await(revoke).status == 204
+    respond(from, active(alice))
+
+    answer(
+      %{
+        "op" => "post",
+        "session" => session,
+        "channel" => "general",
+        "nonce" => "pending-a",
+        "content" => content
+      },
+      %{ok: false, error: "unauthorized"}
+    )
+
+    assert Task.await(pending) |> json_response(401) == %{"error" => "Unauthorized"}
+    refute_received {:"$gen_call", _, _}
+
+    sent = send_message(bob, b, "Bob can still send", "msg-1")
+    history = Task.async(fn -> get(auth(b), @messages) end)
+
+    answer(%{"op" => "history", "channel" => "general", "session" => sha(b)}, %{
+      members: [alice, bob],
+      messages: [sent]
+    })
+
+    assert Task.await(history) |> json_response(200) == [sent]
+  end
+
   test "nonmember cannot enroll via resume, or turn an invalid session into a post", %{
     private: key
   } do
