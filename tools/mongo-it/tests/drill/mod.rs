@@ -1,7 +1,7 @@
 //! A private, synthetic checkpoint for these two test processes only. Never
 //! expose it as a backup format or export real credentials or invite digests.
 
-use super::{expected, replica, rows};
+use super::{expected, member_key, replica, request, rows, DIGEST, OTHER_HOST};
 use mongodb::{
     bson::{doc, oid::ObjectId, Document},
     error::Result,
@@ -139,6 +139,26 @@ pub(super) fn restore(client: &Client, path: &Path) -> Result<(i64, &'static str
     let mut incomplete = Document::from_reader(&bytes[..]).unwrap();
     incomplete.get_array_mut("audit").unwrap().pop().unwrap();
     assert!(import(client, target, &encode(&incomplete))?.is_none());
+    assert!(db.list_collection_names().run()?.is_empty());
+
+    // Keep the BSON shape, balances and audit rows intact. The stored receipt
+    // must still match Alice's original request on the host with a spare use.
+    let mut altered = Document::from_reader(&bytes[..]).unwrap();
+    let id = member_key(request(OTHER_HOST, "alice").member);
+    let alice = altered
+        .get_array_mut("members")
+        .unwrap()
+        .iter_mut()
+        .filter_map(|row| row.as_document_mut())
+        .find(|row| row.get_document("_id") == Ok(&id))
+        .unwrap();
+    let receipt = alice.get_document_mut("receipt").unwrap();
+    let digest = receipt.get_binary_generic_mut("digest").unwrap();
+    assert!(digest.as_slice() == DIGEST.0);
+    digest[0] ^= 1;
+    let altered = encode(&altered);
+    assert_eq!(altered.len(), bytes.len());
+    assert!(import(client, target, &altered)?.is_none());
     assert!(db.list_collection_names().run()?.is_empty());
 
     Ok(import(client, target, &bytes)?.expect("valid checkpoint must restore"))
