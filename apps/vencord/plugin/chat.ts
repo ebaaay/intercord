@@ -286,7 +286,13 @@ export interface Connection {
     canSend: boolean;
 }
 
-type Community = Awaited<ReturnType<typeof resolveCommunity>> & ReturnType<typeof parseChannels>;
+type CommunityInfo = Awaited<ReturnType<typeof resolveCommunity>>;
+type Community = CommunityInfo & ReturnType<typeof parseChannels>;
+type DirectoryOrder = {
+    pending: number;
+    applied: number;
+    verified?: { revision: number; info: CommunityInfo; };
+};
 
 const CACHE_MS = 5 * 60 * 1000;
 const MAX_COMMUNITIES = 32;
@@ -316,6 +322,8 @@ function messageTargets() {
 // Message bodies stay out of the cache. Each operation gets a fresh deadline.
 export function createChat(connect: (address: string) => Connection) {
     const cache = new Map<string, { data: Community; expires: number; targets: ReturnType<typeof messageTargets>; }>();
+    const directoryReads = new Map<string, DirectoryOrder>();
+    let nextRevision = 0;
 
     function open(address: string) {
         const { domain, slug } = parseAddress(address);
@@ -324,41 +332,61 @@ export function createChat(connect: (address: string) => Connection) {
         return { key, connection };
     }
 
-    function identityChanged(previous: Community, current: Awaited<ReturnType<typeof resolveCommunity>>) {
+    function identityChanged(previous: CommunityInfo, current: CommunityInfo) {
         return previous.origin !== current.origin || previous.id !== current.id ||
             previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
             previous.messageActions?.version !== current.messageActions?.version;
     }
 
-    async function lookup({ key, connection }: ReturnType<typeof open>) {
-        const data = await resolveCommunity(key, (host, path) => connection.request(host, path, 16 * 1024));
-        const previous = cache.get(key)?.data;
-        if (previous && identityChanged(previous, data)) cache.delete(key);
-        return data;
+    async function lookup<T>({ key, connection }: ReturnType<typeof open>,
+        read: (info: CommunityInfo, order: DirectoryOrder, revision: number) => T | Promise<T>) {
+        // Keep ordering only while requests overlap for the same canonical pin.
+        const order = directoryReads.get(key) ?? { pending: 0, applied: 0 };
+        const revision = ++nextRevision;
+        directoryReads.set(key, order);
+        order.pending++;
+        try {
+            const info = await resolveCommunity(key, (host, path) => connection.request(host, path, 16 * 1024));
+            const { verified } = order;
+            if (!verified || revision > verified.revision) {
+                const previous = verified?.info ?? cache.get(key)?.data;
+                if (previous && identityChanged(previous, info)) {
+                    cache.delete(key);
+                    order.applied = revision;
+                }
+                order.verified = { revision, info };
+            }
+            return await read(info, order, revision);
+        } finally {
+            if (--order.pending === 0) directoryReads.delete(key);
+        }
     }
 
     async function load(session: ReturnType<typeof open>, previous?: Community) {
         const { key, connection } = session;
-        const info = await lookup(session);
-        if (previous && identityChanged(previous, info)) {
-            throw new Error("Community identity changed");
-        }
-        const host = new URL(info.origin).hostname;
-        const directory = info.guildSnapshot
-            ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
-                info.guildSnapshot, info.id, info.name)
-            : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
-        const data = { ...info, ...parseChannels(directory) };
-        if (info.messageActions && data.channels.some(channel => !channel.discordId)) {
-            throw new Error("Missing channel Discord ID for message actions");
-        }
-        const prior = cache.get(key);
-        const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
-        cache.delete(key);
-        if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
-        const entry = { data, expires: Date.now() + CACHE_MS, targets };
-        cache.set(key, entry);
-        return entry;
+        return lookup(session, async (info, order, revision) => {
+            if (previous && identityChanged(previous, info)) {
+                throw new Error("Community identity changed");
+            }
+            const host = new URL(info.origin).hostname;
+            const directory = info.guildSnapshot
+                ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
+                    info.guildSnapshot, info.id, info.name)
+                : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
+            const data = { ...info, ...parseChannels(directory) };
+            if (info.messageActions && data.channels.some(channel => !channel.discordId)) {
+                throw new Error("Missing channel Discord ID for message actions");
+            }
+            // A newer directory or an operator change wins, even after eviction.
+            if (revision < order.applied || (order.verified && identityChanged(order.verified.info, info))) return data;
+            const prior = cache.get(key);
+            const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
+            cache.delete(key);
+            if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
+            cache.set(key, { data, expires: Date.now() + CACHE_MS, targets });
+            order.applied = revision;
+            return data;
+        });
     }
 
     async function messages(address: string, origin: string, id: string, channelId: string) {
@@ -366,7 +394,14 @@ export function createChat(connect: (address: string) => Connection) {
         const { connection } = session;
         const saved = cache.get(session.key);
         if (!saved || saved.data.origin !== origin || saved.data.id !== id) throw new Error("Unverified community");
-        const { data, targets } = Date.now() < saved.expires ? saved : await load(session, saved.data);
+        let current = saved;
+        if (Date.now() >= saved.expires) {
+            await load(session, saved.data);
+            const latest = cache.get(session.key);
+            if (!latest || Date.now() >= latest.expires || identityChanged(saved.data, latest.data)) throw new Error("Unverified community");
+            current = latest;
+        }
+        const { data, targets } = current;
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
         const host = new URL(data.origin).hostname;
@@ -417,11 +452,11 @@ export function createChat(connect: (address: string) => Connection) {
             return { host: new URL(entry.data.origin).hostname, path: `/v1/channels/${channelId}/live` };
         },
         async discover(address: string) {
-            return lookup(open(address));
+            return lookup(open(address), info => info);
         },
         async community(address: string) {
             const session = open(address);
-            const { data } = await load(session);
+            const data = await load(session);
             return { ...structuredClone(data), canSend: session.connection.canSend };
         },
         async history(address: string, origin: string, id: string, channelId: string) {
