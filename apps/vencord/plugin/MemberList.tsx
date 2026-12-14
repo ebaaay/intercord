@@ -7,7 +7,7 @@ import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
-import { MemberRoles, openMemberMenu } from "./MemberRoles";
+import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 
 export const memberListPatch = {
     find: "_firstApplicationIdOccurrences=null",
@@ -34,7 +34,7 @@ const space = findByCodeLazy("getComputedStyle(document.documentElement).getProp
 
 interface Props {
     people: Member[];
-    find: (name: string) => void;
+    find: FindMessages;
     channel: ChannelRecord;
     ids: ViewIds;
 }

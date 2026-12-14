@@ -12,11 +12,14 @@ import type { Member } from "./chat";
 // The profile variant instead resolves assignments through GuildRoleStore.
 const RoleList = findComponentByCodeLazy("invite-roles-", "disableBorderColor:", "canRemove:");
 
+export type MessageQuery = string | { authorId: string; };
+export type FindMessages = (query: MessageQuery) => void;
+
 interface Props {
     ids: ViewIds;
     member: Member;
     avatar: ReactNode;
-    find: (name: string) => void;
+    find: FindMessages;
 }
 
 export function MemberRoles({ ids, member, avatar, find }: Props) {
@@ -47,7 +50,7 @@ export function openMemberMenu(event: MouseEvent, member: Member, find: Props["f
     event.stopPropagation();
     ContextMenuApi.openContextMenu(event, () => (
         <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
-            <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find(member.name)} />
+            <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
             <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
             <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
         </Menu.Menu>

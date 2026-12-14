@@ -11,6 +11,7 @@ import { createViewIds, type ViewIds } from "./viewIds";
 import { ChannelView, useChannelRecord, type ChannelRecord } from "./ChannelView";
 import { observeReadTail, trackLastChannel, useReadState } from "./readState";
 import { MemberList } from "./MemberList";
+import type { FindMessages, MessageQuery } from "./MemberRoles";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
@@ -217,13 +218,13 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ ids, record, messages, channel, people, filter, actions, find, markRead }: {
+function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
-    find: (name: string) => void;
+    find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
     actions: ComponentProps<typeof DiscordMessage>["actions"];
-    messages: Message[]; channel: Channel; people: Member[]; filter: string;
+    messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
 }) {
     const viewport = useRef<ScrollerBaseRef>(null);
     const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
@@ -231,11 +232,13 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
     const atEnd = useRef(true);
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim().toLocaleLowerCase();
-    const visible = needle ? messages.filter(m => [m.content, authors.get(m.authorId)?.name].some(s => s?.toLocaleLowerCase().includes(needle))) : messages;
+    const visible = authorId ? messages.filter(m => m.authorId === authorId)
+        : needle ? messages.filter(m => [m.content, authors.get(m.authorId)?.name].some(s => s?.toLocaleLowerCase().includes(needle)))
+            : messages;
 
     useLayoutEffect(() => {
         if (atEnd.current) viewport.current?.scrollToBottom({ animate: false });
-    }, [messages, needle]);
+    }, [messages, needle, authorId]);
 
     const tail = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -250,7 +253,9 @@ function Transcript({ ids, record, messages, channel, people, filter, actions, f
             onScroll={() => atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48}>
         <div className={list.scrollerContent}>
         <ol className={list.scrollerInner}>
-            {needle && <div className="ic-status">{visible.length} of {messages.length} recent messages</div>}
+            {needle && <div className="ic-status" role="status">
+                <span>{authorId && <>Messages by <bdi>{filter}</bdi>: </>}{visible.length} of {messages.length} recent messages</span>
+            </div>}
             {!needle && !messages.length && <div className="ic-welcome">
                 <h2>Welcome to #<bdi>{channel.name}</bdi>!</h2>
                 <bdi>{channel.topic || "This is the beginning of the channel."}</bdi>
@@ -421,7 +426,9 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             if (!draft.sending) update(changeDraft(draft, draft.text, message));
         }
     } : undefined;
-    const [filter, setFilter] = useState("");
+    const [query, setFilter] = useState<MessageQuery>("");
+    // A member action selects an identity. Only typing starts a free-text search.
+    const filter = typeof query === "string" ? query : server.members.find(m => m.id === query.authorId)?.name ?? "Unknown member";
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
             <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
@@ -442,7 +449,8 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
                 {offline && <div className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
-                {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel} people={server.members} filter={filter} />
+                {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
+                    people={server.members} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
