@@ -1,0 +1,270 @@
+import { type Connection, createChat, ForbiddenResponse, NonceConflict } from "./chat";
+import { createHostSessionCoordinator } from "./hostSessionCoordinator";
+import { parseAddress } from "./protocol";
+import { record, snowflake } from "./validation";
+
+type Destination = { domain: string; origin: string; id: string; name: string; direct: boolean; };
+export type MembershipObservation = { state: "ready"; } & Destination | { state: "unsupported" | "failed"; };
+export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
+    { state: "pending" | "failed" | "expired" | "disconnected"; };
+
+export interface Sender {
+    once(event: "destroyed", listener: () => void): void;
+    removeListener(event: "destroyed", listener: () => void): void;
+}
+
+type Chat = ReturnType<typeof createChat>;
+type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
+type MemberRequest = {
+    path: string;
+    method: "GET" | "POST" | "DELETE";
+    body?: object;
+    credential?: string;
+    limit?: number;
+    signal: AbortSignal;
+};
+
+interface Driver {
+    anonymous: Chat;
+    connect: (address: string) => Connection;
+    configured: (domain: string) => boolean;
+    identify: (target: Destination, signal: AbortSignal) => Promise<{ memberId: string; proof: string; }>;
+    request: (origin: string, request: MemberRequest) => Promise<unknown>;
+}
+
+function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number) {
+    const { admission, revision, remaining_ms: remaining } = doc;
+    if (Object.keys(doc).length !== 5 || doc.member_id !== memberId ||
+        typeof admission !== "string" || !/^[!-~]{1,1029}$/.test(admission) ||
+        typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
+        typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 1 || remaining > 120_000) {
+        throw new Error("Invalid offer");
+    }
+    // Don't give time back to the client if the machine slept during the request.
+    const valid = () => Date.now() < wall + remaining && performance.now() < started + remaining;
+    return { memberId, valid, body: { admission, revision } };
+}
+
+function session(driver: Driver, owner: Owner, target: Destination) {
+    const { domain, origin, id, name, direct } = target;
+    const { controller, address, accountId } = owner;
+    const { signal } = controller;
+    const base = "/v1/communities/" + id;
+    const host = new URL(origin).hostname;
+    let state: MembershipStatus | undefined;
+    let offer: ReturnType<typeof admission> | undefined;
+    let active: { chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
+
+    function stop(reason: "expired" | "failed" | "disconnected") {
+        active?.logout();
+        active = undefined;
+        offer = undefined;
+        state = { state: reason };
+        controller.abort();
+    }
+
+    function status(): MembershipStatus {
+        if (offer && !offer.valid() || active && !active.use()) stop("expired");
+        return state ?? { state: "disconnected" };
+    }
+
+    // This client and its directory cache belong to a single visit. Discovery
+    // stays anonymous. Only the approved v1 member routes can receive a bearer.
+    function client(memberId: string) {
+        return createChat(key => {
+            const anonymous = driver.connect(key);
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            return {
+                member: {
+                    domain, origin, id, name, direct, memberId,
+                    current: () => !signal.aborted && status().state === "active",
+                    invalidate: () => stop("disconnected")
+                },
+                canSend: true,
+                async request(hostname, path, limit, write) {
+                    deadline.throwIfAborted();
+                    if (!write && ((hostname === domain && path === "/.well-known/communities") ||
+                        (hostname === host && path === base))) {
+                        try {
+                            return await anonymous.request(hostname, path, limit);
+                        } catch (error) {
+                            if (error instanceof ForbiddenResponse) stop("disconnected");
+                            throw error;
+                        }
+                    }
+                    if (hostname !== host || (path !== base + "/channels" && path !== "/v1/channels/general/messages") ||
+                        (write && (write.method !== "POST" || path !== "/v1/channels/general/messages" || "replyTo" in write.body))) {
+                        stop("disconnected");
+                        throw new Error("Unsupported member request");
+                    }
+                    let response: Promise<unknown> | undefined;
+                    if (!active?.use(credential => {
+                        response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
+                    }) || !response) {
+                        stop("expired");
+                        throw new Error("No member session");
+                    }
+                    try {
+                        const result = await response;
+                        if (status().state !== "active") throw new Error();
+                        return result;
+                    } catch (error) {
+                        if (error instanceof ForbiddenResponse) {
+                            stop("disconnected");
+                            throw error;
+                        }
+                        if (error instanceof NonceConflict) throw error;
+                    }
+                    throw new Error("Member request failed");
+                }
+            };
+        });
+    }
+
+    async function exchange(memberId: string, action: "resume" | "join", body: object | undefined, valid?: () => boolean) {
+        // Recheck after external browser consent and again at the Join click.
+        const current = await driver.anonymous.discover(address);
+        signal.throwIfAborted();
+        if (valid && !valid()) return stop("expired");
+        if (current.domain !== domain || current.origin !== origin || current.id !== id ||
+            current.name !== name || current.membership?.direct !== direct) throw new Error("Destination changed");
+
+        const scope = { accountId, domain, origin, communityId: id, memberId };
+        let next: ReturnType<typeof admission> | undefined;
+        const coordinator = createHostSessionCoordinator({
+            now: () => performance.now(),
+            operate: () => undefined,
+            async exchange() {
+                const wall = Date.now(), at = performance.now();
+                const request = driver.request(origin, { path: base + "/membership/" + action, method: "POST", body, signal });
+                body = undefined;
+                const result = await request;
+                signal.throwIfAborted();
+                if (record(result) && result.state === "inactive" && action === "resume" && direct) {
+                    next = admission(result, memberId, wall, at);
+                    return;
+                }
+                if (!record(result) || Object.keys(result).length !== 2 || !record(result.metadata) ||
+                    Object.keys(result.metadata).length !== 4) throw new Error("Invalid grant");
+                return result;
+            }
+        });
+        const installed = await coordinator.begin(scope).approve(scope);
+        if (signal.aborted) return coordinator.logout();
+        if (installed) {
+            active = {
+                chat: client(memberId), logout: coordinator.logout,
+                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential)))
+            };
+            state = { state: "active", memberId };
+        } else if (next) {
+            offer = next;
+            state = { state: "inactive", memberId };
+        } else stop("failed");
+    }
+
+    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string): MembershipStatus {
+        if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
+        if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
+        const selected = offer;
+        offer = undefined;
+        state = { state: "pending" };
+        const work = selected ? exchange(selected.memberId, "join", selected.body, selected.valid) :
+            driver.identify(target, signal).then(({ memberId, proof }) => {
+                signal.throwIfAborted();
+                return exchange(memberId, "resume", { proof });
+            });
+        void work.catch(() => { if (!signal.aborted) stop("failed"); });
+        return state;
+    }
+
+    function revoke() {
+        let response: Promise<unknown> | undefined;
+        active?.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/membership/session", method: "DELETE", credential, signal: AbortSignal.timeout(5000)
+            });
+        });
+        return response;
+    }
+
+    return { start, status, stop, revoke, chat: () => status().state === "active" ? active?.chat : undefined };
+}
+
+// No global "current user": IPC sender + visit lifetime is the local owner.
+// A visit ID is not a credential and cannot be used by another webContents.
+export function createDesktopMembership(driver: Driver) {
+    type Slot = Owner & { close: () => void; session?: ReturnType<typeof session>; };
+    const owners = new WeakMap<Sender, Slot>();
+
+    function find(sender: Sender, visit: string) {
+        const owner = owners.get(sender);
+        if (owner && owner.visit === visit) return owner;
+    }
+
+    async function observe({ sender }: { sender: Sender; }, visit: string, accountId: string, address: string): Promise<MembershipObservation> {
+        owners.get(sender)?.close();
+        const controller = new AbortController();
+        function close() {
+            if (owners.get(sender) !== owner) return;
+            owners.delete(sender);
+            sender.removeListener("destroyed", close);
+            owner.session?.stop("disconnected");
+            controller.abort();
+        }
+        const owner: Slot = { visit, accountId, address, controller, close };
+        try {
+            if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
+                throw new Error("Invalid visit");
+            }
+            snowflake(accountId);
+            const { domain } = parseAddress(address);
+            owners.set(sender, owner);
+            sender.once("destroyed", close);
+            const { origin, id, name, membership } = await driver.anonymous.discover(address);
+            controller.signal.throwIfAborted();
+            if (!membership && !driver.configured(domain)) {
+                close();
+                return { state: "unsupported" };
+            }
+            if (!membership || !driver.configured(domain)) throw new Error("Membership unavailable");
+            const destination = { domain, origin, id, name, direct: membership.direct };
+            owner.session = session(driver, owner, destination);
+            return { state: "ready", ...destination };
+        } catch {
+            close();
+            return { state: "failed" };
+        }
+    }
+
+    return {
+        observe,
+        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string): MembershipStatus {
+            return find(sender, visit)?.session?.start(action, origin, id) ?? { state: "failed" };
+        },
+        status(sender: Sender, visit: string): MembershipStatus {
+            return find(sender, visit)?.session?.status() ?? { state: "disconnected" };
+        },
+        close(sender: Sender, visit: string, pendingOnly = false) {
+            const owner = find(sender, visit);
+            if (!pendingOnly || owner?.session?.status().state !== "active") owner?.close();
+        },
+        async signOut(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const response = owner?.session?.revoke();
+            owner?.close();
+            if (!response) return false;
+            try {
+                return await response === undefined;
+            } catch {
+                return false;
+            }
+        },
+        chat(sender: Sender, visit: string, address: string) {
+            const owner = find(sender, visit);
+            const chat = owner?.session?.chat();
+            if (!chat || owner?.address !== address) throw new Error("No member session");
+            return chat;
+        }
+    };
+}

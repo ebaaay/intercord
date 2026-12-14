@@ -4,7 +4,10 @@ import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { type Connection, createChat, ForbiddenResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, NonceConflict } from "./chat";
+import { identify } from "./desktopIdentity";
+import { createDesktopMembership, type Sender } from "./desktopMembership";
+import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
@@ -50,6 +53,17 @@ const publicLookup: LookupFunction = (hostname, options, callback) => {
 
 function connect(address: string): Connection {
     const signal = AbortSignal.timeout(TIMEOUT_MS);
+    if (identityLab) {
+        if (parseAddress(address).domain !== LAB_HOST) throw new Error("Isolated membership build");
+        const { gateway } = identityLab;
+        return {
+            canSend: false,
+            request(hostname, path, maxBytes, write) {
+                if (hostname !== LAB_HOST || write) throw new Error("Invalid member discovery");
+                return privateRequest(gateway, LAB_HOST, { method: "GET", path, signal, limit: maxBytes });
+            }
+        };
+    }
     const route = lab && parseAddress(address).domain === LAB_HOST ? lab : undefined;
     if (route && (!isIPv4(route.ip) || !new X509Certificate(route.ca).ca)) throw new Error("Invalid lab route");
     const token = route?.token;
@@ -75,18 +89,20 @@ function connect(address: string): Connection {
     };
 }
 
-function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string) {
+function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
-            if (response.statusCode === 204 && options.method === "DELETE" && options.path?.startsWith("/api/v10/")) {
+            if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
+                (member && options.path?.endsWith("/membership/session")))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;
             }
             if (response.statusCode !== 200) {
-                const Failure = response.statusCode === 403 ? ForbiddenResponse : Error;
+                const Failure = response.statusCode === 403 || (member && response.statusCode === 401) ? ForbiddenResponse :
+                    member && response.statusCode === 409 ? NonceConflict : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
@@ -123,7 +139,79 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
     });
 }
 
+// Only the separately staged test build has these pins. Use no ambient CA,
+// cookies, DNS overrides, proxy, global agent, guest token or redirects.
+function privateRequest(route: TestRoute, host: string, request: {
+    method: string; path: string; body?: object; credential?: string; signal: AbortSignal; limit?: number;
+}) {
+    if (lab || !Number.isInteger(route.port) || route.port < 1 || route.port > 65535 || !new X509Certificate(route.ca).ca) {
+        throw new Error("Invalid isolated route");
+    }
+    const { path, method, credential, limit = 16 * 1024 } = request;
+    const body = JSON.stringify(request.body);
+    const hostname = route.network === "isolated-compose" && host === LAB_HOST && route.port === 443 ? LAB_HOST : "127.0.0.1";
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    signal.throwIfAborted();
+    return requestJson({
+        path, method, hostname, port: route.port, servername: host, ca: route.ca,
+        agent: false, rejectUnauthorized: true, signal,
+        headers: {
+            Host: host, Accept: "application/json",
+            ...credential && { Authorization: `Bearer ${credential}` },
+            ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+        }
+    }, signal, limit, body, credential, true);
+}
+
 const chat = createChat(connect);
+const membership = createDesktopMembership({
+    anonymous: chat, connect,
+    configured: domain => !!identityLab && !lab && domain === LAB_HOST,
+    async identify(target, signal) {
+        if (!identityLab || target.origin !== "https://" + LAB_HOST) throw new Error("No issuer");
+        const { issuer, pair } = identityLab;
+        return identify(target, (path, body, signal) =>
+            privateRequest(issuer, "id.intercord.test", { path, body, method: "POST", signal }), pair, signal);
+    },
+    async request(origin, options) {
+        if (!identityLab || origin !== "https://" + LAB_HOST) throw new Error("No member route");
+        return privateRequest(identityLab.gateway, LAB_HOST, options);
+    }
+});
+
+type Event = { sender: Sender; };
+
+export async function observe(event: Event, visit: string, accountId: string, address: string) {
+    return membership.observe(event, visit, accountId, address);
+}
+
+export async function signIn({ sender }: Event, visit: string, origin: string, id: string) {
+    return membership.action(sender, visit, "resume", origin, id);
+}
+
+export async function join({ sender }: Event, visit: string, origin: string, id: string) {
+    return membership.action(sender, visit, "join", origin, id);
+}
+
+export async function status({ sender }: Event, visit: string) {
+    return membership.status(sender, visit);
+}
+
+export async function cancel({ sender }: Event, visit: string) {
+    membership.close(sender, visit, true);
+}
+
+export async function signOut({ sender }: Event, visit: string) {
+    return membership.signOut(sender, visit);
+}
+
+export async function close({ sender }: Event, visit: string) {
+    membership.close(sender, visit);
+}
+
+function client(event: Event, visit: string | undefined, address: string) {
+    return visit === undefined ? chat : membership.chat(event.sender, visit, address);
+}
 
 function subscribe(address: string, origin: string, id: string, channel: string) {
     const target = chat.liveTarget(address, origin, id, channel);
@@ -147,10 +235,6 @@ function subscribe(address: string, origin: string, id: string, channel: string)
     });
 }
 
-interface Sender {
-    once(event: "destroyed", listener: () => void): void;
-    removeListener(event: "destroyed", listener: () => void): void;
-}
 type Watch = ReturnType<typeof liveBridge> & { key: string; };
 const watches = new WeakMap<Sender, Watch>();
 
@@ -189,22 +273,25 @@ export async function discover(_event: unknown, address: string) {
     return chat.discover(address);
 }
 
-export async function community(_event: unknown, address: string) {
-    return chat.community(address);
+export async function community(event: Event, address: string, visit?: string) {
+    return client(event, visit, address).community(address);
 }
 
-export async function history(_event: unknown, address: string, origin: string, id: string, channelId: string) {
-    return chat.history(address, origin, id, channelId);
+export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string) {
+    return client(event, visit, address).history(address, origin, id, channelId);
 }
 
-export async function send(_event: unknown, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string, replyDiscordId?: string) {
-    return chat.send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId);
+export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string, replyDiscordId?: string, visit?: string) {
+    if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
+    return client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId);
 }
 
-export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string) {
+export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string) {
+    if (visit !== undefined) throw new Error("Unsupported member action");
     return chat.edit(address, origin, id, channelId, messageId, content, messageDiscordId);
 }
 
-export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string) {
+export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string) {
+    if (visit !== undefined) throw new Error("Unsupported member action");
     return chat.remove(address, origin, id, channelId, messageId, messageDiscordId);
 }

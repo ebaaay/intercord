@@ -1,0 +1,293 @@
+//! One channel, append-only. The message, durable nonce receipt, and
+//! sequence number commit together. A retry never advances the counter.
+use super::{
+    changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure, Member,
+    Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+};
+use mongodb::bson::doc;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use time::OffsetDateTime;
+
+pub(super) const CHANNEL: &str = "general";
+const PAGE: i64 = 50;
+
+pub(super) fn valid_content(s: &str) -> bool {
+    !s.trim().is_empty()
+        && s.chars().count() <= 2000
+        && !s
+            .bytes()
+            .any(|b| matches!(b, 0..=8 | 11 | 12 | 14..=31 | 127))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    id: String,
+    author_id: String,
+    content: String,
+    created_at: String,
+}
+
+fn timestamp(value: DateTime) -> MongoResult<String> {
+    let millis = value.timestamp_millis();
+    let utc = OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
+        .map_err(|_| corrupt())?;
+    if millis < 0 || utc.year() > 9999 {
+        return Err(corrupt());
+    }
+    Ok(format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
+        utc.year(),
+        utc.month() as u8,
+        utc.day(),
+        utc.hour(),
+        utc.minute(),
+        utc.second(),
+        utc.millisecond()
+    ))
+}
+
+fn field<'a>(doc: &'a Document, name: &str) -> MongoResult<&'a str> {
+    doc.get_str(name).map_err(|_| corrupt())
+}
+
+fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
+    if row
+        .get_document("_id")
+        .is_ok_and(|found| found.iter().eq(&key))
+    {
+        return Ok(());
+    }
+    Err(corrupt())
+}
+
+impl Store<'_> {
+    fn scope_filter(&self) -> Document {
+        doc! {"_id.origin":self.scope.origin, "_id.community":self.scope.community_id}
+    }
+
+    pub(super) fn member_count(&self, session: &mut ClientSession) -> MongoResult<u64> {
+        self.db
+            .collection::<Document>("members")
+            .count_documents(self.scope_filter())
+            .limit(MAX_MEMBERS + 1)
+            .session(session)
+            .run()
+    }
+
+    fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
+        let mut people = BTreeMap::new();
+        let mut cursor = self
+            .db
+            .collection::<Document>("members")
+            .find(self.scope_filter())
+            .limit(MAX_MEMBERS as i64 + 1)
+            .session(&mut *session)
+            .run()?;
+        for entry in cursor.iter(session) {
+            let row = entry?;
+            let key = row.get_document("_id").map_err(|_| corrupt())?;
+            let id = field(key, "member")?;
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            exact_key(&row, rows::member_key(member))?;
+            if !pairwise(id) || people.len() >= MAX_MEMBERS as usize {
+                return Err(corrupt());
+            }
+            let active = matches!(
+                rows::membership(member, Some(&row)).map_err(|_| corrupt())?,
+                Membership::Active { .. }
+            );
+            people.insert(id.to_owned(), active);
+        }
+        Ok(people)
+    }
+
+    pub(super) fn counter(&self, session: &mut ClientSession) -> MongoResult<i64> {
+        let counter = self
+            .read(session, "chat_counters", rows::key(self.scope))?
+            .ok_or_else(corrupt)?;
+        let next = counter.get_i64("next").map_err(|_| corrupt())?;
+        let valid = match counter.len() {
+            2 => true,
+            3 => counter
+                .get_i64("departures")
+                .is_ok_and(|n| (1..i64::MAX).contains(&n)),
+            _ => false,
+        };
+        if !valid || next < 0 {
+            return Err(corrupt());
+        }
+        Ok(next)
+    }
+
+    fn advance(
+        &self,
+        session: &mut ClientSession,
+        seen: i64,
+        increments: Document,
+    ) -> MongoResult<()> {
+        changed(
+            self.db
+                .collection::<Document>("chat_counters")
+                .update_one(
+                    doc! {"_id":rows::key(self.scope), "next":seen},
+                    doc! {"$inc":increments},
+                )
+                .session(session)
+                .run()?,
+        )
+    }
+
+    pub(super) fn departure_fence(&self, session: &mut ClientSession) -> MongoResult<()> {
+        let current = self.counter(session)?;
+        self.advance(session, current, doc! {"departures":1_i64})
+    }
+
+    fn channel_key(&self) -> Document {
+        let mut key = rows::key(self.scope);
+        key.insert("channel", CHANNEL);
+        key
+    }
+
+    fn message_key(&self, seq: i64) -> Document {
+        let mut key = self.channel_key();
+        key.insert("seq", seq);
+        key
+    }
+
+    fn message(&self, row: &Document, seq: i64) -> MongoResult<Message> {
+        exact_key(row, self.message_key(seq))?;
+        let author = field(row, "author")?;
+        let content = field(row, "content")?;
+        let at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        if row.len() != 4 || !pairwise(author) || !valid_content(content) || seq <= 0 {
+            return Err(corrupt());
+        }
+        Ok(Message {
+            id: format!("msg-{seq}"),
+            author_id: author.to_owned(),
+            content: content.to_owned(),
+            created_at: timestamp(at)?,
+        })
+    }
+
+    pub(super) fn history(&self, session: &mut ClientSession) -> MongoResult<Value> {
+        let mut people = self.roster(session)?;
+        let latest = self.counter(session)?;
+        let mut messages = Vec::new();
+        let bounds = doc! {"_id":{"$gte":self.message_key(1),"$lte":self.message_key(i64::MAX)}};
+        let mut cursor = self
+            .db
+            .collection::<Document>("messages")
+            .find(bounds)
+            .sort(doc! {"_id":-1})
+            .limit(PAGE)
+            .session(&mut *session)
+            .run()?;
+        for row in cursor.iter(session) {
+            let msg = self.message(&row?, latest - messages.len() as i64)?;
+            // Keep departed authors identifiable in retained history without
+            // turning the directory into a list of all prior memberships.
+            *people.get_mut(&msg.author_id).ok_or_else(corrupt)? = true;
+            messages.push(msg);
+        }
+        if messages.len() as i64 != latest.min(PAGE) {
+            return Err(corrupt());
+        }
+        messages.reverse();
+        let members: Vec<_> = people
+            .into_iter()
+            .filter_map(|(id, show)| show.then_some(id))
+            .collect();
+        Ok(json!({"ok":true, "members":members, "messages":messages}))
+    }
+
+    pub(super) fn post(
+        &self,
+        session: &mut ClientSession,
+        author: &str,
+        nonce: &str,
+        content: &str,
+    ) -> MongoResult<Reply> {
+        let mut key = self.channel_key();
+        key.insert("author", author);
+        key.insert("nonce", nonce);
+        let hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let last = self.counter(session)?;
+        if let Some(receipt) = self.read(session, "nonces", key.clone())? {
+            let seq = receipt.get_i64("seq").map_err(|_| corrupt())?;
+            if receipt.len() != 3 || !(1..=last).contains(&seq) {
+                return Err(corrupt());
+            }
+            let row = self
+                .read(session, "messages", self.message_key(seq))?
+                .ok_or_else(corrupt)?;
+            let msg = self.message(&row, seq)?;
+            let stored = field(&receipt, "hash")?;
+            if msg.author_id != author
+                || stored != hex::encode(Sha256::digest(msg.content.as_bytes()))
+            {
+                return Err(corrupt());
+            }
+            if stored != hash || msg.content != content {
+                return Ok(Err(Failure::Conflict));
+            }
+            return Ok(Ok(json!({"ok":true,"message":msg,"replay":true})));
+        }
+
+        let now = DateTime::now();
+        let mut recent = self.scope_filter();
+        recent.insert("_id.channel", CHANNEL);
+        recent.insert("author", author);
+        recent.insert(
+            "createdAt",
+            doc! {"$gt":DateTime::from_millis(now.timestamp_millis()-10_000)},
+        );
+        let messages = self.db.collection::<Document>("messages");
+        if messages
+            .count_documents(recent)
+            .limit(10)
+            .session(&mut *session)
+            .run()?
+            >= 10
+        {
+            return Ok(Err(Failure::RateLimited));
+        }
+        let seq = last.checked_add(1).ok_or_else(corrupt)?;
+        let row =
+            doc! {"_id":self.message_key(seq),"author":author,"content":content,"createdAt":now};
+        let msg = self.message(&row, seq)?;
+        self.advance(session, last, doc! {"next":1_i64})?;
+        messages.insert_one(row).session(&mut *session).run()?;
+        self.db
+            .collection::<Document>("nonces")
+            .insert_one(doc! {"_id":key,"seq":seq,"hash":hash})
+            .session(session)
+            .run()?;
+        Ok(Ok(json!({"ok":true,"message":msg,"replay":false})))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn content_limit_counts_scalars_and_timestamp_includes_milliseconds() {
+        assert!(valid_content(&"🟩".repeat(2000)));
+        assert!(!valid_content(&"x".repeat(2001)));
+        for bad in ["", " \r\t\n", "a\u{7f}", "a\u{0}"] {
+            assert!(!valid_content(bad));
+        }
+        assert!(valid_content("text \n\t\r"));
+        assert_eq!(
+            timestamp(DateTime::from_millis(42)).unwrap(),
+            "1970-01-01T00:00:00.042Z"
+        );
+    }
+}

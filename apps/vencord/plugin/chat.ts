@@ -202,10 +202,12 @@ function timestamp(value: unknown) {
     return value;
 }
 
+class UnknownAuthor extends Error {}
+
 export function parseMessage(doc: unknown, members: Member[]): Message {
     if (!record(doc)) throw new Error("Invalid message");
     const authorId = identifier(doc.authorId);
-    if (!members.some(member => member.id === authorId)) throw new Error("Unknown message author");
+    if (!members.some(member => member.id === authorId)) throw new UnknownAuthor("Unknown message author");
     return {
         id: identifier(doc.id), authorId, content: messageContent(doc.content), createdAt: timestamp(doc.createdAt),
         ...doc.editedAt !== undefined && { editedAt: timestamp(doc.editedAt) },
@@ -280,10 +282,17 @@ type Write =
 
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
+export class NonceConflict extends Error {}
+
+type MemberPin = {
+    domain: string; origin: string; id: string; name: string; direct: boolean; memberId: string;
+    current: () => boolean; invalidate: () => void;
+};
 
 export interface Connection {
     request(hostname: string, path: string, maxBytes: number, write?: Write): Promise<unknown>;
     canSend: boolean;
+    member?: MemberPin;
 }
 
 type CommunityInfo = Awaited<ReturnType<typeof resolveCommunity>>;
@@ -334,8 +343,34 @@ export function createChat(connect: (address: string) => Connection) {
 
     function identityChanged(previous: CommunityInfo, current: CommunityInfo) {
         return previous.origin !== current.origin || previous.id !== current.id ||
+            previous.membership?.direct !== current.membership?.direct ||
             previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
             previous.messageActions?.version !== current.messageActions?.version;
+    }
+
+    function matchesPin(info: CommunityInfo, member: MemberPin) {
+        return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
+            info.name === member.name && info.membership?.direct === member.direct;
+    }
+
+    async function readMemberInfo(key: string, connection: Connection, member: MemberPin, order: DirectoryOrder, revision: number) {
+        let received = false;
+        try {
+            const info = await resolveCommunity(key, async (host, path) => {
+                received = false;
+                const result = await connection.request(host, path, 16 * 1024);
+                received = true;
+                return result;
+            });
+            if (!matchesPin(info, member)) throw new Error("Membership changed");
+            return info;
+        } catch (error) {
+            // Reject any mismatch. Only a newer accepted directory can protect
+            // the same visit from a late invalidation. Network failures alone
+            // aren't evidence of a changed pin.
+            if (received && revision >= order.applied) member.invalidate();
+            throw error;
+        }
     }
 
     async function lookup<T>({ key, connection }: ReturnType<typeof open>,
@@ -346,7 +381,9 @@ export function createChat(connect: (address: string) => Connection) {
         directoryReads.set(key, order);
         order.pending++;
         try {
-            const info = await resolveCommunity(key, (host, path) => connection.request(host, path, 16 * 1024));
+            const info = connection.member
+                ? await readMemberInfo(key, connection, connection.member, order, revision)
+                : await resolveCommunity(key, (host, path) => connection.request(host, path, 16 * 1024));
             const { verified } = order;
             if (!verified || revision > verified.revision) {
                 const previous = verified?.info ?? cache.get(key)?.data;
@@ -368,12 +405,22 @@ export function createChat(connect: (address: string) => Connection) {
             if (previous && identityChanged(previous, info)) {
                 throw new Error("Community identity changed");
             }
+            const { member } = connection;
+            if (!member && info.membership) throw new Error("Membership required");
             const host = new URL(info.origin).hostname;
             const directory = info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
                 : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
             const data = { ...info, ...parseChannels(directory) };
+            if (member && (!data.members.some(item => item.id === member.memberId) ||
+                data.members.some(item => item.discordId || !/^m_[A-Za-z0-9_-]{43}$/.test(item.id) ||
+                    item.name !== "Member " + item.id.slice(2, 10) || item.role !== "Members") ||
+                data.channels.length !== 1 || data.channels[0].id !== "general" || data.channels[0].type !== "text" ||
+                data.channels[0].discordId || data.roles)) {
+                if (revision >= order.applied) member.invalidate();
+                throw new Error("Invalid member directory");
+            }
             if (info.messageActions && data.channels.some(channel => !channel.discordId)) {
                 throw new Error("Missing channel Discord ID for message actions");
             }
@@ -387,6 +434,19 @@ export function createChat(connect: (address: string) => Connection) {
             order.applied = revision;
             return data;
         });
+    }
+
+    // load() returns the caller's own Community, which may have lost a race.
+    // Public callers retain that contract. A visit may project only the winner.
+    function currentDirectory({ key, connection }: ReturnType<typeof open>, observed: Community) {
+        const { member } = connection;
+        if (!member) return observed;
+        const latest = cache.get(key);
+        if (!member.current() || !latest || Date.now() >= latest.expires || identityChanged(observed, latest.data) ||
+            !matchesPin(latest.data, member) || !latest.data.members.some(item => item.id === member.memberId)) {
+            throw new Error("Unverified member directory");
+        }
+        return latest.data;
     }
 
     async function messages(address: string, origin: string, id: string, channelId: string) {
@@ -419,7 +479,19 @@ export function createChat(connect: (address: string) => Connection) {
                     if (error instanceof ForbiddenResponse) return "revoked" as const;
                     throw error;
                 }
-                if (!channel.discordId) return parseHistory(doc, data.members);
+                if (!channel.discordId) {
+                    const directory = currentDirectory(session, data);
+                    try {
+                        return parseHistory(doc, directory.members);
+                    } catch (error) {
+                        // Refresh the roster once, not the message request.
+                        if (!connection.member || !(error instanceof UnknownAuthor)) throw error;
+                        const fresh = await load(session, directory);
+                        const accepted = currentDirectory(session, fresh);
+                        if (!accepted.channels.some(entry => entry.id === channel.id)) return "revoked" as const;
+                        return parseHistory(doc, accepted.members);
+                    }
+                }
                 const page = parseDiscordHistory(doc, channel.discordId, data.members);
                 if (wire) for (const message of page) targets.remember(channel, message);
                 return page;
@@ -433,7 +505,13 @@ export function createChat(connect: (address: string) => Connection) {
                 return connection.request(host, (wire ? api : legacy) + suffix, 16 * 1024, write);
             },
             acknowledgement(doc: unknown) {
-                if (!wire) return parseMessage(doc, data.members);
+                if (!wire) {
+                    const message = parseMessage(doc, currentDirectory(session, data).members);
+                    if (connection.member && (message.authorId !== connection.member.memberId || message.editedAt || message.replyTo)) {
+                        throw new Error("Unexpected member acknowledgement");
+                    }
+                    return message;
+                }
                 const [message] = parseDiscordHistory([doc], wire, data.members);
                 if (message.authorId !== "guest") throw new Error("Unexpected write author");
                 return message;
@@ -457,7 +535,9 @@ export function createChat(connect: (address: string) => Connection) {
         async community(address: string) {
             const session = open(address);
             const data = await load(session);
-            return { ...structuredClone(data), canSend: session.connection.canSend };
+            const { canSend, member } = session.connection;
+            const directory = currentDirectory(session, data);
+            return { ...structuredClone(directory), canSend, ...member && { memberId: member.memberId } };
         },
         async history(address: string, origin: string, id: string, channelId: string) {
             return (await messages(address, origin, id, channelId)).history();

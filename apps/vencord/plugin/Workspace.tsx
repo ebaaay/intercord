@@ -2,6 +2,7 @@ import { React, ReactDOM, useLayoutEffect, useState } from "@webpack/common";
 import type { HTMLAttributes, MouseEvent } from "react";
 
 import { Community } from "./Community";
+import { Membership } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
@@ -60,8 +61,10 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite }: 
 
     if (!slots) return null;
     return <>
-        {ReactDOM.createPortal(<Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
-            onMenu={onMenu} onInvite={onInvite} />, slots.page)}
+        {ReactDOM.createPortal(<Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose}>
+            {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
+                session={session} onMenu={onMenu} onInvite={onInvite} />}
+        </Membership>, slots.page)}
         {slots.title && ReactDOM.createPortal(<span className="ic-window-title">{pin.name} · Intercord</span>, slots.title)}
     </>;
 }

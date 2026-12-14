@@ -719,6 +719,24 @@ function readHook(t) {
 
 const server = { domain: "games.example", origin: "https://chat.example", id: "retro", channels };
 
+test("member visits keep private read markers and channel choices off disk", async t => {
+    const render = readHook(t);
+    const reads = store.reads.length;
+    const writes = store.writes.length;
+    const visit = () => render(null, "games.example/retro", server);
+    const before = visit();
+    before.togglePin("news");
+    before.markRead("general", "m1");
+    assert.deepEqual([...visit().pinned], ["news"]);
+    assert.deepEqual([...visit().unread], ["news"]);
+    render(null, "games.example/retro", undefined);
+    assert.equal(visit().pinned.size, 0);
+    assert.deepEqual([...visit().unread], ["general", "news"]);
+    await setImmediate();
+    assert.equal(store.reads.length, reads);
+    assert.equal(store.writes.length, writes);
+});
+
 test("a brief save outage recovers the latest local preferences and channel on the next visit", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const render = readHook(t);

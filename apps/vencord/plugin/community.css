@@ -147,6 +147,9 @@
 
 .ic-identity {
     display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
     justify-content: space-between;
     margin: 4px 8px 0;
     overflow-wrap: anywhere;
@@ -168,6 +171,54 @@
     flex: 1;
     flex-direction: column;
     background: var(--background-base-lower);
+}
+
+.ic-membership {
+    display: flex;
+    flex: 1;
+    overflow: auto;
+    padding: var(--space-lg, 24px);
+    color: var(--text-default);
+    background: var(--background-base-lower);
+    overflow-wrap: anywhere;
+}
+
+.ic-membership section {
+    display: grid;
+    margin: auto;
+    width: min(100%, 440px);
+    gap: var(--space-md, 16px);
+}
+
+.ic-membership h2 {
+    color: var(--text-strong);
+    font: 700 24px/1.25 var(--font-display);
+}
+
+.ic-membership dl {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 16px;
+    padding: 16px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.ic-membership dt {
+    color: var(--text-muted);
+}
+
+.ic-membership dd {
+    margin: 0;
+    user-select: text;
+}
+
+.ic-membership-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
 }
 
 @container (max-width: 620px) {

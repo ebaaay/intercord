@@ -340,15 +340,19 @@ export function createReadTracker(channels: Channel[]) {
             if (refreshUnread(previous)) save?.();
             return !!save;
         },
-        subscribe(key: string, notify: () => void) {
-            const writer = preference<Preferences>(key, stored => {
+        subscribe(key: string | null, notify: () => void) {
+            // A member visit must not link private channel or message IDs to
+            // the local Discord account, or inherit a public guest's markers.
+            const writer = key ? preference<Preferences>(key, loaded) : undefined;
+            if (!writer) loaded();
+            function loaded(stored?: Preferences) {
                 // Neither hydration nor subsequent edits may mutate a confirmed snapshot.
                 seen = new Map(stored?.seen);
                 pinned = new Set(stored?.pinned);
                 muted = new Set(stored?.muted);
                 hideMuted = stored?.hideMuted ?? false;
                 save = () => {
-                    writer.write({ seen: new Map(seen), pinned: new Set(pinned), muted: new Set(muted), hideMuted });
+                    writer?.write({ seen: new Map(seen), pinned: new Set(pinned), muted: new Set(muted), hideMuted });
                     notify();
                 };
                 let changed = false;
@@ -360,9 +364,9 @@ export function createReadTracker(channels: Channel[]) {
                 early.clear();
                 for (const action of pending.splice(0)) action();
                 notify();
-            });
+            }
             return () => {
-                writer.stop();
+                writer?.stop();
                 save = undefined;
                 pending.length = 0;
                 early.clear();
@@ -379,8 +383,8 @@ export function createReadTracker(channels: Channel[]) {
     };
 }
 
-export function useReadState(accountId: string, address: string, server?: Directory) {
-    const key = server && `intercord:read-state:${accountId}:${server.domain}:${server.id}`;
+export function useReadState(accountId: string | null, address: string, server?: Directory) {
+    const key = server && (accountId === null ? null : `intercord:read-state:${accountId}:${server.domain}:${server.id}`);
     // Replacing a directory is not a new session. Only a scope change may
     // tear down hydration, its retry timer and queued user actions.
     const state = useMemo(() => createReadTracker([]), [address, key, server?.origin]);
@@ -390,7 +394,7 @@ export function useReadState(accountId: string, address: string, server?: Direct
         if (channels && state.updateChannels(channels)) refresh(v => v + 1);
     }, [state, channels]);
     useLayoutEffect(() => {
-        if (key) return state.subscribe(key, () => refresh(v => v + 1));
+        if (key !== undefined) return state.subscribe(key, () => refresh(v => v + 1));
     }, [key, state]);
     return useMemo(() => state.snapshot(), [state, version]);
 }

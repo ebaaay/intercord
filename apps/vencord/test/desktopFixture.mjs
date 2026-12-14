@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import https from "node:https";
+import { registerHooks } from "node:module";
+import { Readable } from "node:stream";
+import { rootCertificates } from "node:tls";
+
+const address = "intercord.test/retro", domain = "intercord.test", origin = "https://intercord.test";
+const id = "retro", name = "Retro Games", base = "/v1/communities/" + id;
+const route = {
+    gateway: { ca: rootCertificates[0], port: 8443 },
+    issuer: { ca: rootCertificates[1], port: 9443 }
+};
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        if (specifier === "./identityLab" && context.parentURL.endsWith("?private")) {
+            return next("data:text/javascript,export const identityLab = globalThis.testIdentityLab;");
+        }
+        return next(context.parentURL.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+    }
+});
+let ordinary, native;
+try {
+    ordinary = await import("../plugin/native.ts");
+    globalThis.testIdentityLab = route;
+    native = await import("../plugin/native.ts?private");
+} finally {
+    delete globalThis.testIdentityLab;
+    hooks.deregister();
+}
+
+const key = n => Buffer.alloc(32, n).toString("base64url");
+const alice = "m_" + key(1), bob = "m_" + key(2);
+const aliceVisit = "00000000-0000-4000-8000-000000000001";
+const bobVisit = "00000000-0000-4000-8000-000000000002";
+const first = { state: "ready", domain, origin, id, name, direct: true };
+
+function fixture(t, options = {}) {
+    const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map();
+    const metadata = { id, name, membership: { version: 1, direct: true } };
+    const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
+    const error = (status = 403) => [status, { error: "redacted" }];
+    let counter = 16;
+    route.pair = async (handle, signal) => {
+        const attempt = [...attempts.values()].find(({ pairing }) => pairing === handle);
+        assert.ok(attempt);
+        await options.pair?.(signal);
+        attempt.member = identities.shift();
+    };
+
+    function issuer(path, body) {
+        if (path === "/v1/native/attempts") {
+            assert.deepEqual(body, { origin, community_id: id, challenge: body.challenge, intent: metadata.membership.direct ? "join" : "resume" });
+            const requestId = key(++counter), pairing = key(++counter);
+            attempts.set(requestId, { pairing, challenge: body.challenge });
+            return [200, { request_id: requestId, pairing_handle: pairing, ...options.begin }];
+        }
+        const attempt = attempts.get(body.request_id);
+        assert.ok(attempt);
+        assert.deepEqual(Object.keys(body).sort(), ["request_id", "verifier"]);
+        assert.equal(createHash("sha256").update(body.verifier).digest("base64url"), attempt.challenge);
+        if (path === "/v1/native/cancel") {
+            attempts.delete(body.request_id);
+            return [200, { state: "cancelled" }];
+        }
+        assert.equal(path, "/v1/native/redeem");
+        if (!attempt.member) return [200, { state: "pending" }];
+        attempts.delete(body.request_id);
+        const proof = "icp1." + key(++counter) + "." + Buffer.alloc(64).toString("base64url");
+        proofs.set(proof, attempt.member);
+        return [200, { origin, community_id: id, member_id: attempt.member, proof, ...options.issuer }];
+    }
+
+    function grant(member) {
+        const credential = key(++counter);
+        sessions.set("Bearer " + credential, member);
+        return [200, { metadata: { origin, community_id: id, member_id: member, remaining_ms: 60000, ...options.grant }, credential }];
+    }
+
+    function host(path, method, body, authorization) {
+        if (path === "/.well-known/communities" || path === base) {
+            assert.equal(authorization, undefined);
+            assert.equal(method, "GET");
+            return [200, path === base ? metadata : discovery];
+        }
+        if (path === base + "/membership/resume") {
+            assert.equal(authorization, undefined);
+            assert.deepEqual(Object.keys(body), ["proof"]);
+            const member = proofs.get(body.proof);
+            if (!member) return error();
+            proofs.delete(body.proof);
+            if (members.has(member)) return grant(member);
+            const admission = key(++counter);
+            offers.set(admission, member);
+            return [200, { state: "inactive", member_id: member, admission, revision: 0, remaining_ms: 60000, ...options.offer }];
+        }
+        if (path === base + "/membership/join") {
+            assert.equal(authorization, undefined);
+            assert.deepEqual(body, { admission: body.admission, revision: 0 });
+            const member = offers.get(body.admission);
+            if (!member) return error();
+            offers.delete(body.admission);
+            members.add(member);
+            return grant(member);
+        }
+        const member = sessions.get(authorization);
+        if (!member) return error(401);
+        if (path === base + "/membership/session") {
+            if (options.revokeFailure) return error(503);
+            assert.equal(method, "DELETE");
+            sessions.delete(authorization);
+            return [204];
+        }
+        if (path === base + "/channels") {
+            return [200, {
+                channels: [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }],
+                members: [...members].map(id => ({ id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE", ...options.member }))
+            }];
+        }
+        assert.equal(path, "/v1/channels/general/messages");
+        if (method === "GET") return [200, messages];
+        assert.equal(method, "POST");
+        assert.deepEqual(Object.keys(body).sort(), ["content", "nonce"]);
+        const message = { id: "m-" + (messages.length + 1), content: body.content, authorId: member, createdAt: "2026-12-01T12:00:00Z" };
+        messages.push(message);
+        return [200, { ...message, ...options.ack }];
+    }
+
+    t.mock.method(https, "request", (request, respond) => {
+        const stream = new EventEmitter();
+        stream.end = raw => {
+            const { hostname, servername, port, ca, headers, path, method } = request;
+            const body = raw ? JSON.parse(raw) : undefined;
+            requests.push({ path, method, body, auth: headers.Authorization });
+            const login = servername === "id.intercord.test";
+            const expected = login ? route.issuer : route.gateway;
+            if (options.ordinary) {
+                assert.equal(hostname, domain);
+                assert.equal(typeof request.lookup, "function");
+                assert.equal(port, 443);
+                assert.equal(ca, undefined);
+                assert.equal(servername, undefined);
+                assert.equal(headers.Authorization, undefined);
+            } else {
+                assert.equal(hostname, "127.0.0.1");
+                assert.equal(servername, login ? "id.intercord.test" : domain);
+                assert.equal(headers.Host, servername);
+                assert.equal(port, expected.port);
+                assert.equal(ca, expected.ca);
+            }
+            assert.equal(request.rejectUnauthorized, true);
+            assert.equal(request.agent, false);
+            assert.equal(headers.Cookie, undefined);
+            assert.equal(headers.Origin, undefined);
+            if (raw) assert.equal(headers["Content-Type"], "application/json");
+            if (login) assert.equal(headers.Authorization, undefined);
+            const [status, doc] = login ? issuer(path, body) : host(path, method, body, headers.Authorization);
+            const response = Readable.from(doc ? [Buffer.from(JSON.stringify(doc))] : []);
+            response.headers = { "content-type": "application/json" };
+            response.statusCode = status;
+            if (options.delay === path) options.release = () => respond(response);
+            else respond(response);
+        };
+        return stream;
+    });
+    return { requests, metadata, discovery, members, sessions, messages, attempts };
+}
+
+export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture };
