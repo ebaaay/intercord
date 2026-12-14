@@ -64,11 +64,12 @@ export function GuildChannels({ ids, address, onInvite, read, channels, selected
         const channel = groups[section].items[row];
         if (!channel) return null;
         const muted = read.muted.has(channel.id);
-        const unread = read.unread.has(channel.id) && channel.id !== selected;
+        const unread = read.unread.has(channel.id);
+        const showUnread = unread && channel.id !== selected && !muted;
         const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
         return <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
-            text={channel.name} aria-label={channel.name} className={classes("ic-channel", muted && modes.modeMuted, unread && !muted && modes.modeUnreadImportant)}
-            showUnread={unread && !muted}
+            text={channel.name} aria-label={channel.name} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
+            showUnread={showUnread}
             trailing={read.pinned.has(channel.id) && <PinIcon size="xs" color="currentColor" aria-hidden />}
             onContextMenu={(event: MouseEvent) => openChannelMenu(event, { address, channel, read, unread, onInvite })}
             renderIcon={(className: string) => <Icon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
