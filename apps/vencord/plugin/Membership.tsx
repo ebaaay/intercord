@@ -1,9 +1,10 @@
 import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
-import { useLayoutEffect, useRef, useState } from "@webpack/common";
+import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { membership, type MembershipObservation, type MembershipStatus } from "./api";
+import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type Bridge = NonNullable<typeof membership>;
@@ -15,6 +16,7 @@ export interface MemberVisit {
     id: string;
     memberId: string;
     memberLabel: string;
+    admissionFocus?: AdmissionFocus;
     check: () => void;
     disconnect: () => void;
     signOut: () => void;
@@ -42,12 +44,14 @@ interface Props {
 // The native bridge owns verification, proof, admission and host credentials.
 // Each prompt, click and asynchronous result also belongs to one visible visit.
 function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, "children">,
-    display: (view: View) => void, retry: () => void, required: { current: boolean; }) {
+    display: (view: View) => void, retry: () => void, required: { current: boolean; },
+    beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {
     const visit = crypto.randomUUID();
     let retired = false;
     let destination: Destination | undefined;
     let current: View | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
 
     function show(next: View) {
         clearTimeout(timer);
@@ -56,6 +60,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
     }
 
     function close() {
+        admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
@@ -124,6 +129,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected();
         }
         if (status.state === "inactive") {
+            admissionFocus?.cancel();
             const screen = prompt("You're not a member yet",
                 host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
@@ -133,8 +139,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             return;
         }
 
+        admissionFocus?.approve();
         const screen: View = { state: "active", session: {
-            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id,
+            visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {
@@ -151,6 +158,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
     }
 
     async function exchange(host: Destination, joining?: string) {
+        admissionFocus?.cancel();
+        admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
             ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
             : prompt("Signing in", "Continue in your browser using the code from the desktop prompt.", undefined, true);
@@ -195,14 +204,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
     return close;
 }
 
-function MembershipPrompt({ screen }: { screen: Prompt; }) {
+function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
         const focus = document.activeElement;
         if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"]')) heading.current?.focus();
     }, [screen]);
     const { destination } = screen;
-    return <main className="ic-membership">
+    return <main className="ic-membership" ref={bindRegion}>
         <section>
             <h2 ref={heading} tabIndex={-1}><bdi>{screen.title}</bdi></h2>
             {destination && <dl>
@@ -222,6 +231,12 @@ function MembershipPrompt({ screen }: { screen: Prompt; }) {
 
 export function Membership({ address, accountId, onClose, children }: Props) {
     const required = useRef(false);
+    const region = useRef<HTMLElement | null>(null);
+    const focus = useRef<ReturnType<typeof captureAdmissionFocus>>(undefined);
+    const bindRegion = useCallback((node: HTMLElement | null) => {
+        if (!node && region.current) focus.current?.depart();
+        region.current = node;
+    }, []);
     const [attempt, retry] = useState(0);
     const [view, display] = useState<View>();
     useLayoutEffect(() => {
@@ -231,9 +246,10 @@ export function Membership({ address, accountId, onClose, children }: Props) {
             onClose();
             pin?.focus();
         }
-        return openVisit(membership, { accountId, address, onClose: dismiss }, display, () => retry(i => i + 1), required);
+        return openVisit(membership, { accountId, address, onClose: dismiss }, display, () => retry(i => i + 1), required, owner =>
+            focus.current = region.current ? captureAdmissionFocus(region.current, owner) : undefined);
     }, [address, accountId, onClose, attempt]);
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return children(view.session);
-    return view ? <MembershipPrompt screen={view} /> : null;
+    return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
 }

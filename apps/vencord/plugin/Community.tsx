@@ -459,14 +459,16 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
     </footer>;
 }
 
-function Conversation({ markRead, room, draft, update, expanded, toggle }: {
+function Conversation({ markRead, room, draft, update, expanded, toggle, restoreAdmissionFocus }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
     room: Room; draft: Draft; update: (change: DraftChange) => void; expanded: boolean; toggle: () => void;
+    restoreAdmissionFocus?: (title: HTMLElement | null) => void;
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
     const { messages, offline, send, refresh, edit, remove } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
+    useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
     const retryFocusScope = useRef<string | undefined>(undefined);
     const scope = JSON.stringify([room.address, server.origin, server.id, channel.id, channel.discordId,
@@ -579,18 +581,24 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useEffect(() => {
         let stopped = false;
+        const focus = session?.admissionFocus;
         setFailed(false);
         loadDirectory(address, session).then(data => {
             if (stopped) return;
             const open = (saved?: string) => {
                 const initial = data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
-                setView({ source: data, server: data, channel: initial ?? data.channels[0], ...syncChannelDrafts(data.channels) });
+                const channel = initial ?? data.channels[0];
+                if (session) focus?.expectChannel({ accountId, address, visit: session.visit, origin: data.origin, id: data.id }, channel);
+                setView({ source: data, server: data, channel, ...syncChannelDrafts(data.channels) });
             };
             if (session) return open();
             const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
             lastChannel.current = trackLastChannel(key, open);
         }).catch(() => {
-            if (!stopped) setFailed(true);
+            if (!stopped) {
+                focus?.cancel();
+                setFailed(true);
+            }
         });
         return () => {
             stopped = true;
@@ -639,6 +647,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 }))
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
+                restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
+                    accountId, address, visit: session.visit, origin: server.origin, id: server.id
+                }, channel, title))}
                 draft={view.drafts.get(draftKey) ?? { text: "" }}
                 update={change => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;
