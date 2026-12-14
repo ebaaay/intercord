@@ -95,6 +95,36 @@ test("only observed ID pairs in the verified community and channel can be target
     assert.equal(requests.filter(r => r.write).length, 1);
 });
 
+test("switching operators at the same address clears observed message targets even when all IDs match", async () => {
+    const moved = { ...discovery, origin: "https://another.example" };
+    const current = [address, moved.origin, metadata.id, channel.id];
+    const { chat, requests } = fixture(
+        discovery, metadata, directory, [parent],
+        moved, metadata, directory, [parent],
+        moved, metadata, directory, undefined
+    );
+    await chat.community(address);
+    const [{ id, discordId }] = await chat.history(...args);
+    await chat.community(address);
+
+    const before = requests.length;
+    await assert.rejects(chat.remove(...args, id, discordId), /Unverified community/);
+    await assert.rejects(chat.send(...current, "Hi", "nonce", id, discordId), /Unknown message target/);
+    await assert.rejects(chat.edit(...current, id, "Updated", discordId), /Unknown message target/);
+    await assert.rejects(chat.remove(...current, id, discordId), /Unknown message target/);
+    assert.equal(requests.length, before);
+
+    await chat.history(...current);
+    await chat.community(address); // Refreshing the same operator keeps its own observation.
+    await chat.remove(...current, id, discordId);
+    const messages = requests.filter(r => r.write || r.path.includes("/messages"));
+    assert.deepEqual(messages.map(r => [r.host, r.write?.method ?? "GET", r.path]), [
+        ["chat.example", "GET", path + "?limit=50"],
+        ["another.example", "GET", path + "?limit=50"],
+        ["another.example", "DELETE", path + "/" + parent.id]
+    ]);
+});
+
 test("action denials and inconsistent acknowledgements never fall back to v1", async () => {
     const invalid = [
         new Error("403"), new Error("409"), new Error("410"), undefined, { id: "reply" },
