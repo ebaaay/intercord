@@ -278,6 +278,9 @@ type Write =
     | { method: "PATCH"; messageId: string; body: { content: string; }; }
     | { method: "DELETE"; messageId: string; body?: never; };
 
+// Keep the transport signal distinct from response JSON and network error text.
+export class ForbiddenResponse extends Error {}
+
 export interface Connection {
     request(hostname: string, path: string, maxBytes: number, write?: Write): Promise<unknown>;
     canSend: boolean;
@@ -373,7 +376,14 @@ export function createChat(connect: (address: string) => Connection) {
         return {
             wire,
             async history() {
-                const doc = await connection.request(host, channel.discordId ? api + "?limit=50" : legacy, 1024 * 1024);
+                let doc: unknown;
+                try {
+                    doc = await connection.request(host, channel.discordId ? api + "?limit=50" : legacy, 1024 * 1024);
+                } catch (error) {
+                    // Only a history GET can revoke this view. Return a value that survives desktop IPC.
+                    if (error instanceof ForbiddenResponse) return "revoked" as const;
+                    throw error;
+                }
                 if (!channel.discordId) return parseHistory(doc, data.members);
                 const page = parseDiscordHistory(doc, channel.discordId, data.members);
                 if (wire) for (const message of page) targets.remember(channel, message);
