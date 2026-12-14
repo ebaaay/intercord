@@ -339,6 +339,32 @@ test("polls the verified channel anonymously without repeating discovery", async
     }
 });
 
+test("desktop passes a history 403 through IPC without treating lookup failures or other statuses as revocation", async t => {
+    const address = "poll.example/retro";
+    const read = [null, address, example.origin, id];
+    const failures = [401, 404, 429, 500];
+    const denied = { status: 403, chunks: [] };
+    const requests = simulate(t, [
+        reply(example), reply(metadata),
+        reply({ channels: [{ ...text, discordId: "21" }, news], members: [{ ...member, discordId: "22" }] }),
+        reply([]), ...failures.map(status => ({ status, chunks: [] })), denied, reply([message]), denied
+    ]);
+    await community(null, address);
+    assert.deepEqual(await history(...read, text.id), []);
+    for (const status of failures) await assert.rejects(history(...read, text.id), new RegExp(String(status)));
+    assert.equal(structuredClone(await history(...read, text.id)), "revoked");
+    assert.deepEqual(await history(...read, news.id), [message]);
+    assert.deepEqual(requests.slice(3).map(r => r.path), [
+        ...Array(failures.length + 2).fill("/api/v10/channels/21/messages?limit=50"), "/v1/channels/news/messages"
+    ]);
+
+    const expired = Date.now() + 310_000;
+    t.mock.method(Date, "now", () => expired);
+    await assert.rejects(history(...read, news.id), /403/);
+    assert.equal(requests.at(-1).path, "/.well-known/communities");
+    assert.ok(requests.every(r => r.method === "GET" && !r.headers.Authorization));
+});
+
 test("only lab text writes use the guest token, with TLS to the configured host and no redirects", async t => {
     const requests = simulate(t, [
         ...opening(local), reply([]), reply(message),

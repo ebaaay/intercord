@@ -85,20 +85,22 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
         let queued = false;
         let streaming = !!live && !!liveDelivery;
         const key = crypto.randomUUID();
+        function revoke() {
+            stopped = true;
+            clearTimeout(timer);
+            sync.invalidate();
+            setMessages(undefined);
+            setOffline(true);
+            if (streaming) live?.unwatch(key).catch(() => {});
+            streaming = false;
+            onRevoked.current();
+        }
         async function subscribe() {
             if (!live || !streaming) return;
             try {
                 let notice = await live.watch(key, address, origin, id, channel.id);
                 while (!stopped && notice !== "closed") {
-                    if (notice === "revoked") {
-                        sync.invalidate();
-                        setMessages(undefined);
-                        setOffline(true);
-                        stopped = true;
-                        live.unwatch(key).catch(() => {});
-                        onRevoked.current();
-                        break;
-                    }
+                    if (notice === "revoked") return revoke();
                     if (notice === "resync") refreshDirectory.current();
                     if (notice !== "idle") poll();
                     notice = await live.nextUpdate(key);
@@ -127,6 +129,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
                 const accept = sync.beginRead();
                 const page = await Native.history(address, origin, id, channel.id);
                 if (stopped) return;
+                if (page === "revoked") return revoke();
                 if (!accept()) {
                     queued = true;
                     return;

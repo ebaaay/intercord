@@ -55,6 +55,35 @@ test("web is credential-free, bounded, and read-only even after discovery", asyn
     await assert.rejects(api.discover("chat.example"), /Oversized/);
 });
 
+test("web history signals only an HTTP 403, never a response body or an offline error", async t => {
+    const client = createWebClient("chat.example");
+    const chat = { id: "chat", name: "chat", topic: "", category: "Channels", type: "text" };
+    const docs = [discovery, { id: "community", name: "Retro" }, {
+        channels: [chat, { ...chat, id: "other", name: "other" }], members: []
+    }, [], "revoked"];
+    const responses = [500, 429, 403];
+    const paths = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+        paths.push(new URL(url).pathname);
+        assert.equal(options.credentials, "omit");
+        if (docs.length) return Response.json(docs.shift());
+        if (responses.length) return new Response(null, { status: responses.shift() });
+        if (url.endsWith("/other/messages")) return Response.json([]);
+        throw new Error("Unexpected HTTP status 403");
+    });
+    const server = await client.community("chat.example");
+    const read = channel => client.history("chat.example", server.origin, server.id, channel);
+    assert.deepEqual(await read("chat"), []);
+    await assert.rejects(read("chat")); // A 200 body cannot impersonate a transport decision.
+    for (let i = 0; i < 2; i++) await assert.rejects(read("chat"), /unavailable/);
+    assert.equal(await read("chat"), "revoked");
+    assert.deepEqual(await read("other"), []);
+    await assert.rejects(read("chat"), /Unexpected HTTP status 403/);
+    assert.deepEqual(paths.slice(3), [
+        ...Array(5).fill("/v1/channels/chat/messages"), "/v1/channels/other/messages", "/v1/channels/chat/messages"
+    ]);
+});
+
 test("web rejects a broken emoji in JSON metadata before requesting channels", async t => {
     const docs = [discovery, { id: "community", name: "Retro \uDFAE" }, { channels: [], members: [] }];
     const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(docs.shift()));

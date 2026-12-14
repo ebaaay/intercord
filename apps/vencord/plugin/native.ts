@@ -4,7 +4,7 @@ import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { type Connection, createChat } from "./chat";
+import { type Connection, createChat, ForbiddenResponse } from "./chat";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
@@ -86,7 +86,8 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
                 return;
             }
             if (response.statusCode !== 200) {
-                reject(new Error(`Unexpected HTTP status ${response.statusCode}`));
+                const Failure = response.statusCode === 403 ? ForbiddenResponse : Error;
+                reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
             const tooLarge = () => {
