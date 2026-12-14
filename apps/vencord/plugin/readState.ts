@@ -45,6 +45,60 @@ function hydrate<T>(key: string, loaded: (value: T | undefined) => void, unavail
     };
 }
 
+// Match the last value confirmed in this visit, including older records without
+// pins. Never replace unfamiliar fields or another tab's choices on a retry.
+function unchanged(stored?: string | Preferences, confirmed?: string | Preferences) {
+    if (stored === confirmed) return true;
+    if (!stored || !confirmed || typeof stored === "string" || typeof confirmed === "string") return false;
+    function sameIds(a?: Set<string>, b?: Set<string>) {
+        return a === b || !!a && !!b && a.size === b.size && [...a].every(id => b.has(id));
+    }
+    return Object.keys(stored).every(key => ["seen", "pinned", "muted", "hideMuted"].includes(key)) &&
+        stored.hideMuted === confirmed.hideMuted && sameIds(stored.pinned, confirmed.pinned) &&
+        sameIds(stored.muted, confirmed.muted) && stored.seen?.size === confirmed.seen?.size &&
+        [...stored.seen ?? []].every(([channel, id]) => confirmed.seen.get(channel) === id);
+}
+
+function preference<T extends string | Preferences>(key: string, loaded: (value: T | undefined) => void, unavailable?: () => void) {
+    let active = true;
+    let revision = 0;
+    let saved = 0;
+    let confirmed: T | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    const conflict = Symbol();
+    const stopReading = hydrate<T>(key, value => {
+        confirmed = value;
+        loaded(value);
+    }, unavailable);
+
+    function write(value: T) {
+        if (!active) return;
+        clearTimeout(timer);
+        const current = ++revision;
+        async function attempt(retry: number) {
+            try {
+                if (!retry) await DataStore.set(key, value);
+                else await DataStore.update<T>(key, stored => {
+                    // The comparison and write share one IndexedDB transaction.
+                    // Throwing skips the put, even when the key no longer exists.
+                    if (!active || current !== revision || !unchanged(stored, confirmed)) throw conflict;
+                    return value;
+                });
+                if (current > saved) {
+                    saved = current;
+                    confirmed = value;
+                }
+            } catch (error) {
+                if (error !== conflict && active && current === revision && retry < 3) {
+                    timer = setTimeout(() => attempt(retry + 1), 1000 * 2 ** retry);
+                }
+            }
+        }
+        attempt(0);
+    }
+    return { write, stop() { active = false; stopReading(); clearTimeout(timer); } };
+}
+
 // Open a usable fallback on failure. A late read must neither navigate away
 // from it nor persist it as a choice. Only an explicit selection can do that.
 export function trackLastChannel(key: string, open: (id?: string) => void) {
@@ -57,15 +111,15 @@ export function trackLastChannel(key: string, open: (id?: string) => void) {
         open(id);
     }
     function choose(id: string) {
-        if (ready) DataStore.set(key, id).catch(() => {});
+        if (ready) writer.write(id);
         else pending = id;
     }
-    const stop = hydrate<string>(key, saved => {
+    const writer = preference<string>(key, saved => {
         ready = true;
         show(saved);
         if (pending) choose(pending);
     }, () => show());
-    return { choose, stop };
+    return { choose, stop: writer.stop };
 }
 
 // Observe the bottom edge, not the whole message: a tall post may never fit
@@ -287,13 +341,14 @@ export function createReadTracker(channels: Channel[]) {
             return !!save;
         },
         subscribe(key: string, notify: () => void) {
-            const stop = hydrate<Preferences>(key, stored => {
-                seen = stored?.seen ?? new Map();
-                pinned = stored?.pinned ?? new Set();
-                muted = stored?.muted ?? new Set();
+            const writer = preference<Preferences>(key, stored => {
+                // Neither hydration nor subsequent edits may mutate a confirmed snapshot.
+                seen = new Map(stored?.seen);
+                pinned = new Set(stored?.pinned);
+                muted = new Set(stored?.muted);
                 hideMuted = stored?.hideMuted ?? false;
                 save = () => {
-                    DataStore.set(key, { seen, pinned, muted, hideMuted }).catch(() => {});
+                    writer.write({ seen: new Map(seen), pinned: new Set(pinned), muted: new Set(muted), hideMuted });
                     notify();
                 };
                 let changed = false;
@@ -307,7 +362,7 @@ export function createReadTracker(channels: Channel[]) {
                 notify();
             });
             return () => {
-                stop();
+                writer.stop();
                 save = undefined;
                 pending.length = 0;
                 early.clear();
