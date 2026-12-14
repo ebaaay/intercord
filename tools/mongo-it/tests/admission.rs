@@ -8,6 +8,7 @@ mod replica;
 use intercord_storage::admission::{
     plan, Invite, InviteDigest, Member, Membership, Method, Plan, Policy, Request, Scope,
 };
+use intercord_storage_mongo::{Admission, State, Store, StoreError};
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
     error::{Error, Result},
@@ -337,9 +338,27 @@ fn fresh_replica_restore() -> Result<()> {
     verify(&client, expires, Some(winner), true)?;
     let loser = if winner == "alice" { "bob" } else { "alice" };
     let retry = request(HOST, winner);
+    let loser_request = request(HOST, loser);
+    let spare = request(OTHER_HOST, "alice");
+
+    // Read the imported rows through the private adapter before replaying
+    // them with the synthetic writer. Neither path may change any collection.
+    let host = Store::new(&client, "intercord_test", HOST);
+    assert_eq!(host.recover(retry.member), Ok(State::Active(1)));
+    assert_eq!(host.recover(loser_request.member), Ok(State::Inactive(0)));
+    assert_eq!(host.admit(retry), Ok(Admission::Retry(1)));
+    assert_eq!(host.admit(loser_request), Err(StoreError::Denied));
+
+    // A second debit really is possible on the independent host.
+    let other = Store::new(&client, "intercord_test", OTHER_HOST);
+    assert_eq!(other.recover(spare.member), Ok(State::Active(1)));
+    assert!(DateTime::now().timestamp_millis() < expires);
+    assert_eq!(other.admit(spare), Ok(Admission::Retry(1)));
+    verify(&client, expires, Some(winner), true)?;
+
     assert_eq!(join(&client, HOST, retry, Mode::Normal)?, Outcome::Retry(1));
     assert_eq!(
-        join(&client, HOST, request(HOST, loser), Mode::Normal)?,
+        join(&client, HOST, loser_request, Mode::Normal)?,
         Outcome::Denied
     );
     assert_eq!(
@@ -349,12 +368,7 @@ fn fresh_replica_restore() -> Result<()> {
     // The independent host still has a spare use. A retry must not debit it.
     assert!(DateTime::now().timestamp_millis() < expires);
     assert_eq!(
-        join(
-            &client,
-            OTHER_HOST,
-            request(OTHER_HOST, "alice"),
-            Mode::Normal
-        )?,
+        join(&client, OTHER_HOST, spare, Mode::Normal)?,
         Outcome::Retry(1)
     );
     verify(&client, expires, Some(winner), true)
