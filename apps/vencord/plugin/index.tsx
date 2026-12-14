@@ -98,6 +98,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [name, setName] = useState(pin?.name ?? "");
     const [input, setInput] = useState(pin?.address ?? "");
     const [position, setPosition] = useState(String(pin?.after ?? 1));
+    const [, refreshValidation] = useState(0);
     const address = canonicalAddress(input);
     const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
     const error = duplicate ? "This server is already in your sidebar."
@@ -110,6 +111,10 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
         const next = { name: name.trim(), address, after: Number(position) };
         // Vencord wraps stored entries in proxies that Electron cannot clone over IPC.
         const pins = settings.plain.pins ?? [];
+        if (pins.some(p => p.address === address && p.address !== pin?.address)) {
+            refreshValidation(revision => revision + 1);
+            return;
+        }
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
         modal.onClose();
     }
