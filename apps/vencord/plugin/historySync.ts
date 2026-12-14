@@ -29,3 +29,8 @@ export function createHistorySync() {
 
     return { beginRead, write, invalidate };
 }
+
+// A confirmation can outlive the conversation. Block new actions, not writes already in flight.
+export function guardHistoryWrite<Args extends unknown[]>(viewOpen: { current: boolean; }, write: (...args: Args) => Promise<void>) {
+    return (...args: Args) => viewOpen.current ? write(...args) : Promise.reject(new Error("Channel view is closed"));
+}

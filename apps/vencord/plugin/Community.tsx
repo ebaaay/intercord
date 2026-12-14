@@ -25,7 +25,7 @@ import {
     changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     type ChannelDrafts, type Draft, type DraftChange, type SendDraft
 } from "./draft";
-import { createHistorySync } from "./historySync";
+import { createHistorySync, guardHistoryWrite } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
@@ -78,9 +78,14 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const sync = useMemo(createHistorySync, []);
+    const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
     const onRevoked = useRef(revoked);
     onRevoked.current = revoked;
+    useLayoutEffect(() => {
+        viewOpen.current = true;
+        return () => { viewOpen.current = false; };
+    }, []);
     useEffect(() => {
         let stopped = false;
         let timer: ReturnType<typeof setTimeout>;
@@ -89,6 +94,7 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
         let streaming = !!live && !!liveDelivery;
         const key = crypto.randomUUID();
         function revoke() {
+            viewOpen.current = false;
             stopped = true;
             clearTimeout(timer);
             sync.invalidate();
@@ -196,7 +202,12 @@ function useHistory({ address, server: { origin, id, liveDelivery }, channel, re
         // A faster history poll can suppress the page update, not the verified deletion.
         confirmDeleted();
     }
-    return { messages, offline, send, edit, remove, refresh };
+    return {
+        messages, offline, refresh,
+        send: guardHistoryWrite(viewOpen, send),
+        edit: guardHistoryWrite(viewOpen, edit),
+        remove: guardHistoryWrite(viewOpen, remove)
+    };
 }
 
 function groupingRecord(message: Message) {
