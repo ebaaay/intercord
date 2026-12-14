@@ -224,6 +224,18 @@ fn two_members_and_restart() {
         .push(sent["message"].clone());
     assert!(fresh.send(history("newB")) == after_revoke);
 
+    // Keep MongoDB running and recreate the worker's process-local grants.
+    drop(other);
+    drop(fresh);
+    let mut fresh = Port::start(&fixture);
+    fresh.reject(history("rejoin"), "unauthorized");
+    fresh.reject(post("rejoin", "one 🟢"), "unauthorized");
+    fresh.reject(history("newB"), "unauthorized");
+
+    let resume = fresh.send(proof(&b, "restartB", None));
+    assert!(resume["active"] == true && resume["member"] == b && resume["revision"] == 1);
+    assert!(fresh.send(history("restartB")) == after_revoke);
+
     // A new author's budget is independent of both prior authors. An
     // identical retry is free even after all ten writes have committed.
     let c = format!("m_{}", "c".repeat(43));
@@ -248,7 +260,7 @@ fn two_members_and_restart() {
         .delete_one(doc! {"_id":key()})
         .run()
         .checked();
-    fresh.reject(history("newB"), "unavailable");
-    fresh.reject(post("newB", "two"), "unavailable");
+    fresh.reject(history("restartB"), "unavailable");
+    fresh.reject(post("restartB", "two"), "unavailable");
     check(&fixture, false);
 }
