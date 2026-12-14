@@ -466,6 +466,26 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
     const { messages, offline, send, refresh, edit, remove } = useHistory(room);
+    const titleText = useRef<HTMLElement>(null);
+    const historyAlert = useRef<HTMLDivElement | null>(null);
+    const retryFocusScope = useRef<string | undefined>(undefined);
+    const scope = JSON.stringify([room.address, server.origin, server.id, channel.id, channel.discordId,
+        room.session?.visit, room.session?.memberId]);
+    const bindHistoryAlert = useMemo(() => (node: HTMLDivElement | null) => {
+        // Capture ownership while the old Retry is still attached.
+        retryFocusScope.current = !node && historyAlert.current?.contains(document.activeElement) ? scope : undefined;
+        historyAlert.current = node;
+    }, [scope]);
+    useLayoutEffect(() => {
+        const restore = retryFocusScope.current === scope;
+        retryFocusScope.current = undefined;
+        const title = titleText.current;
+        if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
+        const heading = title.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,[role="heading"]');
+        if (!heading) return;
+        if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+    }, [scope, offline, messages]);
     const actions = !room.session && server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
             // A context menu can stay open while delivery settles.
@@ -487,12 +507,12 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
             </label>
         </>}>
             <Header.ChannelIcon icon={Icon} />
-            <Header.Title wrapperClassName="ic-channel-title"><bdi className="ic-ellipsis">{channel.name}</bdi></Header.Title>
+            <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
     return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
         chat={<main className={chat.chatContent}>
-                {offline && <div className="ic-status" role="alert">
+                {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
