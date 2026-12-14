@@ -1,4 +1,4 @@
-import type { Message } from "./chat";
+import type { Channel, Message } from "./chat";
 
 export interface Draft {
     text: string;
@@ -10,6 +10,31 @@ export interface Draft {
 
 export type DraftChange = Draft | ((current: Draft) => Draft);
 export type SendDraft = (draft: Draft, nonce: string) => Promise<void>;
+
+// A directory refresh can reuse a local ID for a different wire channel.
+// Use the same identity for stored drafts and the mounted conversation.
+export function channelDraftKey(channel: Channel) {
+    return `${channel.id}:${channel.discordId ?? ""}`;
+}
+
+export interface ChannelDrafts {
+    owners: Map<string, symbol>;
+    drafts: Map<string, Draft>;
+}
+
+// A channel that disappeared and returned with the same IDs is a new lifetime.
+// Keep the token across renames so a pending delivery can still settle.
+export function syncChannelDrafts(channels: Channel[], previous?: ChannelDrafts): ChannelDrafts {
+    const owners = new Map<string, symbol>();
+    const drafts = new Map<string, Draft>();
+    for (const channel of channels) {
+        const key = channelDraftKey(channel);
+        owners.set(key, previous?.owners.get(key) ?? Symbol());
+        const draft = previous?.drafts.get(key);
+        if (draft) drafts.set(key, draft);
+    }
+    return { owners, drafts };
+}
 
 export function updateChannelDraft(drafts: Map<string, Draft>, channel: string, change: DraftChange) {
     const current = drafts.get(channel) ?? { text: "" };

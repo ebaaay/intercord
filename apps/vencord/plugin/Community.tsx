@@ -21,7 +21,10 @@ import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
-import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import {
+    changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
+    type ChannelDrafts, type Draft, type DraftChange, type SendDraft
+} from "./draft";
 import { createHistorySync } from "./historySync";
 import { createDirectoryRefresh } from "./directoryRefresh";
 
@@ -439,7 +442,9 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
 function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props) {
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
-    const [server, setServer] = useState<Directory>();
+    const [view, setView] = useState<ChannelDrafts & { server: Directory; channel?: Channel; }>();
+    const server = view?.server;
+    const channel = view?.channel;
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useReadState(accountId, address, server);
     useLayoutEffect(() => {
@@ -447,9 +452,7 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
         reads.set(address, read);
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
-    const [channel, select] = useState<Channel>();
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
-    const [drafts, setDrafts] = useState(new Map<string, Draft>());
     const refreshDirectory = useRef<() => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
@@ -460,14 +463,16 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
         if (!server) return;
         const { refresh: check, stop } = createDirectoryRefresh(server, () => Native.community(address), next => {
             if (!next) {
-                setDrafts(new Map());
-                select(undefined);
-                setServer(undefined);
+                setView(undefined);
                 setFailed(true);
                 return;
             }
-            select(current => next.channels.find(c => c.id === current?.id) ?? next.channels[0]);
-            setServer(next);
+            // A revoke can retire this directory while the refresh is in flight.
+            setView(current => current?.server !== server ? current : {
+                server: next,
+                channel: next.channels.find(c => c.id === current.channel?.id) ?? next.channels[0],
+                ...syncChannelDrafts(next.channels, current)
+            });
         }, () => document.hidden, resumeDirectory);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
@@ -486,8 +491,8 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             if (stopped) return;
             const key = `intercord:last-channel:${accountId}:${data.domain}:${data.id}`;
             lastChannel.current = trackLastChannel(key, saved => {
-                select(data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general") ?? data.channels[0]);
-                setServer(data);
+                const initial = data.channels.find(c => c.id === saved) ?? data.channels.find(c => c.type === "text" && c.name === "general");
+                setView({ server: data, channel: initial ?? data.channels[0], ...syncChannelDrafts(data.channels) });
             });
         }).catch(() => {
             if (!stopped) setFailed(true);
@@ -504,12 +509,14 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
     }, [server, channel]);
 
+    const draftKey = channel && channelDraftKey(channel);
+    const owner = draftKey && view?.owners.get(draftKey);
     return <>
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={next => {
-                    select(next);
+                    setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
                 }} />} />, sidebar)}
         <div className="ic-community" onKeyDownCapture={event => {
@@ -523,21 +530,25 @@ function Session({ reads, address, accountId, sidebar, onMenu, onInvite }: Props
             }
         }
     }}>
-            {server && channel ? <Conversation markRead={read.markRead} key={channel.id} room={{ ids, server, address, channel, refreshDirectory,
+            {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, refreshDirectory,
                 beginDelete: read.beginDelete,
-                revoked: () => {
-                    setServer(current => current && { ...current, channels: current.channels.filter(c => c.id !== channel.id) });
-                    select(server.channels.find(c => c.id !== channel.id));
-                    setDrafts(previous => {
-                        const next = new Map(previous);
-                        next.delete(channel.id);
-                        return next;
-                    });
-                }
+                revoked: () => setView(current => {
+                    if (!current || current.owners.get(draftKey) !== owner) return current;
+                    const channels = current.server.channels.filter(c => c.id !== channel.id);
+                    return {
+                        server: { ...current.server, channels },
+                        channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                        ...syncChannelDrafts(channels, current)
+                    };
+                })
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
-                draft={drafts.get(channel.id) ?? { text: "" }}
-                update={change => setDrafts(old => updateChannelDraft(old, channel.id, change))} />
+                draft={view.drafts.get(draftKey) ?? { text: "" }}
+                update={change => setView(current => {
+                    if (!current || current.owners.get(draftKey) !== owner) return current;
+                    const drafts = updateChannelDraft(current.drafts, draftKey, change);
+                    return drafts === current.drafts ? current : { ...current, drafts };
+                })} />
                 : <div className="ic-loading" role="status">
                     {failed ? <>
                         <span>Couldn’t open <bdi>{address}</bdi>.</span>
