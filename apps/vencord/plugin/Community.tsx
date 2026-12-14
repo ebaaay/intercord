@@ -423,7 +423,8 @@ function Conversation({ markRead, room, draft, update, expanded, toggle }: {
     const { messages, offline, send, refresh, edit, remove } = useHistory(room);
     const actions = server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
-            if (!draft.sending) update(changeDraft(draft, draft.text, message));
+            // A context menu can stay open while delivery settles.
+            update(current => changeDraft(current, current.text, message));
         }
     } : undefined;
     const [query, setFilter] = useState<MessageQuery>("");

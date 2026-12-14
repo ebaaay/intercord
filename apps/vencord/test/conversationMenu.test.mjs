@@ -4,13 +4,14 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
+import { changeDraft, deliverDraft, updateChannelDraft } from "../plugin/draft.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
 function fixture(messages) {
     const state = [messages];
-    let cursor, input, menu, rows;
+    let cursor, input, menu, rows, row;
     const stub = () => {};
     const host = {
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
@@ -21,13 +22,15 @@ function fixture(messages) {
             const index = cursor++;
             return [state[index] ?? initial, value => { state[index] = value; }];
         },
+        getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget: stub, handleSearchKey
     };
     const React = {
         createElement(type, props, ...children) {
             if (type === "input") input = props;
-            if (props?.message) rows.push(props.message.id);
+            if (props?.onContextMenuCapture) row = props;
+            if (props?.message) rows.push(props);
             return { ...props, type, children };
         }
     };
@@ -41,13 +44,16 @@ function fixture(messages) {
         runInNewContext(outputText, { exports, React, require: () => host });
         return exports;
     }
+    Object.assign(host, load("MessageMenu.tsx"));
+    host.bindMessageMenu("menu", handlers => handlers);
+    const { DiscordMessage } = load("DiscordMessage.tsx");
     const { openMemberMenu } = load("MemberRoles.tsx");
     const { Conversation } = load("Community.tsx", "\nexport { Conversation };");
-    return members => {
+    return (members, draft, update) => {
         cursor = 0;
         rows = [];
-        const room = { server: { members }, channel: { id: "general", name: "general" } };
-        const view = Conversation({ room, expanded: true });
+        const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general" } };
+        const view = Conversation({ room, expanded: true, draft, update });
         const transcript = view.chat.children.find(child => child?.messages);
         transcript.type(transcript);
         function select(member) {
@@ -56,7 +62,12 @@ function fixture(messages) {
             assert.equal(item.label, "Messages by " + member.name);
             item.action();
         }
-        return { select, rows, input, clear: () => transcript.find("") };
+        function openReply(message) {
+            DiscordMessage(rows.find(props => props.message === message));
+            row.onContextMenuCapture({ target: { closest: () => null }, preventDefault: stub, stopPropagation: stub });
+            return menu.reply;
+        }
+        return { select, rows: rows.map(props => props.message.id), input, openReply, clear: () => transcript.find("") };
     };
 }
 
@@ -93,4 +104,41 @@ test("Messages by selects one member, not namesakes, partial names or mentions",
     assert.ok(prevented);
     assert.equal(view().input.value, "");
     assert.deepEqual(view().rows, messages.map(m => m.id));
+});
+
+test("choosing Reply from an open menu uses the draft at selection time", async () => {
+    const parent = { id: "parent", authorId: "ren", content: "Hello", createdAt: "2026-01-01T00:00:00Z" };
+    const other = { ...parent, id: "other" };
+    const render = fixture([parent, other]);
+    let drafts = new Map([["general", { text: "First", plain: true }]]);
+    const current = () => drafts.get("general");
+    const update = change => { drafts = updateChannelDraft(drafts, "general", change); };
+    const open = (target = parent) => render([], current(), update).openReply(target);
+    const acknowledgement = Promise.withResolvers();
+    const sent = deliverDraft(current(), update, () => acknowledgement.promise);
+    const choose = open();
+    acknowledgement.resolve();
+    assert.equal(await sent, true);
+    render([], current(), update); // The open menu still owns its original callback.
+    choose();
+    assert.deepEqual(current(), { text: "", plain: true, reply: parent });
+
+    for (const target of [parent, other]) {
+        update(changeDraft(current(), "Second", parent));
+        const retry = Promise.withResolvers();
+        const delivery = deliverDraft(current(), update, () => retry.promise);
+        const pending = current();
+        open(other)(); // Selecting while the write is still pending must do nothing.
+        assert.equal(current(), pending);
+
+        const select = open(target);
+        retry.reject(new Error("Offline"));
+        assert.equal(await delivery, false);
+        const failed = current();
+        assert.equal(failed.failedNonce, pending.sending.nonce);
+        render([], current(), update);
+        select();
+        if (target === parent) assert.equal(current(), failed);
+        else assert.deepEqual(current(), { text: "Second", plain: true, reply: other });
+    }
 });
