@@ -4,12 +4,12 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-import { changeDraft, deliverDraft, updateChannelDraft } from "../plugin/draft.ts";
+import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
-function fixture(messages) {
+function fixture(messages, requestAnimationFrame = assert.fail) {
     const state = [messages];
     let cursor, input, menu, rows, row;
     const stub = () => {};
@@ -24,7 +24,8 @@ function fixture(messages) {
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
-        useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget: stub, handleSearchKey
+        useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey,
+        ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {
         createElement(type, props, ...children) {
@@ -41,7 +42,7 @@ function fixture(messages) {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
         });
         const exports = {};
-        runInNewContext(outputText, { exports, React, require: () => host });
+        runInNewContext(outputText, { exports, React, requestAnimationFrame, require: () => host });
         return exports;
     }
     Object.assign(host, load("MessageMenu.tsx"));
@@ -49,7 +50,7 @@ function fixture(messages) {
     const { DiscordMessage } = load("DiscordMessage.tsx");
     const { openMemberMenu } = load("MemberRoles.tsx");
     const { Conversation } = load("Community.tsx", "\nexport { Conversation };");
-    return (members, draft, update) => {
+    return (members, draft = { text: "" }, update) => {
         cursor = 0;
         rows = [];
         const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general" } };
@@ -67,7 +68,11 @@ function fixture(messages) {
             row.onContextMenuCapture({ target: { closest: () => null }, preventDefault: stub, stopPropagation: stub });
             return menu.reply;
         }
-        return { select, rows: rows.map(props => props.message.id), input, openReply, clear: () => transcript.find("") };
+        function composer() {
+            const element = view.chat.children.find(child => child?.draft);
+            return element.type(element);
+        }
+        return { select, composer, rows: rows.map(props => props.message.id), input, openReply, clear: () => transcript.find("") };
     };
 }
 
@@ -140,5 +145,48 @@ test("choosing Reply from an open menu uses the draft at selection time", async 
         select();
         if (target === parent) assert.equal(current(), failed);
         else assert.deepEqual(current(), { text: "Second", plain: true, reply: other });
+    }
+});
+
+test("keyboard activation of the reply bar follows the jump without stealing later focus", () => {
+    const reply = { id: "parent", authorId: "ren", content: "Hello", createdAt: "2026-01-01T00:00:00Z" };
+    for (const fallback of [false, true]) {
+        let frame;
+        const render = fixture([reply], callback => { frame = callback; });
+        const view = () => render([], { text: "draft", reply }, assert.fail);
+        for (const mode of ["visible", "filtered", "moved", "unmounted", "pointer"]) {
+            const deferred = mode !== "visible" && mode !== "pointer";
+            view().input.onChange({ target: { value: deferred ? "unrelated" : "" } });
+            const footer = view().composer();
+            const bar = footer.children[0];
+            const jump = fallback ? bar.fallback().children[0].children[0].children[0].onClick : bar.children[0].jump;
+            const calls = [];
+            const trigger = {};
+            const ownerDocument = { activeElement: trigger };
+            const row = {
+                ownerDocument,
+                scrollIntoView: options => calls.push(options.block),
+                querySelector: selector => selector === '[role="article"]'
+                    ? { focus: options => calls.push(options.preventScroll) } : null
+            };
+            let visible = view().rows.includes(reply.id);
+            footer.ref.current = { closest: scope => scope === ".ic-community" ? {
+                querySelector: selector => visible && selector === "#ic-post-parent" ? row : null
+            } : null };
+            const event = { detail: mode === "pointer" ? 1 : 0, currentTarget: trigger };
+            jump(event);
+            event.currentTarget = null;
+            if (deferred) {
+                assert.deepEqual(calls, []);
+                visible = view().rows.includes(reply.id);
+                assert.ok(visible);
+                if (mode === "moved") ownerDocument.activeElement = {};
+                if (mode === "unmounted") footer.ref.current = null;
+                frame();
+                frame = undefined;
+            }
+            const expected = mode === "unmounted" ? [] : mode === "pointer" || mode === "moved" ? ["center"] : ["center", true];
+            assert.deepEqual(calls, expected, mode);
+        }
     }
 });
