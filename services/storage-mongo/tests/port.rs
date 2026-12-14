@@ -210,6 +210,20 @@ fn two_members_and_restart() {
     fresh.reject(history("rejoin"), "unauthorized");
     assert!(fresh.send(history("newB")) == expected);
 
+    let mut request = post("newB", "still here");
+    request["nonce"] = json!("after-revoke");
+    let sent = fresh.send(request);
+    assert!(sent["ok"] == true && sent["replay"] == false);
+    assert!(sent["message"]["authorId"] == b && sent["message"]["content"] == "still here");
+
+    fresh.reject(post("rejoin", "one 🟢"), "unauthorized");
+    let mut after_revoke = expected;
+    after_revoke["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(sent["message"].clone());
+    assert!(fresh.send(history("newB")) == after_revoke);
+
     // A new author's budget is independent of both prior authors. An
     // identical retry is free even after all ten writes have committed.
     let c = format!("m_{}", "c".repeat(43));
