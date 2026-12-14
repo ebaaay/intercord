@@ -1,9 +1,36 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeDraft, clearSentDraft, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
+import { changeDraft, channelDraftKey, clearSentDraft, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft } from "../plugin/draft.ts";
 
 const reply = { id: "parent", discordId: "44" };
 const draft = { text: "Hi", reply, failedNonce: "retry", plain: true };
+
+test("directory refresh keeps renamed drafts but drops removed and remapped channels", () => {
+    const general = { id: "general", discordId: "11" };
+    const news = { id: "news" };
+    const key = channelDraftKey(general);
+    const other = { text: "Stay here" };
+    const original = syncChannelDrafts([general, news]);
+    original.drafts.set(key, draft);
+    original.drafts.set(channelDraftKey(news), other);
+    const renamed = syncChannelDrafts([news, { ...general, name: "lobby" }], original);
+    assert.equal(renamed.drafts.get(key), draft);
+    assert.equal(renamed.owners.get(key), original.owners.get(key));
+    for (const replacement of [{ ...general, discordId: "12" }, { id: "general" }, { id: "new", discordId: "11" }]) {
+        assert.notEqual(channelDraftKey(replacement), key);
+        const kept = syncChannelDrafts([replacement, news], original);
+        assert.equal(kept.owners.has(key), false);
+        assert.equal(kept.drafts.size, 1);
+        assert.equal(kept.drafts.get(channelDraftKey(news)), other);
+    }
+    const removed = syncChannelDrafts([news], original);
+    const restored = syncChannelDrafts([general, news], removed);
+    assert.equal(restored.drafts.has(key), false);
+    assert.notEqual(restored.owners.get(key), original.owners.get(key));
+    assert.equal(restored.owners.get(channelDraftKey(news)), original.owners.get(channelDraftKey(news)));
+    assert.equal(syncChannelDrafts([], original).drafts.size, 0);
+    assert.equal(original.drafts.get(key), draft);
+});
 
 test("reselecting a reply or receiving the same editor value preserves retry identity", () => {
     assert.equal(changeDraft(draft, draft.text, { ...reply }), draft);
