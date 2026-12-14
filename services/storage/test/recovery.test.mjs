@@ -66,11 +66,14 @@ function rebuild(data) {
         bindings.set(member.subject, member.id); // One independently pinned issuer.
     });
     check(members.get(ownerId)?.status === "active");
+    const unaudited = new Map();
     const invites = index(data.invites, invite => {
         fields(invite, "id uses redeemedBy");
         check(Number.isSafeInteger(invite.uses) && invite.uses > 0 && Array.isArray(invite.redeemedBy) &&
-            invite.redeemedBy.length <= invite.uses && invite.redeemedBy.every(key => members.has(key)) &&
-            new Set(invite.redeemedBy).size === invite.redeemedBy.length);
+            invite.redeemedBy.length <= invite.uses && invite.redeemedBy.every(key => members.has(key)));
+        const pending = new Set(invite.redeemedBy);
+        check(pending.size === invite.redeemedBy.length);
+        unaudited.set(invite.id, pending);
     });
     const channels = index(data.channels, channel => {
         fields(channel, "id permissionOverwrites");
@@ -97,10 +100,11 @@ function rebuild(data) {
         fields(event, "id action memberId target");
         const { action, memberId, target } = event;
         check(members.has(memberId));
-        if (action === "invite-used") check(invites.get(target)?.redeemedBy.includes(memberId));
+        if (action === "invite-used") check(unaudited.get(target)?.delete(memberId));
         else if (action === "message-deleted") check(messages.get(target)?.deleted);
         else check(action === "member-left" && target === memberId);
     });
+    for (const pending of unaudited.values()) check(pending.size === 0);
     return { scope, issuer, ownerId, roles, members, invites, channels, messages, audit, bindings, nonces, sessions: new Map() };
 }
 
@@ -193,4 +197,26 @@ test("wrong scope, duplicate keys, dangling references and an invalid final even
     const source = restore(golden);
     source.members.get("bob").credential = "synthetic-credential";
     assert.throws(() => snapshot(source), invalid);
+});
+
+test("each invite redemption needs exactly one matching audit event", () => {
+    const data = JSON.parse(golden);
+    const [event] = data.audit;
+    // Bob left and now rejoins using the same second invite as Alice.
+    Object.assign(data.members.find(row => row.id === "bob"), { status: "active", generation: 3 });
+    data.invites.push({ id: "second", uses: 2, redeemedBy: ["alice", "bob"] });
+    data.audit.push({ ...event, id: "e4", memberId: "alice", target: "second" });
+    data.audit.push({ ...event, id: "e5", target: "second" });
+    const bytes = encode(data);
+    assert.deepEqual(snapshot(restore(bytes)), bytes);
+
+    const missing = structuredClone(data);
+    missing.audit.shift();
+    assert.throws(() => restore(encode(missing)), invalid);
+    const duplicate = structuredClone(data);
+    duplicate.audit.push({ ...event, id: "e6" });
+    assert.throws(() => restore(encode(duplicate)), invalid);
+    // Matching totals alone miss a duplicate of one pair and the loss of another.
+    data.audit.at(-1).target = event.target;
+    assert.throws(() => restore(encode(data)), invalid);
 });
