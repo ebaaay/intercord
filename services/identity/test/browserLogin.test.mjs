@@ -50,7 +50,7 @@ function fixture(t, options) {
 }
 
 async function loopback(t, {
-    pause, failSink, name = destination.name, now, publish, nativeValues = [], env = config.env, paired = false
+    pause, failSink, review = destination, name = review.name, now, publish, nativeValues = [], env = config.env, paired = false
 } = {}) {
     const site = env.INTERCORD_OAUTH_ORIGIN;
     const clock = { ms: 1000 };
@@ -96,7 +96,7 @@ async function loopback(t, {
         if (failSink) throw new Error("private-sink-error");
     }
 
-    const configured = { ...destination, name };
+    const configured = { ...review, name };
     const app = await create(t, {
         ...config, env, destination: configured, mockFetch, now: now ?? (() => clock.ms),
         publish: paired ? undefined : publish ?? collect
@@ -266,7 +266,7 @@ test("paired browser: only a same-origin handle POST opens review; explicit canc
     denied(await f.send("/pair", undefined, [["handle", attempt.handle], ["handle", attempt.handle]], headers));
     const { cookie, nonce, body } = await attempt.pair();
     for (const text of ["Arcade &amp; Friends", destination.domain, target.origin, target.communityId])
-        assert.ok(body.includes(text));
+        assert.ok(body.replaceAll("<wbr>", "").includes(text));
     assert.deepEqual(f.calls, []);
     denied(await f.send("/pair", cookie, form, headers));
     const cancel = { action: "cancel", nonce };
@@ -475,7 +475,7 @@ test("consent uses the trimmed 100-code-point desktop metadata boundary", async 
     const pad = String.fromCodePoint(0x1F3AE);
     const label = pad.repeat(100);
     const f = await fixture(t, { name: " " + label + " " });
-    assert.ok((await f.prompt()).body.includes(">" + label + "<"));
+    assert.ok((await f.prompt()).body.replaceAll("<wbr>", "").includes(">" + label + "<"));
     for (const name of [label + pad, "one\u2028two", "one\u2029two"]) {
         await assert.rejects(create(t, {
             ...config, destination: { ...destination, name }, mockFetch: () => {}, now: () => 0, publish: () => {}
@@ -483,11 +483,52 @@ test("consent uses the trimmed 100-code-point desktop metadata boundary", async 
     }
 });
 
+test("long consent fields wrap without changing the destination or cancellation", async t => {
+    const domain = "a".repeat(63) + ".example";
+    const cluster = "e\u0301";
+    const review = {
+        name: "A" + cluster.repeat(40) + "<&>", domain, origin: "https://" + domain, communityId: "W".repeat(128)
+    };
+    const f = await fixture(t, { review });
+    const { body, cookie, nonce } = await f.prompt();
+    const fields = Array.from(body.matchAll(/<dd>(.*?)<\/dd>/g), match => match[1]);
+    assert.equal(fields.length, 4);
+    for (const field of fields) assert.ok(field.includes("<wbr>"));
+    assert.deepEqual(fields.map(field => field.replaceAll("<wbr>", "")), [
+        "<bdi>A" + cluster.repeat(40) + "&lt;&amp;&gt;</bdi>", domain, review.origin, review.communityId
+    ]);
+    assert.doesNotMatch(fields[0], /<wbr>\u0301/);
+    for (const field of fields.slice(1)) assert.ok(field.split("<wbr>").every(part => part.length > 0 && part.length <= 8));
+    redirect(await f.send("/consent", cookie, { nonce, action: "cancel" }, { origin: login }), "/cancelled");
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.received, []);
+});
+
+test("consent wraps multi-code-point names without breaking a grapheme", async t => {
+    guard(t);
+    const oversized = "a" + "\u0301".repeat(9);
+    const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+    for (const name of ["സ്വാഗതം".repeat(14), "வணக்கம்".repeat(14), "ආයුබෝවන්".repeat(12), "A" + oversized + "B"]) {
+        const f = await loopback(t, { name });
+        const { body } = await f.prompt();
+        const parts = body.match(/<bdi>(.*?)<\/bdi>/)[1].split("<wbr>");
+        assert.equal(parts.join(""), name);
+        const starts = new Set(Array.from(graphemes.segment(name), ({ index }) => index));
+        let offset = 0;
+        for (const part of parts) {
+            assert.ok(part && starts.has(offset));
+            assert.ok(Array.from(part).length <= 8 || part === oversized);
+            offset += part.length;
+        }
+    }
+});
+
 test("consent binds the displayed destination to one real broker exchange and one private result", async t => {
     const f = await fixture(t);
     const page = await f.prompt();
+    for (const label of ["Arcade &amp; Friends", destination.domain, target.origin, target.communityId])
+        assert.ok(page.body.replaceAll("<wbr>", "").includes(label));
     for (const label of [
-        "Arcade &amp; Friends", destination.domain, target.origin, target.communityId,
         '<form method="post" action="/consent">', 'name="action" value="approve"', 'name="action" value="cancel"'
     ]) assert.ok(page.body.includes(label));
     const browser = await f.approve(page);
