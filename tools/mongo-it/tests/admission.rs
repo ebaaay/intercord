@@ -12,10 +12,15 @@ use intercord_storage_mongo::{Admission, State, Store, StoreError};
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
     error::{Error, Result},
+    event::{command::CommandEvent, EventHandler},
     options::{ReadConcern, WriteConcern},
     sync::{Client, Collection},
 };
-use std::{sync::mpsc, thread, time::Duration};
+use std::{
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::Duration,
+};
 
 const HOST: Scope = Scope {
     origin: "https://chat.example",
@@ -330,6 +335,44 @@ fn last_invite_transaction() -> Result<()> {
     drill::capture(&client, &path, expires, winner.member.id)
 }
 
+// Only the synchronous store calls below use this client. Count CRUD attempts
+// before dispatch: an aborted or no-op write can leave the same final rows.
+fn observe_recovery() -> Result<(Client, impl Fn())> {
+    #[derive(Default)]
+    struct Counts {
+        member_reads: usize,
+        writes: usize,
+    }
+
+    let counts = Arc::new(Mutex::new(Counts::default()));
+    let observed = counts.clone();
+    let mut options = replica::options()?;
+    options.command_event_handler = Some(EventHandler::callback(move |event| {
+        let CommandEvent::Started(event) = event else {
+            return;
+        };
+        let mut seen = observed.lock().unwrap();
+        match event.command_name.as_str() {
+            "find"
+                if event.db == "intercord_test"
+                    && event.command.get_str("find") == Ok("members") =>
+            {
+                seen.member_reads += 1;
+            }
+            "insert" | "update" | "delete" | "findAndModify" | "bulkWrite" => seen.writes += 1,
+            _ => {} // Transaction controls are not data writes.
+        }
+    }));
+
+    let assert_read_only = move || {
+        let mut seen = counts.lock().unwrap();
+        assert!(seen.member_reads > 0, "missing membership read");
+        assert_eq!(seen.writes, 0, "unexpected write during recovery");
+        seen.member_reads = 0;
+    };
+    Ok((Client::with_options(options)?, assert_read_only))
+}
+
 #[test]
 #[ignore = "requires the private checkpoint and fresh target from tools/run-mongo-it.sh"]
 fn fresh_replica_restore() -> Result<()> {
@@ -343,17 +386,24 @@ fn fresh_replica_restore() -> Result<()> {
 
     // Read the imported rows through the private adapter before replaying
     // them with the synthetic writer. Neither path may change any collection.
-    let host = Store::new(&client, "intercord_test", HOST);
+    let (observed, assert_read_only) = observe_recovery()?;
+    let host = Store::new(&observed, "intercord_test", HOST);
     assert_eq!(host.recover(retry.member), Ok(State::Active(1)));
+    assert_read_only();
     assert_eq!(host.recover(loser_request.member), Ok(State::Inactive(0)));
+    assert_read_only();
     assert_eq!(host.admit(retry), Ok(Admission::Retry(1)));
+    assert_read_only();
     assert_eq!(host.admit(loser_request), Err(StoreError::Denied));
+    assert_read_only();
 
     // A second debit really is possible on the independent host.
-    let other = Store::new(&client, "intercord_test", OTHER_HOST);
+    let other = Store::new(&observed, "intercord_test", OTHER_HOST);
     assert_eq!(other.recover(spare.member), Ok(State::Active(1)));
+    assert_read_only();
     assert!(DateTime::now().timestamp_millis() < expires);
     assert_eq!(other.admit(spare), Ok(Admission::Retry(1)));
+    assert_read_only();
     verify(&client, expires, Some(winner), true)?;
 
     assert_eq!(join(&client, HOST, retry, Mode::Normal)?, Outcome::Retry(1));
