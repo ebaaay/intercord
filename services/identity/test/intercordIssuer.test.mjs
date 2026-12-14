@@ -176,7 +176,7 @@ test("issuer: strict native endpoint rejects browser context, subject injection 
         { origin: "https://other.test" }, { community_id: "other" }, { challenge: random() + "=" }]) {
         assert.notEqual((await s.send(path, { ...request, ...extra })).status, 200);
     }
-    const duplicate = JSON.stringify(request).replace("{", '{"intent":"join",');
+    const duplicate = `{"intent":"join",${JSON.stringify(request).slice(1)}`;
     assert.notEqual((await s.send(path, duplicate)).status, 200);
     assert.notEqual((await s.send(path + "?subject=202", request)).status, 200);
     assert.notEqual((await s.send(path, "x".repeat(1025))).status, 200);
