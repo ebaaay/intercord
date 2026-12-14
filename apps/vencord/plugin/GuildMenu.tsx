@@ -44,10 +44,15 @@ function Management({ edit, move, unpin }: Actions) {
     </>;
 }
 
+function muteToggle(read?: ReadState) {
+    return read && <Menu.MenuCheckboxItem id="hide-muted-channels" label={label("UwOLJO")} checked={read.hideMuted} action={read.toggleHide} />;
+}
+
 function LocalMenu(props: Actions) {
     return <Menu.Menu navId="intercord-pin" onClose={ContextMenuApi.closeContextMenu}>
         <Menu.MenuGroup>
             <Menu.MenuItem id="invite-people" label={label("Sd8Ixw")} action={props.invite} />
+            {muteToggle(props.read)}
         </Menu.MenuGroup>
         {Management(props)}
     </Menu.Menu>;
@@ -59,6 +64,8 @@ function ExternalMenu(props: Actions) {
     }), []);
     const menu = guildMenu({ guild, hideSettings: true });
     const read = props.read;
+    // Keep a way to reveal hidden channels even if the native menu omits the item.
+    let toggle = muteToggle(read);
     // The actual guild menu supplies group order, localized labels and presentation.
     // Never forward its callbacks, nested menus, permission checks or guild actions.
     function item(child: ReactNode): ReactNode {
@@ -69,8 +76,11 @@ function ExternalMenu(props: Actions) {
                 return <Menu.MenuItem id={id} label={text} disabled={!read?.unread.size} action={read?.markAll} />;
             case "invite-people":
                 return <Menu.MenuItem id={id} label={label("Sd8Ixw")} action={props.invite} />;
-            case "hide-muted-channels":
-                return read && <Menu.MenuCheckboxItem id={id} label={label("UwOLJO")} checked={read.hideMuted} action={read.toggleHide} />;
+            case "hide-muted-channels": {
+                const control = toggle;
+                toggle = undefined;
+                return control;
+            }
             default:
                 return null;
         }
@@ -84,6 +94,7 @@ function ExternalMenu(props: Actions) {
     // Cloning the shell would retain Discord's onSelect and other callbacks.
     return <Menu.Menu navId="intercord-pin" aria-label={menu.props["aria-label"]} onClose={ContextMenuApi.closeContextMenu}>
         {groups}
+        {toggle && <Menu.MenuGroup>{toggle}</Menu.MenuGroup>}
         {Management(props)}
     </Menu.Menu>;
 }

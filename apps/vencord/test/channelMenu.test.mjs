@@ -6,11 +6,11 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 // Capture the local virtualized row and the actual item supplied to the host menu.
-function fixture() {
+function fixture(preferences = {}) {
     let menu;
     const saves = [];
     const store = {
-        get: async () => ({ seen: new Map([["general", "m1"]]) }),
+        get: async () => ({ seen: new Map([["general", "m1"]]), ...preferences }),
         set: async (key, data) => saves.push(structuredClone(data))
     };
     const stub = () => {};
@@ -19,10 +19,17 @@ function fixture() {
         findByCodeLazy: key => key.includes("GUILD_TEXT") ? channel => channel : stub,
         classes: (...names) => names.filter(Boolean).join(" "), getIntlMessageFromHash: key => key,
         useMemo: make => make(), useRef: stub, useState: value => [value], useLayoutEffect: stub,
-        Menu: { MenuItem: "item" },
+        Menu: { MenuItem: "item", MenuCheckboxItem: "checkbox" },
+        findByPropsLazy: () => ({ dangerouslyConstructGuildRecordFromUntypedObject: value => value }),
+        extractAndLoadChunks: async () => { throw new Error("Offline"); },
         ContextMenuApi: { openContextMenuLazy(event, load) { menu = load().then(render => render()); } }
     };
-    const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
+    const React = {
+        createElement: (type, props, ...children) => ({ ...props, type, children }),
+        isValidElement: item => !!item?.props,
+        Children: { map: (children, render) => children.map(render).filter(Boolean) }
+    };
+    host.React = React;
     function load(file, modules = {}) {
         const source = readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8");
         const { outputText } = ts.transpileModule(source, {
@@ -43,8 +50,23 @@ function fixture() {
         const [child] = (await menu).children;
         return { row, item: child.type(child) };
     }
+    const guild = load("GuildMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
+    async function toggles(read, ids) {
+        if (ids) {
+            const items = ids.map(id => ({ props: { id, action: assert.fail } }));
+            guild.bindGuildMenu(() => ({ props: { children: [{ props: { children: items } }] } }));
+        }
+        guild.openGuildMenu({ preventDefault: stub, stopPropagation: stub }, { read });
+        function find(node) {
+            if (Array.isArray(node)) return node.flatMap(find);
+            if (typeof node?.type === "function") return find(node.type(node));
+            if (node?.type === "checkbox") return [node];
+            return node?.children?.flatMap(find) ?? [];
+        }
+        return find(await menu);
+    }
     const { createReadTracker, observeReadTail } = load("readState.ts", { "@api/DataStore": store });
-    return { createReadTracker, observeReadTail, open, saves };
+    return { createReadTracker, observeReadTail, open, saves, toggles, channels: list.GuildChannels };
 }
 
 test("the active channel can be marked read even with its unread badge hidden", async t => {
@@ -75,4 +97,34 @@ test("the active channel can be marked read even with its unread badge hidden", 
     assert.deepEqual([...tracker.snapshot().unread], ["news"]);
     assert.deepEqual(saves.map(save => [...save.seen]), [[["general", "m2"]]]);
     assert.equal((await open(tracker.snapshot(), updated, 0)).item.disabled, true);
+});
+
+test("the server menu can restore hidden channels even without the native mute toggle", async t => {
+    const { createReadTracker, channels, toggles, saves } = fixture({ hideMuted: true, muted: new Set(["news"]) });
+    const directory = [{ id: "general" }, { id: "news" }];
+    const tracker = createReadTracker(directory);
+    t.after(tracker.subscribe("local", () => {}));
+    await setImmediate();
+    const news = () => channels({ channels: directory, read: tracker.snapshot(), selected: "general" })(1);
+    const id = "hide-muted-channels";
+    // Missing chunk, empty projection, partial menu, native item and duplicate native item.
+    for (const ids of [undefined, ["unknown"], ["invite-people"], ["invite-people", id], [id, id]]) {
+        assert.equal(news(), null);
+        const before = saves.length;
+        const items = await toggles(tracker.snapshot(), ids);
+        assert.equal(items.length, 1, ids?.join(",") ?? "missing renderer");
+        assert.equal(items[0].id, id);
+        assert.equal(items[0].checked, true);
+        items[0].action();
+        assert.equal(news()?.id, "ic-channel-news");
+        assert.equal(saves.length, before + 1);
+        assert.equal(saves.at(-1).hideMuted, false);
+        assert.deepEqual([...saves.at(-1).muted], ["news"]);
+        const [toggle] = await toggles(tracker.snapshot());
+        assert.equal(toggle.checked, false);
+        toggle.action();
+        assert.equal(news(), null);
+        // An unopened server has no read tracker to change.
+        assert.deepEqual(await toggles(undefined), []);
+    }
 });
