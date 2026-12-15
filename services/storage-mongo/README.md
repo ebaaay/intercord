@@ -4,6 +4,33 @@ The library stores admission decisions. The separate `intercord-mongo` executabl
 
 Run `cargo test --locked --manifest-path services/storage-mongo/Cargo.toml` from the repository root. That workspace pins the [official Rust driver](https://docs.rs/crate/mongodb/3.10.2) (Apache-2.0). Root workspace builds do not include it. The [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) exercises the adapter on a disposable replica set.
 
+## Optional Linux desktop restart test
+
+Use a disposable Linux checkout with /proc mounted, Node 24+, Elixir 1.18/OTP 27,
+stable Rust, the locked Node packages (root and identity), cached Cargo crates
+and the locked Mix dependencies already available. Use the local mongod from
+the verified Ubuntu 24.04 x86_64 MongoDB 8.0.40 archive pinned in
+[the adapter test script](../../tools/run-mongo-it.sh). From the repository root,
+compile the development gateway into the default build directory and run
+
+```sh
+MIX_ENV=dev HEX_OFFLINE=1 mix compile
+TMPDIR=/tmp INTERCORD_TEST_MONGOD=/absolute/path/to/mongod \
+  cargo test --offline --locked --manifest-path services/storage-mongo/Cargo.toml \
+  --test port -- --ignored --exact desktop::two_members
+```
+
+Require one passing test. This is separate from the adapter CI command. Run
+only the Cargo entry point. It owns a private replica set, keys and child
+processes. The test keeps the synthetic issuer, native clients and loopback
+TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
+and recovery. It checks direct admission, author-scoped retries and conflicts,
+stale sessions, fresh sign-in without rejoining and both histories. Two messages
+and two nonce records must survive the crash. After Alice signs out, Bob's
+next post must increase both counts to three while the join count stays at two.
+It does not exercise Electron or Discord. Failures report the expected
+phase without relaying child logs.
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The last is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections and proof-expiry index were found. It never provisions or repairs a database.
