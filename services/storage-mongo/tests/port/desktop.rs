@@ -1,10 +1,9 @@
-//! Opt-in Linux integration. Only fixed control messages cross the pipes.
+//! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
 use super::{persisted, Fixture};
 use std::{
     env,
     io::{Read, Write},
-    net::TcpListener,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
@@ -15,6 +14,9 @@ use std::{
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port");
 
+#[path = "supervisor.rs"]
+mod supervisor;
+
 struct Service {
     child: Child,
     output: UnixStream,
@@ -23,13 +25,17 @@ struct Service {
 impl Service {
     fn start(mut command: Command, home: &Path) -> Self {
         let (output, writer) = UnixStream::pair().unwrap();
+        // The re-executed test runner writes its own status to stdout.
+        if command.get_program() == "node" {
+            command.stdout(OwnedFd::from(writer)).stderr(Stdio::null());
+        } else {
+            command.stdout(Stdio::null()).stderr(OwnedFd::from(writer));
+        }
         let child = command
             .env("PATH", env::var_os("PATH").unwrap())
             .env("HOME", home)
             .env("LANG", "C.UTF-8")
             .stdin(Stdio::piped())
-            .stdout(OwnedFd::from(writer))
-            .stderr(Stdio::null())
             .spawn()
             .expect("service startup failed");
         Self { child, output }
@@ -42,24 +48,40 @@ impl Service {
     fn expect(&mut self, message: &str, seconds: u64) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         for expected in message.bytes() {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let mut byte = [0];
             assert!(
-                !remaining.is_zero()
-                    && self.output.set_read_timeout(Some(remaining)).is_ok()
-                    && self.output.read_exact(&mut byte).is_ok()
-                    && byte[0] == expected,
+                self.byte(deadline) == Some(expected),
                 "failed phase: {}",
                 message.trim()
             );
         }
     }
 
+    fn byte(&mut self, deadline: Instant) -> Option<u8> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let mut byte = [0];
+        self.output.set_read_timeout(Some(remaining)).ok()?;
+        self.output.read_exact(&mut byte).ok()?;
+        Some(byte[0])
+    }
+
+    fn gateway_port(&mut self) -> u16 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut frame = [0; 12];
+        for byte in &mut frame {
+            *byte = self.byte(deadline).expect("gateway readiness failed");
+        }
+        parse_ready(&frame).expect("invalid gateway readiness")
+    }
+
     fn shutdown(&mut self) -> bool {
         if let Some(mut input) = self.child.stdin.take() {
             let _ = input.write_all(b"stop\n");
         }
-        let deadline = Instant::now() + Duration::from_secs(15);
+        self.wait_for_exit(15)
+    }
+
+    fn wait_for_exit(&mut self, seconds: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
         while Instant::now() < deadline {
             match self.child.try_wait() {
                 Ok(Some(status)) => return status.success(),
@@ -77,29 +99,61 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
-        // Also on panic or a hung runner. Killing BEAM closes the worker's
-        // only input pipe. Never signal processes by name or a borrowed PID.
         if self.child.stdin.is_some() && self.shutdown() {
             return;
         }
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.wait_for_exit(2);
     }
 }
 
-fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let mut cmd = Command::new("elixir");
+fn parse_ready(frame: &[u8; 12]) -> Option<u16> {
+    let digits = frame.strip_prefix(b"ready ")?.strip_suffix(b"\n")?;
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&n| n != 0)
+}
+
+#[test]
+fn readiness_frame() {
+    assert_eq!(parse_ready(b"ready 00001\n"), Some(1));
+    assert_eq!(parse_ready(b"ready 65535\n"), Some(65535));
+    for bad in [
+        b"ready 00000\n",
+        b"ready 65536\n",
+        b"ready +1234\n",
+        b"ready 123456",
+        b"error 12345\n",
+    ] {
+        assert_eq!(parse_ready(bad), None);
+    }
+}
+
+fn runner(mode: &str) -> Command {
+    let mut cmd = Command::new(env::current_exe().unwrap());
     cmd.env_clear()
         .current_dir(ROOT)
-        .args(["-pa", "_build/dev/lib/*/ebin"])
-        .arg(Path::new(TESTS).join("gateway.exs"))
-        .env("PORT", port.to_string())
-        .env("ERL_CRASH_DUMP", "/dev/null")
+        .args(["--ignored", "--exact", "desktop::supervisor::gateway"])
+        .env("INTERCORD_TEST_RUNNER", mode);
+    cmd
+}
+
+#[test]
+#[ignore = "Linux subreaper regression with a separate worker session"]
+fn forced_cleanup() {
+    let mut service = Service::start(runner("cleanup"), Path::new(ROOT));
+    service.expect("spawned\n", 5);
+    service.finish();
+}
+
+fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+    let mut cmd = runner("gateway");
+    cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
         .env(
             "INTERCORD_MEMBER_STORE",
@@ -110,7 +164,7 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
     host.configure(&mut cmd);
     let mut gateway = Service::start(cmd, &host.dir);
-    gateway.expect("ready\n", 30);
+    let port = gateway.gateway_port();
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
     desktop.expect(&format!("{name}\n"), 150);

@@ -31,6 +31,16 @@ next post must increase both counts to three while the join count stays at two.
 It does not exercise Electron or Discord. Failures report the expected
 phase without relaying child logs.
 
+Each gateway binds loopback port zero. The test requires Phoenix 1.8.18
+with Bandit 1.16.0 to report the bound address via `Endpoint.server_info(:http)`.
+The isolated Linux supervisor needs `PR_SET_CHILD_SUBREAPER` and readable
+`/proc/self/task/*/children`. It allows eight seconds for gateway shutdown
+and two for remaining descendants, then up to three for forced cleanup.
+Forced cleanup fails the phase. As with any SIGKILL timeout, this assumes
+the kernel can schedule and terminate the processes. To check separate-session
+cleanup without Mongo or Phoenix, use the same Cargo command with
+`--exact desktop::forced_cleanup` (requires `sh`, `setsid` and `sleep`).
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The last is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections and proof-expiry index were found. It never provisions or repairs a database.

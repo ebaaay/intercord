@@ -4,20 +4,21 @@ base = Config.Reader.read!("config/config.exs", env: :dev)
 runtime = Config.Reader.read!("config/runtime.exs", env: :dev)
 Application.put_all_env(Config.Reader.merge(base, runtime), persistent: true)
 
+# Override only this VM's validated runtime config. Bandit keeps the socket
+# open from the kernel's port assignment through the entire phase.
+alias Intercord.Gateway.Endpoint
+config = Application.fetch_env!(:gateway, Endpoint)
+Application.put_env(:gateway, Endpoint, put_in(config, [:http, :port], 0), persistent: true)
+
 Logger.configure(level: :none)
 {:ok, _} = Application.ensure_all_started(:gateway)
-IO.puts("ready")
+{:ok, {{127, 0, 0, 1}, bound}} = Endpoint.server_info(:http)
+true = bound in 1..65_535
+IO.puts("ready " <> String.pad_leading(Integer.to_string(bound), 5, "0"))
 
-# Stopping the application closes MemberStore's Port. The worker exits on
-# stdin EOF. Require that process to disappear before acknowledging shutdown.
+# Require a connected worker at shutdown. The outer subreaper checks that
+# every child actually exits, including any previous disconnected workers.
 "stop\n" = IO.gets("")
 %{port: port} = :sys.get_state(Intercord.Gateway.MemberStore)
-{:os_pid, pid} = Port.info(port, :os_pid)
+{:os_pid, _} = Port.info(port, :os_pid)
 :ok = Application.stop(:gateway)
-
-unless Enum.any?(1..100, fn _ ->
-         Process.sleep(50)
-         not File.exists?("/proc/#{pid}")
-       end) do
-  System.halt(1)
-end
