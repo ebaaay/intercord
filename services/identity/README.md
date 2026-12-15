@@ -13,6 +13,14 @@ node --test test/*.test.mjs
 
 This runs the same tests as `npm test` in this directory. The root test command runs the Vencord suite instead. No account, credentials, environment file or running gateway is needed.
 
+With Node.js 24 or newer and both the workspace and identity dependencies installed, run the standalone desktop handoff test from the repository root.
+
+```sh
+node --test tools/desktop-issuer.test.mjs
+```
+
+The test connects the desktop sign-in function to a disposable loopback TLS issuer. It checks distinct synthetic members, stable identities on return, signed join and resume intents, and cancellation after approval. It runs separately from both default suites.
+
 The [handler](src/browserLogin.mjs) is disabled by default and never starts a server. The [HTTP tests](test/browserLogin.test.mjs) set `mode: "fixture"` and listen on a temporary port at `127.0.0.1`. **Do not serve the fixture or follow the approval redirect.** It names Discord's real authorization endpoint. The tests inspect the redirect and simulate the callback locally.
 
 ## Change the sign-in domain
