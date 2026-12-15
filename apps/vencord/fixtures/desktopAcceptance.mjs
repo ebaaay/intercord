@@ -150,6 +150,13 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             await checkHistories();
             assert.equal(await clients[0].signOut(), true);
             assert.deepEqual(await clients[1].history(), messages);
+            const content = "Synthetic desktop message after Alice signs out";
+            const sent = await clients[1].send(content, randomUUID());
+            assert.equal(sent.content, content);
+            assert.equal(sent.authorId, members[1]);
+            assert.ok(typeof sent.id === "string" && sent.id.length > 0);
+            assert.ok(messages.every(message => message.id !== sent.id));
+            assert.deepEqual(await clients[1].history(), [...messages, sent]);
             assert.equal(await clients[1].signOut(), true);
             return { users: 2, messages: 2, rejoined: 0, stale: 401, preserved: true };
         },
