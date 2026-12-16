@@ -214,6 +214,46 @@ test("issuer: explicit decline, re-pairing and provider logout invalidate an unf
     assert.equal((await s.redeem(pending.fields)).status, 403);
 });
 
+test("issuer: native Join cancellation permits a fresh review without discarding the other approval", async t => {
+    const s = await setup(t);
+    const alice = s.browserSession("alice");
+    const bob = s.browserSession("bob");
+
+    async function review(identity, label, previousReview) {
+        const { handle, fields } = await s.begin("join");
+        const current = previousReview ? identity + "; " + previousReview : identity;
+        const page = await s.post("/pair", current, { handle });
+        assert.equal(page.status, 200);
+        assert.ok(page.result.includes(label) && page.result.includes("Retro Games"));
+        const nonce = page.result.match(/name="nonce" value="([\w-]{43})"/)?.[1];
+        const cookie = page.headers["set-cookie"]?.[0]?.split(";")[0];
+        assert.ok(nonce && cookie);
+        return { fields, cookie, approve: () => s.post("/consent", identity + "; " + cookie, { nonce, action: "approve" }) };
+    }
+
+    const first = await review(alice, "Alice");
+    const other = await review(bob, "Bob");
+    assert.equal((await other.approve()).status, 200);
+    const cancelled = await s.send("/v1/native/cancel", first.fields);
+    assert.equal(cancelled.status, 200);
+    assert.deepEqual(JSON.parse(cancelled.result), { state: "cancelled" });
+    assert.equal((await s.redeem(first.fields)).status, 403);
+
+    const retry = await review(alice, "Alice", first.cookie);
+    assert.ok(retry.fields.request_id !== first.fields.request_id);
+    const pending = await s.redeem(retry.fields);
+    assert.equal(pending.status, 200);
+    assert.deepEqual(JSON.parse(pending.result), { state: "pending" });
+    assert.equal((await retry.approve()).status, 200);
+
+    const [aResult, bResult] = await Promise.all([s.redeem(retry.fields), s.redeem(other.fields)]);
+    assert.deepEqual([aResult.status, bResult.status], [200, 200]);
+    const a = inspect(JSON.parse(aResult.result), s.publicKey, "join");
+    const b = inspect(JSON.parse(bResult.result), s.publicKey, "join");
+    const expectedA = inspect(await s.obtain("alice", "join"), s.publicKey, "join");
+    const expectedB = inspect(await s.obtain("bob", "join"), s.publicKey, "join");
+    assert.ok(a.sub === expectedA.sub && b.sub === expectedB.sub && a.sub !== b.sub && a.jti !== b.jti);
+});
 test("issuer: the same principal gets a distinct member ID when the operator or community changes", async t => {
     const secrets = keys();
     const tls = ephemeralTls(host);
