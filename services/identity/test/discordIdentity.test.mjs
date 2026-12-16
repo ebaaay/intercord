@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { verify } from "node:crypto";
+import { generateKeyPairSync, sign, verify } from "node:crypto";
 import { test } from "node:test";
 
 import { startIdentity } from "../src/startIdentity.mjs";
@@ -8,6 +8,66 @@ import { browser, challenge, discord, issuer, local, materials, provider, random
 const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
 const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\./.test(source));
+
+function canonicalBytes(value, size) {
+    assert.equal(typeof value, "string");
+    const bytes = Buffer.from(value, "base64url");
+    assert.ok(bytes.length === size && bytes.toString("base64url") === value);
+    return bytes;
+}
+
+function checkRedemption(body, publicKey, intent) {
+    const result = JSON.parse(body);
+    assert.deepEqual(Object.keys(result).sort(), ["community_id", "member_id", "origin", "proof"]);
+    assert.ok(JSON.stringify(result) === body && !/81000000000000000|@alice|@bob/.test(body));
+    const { member_id, origin, community_id, proof } = result;
+    assert.ok(origin === scope.origin && community_id === scope.community_id);
+    assert.ok(typeof member_id === "string" && member_id.startsWith("m_"));
+    canonicalBytes(member_id.slice(2), 32);
+    assert.equal(typeof proof, "string");
+    const parts = proof.split(".");
+    const [version, payload, signature] = parts;
+    assert.ok(parts.length === 3 && version === "icp1");
+    assert.ok(verify(null, Buffer.from(version + "." + payload), publicKey, canonicalBytes(signature, 64)));
+
+    const claims = JSON.parse(Buffer.from(payload, "base64url"));
+    assert.deepEqual(Object.keys(claims).sort(), ["aud", "community_id", "exp", "iat", "intent", "iss", "jti", "sub"]);
+    const json = JSON.stringify(claims);
+    assert.ok(Buffer.from(json).toString("base64url") === payload);
+    noLeaks(json);
+    assert.ok(claims.iss === issuer && claims.aud === origin && claims.community_id === community_id &&
+        claims.sub === member_id && claims.intent === intent);
+    // A short username can occur by chance inside either opaque identifier.
+    canonicalBytes(claims.jti, 32);
+    assert.ok(Number.isSafeInteger(claims.iat) && Number.isSafeInteger(claims.exp) &&
+        claims.iat > 0 && claims.exp > claims.iat && claims.exp - claims.iat <= 60_000);
+    return claims;
+}
+
+test("redemption allows incidental names in opaque IDs but rejects provider data even in signed claims", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const opaque = word => ("Q_" + word).padEnd(43, "A");
+    const member_id = "m_" + opaque("alice");
+    function check(overrides = {}, extra = {}) {
+        const claims = {
+            iss: issuer, aud: scope.origin, community_id: scope.community_id, sub: member_id,
+            jti: opaque("bob"), iat: 1700000000000, exp: 1700000060000, intent: "join", ...overrides
+        };
+        const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const proof = input + "." + sign(null, Buffer.from(input), privateKey).toString("base64url");
+        checkRedemption(JSON.stringify({ ...scope, member_id, proof, ...extra }), publicKey, "join");
+    }
+    check();
+    const other = "m_" + opaque("bob");
+    check({ sub: other, jti: opaque("alice") }, { member_id: other });
+    for (const leak of [
+        { username: "alice" }, { access_token: opaque("secret") }, { aud: "bob" }, { sub: "alice" },
+        { jti: "bob" }, { jti: opaque("810000000000000001") }, { jti: opaque("access_token") },
+        { jti: opaque("bob").slice(0, -1) + "B" }, { iat: "1700000000000" }
+    ]) assert.throws(() => check(leak), assert.AssertionError);
+    assert.throws(() => check({}, { username: "bob" }), assert.AssertionError);
+    assert.throws(() => check({ sub: "m_alice" }, { member_id: "m_alice" }), assert.AssertionError);
+});
 
 async function setup(t) {
     const { ca, config, keys, publicKey } = materials();
@@ -28,15 +88,9 @@ async function setup(t) {
         async function finish() {
             const response = await redeem();
             assert.equal(response.status, 200);
-            assert.ok(!response.headers["set-cookie"] && !/81000000000000000|@alice|@bob/.test(response.body));
-            const { member_id, origin, community_id, proof } = JSON.parse(response.body);
-            assert.ok(origin === scope.origin && community_id === scope.community_id && /^m_[\w-]{43}$/.test(member_id));
-            const [version, payload, signature] = proof.split(".");
-            assert.ok(version === "icp1" && verify(null, Buffer.from(version + "." + payload), publicKey, Buffer.from(signature, "base64url")));
-            const claims = JSON.parse(Buffer.from(payload, "base64url"));
-            assert.ok(claims.iss === issuer && claims.aud === origin && claims.community_id === community_id &&
-                claims.sub === member_id && claims.intent === intent && claims.exp > claims.iat && claims.exp - claims.iat <= 60_000);
-            assert.ok(!/81000000000000000|alice|bob|access_token/.test(JSON.stringify(claims)));
+            assert.ok(!response.headers["set-cookie"]);
+            const claims = checkRedemption(response.body, publicKey, intent);
+            assert.ok(![request_id, handle, verifier].includes(claims.jti));
             assert.equal((await redeem()).status, 403);
             return claims;
         }
