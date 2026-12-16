@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+#[path = "port/desktop.rs"]
+mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
 
@@ -106,8 +108,13 @@ fn history(seed: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":"general"})
 }
 
-fn persisted(db: &Database) {
-    for (name, n) in [("messages", 2), ("nonces", 2), ("members", 2), ("audit", 2)] {
+fn persisted(db: &Database, posts: u64) {
+    for (name, n) in [
+        ("messages", posts),
+        ("nonces", posts),
+        ("members", 2),
+        ("audit", 2),
+    ] {
         assert_eq!(
             db.collection::<Document>(name)
                 .count_documents(doc! {})
@@ -174,14 +181,14 @@ fn two_members_and_restart() {
     first.reject(post("a", "changed"), "conflict");
     let expected = json!({"ok":true,"members":[a,b],"messages":[one["message"],two["message"]]});
     assert!(first.send(history("a")) == expected && second.send(history("b")) == expected);
-    persisted(&fixture.database());
+    persisted(&fixture.database(), 2);
 
     drop(first);
     drop(second);
     fixture.stop();
     check(&fixture, false);
     fixture.start();
-    persisted(&fixture.database());
+    persisted(&fixture.database(), 2);
     check(&fixture, true);
     let mut fresh = Port::start(&fixture);
     fresh.reject(history("a"), "unauthorized");
@@ -195,7 +202,7 @@ fn two_members_and_restart() {
     }
     let replay = fresh.send(post("newA", "one 🟢"));
     assert!(replay["replay"] == true && replay["message"] == one["message"]);
-    persisted(&fixture.database());
+    persisted(&fixture.database(), 2);
 
     let mut other = Port::start(&fixture);
     assert!(other.send(proof(&a, "other", None))["active"] == true);

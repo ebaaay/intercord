@@ -1,0 +1,193 @@
+//! Opt-in Linux integration. Only checked control messages cross the pipes.
+//! In particular, Node never receives the Mongo URI or worker environment.
+use super::{persisted, Fixture};
+use std::{
+    env,
+    io::{Read, Write},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    path::Path,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+const TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port");
+
+#[path = "supervisor.rs"]
+mod supervisor;
+
+struct Service {
+    child: Child,
+    output: UnixStream,
+}
+
+impl Service {
+    fn start(mut command: Command, home: &Path) -> Self {
+        let (output, writer) = UnixStream::pair().unwrap();
+        // The re-executed test runner writes its own status to stdout.
+        if command.get_program() == "node" {
+            command.stdout(OwnedFd::from(writer)).stderr(Stdio::null());
+        } else {
+            command.stdout(Stdio::null()).stderr(OwnedFd::from(writer));
+        }
+        let child = command
+            .env("PATH", env::var_os("PATH").unwrap())
+            .env("HOME", home)
+            .env("LANG", "C.UTF-8")
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("service startup failed");
+        Self { child, output }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").expect("control pipe failed");
+    }
+
+    fn expect(&mut self, message: &str, seconds: u64) {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        for expected in message.bytes() {
+            assert!(
+                self.byte(deadline) == Some(expected),
+                "failed phase: {}",
+                message.trim()
+            );
+        }
+    }
+
+    fn byte(&mut self, deadline: Instant) -> Option<u8> {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let mut byte = [0];
+        self.output.set_read_timeout(Some(remaining)).ok()?;
+        self.output.read_exact(&mut byte).ok()?;
+        Some(byte[0])
+    }
+
+    fn gateway_port(&mut self) -> u16 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut frame = [0; 12];
+        for byte in &mut frame {
+            *byte = self.byte(deadline).expect("gateway readiness failed");
+        }
+        parse_ready(&frame).expect("invalid gateway readiness")
+    }
+
+    fn shutdown(&mut self) -> bool {
+        if let Some(mut input) = self.child.stdin.take() {
+            let _ = input.write_all(b"stop\n");
+        }
+        self.wait_for_exit(15)
+    }
+
+    fn wait_for_exit(&mut self, seconds: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) => thread::sleep(Duration::from_millis(50)),
+                Err(_) => break,
+            }
+        }
+        false
+    }
+
+    fn finish(mut self) {
+        assert!(self.shutdown(), "service shutdown failed");
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        if self.child.stdin.is_some() && self.shutdown() {
+            return;
+        }
+        let _ = self.child.kill();
+        self.wait_for_exit(2);
+    }
+}
+
+fn parse_ready(frame: &[u8; 12]) -> Option<u16> {
+    let digits = frame.strip_prefix(b"ready ")?.strip_suffix(b"\n")?;
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(digits)
+        .ok()?
+        .parse()
+        .ok()
+        .filter(|&n| n != 0)
+}
+
+#[test]
+fn readiness_frame() {
+    assert_eq!(parse_ready(b"ready 00001\n"), Some(1));
+    assert_eq!(parse_ready(b"ready 65535\n"), Some(65535));
+    for bad in [
+        b"ready 00000\n",
+        b"ready 65536\n",
+        b"ready +1234\n",
+        b"ready 123456",
+        b"error 12345\n",
+    ] {
+        assert_eq!(parse_ready(bad), None);
+    }
+}
+
+fn runner(mode: &str) -> Command {
+    let mut cmd = Command::new(env::current_exe().unwrap());
+    cmd.env_clear()
+        .current_dir(ROOT)
+        .args(["--ignored", "--exact", "desktop::supervisor::gateway"])
+        .env("INTERCORD_TEST_RUNNER", mode);
+    cmd
+}
+
+#[test]
+#[ignore = "Linux subreaper regression with a separate worker session"]
+fn forced_cleanup() {
+    let mut service = Service::start(runner("cleanup"), Path::new(ROOT));
+    service.expect("spawned\n", 5);
+    service.finish();
+}
+
+fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+    let mut cmd = runner("gateway");
+    cmd.env("ERL_CRASH_DUMP", "/dev/null")
+        .env("INTERCORD_MEMBERSHIP", "1")
+        .env(
+            "INTERCORD_MEMBER_STORE",
+            env!("CARGO_BIN_EXE_intercord-mongo"),
+        )
+        .env("INTERCORD_ID_ISSUER", "https://id.intercord.test")
+        .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
+        .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
+    host.configure(&mut cmd);
+    let mut gateway = Service::start(cmd, &host.dir);
+    let port = gateway.gateway_port();
+    desktop.send(&format!("{name} {port}"));
+    desktop.expect("discovery\n", 30);
+    desktop.expect(&format!("{name}\n"), 150);
+    gateway.finish();
+}
+
+#[test]
+#[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
+fn two_members() {
+    let mut host = Fixture::create();
+    let mut cmd = Command::new("node");
+    cmd.env_clear()
+        .current_dir(&host.dir)
+        .arg(Path::new(TESTS).join("desktop.mjs"));
+    let mut desktop = Service::start(cmd, &host.dir);
+    desktop.expect("issuer\n", 20);
+    phase(&host, &mut desktop, "before");
+    persisted(&host.database(), 2);
+    host.stop();
+    host.start();
+    persisted(&host.database(), 2); // waits for writable primary and checks recovery
+    phase(&host, &mut desktop, "after");
+    // Bob posts once more after Alice signs out. Neither member rejoins.
+    persisted(&host.database(), 3);
+    desktop.finish();
+}
