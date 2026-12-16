@@ -231,6 +231,17 @@ fn two_members_and_restart() {
         .push(sent["message"].clone());
     assert!(fresh.send(history("newB")) == after_revoke);
 
+    let mut pending = post("newB", "after worker replacement");
+    pending["nonce"] = json!("pending-b");
+    let authorized = fresh.send(json!({"op":"auth","session":hash("newB")}));
+    assert!(
+        authorized["ok"] == true
+            && authorized["active"] == true
+            && authorized["member"] == b
+            && authorized["revision"] == 1,
+        "B auth before worker replacement"
+    );
+
     // Keep MongoDB running and recreate the worker's process-local grants.
     drop(other);
     drop(fresh);
@@ -239,9 +250,49 @@ fn two_members_and_restart() {
     fresh.reject(post("rejoin", "one 🟢"), "unauthorized");
     fresh.reject(history("newB"), "unauthorized");
 
+    assert!(
+        fresh.send(pending.clone()) == json!({"ok":false,"error":"unauthorized"}),
+        "B pending post after worker replacement"
+    );
+
     let resume = fresh.send(proof(&b, "restartB", None));
+    assert!(resume["ok"] == true, "B resume after worker replacement");
     assert!(resume["active"] == true && resume["member"] == b && resume["revision"] == 1);
     assert!(fresh.send(history("restartB")) == after_revoke);
+
+    let authorized = fresh.send(json!({"op":"auth","session":hash("restartB")}));
+    assert!(authorized == resume, "B auth after resume");
+
+    pending["session"] = json!(hash("restartB"));
+    let posted = fresh.send(pending.clone());
+    let message = &posted["message"];
+    let id = &message["id"];
+    assert!(
+        posted["ok"] == true
+            && posted["replay"] == false
+            && message["authorId"] == b
+            && message["content"] == pending["content"]
+            && id.as_str().is_some_and(|s| !s.is_empty())
+            && id != &one["message"]["id"]
+            && id != &two["message"]["id"]
+            && id != &sent["message"]["id"],
+        "B first post after resume"
+    );
+
+    let retry = fresh.send(pending);
+    assert!(
+        retry["ok"] == true && retry["replay"] == true && &retry["message"] == message,
+        "B exact retry after resume"
+    );
+    let mut recovered = after_revoke.clone();
+    recovered["messages"]
+        .as_array_mut()
+        .expect("expected history array")
+        .push(message.clone());
+    assert!(
+        fresh.send(history("restartB")) == recovered,
+        "B final history after retry"
+    );
 
     // A new author's budget is independent of both prior authors. An
     // identical retry is free even after all ten writes have committed.

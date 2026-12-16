@@ -48,6 +48,13 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert get(request(), "/v1/channels/general/live").status == 404
     assert get(request(), "/api/v10/channels/1/messages").status == 404
     assert post(request(), @messages, "").status == 401
+
+    payload = Jason.encode!(%{nonce: "anonymous-post", content: "Hello"})
+    task = Task.async(fn -> post(request(), @messages, payload) end)
+    conn = Task.await(task)
+    assert json_response(conn, 401) == %{"error" => "Unauthorized"}
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+    refute_received {:"$gen_call", _, _}
   end
 
   test "the configured operator must match; a scope mismatch is not a healthy member service" do
@@ -106,6 +113,50 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       answer(%{"op" => op, "session" => sha(a)}, %{})
       assert Task.await(task).status == 204
     end
+  end
+
+  test "a valid invite admits an eligible member when direct joining is disabled",
+       %{private: key} do
+    metadata_task = Task.async(fn -> get(request(), @community) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+    assert %{"membership" => %{"direct" => false}} = json_response(Task.await(metadata_task), 200)
+
+    member = "m_" <> random()
+    invite = random()
+    proof = issue(key, member)
+    offer_task = Task.async(fn -> resume(proof.token) end)
+    {offer_from, resume_command} = command()
+    assert %{"op" => "resume", "member" => ^member} = resume_command
+    respond(offer_from, %{member: member, active: false, revision: 0})
+
+    offered = json_response(Task.await(offer_task), 200)
+
+    assert %{
+             "state" => "inactive",
+             "admission" => offer,
+             "member_id" => ^member,
+             "revision" => 0
+           } = offered
+
+    refute Map.has_key?(offered, "credential")
+
+    body = Jason.encode!(%{admission: offer, revision: 0, invite: invite})
+    join_task = Task.async(fn -> post(request(), @community <> "/membership/join", body) end)
+    {join_from, join_command} = command()
+    session = Map.fetch!(join_command, "session")
+
+    assert join_command == %{
+             "op" => "join",
+             "member" => member,
+             "invite" => sha(invite),
+             "revision" => 0,
+             "expires" => proof.expires,
+             "proof" => sha(["join", 0, proof.jti]),
+             "session" => session
+           }
+
+    respond(join_from, active(member))
+    grant(Task.await(join_task), member, session)
   end
 
   test "revoking one session leaves the other member able to send and read", %{private: key} do
