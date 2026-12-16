@@ -48,6 +48,13 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert get(request(), "/v1/channels/general/live").status == 404
     assert get(request(), "/api/v10/channels/1/messages").status == 404
     assert post(request(), @messages, "").status == 401
+
+    payload = Jason.encode!(%{nonce: "anonymous-post", content: "Hello"})
+    task = Task.async(fn -> post(request(), @messages, payload) end)
+    conn = Task.await(task)
+    assert json_response(conn, 401) == %{"error" => "Unauthorized"}
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+    refute_received {:"$gen_call", _, _}
   end
 
   test "the configured operator must match; a scope mismatch is not a healthy member service" do
