@@ -49,7 +49,7 @@ Run the affected suite once before editing. Record existing failures in the issu
 
 | Area | Local setup and checks from the repository root |
 | --- | --- |
-| [Client](apps/vencord/README.md) | Node.js 22.18 or newer. CI uses Node 24. Run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test`. |
+| [Client](apps/vencord/README.md) | Node.js 22.18 or later in 22.x, or 24+. CI uses Node 24. Run `npm ci --ignore-scripts`, `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test`. |
 | [Identity](services/identity/README.md) | Node.js 24 or newer. Run `npm ci --prefix services/identity --ignore-scripts`, `npm test --prefix services/identity` and the root lint and formatting checks. |
 | [Gateway](services/elixir/gateway) | CI uses Elixir 1.18 and OTP 27. Run `mix deps.get --check-locked` and `mix test`. |
 | [Storage](services/storage) | Use stable Rust and run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` `cargo test --workspace` and `node --test services/storage/test/recovery.test.mjs` (Node 24+). |

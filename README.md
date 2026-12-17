@@ -71,7 +71,7 @@ Run each suite independently from the repository root. None requires a live Disc
 
 | Component | Toolchain | Commands |
 | --- | --- | --- |
-| [Vencord client](apps/vencord) and [protocol](packages/protocol) | Node.js 22.18+ | `npm ci`, then `npm test` |
+| [Vencord client](apps/vencord) and [protocol](packages/protocol) | Node.js 22.18 or later in 22.x, or 24+ | `npm ci`, then `npm test` |
 | [Sign-in simulations](services/identity) | Node.js 24+ | `npm ci --prefix services/identity`, then `npm test --prefix services/identity` |
 | [Gateway](services/elixir/gateway) | Elixir 1.17+ | `mix deps.get --check-locked`, then `mix test` |
 | [Storage configuration](services/storage) | Stable Rust and Node.js 24+ | `cargo test --workspace` and `node --test services/storage/test/recovery.test.mjs` |
