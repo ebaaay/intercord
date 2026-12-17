@@ -79,6 +79,7 @@ function Lookup({ address }: { address: string; }) {
                     <Paragraph weight="medium"><bdi>{result.name}</bdi></Paragraph>
                     <Paragraph>Domain <bdi>{result.domain}</bdi></Paragraph>
                     <Paragraph>Operator <bdi>{result.origin}</bdi></Paragraph>
+                    {result.membership && <Paragraph>Membership required to open this community.</Paragraph>}
                 </>}
             </div>
         </Flex>

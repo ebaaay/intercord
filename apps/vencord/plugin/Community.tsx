@@ -83,9 +83,10 @@ async function loadDirectory(address: string, session?: MemberVisit) {
 
 function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     const { key, currentTarget, target } = event;
-    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || !["ArrowUp", "ArrowDown", "Home", "End"].includes(key)) return;
     const items = Array.from(currentTarget.querySelectorAll<HTMLElement>('button, [role="button"]'));
     const position = items.indexOf(target as HTMLElement);
+    if (position < 0) return;
     const next = key === "Home" ? 0 : key === "End" ? items.length - 1 : position + (key === "ArrowUp" ? -1 : 1);
     event.preventDefault();
     event.stopPropagation();
