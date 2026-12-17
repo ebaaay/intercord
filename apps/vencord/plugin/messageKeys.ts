@@ -31,13 +31,19 @@ export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (v
     }
 }
 
-export function workspaceEscape(page: HTMLElement, rail: Element, onClose: () => void) {
+export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     return (e: KeyboardEvent) => {
         // Holding Escape after clearing a search must not also discard the workspace.
         if (e.key !== "Escape" || e.repeat || e.isComposing || e.defaultPrevented) return;
+        // This listener is on window. Both the event and the current focus must
+        // still belong to the same Intercord surface.
+        const pin = rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+        const path = e.composedPath();
+        const focus = page.ownerDocument.activeElement;
+        if (![page, sidebar, pin].some(slot => slot && path.includes(slot) && slot.contains(focus))) return;
         if (page.querySelector('.ic-composer[aria-busy="true"]') ||
             page.ownerDocument.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
         onClose();
-        rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]')?.focus();
+        pin?.focus();
     };
 }
