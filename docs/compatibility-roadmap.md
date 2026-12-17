@@ -107,7 +107,7 @@ Community metadata advertises `messageActions.version` 1. The staged desktop lab
 - PATCH the message URL with `content`. Both creation and editing return the history message format.
 - DELETE the message URL for an empty HTTP 204. The adapter checks the target against IDs from history or a previous write before sending.
 
-On Linux with Node 22.18 or newer and Mix dependencies installed, run the following from the repository root.
+On Linux, use Node.js 22.18 or later in 22.x, or Node.js 24 or later. After installing Mix dependencies, run the following from the repository root.
 
 ```sh
 MIX_ENV=prod mix compile --warnings-as-errors
