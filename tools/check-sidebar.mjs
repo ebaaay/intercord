@@ -6,15 +6,15 @@ import {groupMap} from "../apps/vencord/plugin/rail.ts";
 const source = readFileSync(process.argv[2], "utf8");
 const rail = source.indexOf(".setGuildsTree(");
 const nearby = rail < 0 ? "" : source.slice(Math.max(0, rail - 12000), rail + 12000);
+const intercordMatches = nearby.match(new RegExp(groupMap, "g"))?.length ?? 0;
 const checks = {
   sha256: createHash("sha256").update(source).digest("hex"),
   rail,
-  intercordMatches: nearby.match(new RegExp(groupMap, "g"))?.length ?? 0,
+  intercordMatches,
   aboveCandidate: /return\(.{0,150}?tutorialId:"friends-list".{0,650}?}\)}function/.test(source),
   aboveLegacyMarker: source.includes('tutorialId:"friends-list"'),
   directMessagesMarker: source.includes('tutorialId:"direct-messages"'),
-  inListCandidate: nearby.includes(".getRoots()") &&
-    /gap:"xs",children:[$\w]+\.map\(.{0,50}\.length\)/.test(nearby),
+  inListCandidate: nearby.includes(".getRoots()") && intercordMatches > 0,
   recentChannelLookup: source.includes("getMostRecentSelectedTextChannelId("),
   messageRowTypes: ["MESSAGE_GROUP_BLOCKED", "MESSAGE_GROUP_IGNORED", "THREAD_STARTER_MESSAGE"].filter(k => source.includes(k))
 };
