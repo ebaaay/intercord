@@ -19,6 +19,7 @@ const configs = { lab: route, readonly: { ...route, token: "short" }, invalid: {
 // Match Vencord's extensionless imports and exercise staged configurations in memory.
 const hooks = registerHooks({
     resolve(specifier, context, next) {
+        if (!context.parentURL) return next(specifier, context);
         if (specifier === "ws" && context.parentURL.endsWith("?lab"))
             return next("data:text/javascript,export default class Socket { constructor(...args) { return globalThis.testLiveSocket(...args) } }");
         if (specifier === "./lab" && new URL(context.parentURL).search) {

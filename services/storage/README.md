@@ -24,7 +24,9 @@ Recheck policy, inactive member generation and the full invite at commit, includ
 
 ## Opt-in MongoDB transaction test
 
-The separate [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) runs the [test package](../../tools/mongo-it/Cargo.toml) against a disposable, loopback-only replica set on a GitHub-hosted runner. It runs automatically only when the private adapter or its harness changes. For changes limited to the default planner, use `workflow_dispatch` to run it manually. The driver is isolated in the separate test workspace and [private membership adapter](../storage-mongo/README.md). Root builds and tests still need no MongoDB installation, credentials or database connection. Phoenix does not call the adapter.
+The separate [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml) runs the [test package](../../tools/mongo-it/Cargo.toml) against a disposable, loopback-only replica set on a GitHub-hosted runner. It runs automatically only when the private adapter or its harness changes. For changes limited to the default planner, use `workflow_dispatch` to run it manually. The driver is isolated in the separate test workspace and [private membership adapter](../storage-mongo/README.md). Root builds and tests still need no MongoDB installation, credentials or database connection.
+
+The default Phoenix demo does not start the adapter. The [opt-in member gateway](../elixir/gateway/lib/gateway/application.ex) starts it as a private MongoDB worker. The [optional Linux desktop restart test](../storage-mongo/README.md#optional-linux-desktop-restart-test) exercises that connection with synthetic identities, separately from the MongoDB integration workflow.
 
 The workflow tests the private adapter for atomic join, one winner for the last invite use, and retries without another invite debit or audit event. The separate logical restore drill saves the committed synthetic rows from one database snapshot, stops the source replica set and restores them into a fresh replica set. The restored invite counts and retry receipts must still agree, and incomplete snapshots must be rejected before writing.
 

@@ -6,7 +6,9 @@
 
 [Discovery](../apps/vencord/plugin/discover.ts) checks the community ID against operator metadata. A [pin](../apps/vencord/plugin/index.tsx) saves an address. The invite action copies that address without granting access. [Gateway routes](../services/elixir/gateway/lib/gateway/router.ex) serve public history and optional [Lab guest writes](../services/elixir/gateway/lib/gateway/lab_store.ex).
 
-The gateway exposes no membership routes or capability. The following components run offline, without a consent screen, Discord OAuth or a connection between desktop and the host:
+The default demo gateway does not advertise membership or expose membership routes. An [opt-in Phoenix profile](../services/elixir/gateway/lib/gateway/member_config.ex) exposes [membership v1 and its routes](../services/elixir/gateway/lib/gateway/member_gateway.ex) for one community through a [private MongoDB worker](../services/storage-mongo/README.md). Normal desktop builds do not configure the [test issuer](../apps/vencord/plugin/identityLab.ts). A separately configured desktop test build provides [test consent, explicit direct Join and device sign-out](../apps/vencord/plugin/Membership.tsx).
+
+The [optional Linux desktop restart test](../services/storage-mongo/README.md#optional-linux-desktop-restart-test) uses synthetic identities and Node desktop adapters over loopback HTTPS to exercise Phoenix and its MongoDB worker. It does not exercise a packaged desktop client or live Discord OAuth. The following components and tests model admission and session behavior separately:
 
 - [MembershipAdmission](../services/elixir/gateway/lib/gateway/membership_admission.ex) assumes a trusted caller has verified identity and eligibility for the exact operator and community. `recover` reads membership without joining. `admit` permits direct joins by policy or redeems a limited-use, expiring invite in the same operation that records membership. An invalid invite never falls back to direct admission. An exact retry returns the active result without spending another use. `leave` changes the revision so a delayed retry cannot rejoin the member. The same in-memory process owns memberships, invites and sessions. Restarting loses all three.
 - [HostSessions](../services/elixir/gateway/lib/gateway/host_sessions.ex) asks that process to issue a session for a verified host-local member ID and the expected active revision. The owner checks the revision and stores the token digest in one operation. Every use checks scope, expiry and current membership. Revoking one device leaves the others signed in. Leaving by live session or verified identity ends the membership and all its sessions in that community.
@@ -30,7 +32,7 @@ For v1 and v10, the host derives authorship from the session and checks current 
 
 ## Proposed desktop states
 
-These are UI requirements, not messages shown today. An unsuccessful local check alone cannot tell the client whether the host revoked a session.
+These are UI requirements, not a guarantee of what the current test build displays. An unsuccessful local check alone cannot tell the client whether the host revoked a session.
 
 | Event | Display and behavior |
 | --- | --- |
