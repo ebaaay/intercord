@@ -14,6 +14,7 @@ const route = {
 };
 const hooks = registerHooks({
     resolve(specifier, context, next) {
+        if (!context.parentURL) return next(specifier, context);
         if (specifier === "./identityLab" && context.parentURL.endsWith("?private")) {
             return next("data:text/javascript,export const identityLab = globalThis.testIdentityLab;");
         }
