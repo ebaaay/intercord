@@ -48,7 +48,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite }: 
         const navigate = (e: Event) => {
             if (e.target instanceof Element && !e.target.closest(".ic-rail-item")) onClose();
         };
-        const escape = workspaceEscape(page, rail, onClose);
+        const escape = workspaceEscape(page, sidebar, rail, onClose);
         const navigation = window.navigation;
         let backKey: string | undefined;
         const trackTraversal = (event: NavigateEvent) => {

@@ -72,18 +72,47 @@ test("Escape clears a search only outside IME composition and passes through an 
 function workspace() {
     const events = [];
     const state = { busy: false, role: "" };
+    const field = {}, channel = {};
+    const sidebar = { contains: node => node === sidebar || node === channel };
     const page = {
+        contains: node => node === page || node === field,
         querySelector: selector => state.busy && selector === '.ic-composer[aria-busy="true"]',
         ownerDocument: {
             querySelector: selector => selector.includes(`[role="${state.role}"]`)
         }
     };
+    const pin = { contains: node => node === pin, focus: () => events.push("focus") };
     const rail = {
-        querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]'
-            ? { focus: () => events.push("focus") } : null
+        querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]' ? pin : null
     };
-    return { state, events, escape: workspaceEscape(page, rail, () => events.push("close")) };
+    const listener = workspaceEscape(page, sidebar, rail, () => events.push("close"));
+    function escape(event, path = [field, page], focus = path[0]) {
+        page.ownerDocument.activeElement = focus;
+        listener({ ...event, target: path[0], composedPath: () => path });
+    }
+    return { state, events, escape, field, page, channel, sidebar, pin, rail };
 }
+
+test("Escape outside Intercord does not close the workspace or steal focus", () => {
+    const { events, escape, field, page, rail } = workspace();
+    const host = {}, otherPin = {}, body = {};
+    const key = { key: "Escape" };
+    escape(key, [host, body]);
+    escape(key, [otherPin, rail, body]);
+    escape(key, [body]);
+    // Another handler can move focus before the event reaches window.
+    escape(key, [field, page, body], host);
+    escape(key, [host, body], field);
+    assert.deepEqual(events, []);
+});
+
+test("Escape belongs to the page, sidebar and active pin", () => {
+    const { events, escape, field, page, channel, sidebar, pin, rail } = workspace();
+    for (const path of [[field, page], [channel, sidebar], [pin, rail]]) {
+        escape({ key: "Escape" }, path);
+        assert.deepEqual(events.splice(0), ["close", "focus"]);
+    }
+});
 
 test("holding Escape after clearing search keeps the workspace open until a fresh press", () => {
     const { events, escape } = workspace();
