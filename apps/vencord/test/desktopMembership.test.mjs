@@ -68,7 +68,8 @@ test("an ordinary build cannot select a test issuer or fall back from required m
     const { metadata, requests } = fixture(t, { ordinary: true });
     const e = { sender: new EventEmitter() };
     const lookup = () => ordinary.observe(e, aliceVisit, "101", address);
-    assert.deepEqual(await lookup(), { state: "failed" });
+    assert.deepEqual(await lookup(), { state: "unavailable", domain: first.domain, origin, id, name: first.name });
+    assert.equal(e.sender.listenerCount("destroyed"), 0);
     assert.deepEqual(await ordinary.signIn(e, aliceVisit, origin, id), { state: "failed" });
     await assert.rejects(ordinary.community(e, address), /Membership required/);
     for (const invalid of [null, { version: 2, direct: true }, { version: 1, direct: 1 },

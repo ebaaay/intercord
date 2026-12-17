@@ -3,8 +3,12 @@ import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
 
-type Destination = { domain: string; origin: string; id: string; name: string; direct: boolean; };
-export type MembershipObservation = { state: "ready"; } & Destination | { state: "unsupported" | "failed"; };
+type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
+type Destination = CommunityLocation & { direct: boolean; };
+export type MembershipObservation =
+    | ({ state: "ready"; } & Destination)
+    | ({ state: "unavailable"; } & CommunityLocation)
+    | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -223,12 +227,13 @@ export function createDesktopMembership(driver: Driver) {
             sender.once("destroyed", close);
             const { origin, id, name, membership } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
-            if (!membership && !driver.configured(domain)) {
+            const location = { domain, origin, id, name };
+            if (!driver.configured(domain)) {
                 close();
-                return { state: "unsupported" };
+                return membership ? { state: "unavailable", ...location } : { state: "unsupported" };
             }
-            if (!membership || !driver.configured(domain)) throw new Error("Membership unavailable");
-            const destination = { domain, origin, id, name, direct: membership.direct };
+            if (!membership) throw new Error("Membership unavailable");
+            const destination = { ...location, direct: membership.direct };
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {
