@@ -165,9 +165,15 @@ test("a shared nonce preserves two authors and a deleted post keeps only its ret
     assert.deepEqual([first.id, first.authorId, first.content], ["9007199254740992", "alice", "First move."]);
     assert.deepEqual([second.id, second.authorId, second.content], ["9007199254740993", "bob", "Your turn."]);
     const removed = lookup("alice", "undo");
+    assert.equal(removed.id, "9007199254740994");
     assert.equal(removed.deleted, true);
     assert.ok(!Object.hasOwn(removed, "content"));
     assert.equal(removed.requestHash, "b4df0c43b59cfbb146d94d5610850a72afbd6844486643b3e025e7eee9891af2");
+
+    // Pin this fixture's audit entry without assuming the actor must be the author.
+    assert.deepEqual([...fresh.audit.values()].filter(row => row.action === "message-deleted"), [
+        { id: "e2", action: "message-deleted", memberId: "alice", target: removed.id }
+    ]);
 });
 
 test("wrong scope, duplicate keys, dangling references and an invalid final event reject the entire model", () => {
