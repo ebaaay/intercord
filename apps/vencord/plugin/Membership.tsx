@@ -7,6 +7,7 @@ import { membership, type MembershipObservation, type MembershipStatus } from ".
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
+type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id">;
 type Bridge = NonNullable<typeof membership>;
 
 export interface MemberVisit {
@@ -24,7 +25,7 @@ export interface MemberVisit {
 
 interface Prompt {
     state: "prompt";
-    destination?: Destination;
+    destination?: CommunityLocation;
     title: string;
     detail: string;
     action?: { label: string; run: () => void; };
@@ -48,7 +49,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
     beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {
     const visit = crypto.randomUUID();
     let retired = false;
-    let destination: Destination | undefined;
+    let destination: CommunityLocation | undefined;
     let current: View | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
@@ -190,8 +191,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         // After consent is offered, a retry must never silently downgrade this
         // selection to anonymous access or the guest composer.
         if (host?.state === "unsupported" && !required.current) return show({ state: "public" });
+        if (host?.state === "unavailable") {
+            required.current = true;
+            destination = host;
+            return ended("Membership required", "Member access isn't enabled in this build.");
+        }
         if (host?.state !== "ready") {
-            return ended("Couldn't verify this community", "Check the address. Member access requires a configured desktop test build.");
+            return ended("Couldn't verify this community", "Check the address or try again.");
         }
         required.current = true;
         destination = host;
