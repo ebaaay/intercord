@@ -8,7 +8,7 @@ import ts from "typescript";
 
 import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
 import { createHistorySync, guardHistoryWrite } from "../plugin/historySync.ts";
-import { address, alice, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
+import { address, alice, base, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
 const active = { state: "active", memberId: alice };
@@ -35,12 +35,17 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         calls.push([key, ...args]);
         return implementation(...args);
     }]));
+    const apiCalls = [];
+    const chat = Object.fromEntries(Object.entries(api).map(([key, implementation]) => [key, (...args) => {
+        apiCalls.push(key);
+        return implementation(...args);
+    }]));
     const states = [];
     const timers = new Set();
     const cleanup = [];
     const stub = () => {};
     const host = {
-        api, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
+        api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
         useRef: current => ({ current }), useMemo: make => make(),
         useState(initial) {
             const i = states.push(initial) - 1;
@@ -70,11 +75,19 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     }
     const { openVisit, MembershipPrompt } = load(admission);
     const { loadDirectory, Conversation } = load(community);
-    let screen, close;
+    let screen, close, unmountConversation;
+    function display(next) {
+        // Membership renders its child only while active. Model that unmount
+        // through the real Conversation effects, not a fixture-only guard.
+        if (screen?.state === "active" && next?.state !== "active") {
+            unmountConversation?.();
+            unmountConversation = undefined;
+        }
+        screen = next;
+    }
     const required = { current: false };
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => { screen = undefined; } },
-            next => { screen = next; }, start, required);
+        close = openVisit(client, { accountId, address, onClose: () => display(undefined) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -86,7 +99,8 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     }
     return {
         get screen() { return screen; },
-        calls, timers, states, close() { close(); cleanup.forEach(fn => fn?.()); },
+        calls, apiCalls, chat, timers, states,
+        close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         action(label) {
             const view = MembershipPrompt({ screen });
@@ -100,6 +114,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         },
         conversation(server, text, refresh = assert.fail) {
             const { session } = screen;
+            const firstEffect = cleanup.length;
             const room = {
                 address, server, session, channel: server.channels[0],
                 revoked: session.disconnect, refreshDirectory: { current: refresh }
@@ -109,7 +124,10 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
             const footer = form.type(form);
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
-            return { editor: editor.type(editor), signOut: exit.onClick };
+            const result = { editor: editor.type(editor), signOut: exit.onClick };
+            const effects = cleanup.splice(firstEffect);
+            unmountConversation = () => effects.forEach(fn => fn?.());
+            return result;
         }
     };
 }
@@ -185,10 +203,50 @@ test("two isolated UI owners join, exchange, refresh, sign out independently and
     assert.deepEqual(view(a), expected);
     assert.deepEqual(view(b), expected);
     assert.equal(lab.sessions.size, 2);
+    const { visit, origin, id } = a.screen.session;
+    const oldPoll = [...a.timers].find(timer => timer.ms === 4000);
+    assert.ok(oldPoll);
+    const logoutStart = lab.requests.length;
     await ac.signOut();
     assert.equal(a.screen.title, "Signed out on this device");
+    assert.equal(a.screen.state, "prompt");
+    assert.equal(a.timers.size, 0);
     assert.equal(lab.sessions.size, 1);
+    assert.deepEqual(lab.requests.slice(logoutStart).map(({ method, path }) => [method, path]),
+        [["DELETE", base + "/membership/session"]]);
+
+    const ipcStart = a.apiCalls.length;
+    const networkStart = lab.requests.length;
+    await oldPoll.fn();
+    assert.equal((await ac.editor.onSubmit()).shouldClear, false);
+    assert.equal(a.apiCalls.length, ipcStart, "retained A controls must not initiate chat IPC");
+
+    // Independently verify the native guard even if a stale callback reaches
+    // the bridge. A rejected HTTP request would not satisfy this assertion.
+    const channel = [address, origin, id, "general"];
+    await assert.rejects(a.chat.history(...channel, visit), { message: "No member session" });
+    await assert.rejects(a.chat.send(...channel, "Must not send", crypto.randomUUID(), undefined, undefined, visit),
+        { message: "No member session" });
+    assert.deepEqual(lab.requests.slice(networkStart), [], "no A member, anonymous or guest request");
+    assert.equal(lab.messages.length, expected.length);
+    assert.deepEqual(lab.members, new Set([alice, bob]));
+
     await b.tick(4000);
+    assert.deepEqual(view(b), expected);
+    assert.equal((await bc.editor.onSubmit()).shouldClear, true);
+    const secondPost = lab.messages.at(-1);
+    assert.equal(secondPost.authorId, bob);
+    assert.equal(secondPost.content, "Hi Alice");
+    assert.notEqual(secondPost.id, lab.messages.at(-2).id);
+    const writes = lab.requests.slice(networkStart).filter(({ method }) => method === "POST");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].path, "/v1/channels/general/messages");
+    assert.equal(lab.sessions.get(writes[0].auth), bob);
+    expected.push([bob, "Hi Alice"]);
+    const bHistoryStart = lab.requests.length;
+    await b.tick(4000);
+    assert.ok(lab.requests.slice(bHistoryStart).some(({ method, path, auth }) =>
+        method === "GET" && path === "/v1/channels/general/messages" && lab.sessions.get(auth) === bob));
     assert.deepEqual(view(b), expected);
     // This models a session reset, not a database or gateway restart.
     lab.sessions.clear();
@@ -204,7 +262,7 @@ test("two isolated UI owners join, exchange, refresh, sign out independently and
     assert.deepEqual(view(ar), expected);
     assert.deepEqual(view(br), expected);
     assert.equal(lab.requests.filter(r => r.path.endsWith("/membership/join")).length, 2);
-    assert.equal(lab.requests.filter(r => r.path.endsWith("/messages") && r.method === "POST").length, 2);
+    assert.equal(lab.requests.filter(r => r.path.endsWith("/messages") && r.method === "POST").length, 3);
     assert.equal(lab.requests.filter(r => r.path.endsWith("/membership/resume")).length, 4);
     ar.close();
     br.close();
@@ -262,6 +320,7 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     await setImmediate();
     assert.equal(ordinary.screen.state, "public");
     assert.equal(failed.screen.title, "Couldn't verify this community");
+    assert.equal(failed.screen.detail, "Check the address or try again.");
     closed.action("Sign in")();
     existing.action("Sign in to join")();
     await setImmediate();
@@ -273,6 +332,26 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     await setImmediate();
     assert.equal(existing.screen.state, "prompt");
     for (const ui of [closed, failed, ordinary, existing]) ui.close();
+});
+
+test("verified membership unavailable in this build cannot fall back on retry", async () => {
+    const { name, domain, origin, id } = destination;
+    const unavailable = { state: "unavailable", name, domain, origin, id };
+    let observations = 0;
+    const ui = fixture({ observe: () => ++observations === 1 ? unavailable : { state: "unsupported" } });
+    await setImmediate();
+    assert.equal(ui.screen.title, "Membership required");
+    assert.equal(ui.screen.detail, "Member access isn't enabled in this build.");
+    assert.equal(ui.screen.destination, unavailable);
+    assert.equal(ui.action("Sign in"), undefined);
+    assert.equal(ui.action("Sign in to join"), undefined);
+    assert.equal(ui.action("Join community"), undefined);
+    ui.action("Check again")();
+    await setImmediate();
+    assert.equal(ui.screen.state, "prompt");
+    assert.equal(ui.screen.title, "Couldn't verify this community");
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "close", "observe", "close"]);
+    assert.equal(ui.timers.size, 0);
 });
 
 test("directory scope mismatches disconnect before any history is shown", async () => {
