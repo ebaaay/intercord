@@ -17,6 +17,18 @@ test("a deleted parent in a refreshed page is removed from older history and mar
     ]);
 });
 
+test("refreshHistory applies deleted-parent reconciliation to a full refreshed page", () => {
+    const parent = { id: "parent", discordId: "1" };
+    const oldReply = { id: "old-reply", discordId: "2", replyTo: parent.id };
+    const page = [
+        { id: "current", discordId: "100", replyTo: parent.id, parentDeleted: true },
+        ...Array.from({ length: 49 }, (_, index) => ({ id: "page-" + index, discordId: String(99 - index) }))
+    ];
+    assert.deepEqual(refreshHistory([parent, oldReply], page, true), [
+        { ...oldReply, parentDeleted: true }, ...page
+    ]);
+});
+
 test("expanded history preserves only rows below the refreshed range and respects deletions", () => {
     const rows = Array.from({ length: 52 }, (_, i) => ({ id: "m" + i, discordId: String(9007199254740993n + BigInt(i)) }));
     const page = rows.slice(1).filter(m => m.id !== "m20");
