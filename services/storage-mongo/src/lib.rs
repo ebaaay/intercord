@@ -107,15 +107,16 @@ impl<'a> Store<'a> {
     /// membership generations and the ownership revision. The original
     /// request is retained on an exact retry, so a lost response cannot write
     /// a second audit event.
-    pub fn transfer(
+    pub(crate) fn transfer_in_transaction(
         &self,
+        session: &mut ClientSession,
+        state: Snapshot<'_>,
         actor: Member<'_>,
         actor_generation: i64,
         target: Member<'_>,
         target_generation: i64,
         expected_revision: i64,
-    ) -> Result<(i64, bool), StoreError> {
-        self.transaction(actor, |session, state| {
+    ) -> MongoResult<(i64, bool)> {
             // Share the membership CAS with departure so a target cannot be
             // deactivated after this snapshot and still receive ownership.
             self.departure_fence(session)?;
@@ -187,7 +188,6 @@ impl<'a> Store<'a> {
                 return Ok((current.revision, true));
             }
             Err(Error::custom(StoreError::Denied))
-        })
     }
 
     // The port can veto a new admission inside the transaction (e.g. an

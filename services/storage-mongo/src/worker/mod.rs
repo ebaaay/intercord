@@ -323,7 +323,7 @@ impl Worker<'_> {
                 {
                     return Err(Failure::Invalid);
                 }
-                self.owner_authorized(session, |_, grant| {
+                self.owner_authorized(session, |session, state, grant| {
                     let actor = Member {
                         scope: self.store.scope,
                         id: &grant.member,
@@ -332,16 +332,15 @@ impl Worker<'_> {
                         scope: self.store.scope,
                         id: &target,
                     };
-                    let (new_revision, retry) = self
-                        .store
-                        .transfer(
+                    let (new_revision, retry) = self.store.transfer_in_transaction(
+                            session,
+                            state,
                             actor,
                             grant.revision,
                             target_member,
                             target_generation,
                             revision,
-                        )
-                        .map_err(Error::custom)?;
+                        )?;
                     Ok(Ok(json!({
                         "ok": true,
                         "member": target,
@@ -441,7 +440,7 @@ impl Worker<'_> {
     fn authorized(
         &self,
         session: Digest,
-        operation: impl Fn(&mut ClientSession, &Grant) -> MongoResult<Reply>,
+        operation: impl Fn(&mut ClientSession, Snapshot<'_>, &Grant) -> MongoResult<Reply>,
     ) -> Reply {
         let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
         let member = Member {
@@ -470,7 +469,7 @@ impl Worker<'_> {
     fn owner_authorized(
         &self,
         session: Digest,
-        operation: impl Fn(&mut ClientSession, &Grant) -> MongoResult<Reply>,
+        operation: impl Fn(&mut ClientSession, Snapshot<'_>, &Grant) -> MongoResult<Reply>,
     ) -> Reply {
         let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
         let member = Member {
@@ -487,7 +486,7 @@ impl Worker<'_> {
                 {
                     return Err(denied());
                 }
-                let result = operation(s, grant)?;
+                let result = operation(s, state, grant)?;
                 if !grant.deadline.live() {
                     return Err(denied());
                 }
