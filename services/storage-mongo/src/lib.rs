@@ -155,7 +155,7 @@ impl<'a> Store<'a> {
                         "to": plan.after.member.id, "fromGeneration": plan.before.generation,
                         "toGeneration": plan.after.generation
                     })
-                    .session(session)
+                    .session(&mut *session)
                     .run()?;
                 return Ok((plan.after.revision, false));
             }
@@ -172,7 +172,7 @@ impl<'a> Store<'a> {
                         "fromGeneration": actor_generation, "toGeneration": target_generation,
                         "_id": { "scope": rows::key(self.scope), "revision": current.revision }
                     })
-                    .session(session)
+                    .session(&mut *session)
                     .run()?
                     .is_some()
             {
@@ -230,7 +230,7 @@ impl<'a> Store<'a> {
             .db
             .collection::<Document>(collection)
             .find_one(doc! { "_id": &id })
-            .session(session)
+            .session(&mut *session)
             .run()?;
         if let Some(found) = &row {
             // Don't rely on a collection's collation for exact scope matches.
@@ -351,7 +351,7 @@ impl<'a> Store<'a> {
             .insert_one(doc! {
                 "_id": { "member": id, "generation": generation }, "event": "joined"
             })
-            .session(session)
+            .session(&mut *session)
             .run()?;
         if !state.persisted {
             self.db
