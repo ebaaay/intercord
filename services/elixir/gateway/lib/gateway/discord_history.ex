@@ -1,5 +1,5 @@
 defmodule Intercord.Gateway.DiscordHistory do
-  @moduledoc "Discord's recent-message representation for the Retro Games directory."
+  @moduledoc "Discord's message representation for the Retro Games directory."
 
   @epoch 1_420_070_400_000
   @scale 4_194_304
@@ -24,11 +24,14 @@ defmodule Intercord.Gateway.DiscordHistory do
     Map.new(fixtures, &{&1.id, {timestamp_bits(&1.createdAt) + suffix, false}})
   end
 
-  def page(channel, members, fixtures, recent, guest_ids, limit) do
-    (fixtures ++ recent)
+  def page(channel, members, fixtures, recent, guest_ids, limit, before) do
+    ids = fixture_ids(channel, fixtures)
+    older = Enum.take_while(fixtures, fn row -> is_nil(before) or elem(ids[row.id], 0) < before end)
+
+    (older ++ recent)
     |> Enum.take(-limit)
     |> Enum.reverse()
-    |> project(channel, members, fixture_ids(channel, fixtures), guest_ids)
+    |> project(channel, members, ids, guest_ids)
   end
 
   def project(rows, channel, members, fixtures, guest_ids) do

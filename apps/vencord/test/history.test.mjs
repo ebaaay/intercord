@@ -69,6 +69,18 @@ test("negotiates history per channel and retains local IDs for v1 writes", async
     ]);
 });
 
+test("older pages preserve exact wire IDs and reject overlapping responses", async () => {
+    const { chat, requests } = await fixture([message], [reply], []);
+    const older = before => chat.history(...args, channel.id, before);
+    await assert.rejects(older("1&after=2"), /Invalid Discord ID/);
+    await assert.rejects(chat.history(...args, legacy.id, reply.id), /Pagination requires/);
+    assert.equal(requests.length, 0);
+    assert.deepEqual(await older(reply.id), [{ ...local, discordId: message.id }]);
+    assert.equal(requests[0].path, path + "&before=" + reply.id);
+    await assert.rejects(older(reply.id), /Invalid message order/);
+    assert.deepEqual(await older(message.id), []);
+});
+
 test("distinguishes an off-page parent from an explicitly deleted parent", async () => {
     const { chat } = await fixture([reply], [{ ...reply, referenced_message: null }], []);
     assert.deepEqual(await chat.history(...args, channel.id), [{ ...localReply, discordId: reply.id }]);

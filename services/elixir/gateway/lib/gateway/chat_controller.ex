@@ -62,10 +62,10 @@ defmodule Intercord.Gateway.ChatController do
   def discord_messages(conn, %{"channel_id" => id}) do
     directory = Application.fetch_env!(:gateway, :retro_directory)
 
-    with {:ok, limit} <- history_limit(conn.query_string),
+    with {:ok, {limit, before}} <- history_query(conn.query_string),
          %{} = channel <- Enum.find(directory.channels, &(&1.discordId == id)),
-         {:ok, fixtures, recent, ids} <- history(channel.id) do
-      page = DiscordHistory.page(channel, directory.members, fixtures, recent, ids, limit)
+         {:ok, fixtures, recent, ids} <- history(channel.id, before) do
+      page = DiscordHistory.page(channel, directory.members, fixtures, recent, ids, limit, before)
       conn |> put_resp_header("cache-control", "no-store") |> json(page)
     else
       nil -> error(conn, :not_found)
@@ -73,26 +73,41 @@ defmodule Intercord.Gateway.ChatController do
     end
   end
 
-  # Match the raw query so duplicate limits and unsupported cursors cannot be ignored.
-  defp history_limit(""), do: {:ok, 50}
+  # Inspect raw fields so repeated parameters cannot overwrite each other.
+  defp history_query(""), do: {:ok, {50, nil}}
 
-  defp history_limit("limit=" <> value) do
-    if value =~ ~r/\A(?:[1-9]|[1-4][0-9]|50)\z/,
-      do: {:ok, String.to_integer(value)},
-      else: {:error, :bad_request}
+  defp history_query(query) do
+    case String.split(query, "&", parts: 3) do
+      ["limit=" <> limit] -> history_options(limit, nil)
+      ["before=" <> before] -> history_options("50", before)
+      ["limit=" <> limit, "before=" <> before] -> history_options(limit, before)
+      ["before=" <> before, "limit=" <> limit] -> history_options(limit, before)
+      _ -> {:error, :bad_request}
+    end
   end
 
-  defp history_limit(_), do: {:error, :bad_request}
+  defp history_options(limit, before) do
+    with true <- limit =~ ~r/\A(?:[1-9]|[1-4][0-9]|50)\z/,
+         true <- is_nil(before) or before =~ ~r/\A[1-9][0-9]{0,19}\z/,
+         cursor = before && String.to_integer(before),
+         true <- is_nil(cursor) or cursor <= 18_446_744_073_709_551_615 do
+      {:ok, {String.to_integer(limit), cursor}}
+    else
+      false -> {:error, :bad_request}
+    end
+  end
 
-  defp history(channel) do
+  defp history(channel, before \\ nil) do
     with :ok <- Retro.authorize(channel, :history),
-         {:ok, recent, ids} <- recent(channel) do
+         {:ok, recent, ids} <- recent(channel, before) do
       {:ok, Retro.messages(channel), recent, ids}
     end
   end
 
-  defp recent(channel) do
-    if Application.get_env(:gateway, :lab), do: LabStore.messages(channel), else: {:ok, [], %{}}
+  defp recent(channel, before) do
+    if Application.get_env(:gateway, :lab),
+      do: LabStore.messages(channel, before),
+      else: {:ok, [], %{}}
   end
 
   def discord_write(conn, %{"channel_id" => id}) do
