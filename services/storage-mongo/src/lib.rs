@@ -107,6 +107,7 @@ impl<'a> Store<'a> {
     /// membership generations and the ownership revision. The original
     /// request is retained on an exact retry, so a lost response cannot write
     /// a second audit event.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn transfer_in_transaction(
         &self,
         session: &mut ClientSession,
