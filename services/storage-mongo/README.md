@@ -56,6 +56,15 @@ the exact request after a committed response returns the same revision without
 another event. The former owner remains a member but has no owner-only authority
 until ownership is transferred back.
 
+Existing databases need an explicit ownership backfill before this route can
+be used. The worker keeps serving membership when the `ownership` collection is
+absent, but it rejects transfer until an operator creates the collection and
+records the chosen current owner and that member's active generation. Verify
+the member row in the same scoped database before inserting a row such as
+`{_id: {origin, community}, member, generation, revision: 0}`. Take a backup
+and record the operator and verification time. A missing or malformed row is
+treated as unavailable and never inferred from an arbitrary member.
+
 This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
 ## Calling the store

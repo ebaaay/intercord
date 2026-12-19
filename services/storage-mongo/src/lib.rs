@@ -116,12 +116,16 @@ impl<'a> Store<'a> {
         expected_revision: i64,
     ) -> Result<(i64, bool), StoreError> {
         self.transaction(actor, |session, state| {
+            // Share the membership CAS with departure so a target cannot be
+            // deactivated after this snapshot and still receive ownership.
+            self.departure_fence(session)?;
             let owner_row = self
                 .read(session, "ownership", rows::key(self.scope))?
                 .ok_or_else(|| Error::custom(StoreError::Denied))?;
             let current = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
             let target_row = self.read(session, "members", rows::member_key(target))?;
-            let target_membership = rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
+            let target_membership =
+                rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
             let actor_membership = state.membership;
             let request = OwnershipRequest {
                 actor,
@@ -131,10 +135,14 @@ impl<'a> Store<'a> {
                 expected_revision,
             };
             if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
-                let selector = doc! { "_id": rows::key(self.scope), "member": plan.before.member.id,
-                    "generation": plan.before.generation, "revision": plan.before.revision };
+                let selector = doc! {
+                    "_id": rows::key(self.scope), "member": plan.before.member.id,
+                    "generation": plan.before.generation, "revision": plan.before.revision
+                };
                 changed(self.db.collection::<Document>("ownership")
-                    .replace_one(selector, rows::owner(plan.after)).session(&mut *session).run()?)?;
+                    .replace_one(selector, rows::owner(plan.after))
+                    .session(&mut *session)
+                    .run()?)?;
                 self.db.collection::<Document>("audit").insert_one(doc! {
                     "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
                     "event": "ownership_transferred", "from": plan.before.member.id,

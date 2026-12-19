@@ -2,7 +2,9 @@
 //! a malformed document as an absent one or default an unknown method to direct.
 
 use super::StoreError::{self, Corrupt};
-use intercord_storage::admission::{Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope};
+use intercord_storage::admission::{
+    Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
+};
 use intercord_storage::ownership::Owner;
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
 
@@ -32,12 +34,14 @@ pub(super) fn ownership<'a>(scope: Scope<'a>, row: &Document) -> Result<Owner<'a
     let generation = row.get_i64("generation").map_err(|_| Corrupt)?;
     let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
     let member = Member { scope, id };
-    if !intercord_storage::admission::valid_member(member)
-        || generation <= 0 || revision < 0
-    {
+    if !intercord_storage::admission::valid_member(member) || generation <= 0 || revision < 0 {
         return Err(Corrupt);
     }
-    Ok(Owner { member, generation, revision })
+    Ok(Owner {
+        member,
+        generation,
+        revision,
+    })
 }
 
 pub(super) fn owner(owner: Owner<'_>) -> Document {
