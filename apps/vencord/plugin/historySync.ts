@@ -4,12 +4,21 @@ import type { Message } from "./chat";
 // page is authoritative, even when its contents are identical to the last one.
 export function createHistorySync() {
     let revision = 0;
+    let recentReads = 0;
+
+    // A prepend must yield to recent reads and writes without cancelling either.
+    function beginPrepend() {
+        const started = revision;
+        const reads = recentReads;
+        return () => started === revision && reads === recentReads;
+    }
 
     function invalidate() {
         revision++;
     }
 
     function beginRead() {
+        recentReads++;
         const started = revision;
         return () => {
             if (started !== revision) return false;
@@ -29,7 +38,7 @@ export function createHistorySync() {
         else apply(row);
     }
 
-    return { beginRead, write, invalidate };
+    return { beginRead, beginPrepend, write, invalidate };
 }
 
 // The later range wins on overlap, including deletions inside its bounds.

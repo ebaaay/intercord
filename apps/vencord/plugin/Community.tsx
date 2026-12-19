@@ -195,7 +195,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             loading = true;
             expanded.current = true;
             setOlder("loading");
-            const accept = sync.beginRead();
+            const accept = sync.beginPrepend();
             try {
                 const page = await Native.history(address, origin, id, channel.id, session?.visit, before);
                 if (stopped || !viewOpen.current) return;
@@ -206,7 +206,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                     return;
                 }
                 if (!accept()) {
-                    refresh();
+                    setOlder("failed");
                     return;
                 }
                 capture();
