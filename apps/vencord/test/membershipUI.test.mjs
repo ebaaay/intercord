@@ -75,15 +75,19 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     }
     const { openVisit, MembershipPrompt } = load(admission);
     const { loadDirectory, Conversation } = load(community);
-    let screen, close, unmountConversation;
+    let screen, close, unmountConversation, draftState;
     function display(next) {
         // Membership renders its child only while active. Model that unmount
         // through the real Conversation effects, not a fixture-only guard.
-        if (screen?.state === "active" && next?.state !== "active") {
+        if (screen?.state === "active" && next?.state !== "active" ||
+            screen?.state === "prompt" && /^(Left|Couldn't confirm)/.test(next?.title ?? "")) {
             unmountConversation?.();
             unmountConversation = undefined;
         }
-        screen = next;
+        // The real Membership keeps the active child mounted while rendering
+        // a leave confirmation in a sibling dialog.
+        screen = next?.state === "active" && next.confirmation
+            ? { ...next.confirmation, session: next.session } : next;
     }
     const required = { current: false };
     function start() {
@@ -122,14 +126,19 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
                 address, server, session, channel: server.channels[0],
                 revoked: session.disconnect, refreshDirectory: { current: refresh }
             };
-            const view = Conversation({ room, draft: { text }, update: stub });
+            draftState = { text };
+            const view = Conversation({ room, draft: draftState, update: change => {
+                draftState = { ...draftState, ...change };
+            } });
             const form = view.chat.children.find(child => child?.room);
             const footer = form.type(form);
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
-            const result = { editor: editor.type(editor), signOut: exit.onClick };
+            const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
+            const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
+                draft: () => draftState };
             const effects = cleanup.splice(firstEffect);
-            unmountConversation = () => effects.forEach(fn => fn?.());
+            unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
             return result;
         }
     };
@@ -137,7 +146,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
 
 function desktop(account) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "status", "community", "history", "send"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account);
 }
@@ -393,3 +402,59 @@ test("directory scope mismatches disconnect before any history is shown", async 
         ui.close();
     }
 });
+
+test("leaving is confirmed, cancellable, and ignores stale completion", async () => {
+    const delayed = Promise.withResolvers();
+    const ui = fixture({ leave: () => delayed.promise });
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    ui.screen.session.leave();
+    assert.equal(ui.screen.title, "Leave community?");
+    const stale = ui.action("Confirm leave");
+    ui.action("Cancel")();
+    stale();
+    assert.equal(ui.screen.state, "active");
+    await ui.tick(5000);
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "signIn", "join", "status"]);
+    ui.screen.session.leave();
+    const confirm = ui.action("Confirm leave");
+    confirm();
+    confirm();
+    assert.equal(ui.calls.filter(([key]) => key === "leave").length, 1);
+    assert.equal(ui.screen.title, "Leaving community");
+    ui.close();
+    delayed.resolve(true);
+    await setImmediate();
+    assert.equal(ui.screen, undefined);
+});
+
+for (const failed of [false, true]) {
+    test("member footer requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
+        const lab = hostFixture(t, { leaveStatus: failed ? 503 : undefined });
+        lab.members.add(alice);
+        const ui = desktop("101");
+        await settle(ui);
+        ui.action("Sign in to join")();
+        await settle(ui);
+        const chat = ui.conversation(await ui.directory(), "unsent draft");
+        await setImmediate();
+        chat.leave();
+        assert.equal(ui.screen.destination.id, destination.id);
+        assert.match(ui.screen.detail, /all devices/);
+        assert.ok(!lab.requests.some(r => r.method === "DELETE"));
+        ui.action("Cancel")();
+        assert.equal(ui.screen.state, "active");
+        assert.equal(chat.draft().text, "unsent draft", "cancelling leave preserves the mounted draft");
+        chat.leave();
+        ui.action("Confirm leave")();
+        await setImmediate();
+        assert.equal(ui.screen.title, failed ? "Couldn't confirm whether you left" : "Left community");
+        assert.equal(ui.timers.size, 0);
+        assert.equal(lab.members.has(alice), failed);
+        assert.deepEqual(lab.requests.filter(r => r.method === "DELETE").map(r => r.path), [base + "/membership"]);
+        ui.close();
+    });
+}

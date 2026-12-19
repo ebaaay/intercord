@@ -523,6 +523,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             <span>{sending ? "Sending" : session ? "Signed in" : "Posting"}{!session && " publicly"} as <strong><bdi>{sender}</bdi></strong> · <bdi>{server.origin}</bdi></span>
             {remaining < 100 && <span role="status">{remaining}</span>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.signOut}>Sign out</Button>}
+            {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.leave}>Leave community</Button>}
         </div>}
     </footer>;
 }
@@ -731,6 +732,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         <Button onClick={() => retry(i => i + 1)}>Retry</Button>
                     </> : server ? "No channels are available." : "Opening community…"}
                     {session && <Button variant="secondary" onClick={session.signOut}>Sign out</Button>}
+                    {session && <Button variant="secondary" onClick={session.leave}>Leave community</Button>}
                 </div>}
         </div>
     </>;

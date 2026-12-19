@@ -21,6 +21,7 @@ export interface MemberVisit {
     check: () => void;
     disconnect: () => void;
     signOut: () => void;
+    leave: () => void;
 }
 
 interface Prompt {
@@ -33,7 +34,7 @@ interface Prompt {
     cancel: boolean;
 }
 
-type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; };
+type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: Prompt; };
 
 interface Props {
     accountId: string;
@@ -142,6 +143,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         }
 
         admissionFocus?.approve();
+        let confirmation: Prompt | undefined;
         const screen: View = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -153,6 +155,29 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 if (current !== waiting) return;
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
+            },
+            leave() {
+                if (current !== screen) return;
+                if (confirmation) return;
+                const dialog: Prompt = {
+                    state: "prompt", destination, title: "Leave community?", cancel: true,
+                    detail: "Leaving as " + memberLabel + " ends your membership on all devices. You may need an invite to rejoin.",
+                    dismiss() {
+                        if (current !== screen || confirmation !== dialog) return;
+                        confirmation = undefined;
+                        display(screen);
+                    },
+                    action: { label: "Confirm leave", async run() {
+                        if (current !== screen || confirmation !== dialog) return;
+                        const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
+                        const left = await bridge.leave(visit).catch(() => false);
+                        if (current !== waiting) return;
+                        if (left === true) ended("Left community", "Your sidebar shortcut is still available.");
+                        else ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
+                    } }
+                };
+                confirmation = dialog;
+                display({ ...screen, confirmation });
             }
         } };
         show(screen);
@@ -244,6 +269,19 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     </main>;
 }
 
+function LeaveDialog({ screen }: { screen: Prompt; }) {
+    const ref = useRef<HTMLDialogElement>(null);
+    useLayoutEffect(() => {
+        const dialog = ref.current!;
+        dialog.showModal();
+        return () => dialog.close();
+    }, []);
+    return <dialog ref={ref} role="alertdialog" aria-label={screen.title}
+        onCancel={event => { event.preventDefault(); screen.dismiss(); }}>
+        <MembershipPrompt screen={screen} />
+    </dialog>;
+}
+
 export function Membership({ address, accountId, onClose, children }: Props) {
     const required = useRef(false);
     const region = useRef<HTMLElement | null>(null);
@@ -265,6 +303,9 @@ export function Membership({ address, accountId, onClose, children }: Props) {
             focus.current = region.current ? captureAdmissionFocus(region.current, owner) : undefined);
     }, [address, accountId, onClose, attempt]);
     if (!membership || view?.state === "public") return children();
-    if (view?.state === "active") return children(view.session);
+    if (view?.state === "active") return <>
+        {children(view.session)}
+        {view.confirmation && <LeaveDialog screen={view.confirmation} />}
+    </>;
     return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
 }

@@ -306,3 +306,48 @@ test("a member-only roster cannot name a public Discord user", async t => {
     await assert.rejects(native.community(e, address, aliceVisit));
     assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
 });
+
+test("leaving requires an active session, removes membership and invalidates stale access", async t => {
+    const { members, sessions, requests } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const before = requests.length;
+    assert.equal(await native.leave(e, aliceVisit), true);
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+    assert.equal(members.has(alice), false);
+    assert.equal(sessions.size, 0);
+    assert.deepEqual(requests.slice(before).map(({ method, path }) => [method, path]), [["DELETE", base + "/membership"]]);
+    await assert.rejects(native.community(e, address, aliceVisit));
+    assert.equal(await native.leave(e, aliceVisit), false);
+});
+
+for (const leaveStatus of [503, 200]) {
+    test("an unexpected leave response retires local access without claiming success: " + leaveStatus, async t => {
+        const { members } = fixture(t, { leaveStatus });
+        const e = { sender: new EventEmitter() };
+        await signIn(e, aliceVisit, alice);
+        assert.equal(await native.leave(e, aliceVisit), false);
+        await join(e, aliceVisit, alice);
+        assert.equal(await native.leave(e, aliceVisit), false);
+        assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+        assert.equal(members.has(alice), true);
+    });
+}
+
+test("a delayed leave cannot revoke a replacement visit or be sent twice", async t => {
+    const options = { delay: base + "/membership" };
+    const { requests } = fixture(t, options);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const pending = native.leave(e, aliceVisit);
+    assert.equal(await native.leave(e, aliceVisit), false);
+    await signIn(e, bobVisit, bob);
+    await join(e, bobVisit, bob);
+    options.release();
+    assert.equal(await pending, true);
+    assert.equal((await native.community(e, address, bobVisit)).memberId, bob);
+    assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
+    await native.close(e, bobVisit);
+});

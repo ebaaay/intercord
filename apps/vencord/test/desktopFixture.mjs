@@ -118,6 +118,14 @@ function fixture(t, options = {}) {
             sessions.delete(authorization);
             return [204];
         }
+        if (path === base + "/membership") {
+            if (options.leaveStatus) return error(options.leaveStatus);
+            assert.equal(method, "DELETE");
+            assert.equal(body, undefined);
+            for (const [token, owner] of sessions) if (owner === member) sessions.delete(token);
+            members.delete(member);
+            return [204];
+        }
         if (path === base + "/channels") {
             return [200, {
                 channels: [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }],
