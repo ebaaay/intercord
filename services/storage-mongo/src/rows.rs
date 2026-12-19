@@ -2,9 +2,8 @@
 //! a malformed document as an absent one or default an unknown method to direct.
 
 use super::StoreError::{self, Corrupt};
-use intercord_storage::admission::{
-    Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
-};
+use intercord_storage::admission::{Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope};
+use intercord_storage::ownership::Owner;
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
 
 fn binary(digest: InviteDigest) -> Binary {
@@ -22,6 +21,28 @@ pub(super) fn member_key(member: Member) -> Document {
     let mut id = key(member.scope);
     id.insert("member", member.id);
     id
+}
+
+pub(super) fn ownership<'a>(scope: Scope<'a>, row: &Document) -> Result<Owner<'a>, StoreError> {
+    let scoped = key(scope);
+    if row.len() != 4 || !row.get_document("_id").is_ok_and(|id| id == &scoped) {
+        return Err(Corrupt);
+    }
+    let id = row.get_str("member").map_err(|_| Corrupt)?;
+    let generation = row.get_i64("generation").map_err(|_| Corrupt)?;
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    let member = Member { scope, id };
+    if !intercord_storage::admission::valid_member(member)
+        || generation <= 0 || revision < 0
+    {
+        return Err(Corrupt);
+    }
+    Ok(Owner { member, generation, revision })
+}
+
+pub(super) fn owner(owner: Owner<'_>) -> Document {
+    doc! { "_id": key(owner.member.scope), "member": owner.member.id,
+        "generation": owner.generation, "revision": owner.revision }
 }
 
 pub(super) fn invite_key(scope: Scope, digest: InviteDigest) -> Document {

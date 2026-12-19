@@ -162,6 +162,7 @@ impl Store<'_> {
         let names = self.db.list_collection_names().run()?;
         for name in [
             "policies",
+            "ownership",
             "members",
             "audit",
             "invites",
@@ -304,6 +305,22 @@ impl Worker<'_> {
                 }
                 Ok(reply)
             }
+            Command::TransferOwnership { session, target, target_generation, revision } => {
+                if !pairwise(&target) || !(1..=MAX_GENERATION - 1).contains(&target_generation)
+                    || !(0..=MAX_GENERATION).contains(&revision)
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.owner_authorized(session, |_, grant| {
+                    let actor = Member { scope: self.store.scope, id: &grant.member };
+                    let target_member = Member { scope: self.store.scope, id: &target };
+                    let (new_revision, retry) = self.store.transfer(
+                        actor, grant.revision, target_member, target_generation, revision,
+                    )?;
+                    Ok(Ok(json!({"ok":true, "member":target,
+                        "revision":new_revision, "retry":retry})))
+                })
+            }
             Command::Post {
                 session,
                 channel,
@@ -417,6 +434,30 @@ impl Worker<'_> {
             Ok(result)
         }).map_err(|error| match error {
             StoreError::Denied => Failure::Unauthorized,
+            _ => error.into(),
+        })?
+    }
+
+    fn owner_authorized(
+        &self,
+        session: Digest,
+        operation: impl Fn(&mut ClientSession, &Grant) -> MongoResult<Reply>,
+    ) -> Reply {
+        let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
+        let member = Member { scope: self.store.scope, id: &grant.member };
+        self.store.transaction(member, |s, state| {
+            if !grant.deadline.live()
+                || !matches!(state.membership, Membership::Active { generation, .. } if generation == grant.revision)
+            {
+                return Err(denied());
+            }
+            let result = operation(s, grant)?;
+            if !grant.deadline.live() {
+                return Err(denied());
+            }
+            Ok(result)
+        }).map_err(|error| match error {
+            StoreError::Denied => Failure::Denied,
             _ => error.into(),
         })?
     }

@@ -53,6 +53,13 @@ pub(super) enum Command {
     Leave {
         session: Digest,
     },
+    #[serde(rename = "transfer_ownership")]
+    TransferOwnership {
+        session: Digest,
+        target: String,
+        target_generation: i64,
+        revision: i64,
+    },
     Post {
         session: Digest,
         channel: String,
@@ -127,6 +134,14 @@ mod tests {
         for input in [r#"{"op":"ping","extra":0}"#, r#"{"op":"ping","op":"ping"}"#] {
             assert!(serde_json::from_str::<Command>(input).is_err());
         }
+        let transfer = json!({"op":"transfer_ownership","session":"b".repeat(64),
+            "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "target_generation":1,
+            "revision":0});
+        assert!(matches!(serde_json::from_value::<Command>(transfer.clone()),
+            Ok(Command::TransferOwnership { target_generation: 1, revision: 0, .. })));
+        let mut duplicate = transfer;
+        duplicate["unknown"] = json!(true);
+        assert!(serde_json::from_value::<Command>(duplicate).is_err());
     }
 
     #[test]

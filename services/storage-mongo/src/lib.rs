@@ -10,6 +10,7 @@ pub use worker::run_port;
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
 };
+use intercord_storage::ownership::{plan_transfer, Owner, Request as OwnershipRequest};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, Result as MongoResult, UNKNOWN_TRANSACTION_COMMIT_RESULT},
@@ -100,6 +101,63 @@ impl<'a> Store<'a> {
     /// never a refreshed generation or a different admission method.
     pub fn admit(&self, request: Request<'_>) -> Result<Admission, StoreError> {
         self.admit_checked(request, |_, _| Ok(()))
+    }
+
+    /// Atomically transfer the scoped owner after rechecking both active
+    /// membership generations and the ownership revision. The original
+    /// request is retained on an exact retry, so a lost response cannot write
+    /// a second audit event.
+    pub fn transfer(
+        &self,
+        actor: Member<'_>,
+        actor_generation: i64,
+        target: Member<'_>,
+        target_generation: i64,
+        expected_revision: i64,
+    ) -> Result<(i64, bool), StoreError> {
+        self.transaction(actor, |session, state| {
+            let owner_row = self
+                .read(session, "ownership", rows::key(self.scope))?
+                .ok_or_else(|| Error::custom(StoreError::Denied))?;
+            let current = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+            let target_row = self.read(session, "members", rows::member_key(target))?;
+            let target_membership = rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
+            let actor_membership = state.membership;
+            let request = OwnershipRequest {
+                actor,
+                actor_generation,
+                target,
+                target_generation,
+                expected_revision,
+            };
+            if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
+                let selector = doc! { "_id": rows::key(self.scope), "member": plan.before.member.id,
+                    "generation": plan.before.generation, "revision": plan.before.revision };
+                changed(self.db.collection::<Document>("ownership")
+                    .replace_one(selector, rows::owner(plan.after)).session(&mut *session).run()?)?;
+                self.db.collection::<Document>("audit").insert_one(doc! {
+                    "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
+                    "event": "ownership_transferred", "from": plan.before.member.id,
+                    "to": plan.after.member.id, "fromGeneration": plan.before.generation,
+                    "toGeneration": plan.after.generation
+                }).session(session).run()?;
+                return Ok((plan.after.revision, false));
+            }
+            // A retry is successful only when the exact target and next
+            // revision are already durable. It still requires the actor's
+            // active membership, preserving the owner-only authorization.
+            if current.member == target
+                && current.revision == expected_revision.checked_add(1).unwrap_or(-1)
+                && self.db.collection::<Document>("audit").find_one(doc! {
+                    "event": "ownership_transferred", "from": actor.id, "to": target.id,
+                    "fromGeneration": actor_generation, "toGeneration": target_generation,
+                    "_id": { "scope": rows::key(self.scope), "revision": current.revision }
+                }).session(session).run()?.is_some()
+            {
+                return Ok((current.revision, true));
+            }
+            Err(Error::custom(StoreError::Denied))
+        })
     }
 
     // The port can veto a new admission inside the transaction (e.g. an
@@ -273,6 +331,13 @@ impl<'a> Store<'a> {
             })
             .session(session)
             .run()?;
+        if !state.persisted {
+            self.db.collection::<Document>("ownership").insert_one(rows::owner(Owner {
+                member: receipt.member,
+                generation,
+                revision: 0,
+            })).session(session).run()?;
+        }
         Ok(())
     }
 }

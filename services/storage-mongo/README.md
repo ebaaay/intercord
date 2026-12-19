@@ -47,6 +47,15 @@ Build from the root with `cargo build --locked --release --manifest-path service
 
 The gateway submits a pairwise member pseudonym, a digest of a verified one-use proof (at most 120 seconds remaining) and a fresh bearer digest. A proof is spent even when admission later fails. Resume never joins. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, records the event and fences concurrent posts. Every authorized operation rechecks the current revision in its transaction.
 
+The first admitted member creates the scoped ownership record. An authenticated
+owner can call `POST /v1/communities/{id}/ownership/transfer` with `target`,
+`target_generation` and `revision`. The worker compares the owner identity,
+both active generations and revision in the same transaction, then updates the
+ownership record and inserts one `ownership_transferred` audit event. Repeating
+the exact request after a committed response returns the same revision without
+another event. The former owner remains a member but has no owner-only authority
+until ownership is transferred back.
+
 This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
 ## Calling the store
@@ -64,9 +73,10 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | Collection | Key, in order | Other fields |
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
+| ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64) | event: joined or left |
+| audit | member (full member key), generation (int64), or scoped transfer revision | event: joined, left or ownership_transferred |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt |

@@ -14,7 +14,7 @@ Generations and timestamps (Unix milliseconds) use nonnegative signed 64-bit val
 
 [`ownership::plan_transfer`](src/ownership.rs) compares a trusted request with the scoped owner record and both active memberships. Authenticate the actor, verify eligibility and consent, and keep the original membership generations and ownership revision on retries. Neither an administrator role nor operating the host makes someone the owner.
 
-A proposal grants no rights. A future adapter must atomically recheck the prior owner, both active generations and the ownership revision, then replace the owner and record the audit event. Serialize transfers with departures; never let an owner leave without resolving ownership. Advance the revision even if ownership returns to the same member, and never reuse it across restores. The [tests](src/ownership/tests.rs) model both write orders, not a live transaction or a transfer endpoint.
+A proposal grants no rights. The Mongo adapter stores one scoped ownership record and exposes the private worker `transfer_ownership` command through the authenticated member gateway at `POST /v1/communities/{id}/ownership/transfer`. Mongo compares the prior owner, both active generations and the ownership revision in one transaction, replaces the owner and writes one audit event. An exact retry returns the committed result without another audit event. The endpoint is owner-only and rejects missing or stale sessions, inactive targets, malformed identities and cross-community IDs. Serialize transfers with departures and advance the revision even when ownership returns to the same member.
 
 ## Membership transaction contract
 
