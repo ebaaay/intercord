@@ -20,12 +20,13 @@ test("a deleted parent in a refreshed page is removed from older history and mar
 test("refreshHistory applies deleted-parent reconciliation to a full refreshed page", () => {
     const parent = { id: "parent", discordId: "1" };
     const oldReply = { id: "old-reply", discordId: "2", replyTo: parent.id };
+    const second = { ...oldReply, id: "second", discordId: "3" };
     const page = [
-        { id: "current", discordId: "100", replyTo: parent.id, parentDeleted: true },
-        ...Array.from({ length: 49 }, (_, index) => ({ id: "page-" + index, discordId: String(99 - index) }))
+        ...Array.from({ length: 49 }, (_, index) => ({ id: "page-" + index, discordId: String(51 + index) })),
+        { id: "current", discordId: "100", replyTo: parent.id, parentDeleted: true }
     ];
-    assert.deepEqual(refreshHistory([parent, oldReply], page, true), [
-        { ...oldReply, parentDeleted: true }, ...page
+    assert.deepEqual(refreshHistory([parent, oldReply, second, ...page.slice(0, 49)], page, true), [
+        { ...oldReply, parentDeleted: true }, { ...second, parentDeleted: true }, ...page
     ]);
 });
 
