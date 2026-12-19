@@ -213,7 +213,8 @@ fn two_members_and_restart() {
             "target":b,
             "target_generation":1,
             "revision":0
-        }))["ok"] == true
+        }))["ok"]
+            == true
     );
     assert!(fresh.send(json!({"op":"leave","session":hash("newA")}))["ok"] == true);
     other.reject(history("other"), "unauthorized");
