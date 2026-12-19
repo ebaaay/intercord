@@ -141,8 +141,7 @@ impl<'a> Store<'a> {
                 Membership::Active { receipt, generation }
                     if receipt.member == actor
                         && generation == actor_generation
-                        && intercord_storage::admission::active_generation(receipt)
-                            == Some(generation)
+                        && receipt.previous_generation.checked_add(1) == Some(generation)
             )
             && current.revision == expected_revision.checked_add(1).unwrap_or(-1)
             && self

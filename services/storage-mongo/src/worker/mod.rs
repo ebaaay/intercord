@@ -5,7 +5,7 @@ mod chat;
 mod config;
 mod wire;
 
-use super::{changed, rows, Admission, State, Store, StoreError};
+use super::{changed, rows, Admission, Snapshot, State, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
 use mongodb::{
     bson::{doc, DateTime, Document},
