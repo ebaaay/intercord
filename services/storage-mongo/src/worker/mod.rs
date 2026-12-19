@@ -231,11 +231,12 @@ impl Store<'_> {
         member: Member<'_>,
         generation: i64,
     ) -> MongoResult<()> {
-        if let Some(row) = self.read(session, "ownership", rows::key(self.scope))? {
-            let owner = rows::ownership(self.scope, &row).map_err(Error::custom)?;
-            if owner.member == member && owner.generation == generation {
-                return Err(Error::custom(StoreError::Denied));
-            }
+        let row = self
+            .read(session, "ownership", rows::key(self.scope))?
+            .ok_or_else(corrupt)?;
+        let owner = rows::ownership(self.scope, &row).map_err(Error::custom)?;
+        if owner.member == member && owner.generation == generation {
+            return Err(Error::custom(StoreError::Denied));
         }
         let id = rows::member_key(member);
         let next = generation

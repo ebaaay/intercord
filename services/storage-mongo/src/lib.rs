@@ -163,6 +163,14 @@ impl<'a> Store<'a> {
             // revision are already durable. It still requires the actor's
             // active membership, preserving the owner-only authorization.
             if current.member == target
+                && matches!(
+                    actor_membership,
+                    Membership::Active { receipt, generation }
+                        if receipt.member == actor
+                            && generation == actor_generation
+                            && intercord_storage::admission::active_generation(receipt)
+                                == Some(generation)
+                )
                 && current.revision == expected_revision.checked_add(1).unwrap_or(-1)
                 && self
                     .db
@@ -353,7 +361,7 @@ impl<'a> Store<'a> {
             })
             .session(&mut *session)
             .run()?;
-        if !state.persisted {
+        if !state.persisted && state.joins == 0 {
             self.db
                 .collection::<Document>("ownership")
                 .insert_one(rows::owner(Owner {
