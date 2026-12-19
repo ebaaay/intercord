@@ -333,14 +333,14 @@ impl Worker<'_> {
                         id: &target,
                     };
                     let (new_revision, retry) = self.store.transfer_in_transaction(
-                            session,
-                            state,
-                            actor,
-                            grant.revision,
-                            target_member,
-                            target_generation,
-                            revision,
-                        )?;
+                        session,
+                        state,
+                        actor,
+                        grant.revision,
+                        target_member,
+                        target_generation,
+                        revision,
+                    )?;
                     Ok(Ok(json!({
                         "ok": true,
                         "member": target,
@@ -440,7 +440,7 @@ impl Worker<'_> {
     fn authorized(
         &self,
         session: Digest,
-        operation: impl Fn(&mut ClientSession, Snapshot<'_>, &Grant) -> MongoResult<Reply>,
+        operation: impl Fn(&mut ClientSession, &Grant) -> MongoResult<Reply>,
     ) -> Reply {
         let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
         let member = Member {
