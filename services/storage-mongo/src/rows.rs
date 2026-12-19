@@ -25,7 +25,7 @@ pub(super) fn member_key(member: Member) -> Document {
     id
 }
 
-pub(super) fn ownership<'a>(scope: Scope<'a>, row: &Document) -> Result<Owner<'a>, StoreError> {
+pub(super) fn ownership<'a>(scope: Scope<'a>, row: &'a Document) -> Result<Owner<'a>, StoreError> {
     let scoped = key(scope);
     if row.len() != 4 || !row.get_document("_id").is_ok_and(|id| id == &scoped) {
         return Err(Corrupt);

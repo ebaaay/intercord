@@ -144,7 +144,7 @@ impl Store<'_> {
         )
     }
 
-    pub(super) fn departure_fence(&self, session: &mut ClientSession) -> MongoResult<()> {
+    pub(crate) fn departure_fence(&self, session: &mut ClientSession) -> MongoResult<()> {
         let current = self.counter(session)?;
         self.advance(session, current, doc! {"departures":1_i64})
     }

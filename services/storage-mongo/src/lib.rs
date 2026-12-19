@@ -361,7 +361,7 @@ impl<'a> Store<'a> {
                     generation,
                     revision: 0,
                 }))
-                .session(session)
+                .session(&mut *session)
                 .run()?;
         }
         Ok(())
