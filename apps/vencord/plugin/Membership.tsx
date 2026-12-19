@@ -21,6 +21,7 @@ export interface MemberVisit {
     check: () => void;
     disconnect: () => void;
     signOut: () => void;
+    leave: () => void;
 }
 
 interface Prompt {
@@ -69,7 +70,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         bridge.close(visit).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false) {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false, restore?: () => void) {
         const screen: Prompt = {
             state: "prompt", destination, title, detail, cancel,
             action: action && {
@@ -78,6 +79,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             },
             dismiss() {
                 if (current !== screen) return;
+                if (restore) return restore();
                 if (cancel) bridge.cancel(visit).catch(() => {});
                 close();
                 onClose();
@@ -153,6 +155,19 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 if (current !== waiting) return;
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
+            },
+            leave() {
+                if (current !== screen) return;
+                const confirmation = prompt("Leave community?",
+                    "Leaving as " + memberLabel + " ends your membership on all devices. You may need an invite to rejoin.",
+                    { label: "Confirm leave", async run() {
+                        const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
+                        const left = await bridge.leave(visit).catch(() => false);
+                        if (current !== waiting) return;
+                        if (left === true) ended("Left community", "Your sidebar shortcut is still available.");
+                        else ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
+                    } }, true, () => ready(host, status));
+                watch(confirmation, 5000, verify);
             }
         } };
         show(screen);

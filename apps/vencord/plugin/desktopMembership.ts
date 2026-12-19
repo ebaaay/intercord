@@ -187,11 +187,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return state;
     }
 
-    function revoke() {
+    function revoke(scope: "device" | "membership") {
         let response: Promise<unknown> | undefined;
         active?.use(credential => {
             response = driver.request(origin, {
-                path: base + "/membership/session", method: "DELETE", credential, signal: AbortSignal.timeout(5000)
+                path: base + (scope === "device" ? "/membership/session" : "/membership"),
+                method: "DELETE", credential, signal: AbortSignal.timeout(5000)
             });
         });
         return response;
@@ -209,6 +210,20 @@ export function createDesktopMembership(driver: Driver) {
     function find(sender: Sender, visit: string) {
         const owner = owners.get(sender);
         if (owner && owner.visit === visit) return owner;
+    }
+
+    async function end(sender: Sender, visit: string, scope: "device" | "membership") {
+        const owner = find(sender, visit);
+        if (scope === "membership" && owner?.session?.status().state !== "active") return false;
+        // Retire local access before awaiting the host. A lost response can hide a committed leave.
+        const response = owner?.session?.revoke(scope);
+        owner?.close();
+        if (!response) return false;
+        try {
+            return await response === undefined;
+        } catch {
+            return false;
+        }
     }
 
     async function observe({ sender }: { sender: Sender; }, visit: string, accountId: string, address: string): Promise<MembershipObservation> {
@@ -259,17 +274,8 @@ export function createDesktopMembership(driver: Driver) {
             const owner = find(sender, visit);
             if (!pendingOnly || owner?.session?.status().state !== "active") owner?.close();
         },
-        async signOut(sender: Sender, visit: string) {
-            const owner = find(sender, visit);
-            const response = owner?.session?.revoke();
-            owner?.close();
-            if (!response) return false;
-            try {
-                return await response === undefined;
-            } catch {
-                return false;
-            }
-        },
+        signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
+        leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
             const chat = owner?.session?.chat();

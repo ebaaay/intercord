@@ -127,7 +127,8 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
             const footer = form.type(form);
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
-            const result = { editor: editor.type(editor), signOut: exit.onClick };
+            const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
+            const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => effects.forEach(fn => fn?.());
             return result;
@@ -137,7 +138,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
 
 function desktop(account) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "status", "community", "history", "send"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account);
 }
@@ -393,3 +394,55 @@ test("directory scope mismatches disconnect before any history is shown", async 
         ui.close();
     }
 });
+
+test("leaving is confirmed, cancellable, and ignores stale completion", async () => {
+    const delayed = Promise.withResolvers();
+    const ui = fixture({ leave: () => delayed.promise });
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    ui.screen.session.leave();
+    assert.equal(ui.screen.title, "Leave community?");
+    const stale = ui.action("Confirm leave");
+    ui.action("Cancel")();
+    stale();
+    assert.equal(ui.screen.state, "active");
+    await ui.tick(5000);
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "signIn", "join", "status"]);
+    ui.screen.session.leave();
+    const confirm = ui.action("Confirm leave");
+    confirm();
+    confirm();
+    assert.equal(ui.calls.filter(([key]) => key === "leave").length, 1);
+    assert.equal(ui.screen.title, "Leaving community");
+    ui.close();
+    delayed.resolve(true);
+    await setImmediate();
+    assert.equal(ui.screen, undefined);
+});
+
+for (const failed of [false, true]) {
+    test("member footer requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
+        const lab = hostFixture(t, { leaveStatus: failed ? 503 : undefined });
+        lab.members.add(alice);
+        const ui = desktop("101");
+        await settle(ui);
+        ui.action("Sign in to join")();
+        await settle(ui);
+        const chat = ui.conversation(await ui.directory(), "");
+        await setImmediate();
+        chat.leave();
+        assert.equal(ui.screen.destination.id, destination.id);
+        assert.match(ui.screen.detail, /all devices/);
+        assert.ok(!lab.requests.some(r => r.method === "DELETE"));
+        ui.action("Confirm leave")();
+        await setImmediate();
+        assert.equal(ui.screen.title, failed ? "Couldn't confirm whether you left" : "Left community");
+        assert.equal(ui.timers.size, 0);
+        assert.equal(lab.members.has(alice), failed);
+        assert.deepEqual(lab.requests.filter(r => r.method === "DELETE").map(r => r.path), [base + "/membership"]);
+        ui.close();
+    });
+}
