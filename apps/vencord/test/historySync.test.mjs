@@ -77,6 +77,34 @@ test("late create and edit acknowledgements never overwrite a newer live page", 
     }
 });
 
+test("a newer poll supersedes a prepend in either completion order", () => {
+    for (const pollFirst of [true, false]) {
+        const sync = createHistorySync();
+        const prepend = sync.beginPrepend();
+        const poll = sync.beginRead();
+        if (pollFirst) assert.equal(poll(), true);
+        assert.equal(prepend(), false);
+        if (!pollFirst) assert.equal(poll(), true);
+        assert.equal(sync.beginPrepend()(), true);
+    }
+});
+
+test("prepends never invalidate a pending write or poll and yield to committed changes", async () => {
+    const sync = createHistorySync();
+    const poll = sync.beginRead();
+    const prepend = sync.beginPrepend();
+    assert.equal(prepend(), true);
+    assert.equal(poll(), true);
+    assert.equal(prepend(), false);
+    const pending = Promise.withResolvers();
+    const write = sync.write(() => pending.promise, () => {}, assert.fail);
+    const older = sync.beginPrepend();
+    assert.equal(older(), true);
+    pending.resolve();
+    await write;
+    assert.equal(older(), false);
+});
+
 test("a fast acknowledgement wins over a history read that started before it", async () => {
     const sync = createHistorySync();
     const accept = sync.beginRead();
