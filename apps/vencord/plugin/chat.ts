@@ -219,7 +219,7 @@ export function parseHistory(doc: unknown, members: Member[]) {
     return list(doc, 50, item => parseMessage(item, members));
 }
 
-function parseDiscordHistory(doc: unknown, channelId: string, members: Member[]) {
+function parseDiscordHistory(doc: unknown, channelId: string, members: Member[], before?: string) {
     // A reply can target a deleted message or one outside this page. Bind both
     // directions even for those parents so later records cannot remap them.
     const localIds = new Map<string, string>();
@@ -236,7 +236,7 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[])
 
     // Newest first: a reply always precedes its parent if both are on the page.
     const deletedParents = new Set<string>();
-    let previousId: bigint | undefined;
+    let previousId = before === undefined ? undefined : BigInt(before);
     return list(doc, 50, item => {
         if (!record(item) || item.channel_id !== channelId || !record(item.author) ||
             item.flags !== 0 || item.mention_everyone !== false ||
@@ -470,10 +470,12 @@ export function createChat(connect: (address: string) => Connection) {
         const api = `/api/v10/channels/${channel.discordId}/messages`;
         return {
             wire,
-            async history() {
+            async history(before?: string) {
+                if (before !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
                 let doc: unknown;
                 try {
-                    doc = await connection.request(host, channel.discordId ? api + "?limit=50" : legacy, 1024 * 1024);
+                    const query = before === undefined ? "?limit=50" : `?limit=50&before=${snowflake(before)}`;
+                    doc = await connection.request(host, channel.discordId ? api + query : legacy, 1024 * 1024);
                 } catch (error) {
                     // Only a history GET can revoke this view. Return a value that survives desktop IPC.
                     if (error instanceof ForbiddenResponse) return "revoked" as const;
@@ -492,7 +494,7 @@ export function createChat(connect: (address: string) => Connection) {
                         return parseHistory(doc, accepted.members);
                     }
                 }
-                const page = parseDiscordHistory(doc, channel.discordId, data.members);
+                const page = parseDiscordHistory(doc, channel.discordId, data.members, before);
                 if (wire) for (const message of page) targets.remember(channel, message);
                 return page;
             },
@@ -539,8 +541,8 @@ export function createChat(connect: (address: string) => Connection) {
             const directory = currentDirectory(session, data);
             return { ...structuredClone(directory), canSend, ...member && { memberId: member.memberId } };
         },
-        async history(address: string, origin: string, id: string, channelId: string) {
-            return (await messages(address, origin, id, channelId)).history();
+        async history(address: string, origin: string, id: string, channelId: string, before?: string) {
+            return (await messages(address, origin, id, channelId)).history(before);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
             replyTo?: string, replyDiscordId?: string) {

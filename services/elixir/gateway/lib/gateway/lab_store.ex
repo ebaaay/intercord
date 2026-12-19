@@ -15,7 +15,7 @@ defmodule Intercord.Gateway.LabStore do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   def latest_message_ids, do: call(:latest_message_ids)
-  def messages(channel), do: call({:messages, channel})
+  def messages(channel, before \\ nil), do: call({:messages, channel, before})
 
   def post(channel, nonce, content, reply_to \\ nil),
     do: call({:post, channel, nonce, content, reply_to})
@@ -108,11 +108,11 @@ defmodule Intercord.Gateway.LabStore do
     {:reply, {:ok, latest}, state}
   end
 
-  def handle_call({:messages, channel}, _from, state) do
+  def handle_call({:messages, channel, before}, _from, state) do
     tree = Map.get(state.index, channel, :gb_trees.empty())
 
     result =
-      with {:ok, messages} <- page(state.table, tree, []) do
+      with {:ok, messages} <- page(state, tree, before, []) do
         keys = Enum.flat_map(messages, &[&1.id, &1[:replyTo]])
         {:ok, messages, Map.take(state.discord_ids, keys)}
       end
@@ -251,15 +251,20 @@ defmodule Intercord.Gateway.LabStore do
     if Enum.any?(Retro.messages(channel), &(&1.id == id)), do: :fixture
   end
 
-  defp page(table, tree, messages) do
+  defp page(state, tree, before, messages) do
     if length(messages) == @page_size or :gb_trees.is_empty(tree) do
       {:ok, messages}
     else
       {order, key, rest} = :gb_trees.take_largest(tree)
 
-      case fetch(table, key) do
-        {:ok, ^order, %{} = message, _} -> page(table, rest, [message | messages])
-        _ -> {:error, :service_unavailable}
+      # Skip newer rows in memory before reading any message bodies from DETS.
+      if before && elem(Map.fetch!(state.discord_ids, message_id(order)), 0) >= before do
+        page(state, rest, before, messages)
+      else
+        case fetch(state.table, key) do
+          {:ok, ^order, %{} = message, _} -> page(state, rest, before, [message | messages])
+          _ -> {:error, :service_unavailable}
+        end
       end
     end
   end

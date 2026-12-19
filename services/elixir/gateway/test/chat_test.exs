@@ -230,12 +230,14 @@ defmodule Intercord.Gateway.ChatTest do
     assert Enum.uniq(ids) == ids
   end
 
-  test "v10 accepts only a directory channel ID and a single recent-page limit" do
+  test "v10 accepts only a directory channel ID and valid history parameters" do
     path = discord_path()
     assert history(path <> "?limit=12") == Enum.take(history(path), 12)
 
     for query <-
-          ~w(limit= limit=0 limit=-1 limit=51 limit=1.5 limit=1&limit=2 before=1 after=2 around=3 limit=50&before=1 channel_id=general) do
+          ~w(limit= limit=0 limit=-1 limit=51 limit=1.5 limit=1&limit=2 before= before=0 before=01 before=-1 before=guest-1 before=18446744073709551616
+             before=1&before=2 after=2 around=3 before=1&after=2 around=3&before=1
+             limit=50&before=1&before=2 before=1&limit=51 channel_id=general) do
       assert json_response(get(build_conn(), path <> "?" <> query), 400)
     end
 
@@ -244,9 +246,42 @@ defmodule Intercord.Gateway.ChatTest do
     end
   end
 
+  test "v10 before is exclusive, numeric and independent of query order" do
+    path = discord_path()
+    [newest, next | _] = page = history(path)
+    cursor = newest["id"]
+    assert history(path <> "?before=#{cursor}") == tl(page)
+    assert history(path <> "?before=#{cursor}&limit=1") == [next]
+    assert history(path <> "?limit=1&before=#{cursor}") == [next]
+    assert history(path <> "?before=#{List.last(page)["id"]}") == []
+    assert history(path <> "?before=1") == []
+    assert history(path <> "?before=18446744073709551615") == page
+    assert history(@path <> "?before=#{cursor}&limit=1") == history()
+  end
+
   describe "configured private lab" do
     @describetag :tmp_dir
     setup :lab
+
+    @tag limit: 60
+    test "v10 pages past 50 guest rows into fixtures even after deleting the cursor" do
+      path = discord_path()
+      fixtures = history(path)
+
+      guests =
+        for i <- 1..52 do
+          body = Map.merge(@body, %{nonce: "page-#{i}", enforce_nonce: true})
+          json_response(send_message(body, path), 200)
+        end
+
+      {older, recent} = Enum.split(guests, 2)
+      assert history(path) == Enum.reverse(recent)
+      cursor = hd(recent)["id"]
+      url = path <> "?before=#{cursor}"
+      assert history(url) == Enum.reverse(older) ++ fixtures
+      assert response(delete(client(), path <> "/" <> cursor), 204) == ""
+      assert history(url <> "&limit=2") == Enum.reverse(older)
+    end
 
     test "both APIs publish ordered channel events only for committed changes" do
       path = discord_path()

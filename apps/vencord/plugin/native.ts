@@ -277,8 +277,8 @@ export async function community(event: Event, address: string, visit?: string) {
     return client(event, visit, address).community(address);
 }
 
-export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string) {
-    return client(event, visit, address).history(address, origin, id, channelId);
+export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, before?: string) {
+    return client(event, visit, address).history(address, origin, id, channelId, before);
 }
 
 export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string, replyDiscordId?: string, visit?: string) {
