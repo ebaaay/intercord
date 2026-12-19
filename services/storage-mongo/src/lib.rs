@@ -135,8 +135,7 @@ impl<'a> Store<'a> {
             target_generation,
             expected_revision,
         };
-        if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership)
-        {
+        if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
             let selector = doc! {
                 "_id": rows::key(self.scope), "member": plan.before.member.id,
                 "generation": plan.before.generation, "revision": plan.before.revision
