@@ -117,9 +117,6 @@ impl<'a> Store<'a> {
         target_generation: i64,
         expected_revision: i64,
     ) -> MongoResult<(i64, bool)> {
-        // Share the membership CAS with departure so a target cannot be
-        // deactivated after this snapshot and still receive ownership.
-        self.departure_fence(session)?;
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -135,30 +132,6 @@ impl<'a> Store<'a> {
             target_generation,
             expected_revision,
         };
-        if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
-            let selector = doc! {
-                "_id": rows::key(self.scope), "member": plan.before.member.id,
-                "generation": plan.before.generation, "revision": plan.before.revision
-            };
-            changed(
-                self.db
-                    .collection::<Document>("ownership")
-                    .replace_one(selector, rows::owner(plan.after))
-                    .session(&mut *session)
-                    .run()?,
-            )?;
-            self.db
-                .collection::<Document>("audit")
-                .insert_one(doc! {
-                    "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
-                    "event": "ownership_transferred", "from": plan.before.member.id,
-                    "to": plan.after.member.id, "fromGeneration": plan.before.generation,
-                    "toGeneration": plan.after.generation
-                })
-                .session(&mut *session)
-                .run()?;
-            return Ok((plan.after.revision, false));
-        }
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
@@ -185,6 +158,34 @@ impl<'a> Store<'a> {
                 .is_some()
         {
             return Ok((current.revision, true));
+        }
+
+        // Share the membership CAS with departure so a target cannot be
+        // deactivated after this snapshot and still receive ownership.
+        self.departure_fence(session)?;
+        if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
+            let selector = doc! {
+                "_id": rows::key(self.scope), "member": plan.before.member.id,
+                "generation": plan.before.generation, "revision": plan.before.revision
+            };
+            changed(
+                self.db
+                    .collection::<Document>("ownership")
+                    .replace_one(selector, rows::owner(plan.after))
+                    .session(&mut *session)
+                    .run()?,
+            )?;
+            self.db
+                .collection::<Document>("audit")
+                .insert_one(doc! {
+                    "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
+                    "event": "ownership_transferred", "from": plan.before.member.id,
+                    "to": plan.after.member.id, "fromGeneration": plan.before.generation,
+                    "toGeneration": plan.after.generation
+                })
+                .session(&mut *session)
+                .run()?;
+            return Ok((plan.after.revision, false));
         }
         Err(Error::custom(StoreError::Denied))
     }
