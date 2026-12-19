@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHistorySync, guardHistoryWrite } from "../plugin/historySync.ts";
+import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "../plugin/historySync.ts";
+
+test("merging history pages deduplicates overlapping rows and keeps older rows first", () => {
+    const older = [{ id: "1", discordId: "1" }, { id: "2", discordId: "2" }];
+    const recent = [{ id: "2", discordId: "2", edited: true }, { id: "3", discordId: "3" }];
+    assert.deepEqual(mergeHistoryPages(older, recent), [older[0], recent[0], recent[1]]);
+});
+
+test("expanded history preserves only rows below the refreshed range and respects deletions", () => {
+    const rows = Array.from({ length: 52 }, (_, i) => ({ id: "m" + i, discordId: String(9007199254740993n + BigInt(i)) }));
+    const page = rows.slice(1).filter(m => m.id !== "m20");
+    const next = refreshHistory(rows, page, true);
+    assert.deepEqual(next, [rows[0], ...page]);
+    assert.equal(refreshHistory(next, page.map(m => ({ ...m })), true), next);
+    assert.equal(refreshHistory(rows, page, false), page);
+    assert.deepEqual(refreshHistory(rows, [], true), []);
+});
 
 test("a retained confirmation cannot start a write after its view closes", async () => {
     const view = { current: true };

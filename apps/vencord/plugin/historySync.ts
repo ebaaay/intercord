@@ -1,3 +1,5 @@
+import type { Message } from "./chat";
+
 // A page and a write acknowledgement may arrive in either order. A successful
 // page is authoritative, even when its contents are identical to the last one.
 export function createHistorySync() {
@@ -28,6 +30,24 @@ export function createHistorySync() {
     }
 
     return { beginRead, write, invalidate };
+}
+
+// The later range wins on overlap, including deletions inside its bounds.
+export function mergeHistoryPages(earlier: Message[], later: Message[]) {
+    const first = later[0]?.discordId;
+    if (!first) return later;
+    const ids = new Set(later.map(m => m.id));
+    return [...earlier.filter(m => m.discordId && BigInt(m.discordId) < BigInt(first) && !ids.has(m.id)), ...later];
+}
+
+export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
+    const rows = expanded && old ? mergeHistoryPages(old, page) : page;
+    return old?.length === rows.length && old.every((m, i) => {
+        const next = rows[i];
+        return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
+            m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
+            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content;
+    }) ? old : rows;
 }
 
 // A confirmation can outlive the conversation. Block new actions, not writes already in flight.
