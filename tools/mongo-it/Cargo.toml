@@ -11,4 +11,4 @@ publish = false
 [dev-dependencies]
 intercord-storage = { path = "../../services/storage" }
 intercord-storage-mongo = { path = "../../services/storage-mongo" }
-mongodb = { version = "=3.10.2", features = ["sync"] }
+mongodb = { version = "=3.11.0", features = ["sync"] }
