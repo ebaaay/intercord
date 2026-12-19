@@ -195,6 +195,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             loading = true;
             expanded.current = true;
             setOlder("loading");
+            const accept = sync.beginRead();
             try {
                 const page = await Native.history(address, origin, id, channel.id, session?.visit, before);
                 if (stopped || !viewOpen.current) return;
@@ -202,6 +203,10 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 if (session && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
                     setOlder("failed");
+                    return;
+                }
+                if (!accept()) {
+                    refresh();
                     return;
                 }
                 capture();
@@ -345,7 +350,7 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
         <div className={list.scrollerContent}>
         <ol className={list.scrollerInner}>
             {loadOlder && <li className="ic-status">
-                <Button size="small" variant="secondary" aria-disabled={older === "loading" || older === "end"}
+                <Button size="small" variant="secondary" disabled={older === "loading" || older === "end"}
                     onClick={() => {
                         if (older === "idle" || older === "failed") loadOlder(capturePosition);
                     }}>

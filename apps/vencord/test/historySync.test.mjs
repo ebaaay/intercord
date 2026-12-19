@@ -77,6 +77,14 @@ test("late create and edit acknowledgements never overwrite a newer live page", 
     }
 });
 
+test("an older-page read is rejected after a newer live refresh", () => {
+    const sync = createHistorySync();
+    const acceptOlder = sync.beginRead();
+    const acceptLive = sync.beginRead();
+    assert.equal(acceptLive(), true);
+    assert.equal(acceptOlder(), false);
+});
+
 test("a fast acknowledgement wins over a history read that started before it", async () => {
     const sync = createHistorySync();
     const accept = sync.beginRead();
