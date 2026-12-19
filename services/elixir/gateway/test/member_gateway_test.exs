@@ -159,6 +159,40 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     grant(Task.await(join_task), member, session)
   end
 
+  test "ownership transfer forwards only the scoped owner command and validates fields" do
+    owner = random()
+    target = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    body = Jason.encode!(%{target: target, target_generation: 3, revision: 0})
+    task = Task.async(fn -> post(auth(token), @community <> "/ownership/transfer", body) end)
+    {from, command} = command()
+
+    assert command == %{
+             "op" => "transfer_ownership",
+             "session" => sha(token),
+             "target" => target,
+             "target_generation" => 3,
+             "revision" => 0
+           }
+
+    respond(from, %{member: target, revision: 1, retry: false})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "member_id" => target,
+             "revision" => 1,
+             "retry" => false
+           }
+
+    for invalid <- [
+          %{target: owner, target_generation: 0, revision: 0},
+          %{target: "guest", target_generation: 1, revision: 0},
+          %{target: target, target_generation: 1, revision: 0, extra: true}
+        ] do
+      assert post(auth(token), @community <> "/ownership/transfer", Jason.encode!(invalid)).status ==
+               422
+    end
+  end
+
   test "revoking one session leaves the other member able to send and read", %{private: key} do
     alice = "m_" <> random()
     bob = "m_" <> random()
