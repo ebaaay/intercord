@@ -41,7 +41,7 @@ export function mergeHistoryPages(earlier: Message[], later: Message[]) {
 }
 
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
-    const rows = expanded && old ? mergeHistoryPages(old, page) : page;
+    const rows = expanded && old && page.length === 50 ? mergeHistoryPages(old, page) : page;
     return old?.length === rows.length && old.every((m, i) => {
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&

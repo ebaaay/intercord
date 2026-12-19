@@ -15,6 +15,7 @@ test("expanded history preserves only rows below the refreshed range and respect
     assert.deepEqual(next, [rows[0], ...page]);
     assert.equal(refreshHistory(next, page.map(m => ({ ...m })), true), next);
     assert.equal(refreshHistory(rows, page, false), page);
+    assert.deepEqual(refreshHistory(rows, page.slice(1), true), page.slice(1));
     assert.deepEqual(refreshHistory(rows, [], true), []);
 });
 
