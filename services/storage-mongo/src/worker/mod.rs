@@ -331,10 +331,16 @@ impl Worker<'_> {
                         scope: self.store.scope,
                         id: &target,
                     };
-                    let (new_revision, retry) = self.store.transfer(
-                        actor, grant.revision, target_member, target_generation, revision,
-                    )
-                    .map_err(Error::custom)?;
+                    let (new_revision, retry) = self
+                        .store
+                        .transfer(
+                            actor,
+                            grant.revision,
+                            target_member,
+                            target_generation,
+                            revision,
+                        )
+                        .map_err(Error::custom)?;
                     Ok(Ok(json!({
                         "ok": true,
                         "member": target,
@@ -470,24 +476,26 @@ impl Worker<'_> {
             scope: self.store.scope,
             id: &grant.member,
         };
-        self.store.transaction(member, |s, state| {
-            if !grant.deadline.live()
-                || !matches!(
-                    state.membership,
-                    Membership::Active { generation, .. } if generation == grant.revision
-                )
-            {
-                return Err(denied());
-            }
-            let result = operation(s, grant)?;
-            if !grant.deadline.live() {
-                return Err(denied());
-            }
-            Ok(result)
-        }).map_err(|error| match error {
-            StoreError::Denied => Failure::Denied,
-            _ => error.into(),
-        })?
+        self.store
+            .transaction(member, |s, state| {
+                if !grant.deadline.live()
+                    || !matches!(
+                        state.membership,
+                        Membership::Active { generation, .. } if generation == grant.revision
+                    )
+                {
+                    return Err(denied());
+                }
+                let result = operation(s, grant)?;
+                if !grant.deadline.live() {
+                    return Err(denied());
+                }
+                Ok(result)
+            })
+            .map_err(|error| match error {
+                StoreError::Denied => Failure::Denied,
+                _ => error.into(),
+            })?
     }
 }
 

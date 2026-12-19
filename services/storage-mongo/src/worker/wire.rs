@@ -137,8 +137,14 @@ mod tests {
         let transfer = json!({"op":"transfer_ownership","session":"b".repeat(64),
             "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "target_generation":1,
             "revision":0});
-        assert!(matches!(serde_json::from_value::<Command>(transfer.clone()),
-            Ok(Command::TransferOwnership { target_generation: 1, revision: 0, .. })));
+        assert!(matches!(
+            serde_json::from_value::<Command>(transfer.clone()),
+            Ok(Command::TransferOwnership {
+                target_generation: 1,
+                revision: 0,
+                ..
+            })
+        ));
         let mut duplicate = transfer;
         duplicate["unknown"] = json!(true);
         assert!(serde_json::from_value::<Command>(duplicate).is_err());

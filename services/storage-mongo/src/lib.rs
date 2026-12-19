@@ -134,21 +134,30 @@ impl<'a> Store<'a> {
                 target_generation,
                 expected_revision,
             };
-            if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
+            if let Some(plan) =
+                plan_transfer(current, request, actor_membership, target_membership)
+            {
                 let selector = doc! {
                     "_id": rows::key(self.scope), "member": plan.before.member.id,
                     "generation": plan.before.generation, "revision": plan.before.revision
                 };
-                changed(self.db.collection::<Document>("ownership")
-                    .replace_one(selector, rows::owner(plan.after))
-                    .session(&mut *session)
-                    .run()?)?;
-                self.db.collection::<Document>("audit").insert_one(doc! {
-                    "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
-                    "event": "ownership_transferred", "from": plan.before.member.id,
-                    "to": plan.after.member.id, "fromGeneration": plan.before.generation,
-                    "toGeneration": plan.after.generation
-                }).session(session).run()?;
+                changed(
+                    self.db
+                        .collection::<Document>("ownership")
+                        .replace_one(selector, rows::owner(plan.after))
+                        .session(&mut *session)
+                        .run()?,
+                )?;
+                self.db
+                    .collection::<Document>("audit")
+                    .insert_one(doc! {
+                        "_id": { "scope": rows::key(self.scope), "revision": plan.after.revision },
+                        "event": "ownership_transferred", "from": plan.before.member.id,
+                        "to": plan.after.member.id, "fromGeneration": plan.before.generation,
+                        "toGeneration": plan.after.generation
+                    })
+                    .session(session)
+                    .run()?;
                 return Ok((plan.after.revision, false));
             }
             // A retry is successful only when the exact target and next
@@ -156,11 +165,17 @@ impl<'a> Store<'a> {
             // active membership, preserving the owner-only authorization.
             if current.member == target
                 && current.revision == expected_revision.checked_add(1).unwrap_or(-1)
-                && self.db.collection::<Document>("audit").find_one(doc! {
-                    "event": "ownership_transferred", "from": actor.id, "to": target.id,
-                    "fromGeneration": actor_generation, "toGeneration": target_generation,
-                    "_id": { "scope": rows::key(self.scope), "revision": current.revision }
-                }).session(session).run()?.is_some()
+                && self
+                    .db
+                    .collection::<Document>("audit")
+                    .find_one(doc! {
+                        "event": "ownership_transferred", "from": actor.id, "to": target.id,
+                        "fromGeneration": actor_generation, "toGeneration": target_generation,
+                        "_id": { "scope": rows::key(self.scope), "revision": current.revision }
+                    })
+                    .session(session)
+                    .run()?
+                    .is_some()
             {
                 return Ok((current.revision, true));
             }
@@ -340,11 +355,15 @@ impl<'a> Store<'a> {
             .session(session)
             .run()?;
         if !state.persisted {
-            self.db.collection::<Document>("ownership").insert_one(rows::owner(Owner {
-                member: receipt.member,
-                generation,
-                revision: 0,
-            })).session(session).run()?;
+            self.db
+                .collection::<Document>("ownership")
+                .insert_one(rows::owner(Owner {
+                    member: receipt.member,
+                    generation,
+                    revision: 0,
+                }))
+                .session(session)
+                .run()?;
         }
         Ok(())
     }
