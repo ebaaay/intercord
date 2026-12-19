@@ -46,7 +46,11 @@ export function mergeHistoryPages(earlier: Message[], later: Message[]) {
     const first = later[0]?.discordId;
     if (!first) return later;
     const ids = new Set(later.map(m => m.id));
-    return [...earlier.filter(m => m.discordId && BigInt(m.discordId) < BigInt(first) && !ids.has(m.id)), ...later];
+    const deleted = new Set(later.filter(m => m.parentDeleted && m.replyTo).map(m => m.replyTo));
+    const prefix = earlier.filter(m => m.discordId && BigInt(m.discordId) < BigInt(first) &&
+        !ids.has(m.id) && !deleted.has(m.id)).map(m =>
+        deleted.has(m.replyTo) && !m.parentDeleted ? { ...m, parentDeleted: true as const } : m);
+    return [...prefix, ...later];
 }
 
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
