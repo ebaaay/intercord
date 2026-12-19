@@ -46,7 +46,7 @@ pub(super) fn ownership<'a>(scope: Scope<'a>, row: &Document) -> Result<Owner<'a
 
 pub(super) fn owner(owner: Owner<'_>) -> Document {
     doc! { "_id": key(owner.member.scope), "member": owner.member.id,
-        "generation": owner.generation, "revision": owner.revision }
+    "generation": owner.generation, "revision": owner.revision }
 }
 
 pub(super) fn invite_key(scope: Scope, digest: InviteDigest) -> Document {
