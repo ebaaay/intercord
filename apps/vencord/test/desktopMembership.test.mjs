@@ -163,7 +163,7 @@ test("inactive revision and active credentials have separate, non-renewable nati
     assert.equal(requests.filter(r => r.path.endsWith("/join")).length, 1);
 });
 
-test("resume-only consent on a closed host permits an existing account but no admission", async t => {
+test("closed hosts resume existing accounts and require an invite for new members", async t => {
     const { metadata, members, requests } = fixture(t);
     metadata.membership.direct = false;
     members.add(alice);
@@ -171,10 +171,47 @@ test("resume-only consent on a closed host permits an existing account but no ad
     for (const [visit, account] of [[aliceVisit, "101"], [bobVisit, "102"]]) {
         assert.deepEqual(await native.observe(e, visit, account, address), { ...first, direct: false });
         await native.signIn(e, visit, origin, id);
-        await waitFor(e, visit, visit === aliceVisit ? { state: "active", memberId: alice } : { state: "failed" });
+        await waitFor(e, visit, visit === aliceVisit ? { state: "active", memberId: alice } : { state: "inactive", memberId: bob });
     }
     assert.deepEqual(await native.join(e, bobVisit, origin, id), { state: "failed" });
     assert.ok(!requests.some(r => r.path.endsWith("/join")));
+});
+
+test("an invite admits a new member on a closed host and is sent only with join admission", async t => {
+    const invite = Buffer.alloc(32, 9).toString("base64url");
+    const { metadata, members, requests } = fixture(t, { invite });
+    metadata.membership.direct = false;
+    const e = { sender: new EventEmitter() };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { ...first, direct: false });
+    await native.signIn(e, aliceVisit, origin, id);
+    await waitFor(e, aliceVisit, { state: "inactive", memberId: alice });
+    assert.deepEqual(await native.join(e, aliceVisit, origin, id, invite), { state: "pending" });
+    await waitFor(e, aliceVisit, { state: "active", memberId: alice });
+    const join = requests.find(request => request.path.endsWith("/join"));
+    assert.deepEqual(join.body, { admission: join.body.admission, revision: 0, invite });
+    assert.ok(members.has(alice));
+    assert.equal((await native.community(e, address, aliceVisit)).memberId, alice);
+    assert.deepEqual(requests.filter(request => JSON.stringify(request).includes(invite)), [join]);
+});
+
+test("an invalid invite cannot admit a closed host member", async t => {
+    const { metadata, members, requests } = fixture(t, { invite: Buffer.alloc(32, 9).toString("base64url") });
+    metadata.membership.direct = false;
+    const e = { sender: new EventEmitter() };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { ...first, direct: false });
+    await native.signIn(e, aliceVisit, origin, id);
+    await waitFor(e, aliceVisit, { state: "inactive", memberId: alice });
+    for (const invalid of [undefined, null, "", "invalid", "A".repeat(42) + "B"]) {
+        assert.deepEqual(await native.join(e, aliceVisit, origin, id, invalid), { state: "failed" });
+    }
+    assert.ok(!requests.some(request => request.path.endsWith("/join")));
+    const wrong = Buffer.alloc(32, 10).toString("base64url");
+    assert.deepEqual(await native.join(e, aliceVisit, origin, id, wrong), { state: "pending" });
+    await waitFor(e, aliceVisit, { state: "failed" });
+    assert.equal(members.size, 0);
+    assert.equal(requests.filter(request => request.path.endsWith("/join")).length, 1);
+    assert.equal(requests.at(-1).body.invite, wrong);
+    await assert.rejects(native.community(e, address, aliceVisit));
 });
 
 for (const [label, options] of [

@@ -215,6 +215,18 @@
     user-select: text;
 }
 
+.ic-membership input {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin-top: 8px;
+    padding: 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 4px);
+    background: var(--background-base-lowest);
+    color: var(--text-default);
+}
+
 .ic-membership-buttons {
     display: flex;
     flex-wrap: wrap;

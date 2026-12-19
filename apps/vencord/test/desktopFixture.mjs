@@ -53,7 +53,7 @@ function fixture(t, options = {}) {
 
     function issuer(path, body) {
         if (path === "/v1/native/attempts") {
-            assert.deepEqual(body, { origin, community_id: id, challenge: body.challenge, intent: metadata.membership.direct ? "join" : "resume" });
+            assert.deepEqual(body, { origin, community_id: id, challenge: body.challenge, intent: "join" });
             const requestId = key(++counter), pairing = key(++counter);
             attempts.set(requestId, { pairing, challenge: body.challenge });
             return [200, { request_id: requestId, pairing_handle: pairing, ...options.begin }];
@@ -99,10 +99,14 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/membership/join") {
             assert.equal(authorization, undefined);
-            assert.deepEqual(body, { admission: body.admission, revision: 0 });
+            assert.equal(method, "POST");
+            const expected = { admission: body.admission, revision: 0 };
+            if (!metadata.membership.direct) expected.invite = body.invite;
+            assert.deepEqual(body, expected);
             const member = offers.get(body.admission);
             if (!member) return error();
             offers.delete(body.admission);
+            if (!metadata.membership.direct && (!options.invite || body.invite !== options.invite)) return error();
             members.add(member);
             return grant(member);
         }

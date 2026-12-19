@@ -6,7 +6,7 @@ import { record } from "./validation";
 
 type Post = (path: string, body: Record<string, string>, signal: AbortSignal) => Promise<unknown>;
 type Pair = (handle: string, signal: AbortSignal) => Promise<void>;
-type Destination = { origin: string; id: string; direct: boolean; };
+type Destination = { origin: string; id: string; };
 
 function canonical(value: unknown): value is string {
     return typeof value === "string" && value.length === 43 && Buffer.from(value, "base64url").toString("base64url") === value;
@@ -15,7 +15,7 @@ function canonical(value: unknown): value is string {
 // Neither the local account nor a renderer-selected issuer crosses this boundary.
 // A trusted, separate browser receives only the one-use pairing handle, not
 // the verifier, the operator proof or the host's credential.
-export async function identify({ origin, id, direct }: Destination, post: Post, pair: Pair, cancelled: AbortSignal) {
+export async function identify({ origin, id }: Destination, post: Post, pair: Pair, cancelled: AbortSignal) {
     const signal = AbortSignal.any([cancelled, AbortSignal.timeout(120_000)]);
     const deadline = Date.now() + 120_000;
     const check = () => {
@@ -25,8 +25,9 @@ export async function identify({ origin, id, direct }: Destination, post: Post, 
     check();
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
+    // Both admission methods need join intent for an inactive offer. Resume alone never joins.
     const begin = await post("/v1/native/attempts", {
-        origin, community_id: id, challenge, intent: direct ? "join" : "resume"
+        origin, community_id: id, challenge, intent: "join"
     }, signal);
     if (!record(begin) || Object.keys(begin).length !== 2 || !canonical(begin.request_id) ||
         !canonical(begin.pairing_handle) || begin.request_id === begin.pairing_handle) {

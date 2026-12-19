@@ -102,8 +102,11 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         calls, apiCalls, chat, timers, states,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
-        action(label) {
+        input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
+        action(label, value) {
             const view = MembershipPrompt({ screen });
+            const input = find(view, item => item?.type === "input");
+            if (input) input.ref.current = { value, reportValidity: () => !!value && new RegExp("^" + input.pattern + "$", "v").test(value) };
             return find(view, item => item?.type === "button" && item.children[0] === label)?.onClick;
         },
         async tick(ms) {
@@ -310,6 +313,28 @@ test("cancellation and account changes invalidate old prompts and late identity 
     }
 });
 
+test("only an inactive member after consent can submit an invite, once", async t => {
+    const invite = Buffer.alloc(32, 9).toString("base64url");
+    const lab = hostFixture(t, { invite });
+    lab.metadata.membership.direct = false;
+    const ui = desktop("101");
+    await settle(ui);
+    assert.equal(ui.input(), undefined);
+    assert.match(ui.screen.detail, /invite code/);
+    ui.action("Sign in")();
+    await settle(ui);
+    assert.ok(ui.input());
+    ui.action("Join with invite", "bad")();
+    assert.equal(ui.calls.some(([key]) => key === "join"), false);
+    const submit = ui.action("Join with invite", invite);
+    submit();
+    submit();
+    await settle(ui);
+    assert.equal(ui.screen.session.memberId, alice);
+    assert.equal(ui.calls.filter(([key]) => key === "join").length, 1);
+    ui.close();
+});
+
 test("closed admission, failed discovery and expired sessions do not enter public or member chat", async () => {
     const closed = fixture({ observe: () => ({ ...destination, direct: false }) });
     const failed = fixture({ observe: () => ({ state: "failed" }) });
@@ -325,7 +350,7 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     existing.action("Sign in to join")();
     await setImmediate();
     assert.equal(closed.action("Join community"), undefined);
-    assert.match(closed.screen.detail, /isn't accepting/);
+    assert.match(closed.screen.detail, /invite code/);
     await existing.tick(5000);
     assert.equal(existing.screen.title, "Session expired");
     existing.action("Check again")();
