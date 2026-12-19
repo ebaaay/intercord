@@ -177,6 +177,7 @@ impl Fixture {
         let db = self.database();
         for name in [
             "policies",
+            "ownership",
             "members",
             "audit",
             "invites",
