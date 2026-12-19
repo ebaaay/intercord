@@ -106,6 +106,20 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, _, "POST", @community <> "/ownership/transfer") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- transfer_command(fields, session),
+         {:ok, %{"member" => member, "revision" => revision, "retry" => retry}}
+         when is_binary(member) and is_integer(revision) and is_boolean(retry) <-
+           MemberStore.request(command) do
+      {:ok, %{member_id: member, revision: revision, retry: retry}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
@@ -260,6 +274,17 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp post_command(_, _), do: {:error, 422}
+
+  defp transfer_command(%{"target" => target, "target_generation" => generation, "revision" => revision} = fields, session)
+       when map_size(fields) == 3 and is_binary(target) and is_integer(generation) and
+              is_integer(revision) and generation in 1..@max_revision and revision in 0..@max_revision do
+    if Regex.match?(~r/\Am_[A-Za-z0-9_-]{43}\z/, target),
+      do: {:ok, %{op: "transfer_ownership", session: session, target: target,
+        target_generation: generation, revision: revision}},
+      else: {:error, 422}
+  end
+
+  defp transfer_command(_, _), do: {:error, 422}
 
   defp valid_content?(content) do
     is_binary(content) and String.trim(content) != "" and
