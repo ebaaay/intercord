@@ -27,7 +27,7 @@ import {
     changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     type ChannelDrafts, type Draft, type DraftChange, type SendDraft
 } from "./draft";
-import { createHistorySync, guardHistoryWrite } from "./historySync";
+import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
@@ -96,7 +96,10 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
 function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory, beginDelete }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
+    const [older, setOlder] = useState<"idle" | "loading" | "failed" | "end">("idle");
+    const requestOlder = useRef<(before: string, capture: () => void) => void>(() => {});
     const sync = useMemo(createHistorySync, []);
+    const expanded = useRef(false);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
     const people = useRef(members);
@@ -171,12 +174,8 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                     return;
                 }
                 // The server returns a complete recent page, including edits and deletions.
-                setMessages(old => old?.length === page.length && old.every((m, i) => {
-                    const next = page[i];
-                    return m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
-                        m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
-                        m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content;
-                }) ? old : page);
+                const keepOlder = expanded.current;
+                setMessages(old => refreshHistory(old, page, keepOlder));
                 setOffline(false);
                 success = true;
             } catch {
@@ -189,6 +188,34 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
             }
         }
+        let loading = false;
+        setOlder(status => status === "loading" ? "idle" : status);
+        requestOlder.current = async (before, capture) => {
+            if (loading || stopped || !viewOpen.current || !channel.discordId) return;
+            loading = true;
+            expanded.current = true;
+            setOlder("loading");
+            try {
+                const page = await Native.history(address, origin, id, channel.id, session?.visit, before);
+                if (stopped || !viewOpen.current) return;
+                if (page === "revoked") return revoke();
+                if (session && page.some(m => !people.current.some(person => person.id === m.authorId))) {
+                    refreshDirectory.current();
+                    setOlder("failed");
+                    return;
+                }
+                capture();
+                if (page.length) setMessages(old => old?.length ? mergeHistoryPages(page, old) : old);
+                setOlder(page.length < 50 ? "end" : "idle");
+            } catch {
+                if (!stopped) {
+                    session?.check();
+                    setOlder("failed");
+                }
+            } finally {
+                loading = false;
+            }
+        };
         pollNow.current = poll;
         poll();
         subscribe();
@@ -202,6 +229,10 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             document.removeEventListener("visibilitychange", poll);
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
+
+    const before = channel.discordId && messages?.[0]?.discordId;
+    const loadOlder = before && messages && (messages.length >= 50 || expanded.current)
+        ? (capture: () => void) => requestOlder.current(before, capture) : undefined;
 
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
@@ -217,7 +248,10 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 }
                 return saved;
             },
-            saved => setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(-50)),
+            saved => {
+                const keepOlder = expanded.current;
+                setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
+            },
             refresh, !!failedNonce
         ).catch(error => {
             session?.check();
@@ -243,7 +277,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
         confirmDeleted();
     }
     return {
-        messages, offline, refresh,
+        messages, offline, refresh, older, loadOlder,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         remove: guardHistoryWrite(viewOpen, remove)
@@ -257,18 +291,21 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead }: {
+function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
     actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
+    older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
 }) {
     const viewport = useRef<ScrollerBaseRef>(null);
     const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
     const dateLabel = useMemo(() => new Intl.DateTimeFormat(LocaleStore.locale, { dateStyle: "long" }), []);
     const atEnd = useRef(true);
+    const firstRow = useRef<HTMLDivElement>(null);
+    const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim().toLocaleLowerCase();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
@@ -276,8 +313,19 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
             : messages;
 
     useLayoutEffect(() => {
+        const anchor = prependAnchor.current;
+        if (anchor && older !== "loading") {
+            prependAnchor.current = null;
+            const scroller = viewport.current;
+            if (scroller && anchor.row.isConnected) {
+                const delta = anchor.row.getBoundingClientRect().bottom - anchor.bottom;
+                scroller.scrollTo({ to: scroller.getDistanceFromTop() + delta, animate: false });
+                atEnd.current = scroller.getDistanceFromBottom() < 48;
+            }
+            return;
+        }
         if (atEnd.current) viewport.current?.scrollToBottom({ animate: false });
-    }, [messages, needle, authorId]);
+    }, [messages, needle, authorId, older]);
 
     const tail = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
@@ -286,12 +334,26 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
     }, [channel.id, messages, markRead, needle]);
 
     let groupId = "";
+    function capturePosition() {
+        const row = firstRow.current;
+        if (row) prependAnchor.current = { row, bottom: row.getBoundingClientRect().bottom };
+    }
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log"
         aria-label={`Messages in ${channel.name}`}>
         <ScrollerAuto className={list.scroller} ref={viewport}
             onScroll={() => atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48}>
         <div className={list.scrollerContent}>
         <ol className={list.scrollerInner}>
+            {loadOlder && <li className="ic-status">
+                <Button size="small" variant="secondary" aria-disabled={older === "loading" || older === "end"}
+                    onClick={() => {
+                        if (older === "idle" || older === "failed") loadOlder(capturePosition);
+                    }}>
+                    {older === "failed" ? "Retry loading older messages" : "Load older messages"}
+                </Button>
+                <span role="status">{older === "loading" ? "Loading…" : older === "end" ? "Beginning of channel" :
+                    older === "failed" ? "Couldn’t load older messages." : ""}</span>
+            </li>}
             {needle && <div className="ic-status" role="status">
                 <span>{authorId && <>Messages by <bdi>{filter}</bdi>: </>}{visible.length} of {messages.length} recent messages</span>
             </div>}
@@ -306,7 +368,7 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
                 const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
-                return <div key={message.id} id={"ic-post-" + message.id}>
+                return <div key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent}
@@ -467,7 +529,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -519,7 +581,8 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
-                    people={server.members} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId} />
+                    people={server.members} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
+                    older={older} loadOlder={loadOlder} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}

@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
-import { createHistorySync, guardHistoryWrite } from "../plugin/historySync.ts";
+import { createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
@@ -56,7 +56,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
         useChannelRecord: stub, classes: stub, canPost, hasReplyTarget,
-        createHistorySync, guardHistoryWrite, deliverDraft
+        createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages, deliverDraft
     };
     function load(code) {
         const exports = {};

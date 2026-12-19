@@ -5,7 +5,17 @@ import { webHost } from "./webHost";
 
 type Desktop = PluginNative<typeof import("./native")>;
 const desktop = VencordNative.pluginHelpers?.Intercord as Desktop | undefined;
-export const api = desktop?.community ? desktop : createWebClient(webHost);
+function browserApi() {
+    const client = createWebClient(webHost);
+    return {
+        ...client,
+        // Reserve the desktop visit argument so both transports receive the same cursor.
+        history(address: string, origin: string, id: string, channel: string, _visit?: string, before?: string) {
+            return client.history(address, origin, id, channel, before);
+        }
+    };
+}
+export const api = desktop?.community ? desktop : browserApi();
 export const configured = !!desktop?.community || !!webHost;
 
 // Browser WebSockets can attach ambient cookies. Keep the browser on
