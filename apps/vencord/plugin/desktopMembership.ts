@@ -28,6 +28,10 @@ type MemberRequest = {
     signal: AbortSignal;
 };
 
+function validInvite(invite: unknown): invite is string {
+    return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
+}
+
 interface Driver {
     anonymous: Chat;
     connect: (address: string) => Connection;
@@ -144,7 +148,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 body = undefined;
                 const result = await request;
                 signal.throwIfAborted();
-                if (record(result) && result.state === "inactive" && action === "resume" && direct) {
+                if (record(result) && result.state === "inactive" && action === "resume") {
                     next = admission(result, memberId, wall, at);
                     return;
                 }
@@ -167,13 +171,14 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else stop("failed");
     }
 
-    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string): MembershipStatus {
+    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
         if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
+        if (action === "join" && (direct ? invite !== undefined : !validInvite(invite))) return { state: "failed" };
         if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
         const selected = offer;
         offer = undefined;
         state = { state: "pending" };
-        const work = selected ? exchange(selected.memberId, "join", selected.body, selected.valid) :
+        const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
             driver.identify(target, signal).then(({ memberId, proof }) => {
                 signal.throwIfAborted();
                 return exchange(memberId, "resume", { proof });
@@ -244,8 +249,8 @@ export function createDesktopMembership(driver: Driver) {
 
     return {
         observe,
-        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string): MembershipStatus {
-            return find(sender, visit)?.session?.start(action, origin, id) ?? { state: "failed" };
+        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string, invite?: string): MembershipStatus {
+            return find(sender, visit)?.session?.start(action, origin, id, invite) ?? { state: "failed" };
         },
         status(sender: Sender, visit: string): MembershipStatus {
             return find(sender, visit)?.session?.status() ?? { state: "disconnected" };

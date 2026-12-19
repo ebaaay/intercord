@@ -28,7 +28,7 @@ interface Prompt {
     destination?: CommunityLocation;
     title: string;
     detail: string;
-    action?: { label: string; run: () => void; };
+    action?: { label: string; invite?: boolean; run: (invite?: string) => void; };
     dismiss: () => void;
     cancel: boolean;
 }
@@ -73,8 +73,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         const screen: Prompt = {
             state: "prompt", destination, title, detail, cancel,
             action: action && {
-                label: action.label,
-                run: () => { if (current === screen) action.run(); }
+                ...action,
+                run: invite => { if (current === screen) action.run(invite); }
             },
             dismiss() {
                 if (current !== screen) return;
@@ -134,8 +134,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             const screen = prompt("You're not a member yet",
                 host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : "This community isn't accepting direct joins.",
-                host.direct ? { label: "Join community", run: () => exchange(host, memberId) } : undefined, true);
+                    : "Enter an invite code to join and post as " + memberLabel + ".",
+                host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
+                    : { label: "Join with invite", invite: true, run: code => exchange(host, memberId, code) }, true);
             watch(screen, 5000, verify);
             return;
         }
@@ -158,7 +159,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         const check = watch(screen, 5000, verify);
     }
 
-    async function exchange(host: Destination, joining?: string) {
+    async function exchange(host: Destination, joining?: string, invite?: string) {
         admissionFocus?.cancel();
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
@@ -178,7 +179,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             }
         }
         const status = await (joining
-            ? bridge.join(visit, host.origin, host.id)
+            ? bridge.join(visit, host.origin, host.id, invite)
             : bridge.signIn(visit, host.origin, host.id)).catch(() => ({ state: "failed" as const }));
         if (current !== screen) return;
         if (status.state === "pending") watch(screen, 750, result);
@@ -204,13 +205,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         prompt("Intercord ID test sign-in",
             "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
             "member ID and can read ordinary messages. " + (host.direct
-                ? "If you're new, you'll confirm before joining." : "Only existing members can sign in."),
+                ? "If you're new, you'll confirm before joining." : "If you're new, you'll need an invite code to join."),
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
     });
     return close;
 }
 
 function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {
+    const code = useRef<HTMLInputElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
         const focus = document.activeElement;
@@ -227,8 +229,15 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
                 <dt>Community ID</dt><dd><bdi>{destination.id}</bdi></dd>
             </dl>}
             <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
+            {screen.action?.invite && <label>Invite code
+                <input ref={code} type="password" autoComplete="off" required pattern="[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]"
+                    title="Enter the 43-character invite code from the community operator." />
+            </label>}
             <div className="ic-membership-buttons">
-                {screen.action && <Button onClick={screen.action.run}>{screen.action.label}</Button>}
+                {screen.action && <Button onClick={() => {
+                    if (screen.action?.invite && !code.current?.reportValidity()) return;
+                    screen.action?.run(code.current?.value);
+                }}>{screen.action.label}</Button>}
                 <Button variant="secondary" onClick={screen.dismiss}>{screen.cancel ? "Cancel" : "Close"}</Button>
             </div>
         </section>
