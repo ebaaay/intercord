@@ -218,6 +218,25 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 return bridge.consentOwnership(visit, host.origin, host.id).then(result => {
                     if (current !== screen) throw new Error("No member session");
                     return consentResponse(result, memberId);
+                }, async error => {
+                    // A rejected consent must not be replayed. Reconcile only the
+                    // local session so a revoked credential retires this visit now.
+                    if (current !== screen) throw error;
+                    const next = await bridge.status(visit).catch(() => undefined);
+                    if (current !== screen) throw error;
+                    if (!next || next.state === "disconnected") {
+                        disconnected();
+                        throw error;
+                    }
+                    if (next.state === "expired") {
+                        expired();
+                        throw error;
+                    }
+                    if (next.state !== "active" || next.memberId !== memberId) {
+                        disconnected();
+                        throw error;
+                    }
+                    throw error;
                 });
             },
         } };

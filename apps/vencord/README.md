@@ -28,6 +28,8 @@ Adding a server to the sidebar saves its address without contacting the host. Jo
 
 Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. No Discord OAuth sign-in is involved.
 
+An active desktop member can choose **Consent to ownership** in the community footer after the authenticated ownership state confirms they are not the current owner. The action requires a second confirmation and records consent only for the current ownership revision. It never transfers ownership. If the revision is stale, consent is denied, or the session is revoked, the client does not retry automatically.
+
 Vencord Web has no host configured by default. To enable read-only access, set `webHost` in [webHost.ts](plugin/webHost.ts) to one trusted lowercase DNS name without a scheme, port or path before building. Discovery and all operator requests must use that same host. Web requests omit credentials and reject redirects.
 
 The browser must trust the host’s certificate and allow cross-origin reads. The [sample gateway](../../services/elixir/gateway/lib/gateway/endpoint.ex) already sends `Access-Control-Allow-Origin: *` on GET requests for discovery, `/v1` routes, v10 guild snapshots and v10 channel history. The [sample Caddyfile](../../deploy/Caddyfile) proxies those responses without adding CORS headers. The desktop lab's IP and CA overrides do not apply.
