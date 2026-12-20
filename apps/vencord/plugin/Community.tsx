@@ -60,11 +60,18 @@ interface Props {
 }
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
+type OwnershipSummary = Pick<OwnershipState, "owner" | "revision">;
 type Room = {
-    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
+    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipSummary;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
+
+// The recipient-facing view never carries candidate targets. The native bridge
+// already removes them for non-owners; keep them out of this UI state as well.
+export function ownershipSummary(state: OwnershipState | undefined): OwnershipSummary | undefined {
+    return state && { owner: state.owner, revision: state.revision };
+}
 
 async function loadDirectory(address: string, session?: MemberVisit) {
     try {
@@ -409,11 +416,18 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
     clearSearch?: () => void;
     room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
-    const { channel, server, session } = room;
+    const { channel, server, session, ownership } = room;
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, reply } = draft;
     const sending = !!draft.sending;
+    const [consentPanel, setConsentPanel] = useState(false);
+    const [consentState, setConsentState] = useState<"confirm" | "submitting" | "failed" | "recorded">("confirm");
+    const [consentRecorded, setConsentRecorded] = useState(false);
+    const consentBusy = useRef(false);
+    const consentMounted = useRef(true);
+    const consentAvailable = !!session && !!ownership && ownership.owner !== session.memberId;
+    useEffect(() => () => { consentMounted.current = false; }, []);
     useEffect(() => {
         if (reply) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [reply]);
@@ -453,6 +467,37 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
         update(changeDraft(draft, text));
         footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }
+
+    function openConsent() {
+        if (!consentAvailable || consentBusy.current || sending) return;
+        setConsentState("confirm");
+        setConsentPanel(true);
+    }
+
+    function closeConsent() {
+        if (consentBusy.current || consentState === "submitting") return;
+        setConsentPanel(false);
+    }
+
+    async function recordConsent() {
+        if (!consentAvailable || !session || consentBusy.current || sending || consentState !== "confirm") return;
+        // The ref blocks a second click before React publishes the busy state.
+        consentBusy.current = true;
+        setConsentState("submitting");
+        try {
+            await session.consentOwnership();
+            if (!consentMounted.current) return;
+            setConsentRecorded(true);
+            setConsentState("recorded");
+        } catch {
+            // A stale or denied response is terminal for this confirmation.
+            // The user must explicitly reopen the action; never retry silently.
+            if (!consentMounted.current) return;
+            setConsentState("failed");
+        } finally {
+            consentBusy.current = false;
+        }
+    }
     const author = reply && server.members.find(m => m.id === reply.authorId);
     function jump(event?: MouseEvent) {
         // Follow a keyboard jump unless focus moved while clearing a search.
@@ -481,7 +526,13 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             </div>
         </div>
     </div>;
-    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={sending} onKeyDownCapture={e => {
+    return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={sending || consentState === "submitting"} onKeyDownCapture={e => {
+        if (e.key === "Escape" && consentPanel && consentState !== "submitting" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeConsent();
+            return;
+        }
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -519,9 +570,32 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
                 </> : <span>{server.canSend ? "You don’t have permission to send messages in this channel." : "This community is read-only."}</span>}
             </div>
         </div>}
+        {consentAvailable && consentPanel && <div className="ic-consent" role="dialog" aria-label="Ownership consent">
+            {consentState === "failed" ? <>
+                <p role="alert">Couldn’t record ownership consent. Ownership may have changed or the request was denied. No automatic retry was made.</p>
+                <div className="ic-consent-buttons">
+                    <Button size="small" variant="secondary" onClick={closeConsent}>Close</Button>
+                </div>
+            </> : consentState === "recorded" ? <>
+                <p role="status">Ownership consent recorded for the current ownership revision. The owner may now transfer ownership to you.</p>
+                <div className="ic-consent-buttons">
+                    <Button size="small" variant="secondary" onClick={closeConsent}>Close</Button>
+                </div>
+            </> : <>
+                <p>Allow the current owner of <bdi>{server.name}</bdi> to transfer ownership to you? This records your consent for the current ownership revision. It does not transfer ownership now.</p>
+                <div className="ic-consent-buttons">
+                    <Button size="small" disabled={consentState === "submitting"} onClick={() => { void recordConsent(); }}>
+                        {consentState === "submitting" ? "Recording consent" : "Record consent"}
+                    </Button>
+                    <Button size="small" variant="secondary" disabled={consentState === "submitting"} onClick={closeConsent}>Cancel</Button>
+                </div>
+            </>}
+        </div>}
         {(canSend || session) && <div className="ic-identity">
             <span>{sending ? "Sending" : session ? "Signed in" : "Posting"}{!session && " publicly"} as <strong><bdi>{sender}</bdi></strong> · <bdi>{server.origin}</bdi></span>
             {remaining < 100 && <span role="status">{remaining}</span>}
+            {session && consentAvailable && !consentRecorded && <Button size="small" variant="secondary" disabled={sending}
+                onClick={openConsent}>Consent to ownership</Button>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.signOut}>Sign out</Button>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.leave}>Leave community</Button>}
         </div>}
@@ -601,7 +675,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const sessionMember = session?.memberId;
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
-    const [ownership, setOwnership] = useState<{ state?: OwnershipState; }>();
+    const [ownership, setOwnership] = useState<OwnershipSummary>();
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
     const source = view?.source;
     const server = view?.server;
@@ -690,7 +764,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         setOwnership(undefined);
         if (!sessionOwnership || !server) return;
         sessionOwnership().then(state => {
-            if (!stopped && state?.owner === sessionMember) setOwnership({ state });
+            const summary = ownershipSummary(state);
+            if (!stopped && summary) setOwnership(summary);
         }).catch(() => {});
         return () => { stopped = true; };
     }, [sessionOwnership, sessionMember, server]);
@@ -718,7 +793,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }
     }}>
             {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership: ownership?.state,
+                ownership,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;

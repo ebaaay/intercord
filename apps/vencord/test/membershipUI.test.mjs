@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
+import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
 
@@ -22,15 +23,16 @@ function compile(name, extra) {
     }).outputText;
 }
 const admission = compile("Membership.tsx", "openVisit, MembershipPrompt");
-const community = compile("Community.tsx", "loadDirectory, Conversation");
+const community = compile("Community.tsx", "loadDirectory, Conversation, ownershipSummary");
 
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
-function fixture(overrides = {}, api = {}, accountId = "123") {
+function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const calls = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
-        status: () => active, close() {}, cancel() {}, signOut: () => true, ...overrides
+        status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
+        consentOwnership: () => { throw new Error("No ownership consent"); }, ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
         return implementation(...args);
@@ -44,18 +46,20 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     const timers = new Set();
     const cleanup = [];
     const stub = () => {};
+    let hookIndex = 0;
     const host = {
         api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
         useRef: current => ({ current }), useMemo: make => make(),
         useState(initial) {
-            const i = states.push(initial) - 1;
-            return [initial, next => { states[i] = typeof next === "function" ? next(states[i]) : next; }];
+            const i = hookIndex++;
+            if (i >= states.length) states.push(initial);
+            return [states[i], next => { states[i] = typeof next === "function" ? next(states[i]) : next; }];
         },
         useLayoutEffect(run) { cleanup.push(run()); },
         useEffect(run) { cleanup.push(run()); },
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
-        useChannelRecord: stub, classes: stub, canPost, hasReplyTarget,
+        useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages, deliverDraft
     };
     function load(code) {
@@ -74,7 +78,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         return exports;
     }
     const { openVisit, MembershipPrompt } = load(admission);
-    const { loadDirectory, Conversation } = load(community);
+    const { loadDirectory, Conversation, ownershipSummary } = load(community);
     let screen, close, unmountConversation, draftState;
     function display(next) {
         // Membership renders its child only while active. Model that unmount
@@ -103,7 +107,7 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, chat, timers, states,
+        calls, apiCalls, chat, timers, states, ownershipSummary,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
@@ -122,20 +126,41 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         conversation(server, text, refresh = assert.fail) {
             const { session } = screen;
             const firstEffect = cleanup.length;
-            const room = {
-                address, server, session, channel: server.channels[0],
+            const value = {
+                address, server, session, channel: server.channels[0], ...room,
                 revoked: session.disconnect, refreshDirectory: { current: refresh }
             };
             draftState = { text };
-            const view = Conversation({ room, draft: draftState, update: change => {
-                draftState = { ...draftState, ...change };
-            } });
-            const form = view.chat.children.find(child => child?.room);
-            const footer = form.type(form);
+            function render() {
+                hookIndex = 0;
+                const view = Conversation({ room: value, draft: draftState, update: change => {
+                    draftState = { ...draftState, ...change };
+                } });
+                const form = view.chat.children.find(child => child?.room);
+                const footer = form.type(form);
+                return { footer };
+            }
+            const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
             const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
+            const consent = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Consent to ownership");
+            const consentDialog = () => {
+                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
+                    item["aria-label"] === "Ownership consent");
+                if (!current) return undefined;
+                const record = find(current, item => item?.type === "button" &&
+                    ["Record consent", "Recording consent"].includes(item.children[0]));
+                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
+                const alert = find(current, item => item?.type === "p" && item.role === "alert");
+                const status = find(current, item => item?.type === "p" && item.role === "status");
+                return { node: current, record, close, alert, status };
+            };
             const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
+                consent: () => consent(), consentDialog,
+                openConsent: () => consent()?.onClick(),
+                recordConsent: () => consentDialog()?.record?.onClick(),
+                closeConsent: () => consentDialog()?.close?.onClick(),
                 draft: () => draftState };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
@@ -144,11 +169,11 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     };
 }
 
-function desktop(account) {
+function desktop(account, room) {
     const event = { sender: new EventEmitter() };
     const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
-    return fixture(bridge, bridge, account);
+    return fixture(bridge, bridge, account, room);
 }
 
 async function settle(ui) {
@@ -458,3 +483,120 @@ for (const failed of [false, true]) {
         ui.close();
     });
 }
+
+const consentPath = base + "/ownership/consent";
+
+async function activeMemberChat(t, owner, room, options = {}) {
+    const lab = hostFixture(t, Object.assign(options, { owner }));
+    lab.members.add(alice);
+    lab.members.add(bob);
+    const ui = desktop("101", room);
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.deepEqual(ui.screen.session.memberId, alice);
+    const chat = ui.conversation(await ui.directory(), "unsent draft");
+    await setImmediate();
+    return { lab, ui, chat };
+}
+
+test("recipient-facing ownership summary strips candidate targets", () => {
+    const ui = fixture();
+    const summary = ui.ownershipSummary({
+        owner: bob, revision: 4, targets: [{ member: alice, generation: 2 }]
+    });
+    assert.equal(summary.owner, bob);
+    assert.equal(summary.revision, 4);
+    assert.equal("targets" in summary, false);
+    ui.close();
+});
+
+for (const scenario of [
+    { name: "owner", owner: alice, ownership: { owner: alice, revision: 3 } },
+    { name: "non-owner", owner: bob, ownership: { owner: bob, revision: 3 } },
+    { name: "unavailable state", owner: bob, ownership: undefined }
+]) {
+    test("ownership consent is offered only for an active non-owner with authoritative state: " + scenario.name, async t => {
+        const { ui, chat } = await activeMemberChat(t, scenario.owner, scenario.ownership && { ownership: scenario.ownership });
+        const button = chat.consent();
+        if (scenario.name === "non-owner") {
+            assert.ok(button);
+            assert.equal(chat.consentDialog(), undefined);
+            chat.openConsent();
+            assert.ok(chat.consentDialog());
+        } else {
+            assert.equal(button, undefined);
+            assert.equal(chat.consentDialog(), undefined);
+        }
+        assert.ok(!ui.calls.some(([key]) => key === "consentOwnership"));
+        ui.close();
+    });
+}
+
+test("recipient consent requires confirmation and shares one submission across double clicks", async t => {
+    const options = { delay: consentPath, ownershipRevision: 3 };
+    const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, options);
+    chat.openConsent();
+    assert.ok(chat.consentDialog()?.record, "consent has no native request before confirmation");
+    chat.closeConsent();
+    assert.equal(chat.consentDialog(), undefined);
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
+
+    chat.openConsent();
+    chat.recordConsent();
+    chat.recordConsent();
+    await setImmediate();
+    assert.equal(chat.consentDialog().record.disabled, true);
+    assert.equal(chat.consentDialog().record.children[0], "Recording consent");
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
+    options.release();
+    for (let i = 0; i < 5; i++) await setImmediate();
+
+    const accepted = chat.consentDialog();
+    assert.match(accepted.status.children[0], /Ownership consent recorded/);
+    assert.equal(chat.consent(), undefined, "a recorded consent does not invite a duplicate");
+    assert.deepEqual(lab.consents.get(alice), { targetGeneration: 1, revision: 3 });
+    assert.equal(lab.ownershipOwner, bob);
+    assert.ok(!lab.requests.some(request => request.path.endsWith("/ownership/transfer")));
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
+    chat.closeConsent();
+    assert.equal(chat.consentDialog(), undefined);
+    assert.equal(chat.consent(), undefined);
+    ui.close();
+});
+
+for (const failure of [
+    { name: "stale", options: { ownershipRevision: 3, advanceBeforeConsent: 1 } },
+    { name: "denied", options: { ownershipRevision: 3, consentStatus: 403 } }
+]) {
+    test("recipient consent reports a " + failure.name + " response without retrying", async t => {
+        const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, failure.options);
+        chat.openConsent();
+        chat.recordConsent();
+        for (let i = 0; i < 2; i++) await setImmediate();
+
+        assert.equal(ui.screen.state, "active");
+        const dialog = chat.consentDialog();
+        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
+        await setImmediate();
+        assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
+        assert.equal(lab.consents.size, 0);
+        chat.closeConsent();
+        ui.close();
+    });
+}
+
+test("recipient consent retires a revoked visit without retrying", async t => {
+    const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } },
+        { ownershipRevision: 3, consentStatus: 401 });
+    chat.openConsent();
+    chat.recordConsent();
+    for (let i = 0; i < 3; i++) await setImmediate();
+
+    assert.equal(ui.screen.state, "prompt");
+    assert.equal(ui.screen.title, "Disconnected on this device");
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
+    assert.equal(lab.consents.size, 0);
+    ui.close();
+});

@@ -307,6 +307,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                     stop("disconnected");
                     throw error;
                 }
+                if (error instanceof ForbiddenResponse) {
+                    throw new Error("Ownership consent was denied", { cause: error });
+                }
+                if (error instanceof NonceConflict) {
+                    throw new Error("Ownership consent failed: stale ownership revision", { cause: error });
+                }
                 throw new Error("Ownership consent failed", { cause: error });
             }
         })();

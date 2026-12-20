@@ -155,6 +155,31 @@
     overflow-wrap: anywhere;
 }
 
+.ic-consent {
+    display: grid;
+    gap: 8px;
+    margin: 0 8px 8px;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    font-size: 14px;
+}
+
+.ic-consent p {
+    margin: 0;
+}
+
+.ic-consent [role="alert"] {
+    color: var(--text-feedback-critical);
+}
+
+.ic-consent-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .ic-loading,
 .ic-status {
     display: flex;
