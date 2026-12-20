@@ -208,13 +208,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
     }
 
-    function ownershipState(doc: unknown, memberId: string): OwnershipState | undefined {
+    function ownershipState(doc: unknown, memberId: string): OwnershipState {
         if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validOwner(doc.owner) ||
             typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
             doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256) {
             throw new Error("Invalid ownership state");
         }
-        if (doc.owner !== memberId) return undefined;
         const seen = new Set<string>();
         const targets = doc.targets.map(target => {
             if (!record(target) || Object.keys(target).length !== 2 || !validOwner(target.member) ||
@@ -224,7 +223,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             seen.add(target.member);
             return { member: target.member, generation: target.generation };
         });
-        return { owner: doc.owner, revision: doc.revision, targets };
+        return { owner: doc.owner, revision: doc.revision, targets: doc.owner === memberId ? targets : [] };
     }
 
     function currentMember(memberId: string): boolean {
