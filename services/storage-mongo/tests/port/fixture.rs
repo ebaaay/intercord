@@ -178,6 +178,7 @@ impl Fixture {
         for name in [
             "policies",
             "ownership",
+            "ownership_consents",
             "members",
             "audit",
             "invites",

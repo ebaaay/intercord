@@ -50,6 +50,11 @@ pub(super) enum Command {
     Ownership {
         session: Digest,
     },
+    #[serde(rename = "consent_ownership")]
+    ConsentOwnership {
+        session: Digest,
+        revision: i64,
+    },
     Revoke {
         session: Digest,
     },
@@ -156,6 +161,14 @@ mod tests {
             serde_json::from_value::<Command>(ownership),
             Ok(Command::Ownership { .. })
         ));
+        let consent = json!({"op":"consent_ownership","session":"b".repeat(64),"revision":0});
+        assert!(matches!(
+            serde_json::from_value::<Command>(consent.clone()),
+            Ok(Command::ConsentOwnership { revision: 0, .. })
+        ));
+        let mut duplicate = consent;
+        duplicate["unknown"] = json!(true);
+        assert!(serde_json::from_value::<Command>(duplicate).is_err());
     }
 
     #[test]

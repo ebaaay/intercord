@@ -52,6 +52,14 @@ fn active(member: Member, generation: i64) -> Membership {
     }
 }
 
+fn consent(request: Request) -> Consent {
+    Consent {
+        target: request.target,
+        target_generation: request.target_generation,
+        revision: request.expected_revision,
+    }
+}
+
 // Supply matching authoritative rows, even for deliberately malformed inputs.
 fn propose<'a>(current: Owner<'a>, request: Request<'a>) -> Option<Plan<'a>> {
     plan_transfer(
@@ -59,6 +67,7 @@ fn propose<'a>(current: Owner<'a>, request: Request<'a>) -> Option<Plan<'a>> {
         request,
         active(request.actor, request.actor_generation),
         active(request.target, request.target_generation),
+        Some(consent(request)),
     )
 }
 
@@ -94,6 +103,42 @@ fn only_the_new_owner_can_transfer_again() {
 }
 
 #[test]
+fn consent_is_exact_and_bound_to_the_live_target_generation() {
+    let request = give(INITIAL, BOB, 3);
+    let target = active(BOB, 3);
+    let expected = Consent {
+        target: BOB,
+        target_generation: 3,
+        revision: 7,
+    };
+    assert!(plan_consent(INITIAL, BOB, 3, 7, target) == Some(expected));
+    assert!(plan_consent(INITIAL, BOB, 4, 7, target).is_none());
+    assert!(plan_consent(INITIAL, BOB, 3, 6, target).is_none());
+    assert!(plan_consent(INITIAL, ALICE, 1, 7, active(ALICE, 1)).is_none());
+    assert!(plan_consent(INITIAL, BOB, 3, 7, active(BOB, 4)).is_none());
+
+    let actor = active(ALICE, 1);
+    assert!(plan_transfer(INITIAL, request, actor, target, None).is_none());
+    for wrong in [
+        Consent {
+            target: CAROL,
+            ..expected
+        },
+        Consent {
+            target_generation: 4,
+            ..expected
+        },
+        Consent {
+            revision: 6,
+            ..expected
+        },
+    ] {
+        assert!(plan_transfer(INITIAL, request, actor, target, Some(wrong)).is_none());
+    }
+    assert!(plan_transfer(INITIAL, request, actor, target, Some(expected)).is_some());
+}
+
+#[test]
 fn identical_local_ids_do_not_link_communities_or_hosts() {
     let plan = propose(INITIAL, give(INITIAL, BOB, 3)).unwrap();
     for scope in [ARCADE, OTHER] {
@@ -124,7 +169,7 @@ fn both_active_rows_must_still_match_the_original_decision() {
             method: Method::Invite(InviteDigest([7; 32])),
         },
     };
-    assert!(plan_transfer(INITIAL, request, alice, invited) == Some(plan));
+    assert!(plan_transfer(INITIAL, request, alice, invited, Some(consent(request))) == Some(plan));
     for (who, generation) in [(ALICE, 1), (BOB, 3)] {
         let rows = |wrong| {
             if who == ALICE {
@@ -144,7 +189,9 @@ fn both_active_rows_must_still_match_the_original_decision() {
             active(member(OTHER, who.id), generation),
         ] {
             let (actor, target) = rows(wrong);
-            assert!(plan_transfer(INITIAL, request, actor, target).is_none());
+            assert!(
+                plan_transfer(INITIAL, request, actor, target, Some(consent(request))).is_none()
+            );
             let mut row = INITIAL;
             assert!(!apply(&mut row, plan, actor, target));
             assert!(row == INITIAL);
@@ -158,7 +205,7 @@ fn both_active_rows_must_still_match_the_original_decision() {
                 method: Method::Direct,
             },
         });
-        assert!(plan_transfer(INITIAL, request, actor, target).is_none());
+        assert!(plan_transfer(INITIAL, request, actor, target, Some(consent(request))).is_none());
     }
     // A rejoin does not silently restore ownership.
     assert!(propose(INITIAL, give(owner(ALICE, 3, 7), BOB, 3)).is_none());

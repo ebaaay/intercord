@@ -193,6 +193,42 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
+  test "ownership consent accepts only the recipient's exact revision" do
+    member = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+
+    task =
+      Task.async(fn ->
+        post(auth(token), @community <> "/ownership/consent", Jason.encode!(%{revision: 2}))
+      end)
+
+    {from, command} = command()
+
+    assert command == %{
+             "op" => "consent_ownership",
+             "session" => sha(token),
+             "revision" => 2
+           }
+
+    respond(from, %{member: member, generation: 4, revision: 2})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "member_id" => member,
+             "target_generation" => 4,
+             "revision" => 2
+           }
+
+    for invalid <- [
+          %{},
+          %{revision: 0, extra: true},
+          %{revision: -1},
+          %{revision: 9_007_199_254_740_992}
+        ] do
+      assert post(auth(token), @community <> "/ownership/consent", Jason.encode!(invalid)).status ==
+               422
+    end
+  end
+
   test "ownership state forwards only an authenticated owner snapshot and validates targets" do
     owner = "m_" <> random()
     target = "m_" <> random()

@@ -10,7 +10,9 @@ pub use worker::run_port;
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
 };
-use intercord_storage::ownership::{plan_transfer, Owner, Request as OwnershipRequest};
+use intercord_storage::ownership::{
+    plan_consent, plan_transfer, Owner, Request as OwnershipRequest,
+};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, Result as MongoResult, UNKNOWN_TRANSACTION_COMMIT_RESULT},
@@ -58,6 +60,11 @@ struct OwnershipState {
     owner_generation: i64,
     revision: i64,
     candidates: Vec<(String, i64)>,
+}
+
+pub(crate) enum TransferOutcome {
+    Committed { revision: i64, retry: bool },
+    Denied,
 }
 
 struct CompareMiss;
@@ -152,10 +159,53 @@ impl<'a> Store<'a> {
         })
     }
 
-    /// Atomically transfer the scoped owner after rechecking both active
-    /// membership generations and the ownership revision. The original
-    /// request is retained on an exact retry, so a lost response cannot write
-    /// a second audit event.
+    /// Persist the authenticated target's consent only while it matches the
+    /// current ownership revision and active target generation. A later
+    /// consent for the same target replaces the old one.
+    pub(crate) fn consent_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        target: Member<'_>,
+        target_generation: i64,
+        expected_revision: i64,
+    ) -> MongoResult<i64> {
+        let owner_row = self
+            .read(session, "ownership", rows::key(self.scope))?
+            .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        let current = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        let target_row = self.read(session, "members", rows::member_key(target))?;
+        let target_membership =
+            rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
+        let consent = plan_consent(
+            current,
+            target,
+            target_generation,
+            expected_revision,
+            target_membership,
+        )
+        .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        let result = self
+            .db
+            .collection::<Document>("ownership_consents")
+            .replace_one(
+                doc! { "_id": rows::consent_key(self.scope, target) },
+                rows::consent_row(consent),
+            )
+            .upsert(true)
+            .session(&mut *session)
+            .run()?;
+        if result.matched_count > 1 || (result.matched_count == 0 && result.upserted_id.is_none()) {
+            return Err(Error::custom(StoreError::Unavailable));
+        }
+        Ok(consent.revision)
+    }
+
+    /// Atomically consume consent and transfer the scoped owner after
+    /// rechecking both active membership generations and the ownership
+    /// revision. The original request is retained on an exact retry, so a lost
+    /// response cannot write a second audit event. A non-retry attempt that
+    /// consumes consent commits even when stale or otherwise denied, so that
+    /// consent cannot be reused.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn transfer_in_transaction(
         &self,
@@ -166,7 +216,7 @@ impl<'a> Store<'a> {
         target: Member<'_>,
         target_generation: i64,
         expected_revision: i64,
-    ) -> MongoResult<(i64, bool)> {
+    ) -> MongoResult<TransferOutcome> {
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -206,24 +256,54 @@ impl<'a> Store<'a> {
                 .run()?
                 .is_some()
         {
-            return Ok((current.revision, true));
+            return Ok(TransferOutcome::Committed {
+                revision: current.revision,
+                retry: true,
+            });
         }
+
+        // Only the current owner can spend a recipient's consent. Otherwise a
+        // different active member could consume it without authorization.
+        if current.member != actor || current.generation != actor_generation {
+            return Ok(TransferOutcome::Denied);
+        }
+
+        let consent_row = self
+            .db
+            .collection::<Document>("ownership_consents")
+            .find_one_and_delete(doc! { "_id": rows::consent_key(self.scope, target) })
+            .session(&mut *session)
+            .run()?;
+        let Some(consent_row) = consent_row else {
+            return Ok(TransferOutcome::Denied);
+        };
+        let consent = rows::consent(self.scope, target, &consent_row).map_err(Error::custom)?;
 
         // Share the membership CAS with departure so a target cannot be
         // deactivated after this snapshot and still receive ownership.
         self.departure_fence(session)?;
-        if let Some(plan) = plan_transfer(current, request, actor_membership, target_membership) {
+        if let Some(plan) = plan_transfer(
+            current,
+            request,
+            actor_membership,
+            target_membership,
+            Some(consent),
+        ) {
             let selector = doc! {
                 "_id": rows::key(self.scope), "member": plan.before.member.id,
                 "generation": plan.before.generation, "revision": plan.before.revision
             };
-            changed(
-                self.db
-                    .collection::<Document>("ownership")
-                    .replace_one(selector, rows::owner(plan.after))
-                    .session(&mut *session)
-                    .run()?,
-            )?;
+            let result = self
+                .db
+                .collection::<Document>("ownership")
+                .replace_one(selector, rows::owner(plan.after))
+                .session(&mut *session)
+                .run()?;
+            match (result.matched_count, result.modified_count) {
+                (1, 1) => {}
+                (0, 0) => return Ok(TransferOutcome::Denied),
+                _ => return Err(Error::custom(StoreError::Unavailable)),
+            }
             self.db
                 .collection::<Document>("audit")
                 .insert_one(doc! {
@@ -234,9 +314,12 @@ impl<'a> Store<'a> {
                 })
                 .session(&mut *session)
                 .run()?;
-            return Ok((plan.after.revision, false));
+            return Ok(TransferOutcome::Committed {
+                revision: plan.after.revision,
+                retry: false,
+            });
         }
-        Err(Error::custom(StoreError::Denied))
+        Ok(TransferOutcome::Denied)
     }
 
     // The port can veto a new admission inside the transaction (e.g. an

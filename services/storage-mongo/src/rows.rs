@@ -5,7 +5,7 @@ use super::StoreError::{self, Corrupt};
 use intercord_storage::admission::{
     Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
 };
-use intercord_storage::ownership::Owner;
+use intercord_storage::ownership::{Consent, Owner};
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
 
 fn binary(digest: InviteDigest) -> Binary {
@@ -61,6 +61,45 @@ pub(super) fn member_from_row(scope: Scope, row: &Document) -> Result<(String, i
 pub(super) fn owner(owner: Owner<'_>) -> Document {
     doc! { "_id": key(owner.member.scope), "member": owner.member.id,
     "generation": owner.generation, "revision": owner.revision }
+}
+
+pub(super) fn consent_key(scope: Scope, target: Member) -> Document {
+    member_key(Member {
+        scope,
+        id: target.id,
+    })
+}
+
+pub(super) fn consent<'a>(
+    scope: Scope<'a>,
+    target: Member<'a>,
+    row: &'a Document,
+) -> Result<Consent<'a>, StoreError> {
+    if row.len() != 3
+        || !row
+            .get_document("_id")
+            .is_ok_and(|id| id == &consent_key(scope, target))
+    {
+        return Err(Corrupt);
+    }
+    let target_generation = row.get_i64("generation").map_err(|_| Corrupt)?;
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    if target_generation <= 0 || revision < 0 {
+        return Err(Corrupt);
+    }
+    Ok(Consent {
+        target,
+        target_generation,
+        revision,
+    })
+}
+
+pub(super) fn consent_row(consent: Consent<'_>) -> Document {
+    doc! {
+        "_id": consent_key(consent.target.scope, consent.target),
+        "generation": consent.target_generation,
+        "revision": consent.revision
+    }
 }
 
 pub(super) fn invite_key(scope: Scope, digest: InviteDigest) -> Document {
