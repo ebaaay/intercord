@@ -10,6 +10,7 @@ export type MembershipObservation =
     | ({ state: "unavailable"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
+export type OwnershipConsent = { memberId: string; targetGeneration: number; revision: number; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -62,6 +63,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
+    let consentRequest: Promise<OwnershipConsent> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
@@ -211,7 +213,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function ownershipState(doc: unknown, memberId: string): OwnershipState {
         if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validOwner(doc.owner) ||
             typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
-            doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256) {
+            doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256 ||
+            doc.owner !== memberId && doc.targets.length !== 0) {
             throw new Error("Invalid ownership state");
         }
         const seen = new Set<string>();
@@ -224,6 +227,15 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             return { member: target.member, generation: target.generation };
         });
         return { owner: doc.owner, revision: doc.revision, targets: doc.owner === memberId ? targets : [] };
+    }
+
+    function ownershipConsent(doc: unknown, memberId: string, revision: number): OwnershipConsent {
+        if (!record(doc) || Object.keys(doc).length !== 3 || doc.member_id !== memberId ||
+            !validGeneration(doc.target_generation) || typeof doc.revision !== "number" ||
+            !Number.isSafeInteger(doc.revision) || doc.revision !== revision) {
+            throw new Error("Invalid ownership consent response");
+        }
+        return { memberId, targetGeneration: doc.target_generation, revision };
     }
 
     function currentMember(memberId: string): boolean {
@@ -262,7 +274,50 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         }
     }
 
-    return { start, status, stop, revoke, ownership, chat: () => {
+    function consent(memberId: string, approvedOrigin: string, approvedId: string): Promise<OwnershipConsent> {
+        if (approvedOrigin !== origin || approvedId !== id) {
+            return Promise.reject(new Error("Ownership consent is unavailable for this community"));
+        }
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (consentRequest) return consentRequest;
+        const pending = (async () => {
+            // Consent always binds to the revision read by this authenticated
+            // member; the renderer never supplies or caches a revision.
+            const current = await ownership(memberId);
+            if (!current) throw new Error("Ownership state unavailable");
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            if (!active!.use(credential => {
+                response = driver.request(origin, {
+                    path: base + "/ownership/consent", method: "POST",
+                    body: { revision: current.revision }, credential, signal: deadline
+                });
+            }) || !response) {
+                stop("expired");
+                throw new Error("No member session");
+            }
+            try {
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                const accepted = ownershipConsent(result, memberId, current.revision);
+                if (!currentMember(memberId)) throw new Error("No member session");
+                return accepted;
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                throw new Error("Ownership consent failed", { cause: error });
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (consentRequest === tracked) consentRequest = undefined;
+        });
+        consentRequest = tracked;
+        return tracked;
+    }
+
+    return { start, status, stop, revoke, ownership, consent, chat: () => {
         const current = status();
         return current.state === "active" ? active?.chat : undefined;
     } };
@@ -349,6 +404,13 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.ownership(status.memberId);
+        },
+        consent(sender: Sender, visit: string, origin: string, id: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.consent(status.memberId, origin, id);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);

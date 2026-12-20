@@ -39,7 +39,7 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 
 function fixture(t, options = {}) {
     const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
-    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
     const metadata = { id, name, membership: { version: 1, direct: true } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
@@ -137,6 +137,19 @@ function fixture(t, options = {}) {
                 : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
         }
+        if (path === base + "/ownership/consent") {
+            assert.equal(method, "POST");
+            assert.deepEqual(Object.keys(body), ["revision"]);
+            if (options.consentStatus) return error(options.consentStatus);
+            if (member === ownershipOwner || !members.has(member)) return error(403);
+            options.beforeConsent?.();
+            if (options.advanceBeforeConsent) ownershipRevision += options.advanceBeforeConsent;
+            if (body.revision !== ownershipRevision) return error(409);
+            const generation = memberGenerations.get(member) ?? 1;
+            if (options.consentResponse) return [200, options.consentResponse];
+            consents.set(member, { targetGeneration: generation, revision: body.revision });
+            return [200, { member_id: member, target_generation: generation, revision: body.revision }];
+        }
         if (path === base + "/ownership/transfer") {
             assert.equal(method, "POST");
             if (options.transferStatus) return error(options.transferStatus);
@@ -202,7 +215,7 @@ function fixture(t, options = {}) {
         };
         return stream;
     });
-    return { requests, metadata, discovery, members, sessions, messages, attempts, get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; } };
+    return { requests, metadata, discovery, members, sessions, messages, attempts, consents, get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; } };
 }
 
 export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture };

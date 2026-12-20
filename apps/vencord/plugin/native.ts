@@ -11,6 +11,7 @@ import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
+import { record } from "./validation";
 
 const LAB_HOST = "intercord.test";
 const TIMEOUT_MS = 5000;
@@ -216,6 +217,16 @@ export async function close({ sender }: Event, visit: string) {
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {
+    if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        throw new Error("Invalid ownership consent request");
+    }
+    return membership.consent(event.sender, visit, origin, id);
 }
 
 function client(event: Event, visit: string | undefined, address: string) {
