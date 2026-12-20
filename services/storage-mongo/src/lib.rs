@@ -126,7 +126,8 @@ impl<'a> Store<'a> {
             .run()?;
         let mut candidates = Vec::new();
         while let Some(row) = cursor.try_next()? {
-            let (id, generation) = rows::member_from_row(self.scope, &row).map_err(Error::custom)?;
+            let (id, generation) =
+                rows::member_from_row(self.scope, &row).map_err(Error::custom)?;
             if id != owner.member.id {
                 candidates.push((id, generation));
             }
