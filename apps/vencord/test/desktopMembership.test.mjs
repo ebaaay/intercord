@@ -351,3 +351,147 @@ test("a delayed leave cannot revoke a replacement visit or be sent twice", async
     assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
     await native.close(e, bobVisit);
 });
+async function joinedMembers(t, options = {}) {
+    if (options.owner === undefined) options.owner = alice;
+    const state = fixture(t, options);
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await join(a, aliceVisit, alice);
+    await signIn(b, bobVisit, bob);
+    await join(b, bobVisit, bob);
+    return { state, a, b };
+}
+
+test("owner transfer re-reads authoritative state and sends the exact revision and target generation", async t => {
+    const { state, a, b } = await joinedMembers(t);
+    const { requests } = state;
+    assert.deepEqual(await native.ownership(a, aliceVisit), {
+        owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }]
+    });
+    assert.deepEqual(await native.ownership(b, bobVisit), { owner: alice, revision: 0, targets: [] });
+    await native.consentOwnership(b, bobVisit, origin, id);
+
+    const before = requests.length;
+    assert.deepEqual(await native.transfer(a, aliceVisit, bob), { member: bob, revision: 1, retry: false });
+    assert.deepEqual(requests.slice(before).map(({ method, path, body, auth }) => ({ method, path, body, auth })), [
+        { method: "GET", path: base + "/ownership", body: undefined, auth: requests[before].auth },
+        {
+            method: "POST", path: base + "/ownership/transfer",
+            body: { target: bob, target_generation: 1, revision: 0 }, auth: requests[before + 1].auth
+        }
+    ]);
+    assert.equal(state.ownershipOwner, bob);
+    assert.deepEqual(await native.ownership(a, aliceVisit), { owner: bob, revision: 1, targets: [] });
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+    assert.equal((await native.ownership(b, bobVisit)).owner, bob);
+});
+
+test("only the authenticated owner can transfer, and the renderer cannot supply versions", async t => {
+    const { state, a } = await joinedMembers(t, { owner: bob });
+    const before = state.requests.length;
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /Not community owner/);
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [["GET", base + "/ownership"]]);
+    assert.ok(!state.requests.some(r => r.method === "POST" && r.path.endsWith("/ownership/transfer")));
+
+    const after = state.requests.length;
+    await assert.rejects(native.transfer(a, aliceVisit, bob, { revision: 0 }), /Invalid ownership transfer request/);
+    await assert.rejects(native.transfer(a, aliceVisit, "not-a-member"), /Invalid ownership transfer request/);
+    await assert.rejects(native.transfer(a, aliceVisit, alice), /Invalid ownership transfer/);
+    assert.equal(state.requests.length, after);
+});
+
+test("a target must remain in the authoritative candidate list", async t => {
+    const { state, a } = await joinedMembers(t, { ownershipTargets: [] });
+    const before = state.requests.length;
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /Invalid ownership transfer/);
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [["GET", base + "/ownership"]]);
+    assert.ok(!state.requests.some(r => r.method === "POST" && r.path.endsWith("/ownership/transfer")));
+});
+
+test("ownership transfer validates response shape, revision and member identity", async t => {
+    const variants = [
+        { member_id: bob, revision: 2, retry: false },
+        { member_id: alice, revision: 1, retry: false },
+        { member_id: bob, revision: 1, retry: "no" },
+        { member_id: bob, revision: 1 },
+        { member_id: bob, revision: 1, retry: false, extra: true }
+    ];
+    for (const response of variants) {
+        const { a, b } = await joinedMembers(t, { ownershipResponse: response });
+        await native.consentOwnership(b, bobVisit, origin, id);
+        await assert.rejects(native.transfer(a, aliceVisit, bob), /Ownership transfer failed/);
+        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+    }
+});
+
+test("stale and denied transfers fail once without retrying and leave the session active", async t => {
+    for (const scenario of [
+        { name: "stale", options: () => ({ transferStatus: 409 }) },
+        { name: "denied", options: () => ({ transferStatus: 403 }) }
+    ]) {
+        const { state, a, b } = await joinedMembers(t, scenario.options());
+        await native.consentOwnership(b, bobVisit, origin, id);
+        const before = state.requests.length;
+        await assert.rejects(native.transfer(a, aliceVisit, bob));
+        assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
+            ["GET", base + "/ownership"], ["POST", base + "/ownership/transfer"]
+        ]);
+        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+        assert.equal(state.ownershipOwner, alice);
+        await setImmediate();
+        assert.equal(state.requests.length, before + 2, scenario.name + " must not retry");
+    }
+});
+
+test("duplicate in-flight transfer submissions are rejected before a second mutation", async t => {
+    const options = { delay: base + "/ownership/transfer" };
+    const { state, a, b } = await joinedMembers(t, options);
+    await native.consentOwnership(b, bobVisit, origin, id);
+    const before = state.requests.length;
+    const pending = native.transfer(a, aliceVisit, bob);
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /already in progress/);
+    await setImmediate();
+    assert.equal(state.requests.filter(r => r.method === "POST" && r.path === base + "/ownership/transfer").length, 1);
+    options.release();
+    assert.deepEqual(await pending, { member: bob, revision: 1, retry: false });
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
+        ["GET", base + "/ownership"], ["POST", base + "/ownership/transfer"]
+    ]);
+});
+
+test("a revoked transfer response retires the private session without retrying", async t => {
+    const { state, a, b } = await joinedMembers(t, { transferStatus: 401 });
+    await native.consentOwnership(b, bobVisit, origin, id);
+    const before = state.requests.length;
+    await assert.rejects(native.transfer(a, aliceVisit, bob));
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "disconnected" });
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
+        ["GET", base + "/ownership"], ["POST", base + "/ownership/transfer"]
+    ]);
+    await setImmediate();
+    assert.equal(state.requests.length, before + 2);
+});
+
+test("ownership transfer rejects malformed ownership state without posting", async t => {
+    const invalid = [
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }, { member: bob, generation: 2 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 0 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: -1 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: "1" }] },
+        { owner: alice, revision: 0, targets: [{ member: alice, generation: 1 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1, extra: true }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }], extra: true },
+        { owner: alice, revision: -1, targets: [] },
+        { owner: alice, revision: 1.5, targets: [] },
+        { owner: "owner", revision: 0, targets: [] }
+    ];
+    for (const ownershipState of invalid) {
+        const { state, a } = await joinedMembers(t, { ownershipState });
+        const before = state.requests.length;
+        await assert.rejects(native.transfer(a, aliceVisit, bob),
+            error => error.message === "Ownership state request failed" && error.cause?.message === "Invalid ownership state");
+        assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]),
+            [["GET", base + "/ownership"]]);
+        assert.equal(state.consents.size, 0);
+    }
+});

@@ -152,13 +152,17 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/ownership/transfer") {
             assert.equal(method, "POST");
-            if (options.transferStatus) return error(options.transferStatus);
             if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
             if (ownershipOwner !== member) return error(403);
             assert.deepEqual(Object.keys(body).sort(), ["revision", "target", "target_generation"]);
-            if (options.ownershipResponse) return [200, options.ownershipResponse];
+            if (options.transferStatus) return error(options.transferStatus);
+            options.beforeTransfer?.();
+            const consent = consents.get(body.target);
             if (!members.has(body.target) || body.target === ownershipOwner || body.revision !== ownershipRevision ||
-                body.target_generation !== (memberGenerations.get(body.target) ?? 1)) return error(409);
+                body.target_generation !== (memberGenerations.get(body.target) ?? 1) ||
+                consent?.revision !== body.revision || consent?.targetGeneration !== body.target_generation) return error(403);
+            if (options.ownershipResponse) return [200, options.ownershipResponse];
+            consents.delete(body.target);
             ownershipOwner = body.target;
             ownershipRevision += 1;
             return [200, { member_id: body.target, revision: ownershipRevision, retry: false }];
@@ -215,7 +219,11 @@ function fixture(t, options = {}) {
         };
         return stream;
     });
-    return { requests, metadata, discovery, members, sessions, messages, attempts, consents, get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; } };
+    return {
+        requests, metadata, discovery, members, sessions, messages, attempts, consents,
+        advanceOwnership(value = 1) { ownershipRevision += value; },
+        get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; }
+    };
 }
 
 export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture };

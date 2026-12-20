@@ -219,6 +219,16 @@ export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }
 
+export async function transfer(event: Event, visit: string, target: string) {
+    if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target)) {
+        throw new Error("Invalid ownership transfer request");
+    }
+    return membership.transfer(event.sender, visit, target);
+}
+
 export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {
     if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||

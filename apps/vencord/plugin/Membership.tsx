@@ -3,7 +3,9 @@ import { Paragraph } from "@components/Paragraph";
 import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-import { membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState } from "./api";
+import {
+    membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer
+} from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { record } from "./validation";
 
@@ -22,6 +24,15 @@ function consentResponse(doc: unknown, memberId: string): OwnershipConsent {
     return { memberId, targetGeneration: doc.targetGeneration, revision: doc.revision };
 }
 
+function transferResponse(doc: unknown, target: string): OwnershipTransfer {
+    if (!record(doc) || Object.keys(doc).length !== 3 || doc.member !== target ||
+        typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) ||
+        doc.revision < 1 || doc.revision > 9_007_199_254_740_991 || typeof doc.retry !== "boolean") {
+        throw new Error("Invalid ownership transfer response");
+    }
+    return { member: target, revision: doc.revision, retry: doc.retry };
+}
+
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -36,6 +47,7 @@ export interface MemberVisit {
     leave: () => void;
     ownership: () => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
+    transfer: (target: string) => Promise<OwnershipTransfer>;
 }
 
 interface Prompt {
@@ -221,6 +233,32 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 }, async error => {
                     // A rejected consent must not be replayed. Reconcile only the
                     // local session so a revoked credential retires this visit now.
+                    if (current !== screen) throw error;
+                    const next = await bridge.status(visit).catch(() => undefined);
+                    if (current !== screen) throw error;
+                    if (!next || next.state === "disconnected") {
+                        disconnected();
+                        throw error;
+                    }
+                    if (next.state === "expired") {
+                        expired();
+                        throw error;
+                    }
+                    if (next.state !== "active" || next.memberId !== memberId) {
+                        disconnected();
+                        throw error;
+                    }
+                    throw error;
+                });
+            },
+            transfer(target: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.transfer(visit, target).then(result => {
+                    if (current !== screen) throw new Error("No member session");
+                    return transferResponse(result, target);
+                }, async error => {
+                    // A failed transfer is terminal for this confirmation. Reconcile
+                    // only local status so a revoked credential retires this visit.
                     if (current !== screen) throw error;
                     const next = await bridge.status(visit).catch(() => undefined);
                     if (current !== screen) throw error;

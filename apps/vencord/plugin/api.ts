@@ -24,4 +24,4 @@ export const live = desktop?.watch ? desktop : undefined;
 
 export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
-export type { OwnershipConsent, OwnershipState } from "./desktopMembership";
+export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./desktopMembership";

@@ -11,6 +11,7 @@ export type MembershipObservation =
     | { state: "unsupported" | "failed"; };
 export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
 export type OwnershipConsent = { memberId: string; targetGeneration: number; revision: number; };
+export type OwnershipTransfer = { member: string; revision: number; retry: boolean; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -64,6 +65,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
     let consentRequest: Promise<OwnershipConsent> | undefined;
+    let transferRequest: Promise<OwnershipTransfer> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
@@ -274,6 +276,15 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         }
     }
 
+    function ownershipTransfer(doc: unknown, target: string, expected: number): OwnershipTransfer {
+        if (!record(doc) || Object.keys(doc).length !== 3 || doc.member_id !== target ||
+            typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision !== expected + 1 ||
+            typeof doc.retry !== "boolean") {
+            throw new Error("Invalid ownership transfer response");
+        }
+        return { member: target, revision: doc.revision, retry: doc.retry };
+    }
+
     function consent(memberId: string, approvedOrigin: string, approvedId: string): Promise<OwnershipConsent> {
         if (approvedOrigin !== origin || approvedId !== id) {
             return Promise.reject(new Error("Ownership consent is unavailable for this community"));
@@ -323,7 +334,63 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, consent, chat: () => {
+    function transfer(memberId: string, target: string): Promise<OwnershipTransfer> {
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (!validOwner(target) || target === memberId) return Promise.reject(new Error("Invalid ownership transfer"));
+        if (transferRequest) return Promise.reject(new Error("Ownership transfer already in progress"));
+        const pending = (async () => {
+            // Re-read the owner snapshot for every mutation. The renderer supplies
+            // only a target ID; generations and the revision come from the host.
+            const current = await ownership(memberId);
+            if (!current || current.owner !== memberId) throw new Error("Not community owner");
+            if (!Number.isSafeInteger(current.revision) ||
+                current.revision < 0 || current.revision > 9_007_199_254_740_991 - 1) {
+                throw new Error("Invalid ownership transfer");
+            }
+            const candidate = current.targets.find(entry => entry.member === target);
+            if (!candidate || !validGeneration(candidate.generation)) {
+                throw new Error("Invalid ownership transfer");
+            }
+            if (!currentMember(memberId)) throw new Error("No member session");
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            if (!active!.use(credential => {
+                response = driver.request(origin, {
+                    path: base + "/ownership/transfer", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                    body: { target, target_generation: candidate.generation, revision: current.revision }
+                });
+            }) || !response) {
+                stop("expired");
+                throw new Error("No member session");
+            }
+            try {
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                const transferred = ownershipTransfer(result, target, current.revision);
+                if (!currentMember(memberId)) throw new Error("No member session");
+                return transferred;
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                if (error instanceof ForbiddenResponse) {
+                    throw new Error("Ownership transfer was denied", { cause: error });
+                }
+                if (error instanceof NonceConflict) {
+                    throw new Error("Ownership transfer failed: stale ownership revision", { cause: error });
+                }
+                throw new Error("Ownership transfer failed", { cause: error });
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (transferRequest === tracked) transferRequest = undefined;
+        });
+        transferRequest = tracked;
+        return tracked;
+    }
+
+    return { start, status, stop, revoke, ownership, consent, transfer, chat: () => {
         const current = status();
         return current.state === "active" ? active?.chat : undefined;
     } };
@@ -417,6 +484,13 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.consent(status.memberId, origin, id);
+        },
+        transfer(sender: Sender, visit: string, target: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.transfer(status.memberId, target);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
