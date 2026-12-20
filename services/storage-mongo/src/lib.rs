@@ -292,7 +292,6 @@ impl<'a> Store<'a> {
         Ok(row)
     }
 
-
     fn transaction<T>(
         &self,
         member: Member<'_>,
