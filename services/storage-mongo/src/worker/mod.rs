@@ -5,7 +5,7 @@ mod chat;
 mod config;
 mod wire;
 
-use super::{changed, rows, Admission, Snapshot, State, Store, StoreError};
+use super::{changed, rows, Admission, Snapshot, State, Store, StoreError, TransferOutcome};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -162,6 +162,7 @@ impl Store<'_> {
         let names = self.db.list_collection_names().run()?;
         for name in [
             "policies",
+            "ownership_consents",
             "members",
             "audit",
             "invites",
@@ -256,6 +257,12 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?,
         )?;
+        // A departure revokes any pending offer to receive ownership.
+        self.db
+            .collection::<Document>("ownership_consents")
+            .delete_one(doc! { "_id": rows::consent_key(self.scope, member) })
+            .session(&mut *session)
+            .run()?;
         self.db
             .collection::<Document>("audit")
             .insert_one(doc! {"_id":{"member":id,"generation":next},"event":"left"})
@@ -312,6 +319,29 @@ impl Worker<'_> {
                     })))
                 })
             }
+            Command::ConsentOwnership { session, revision } => {
+                if !(0..=MAX_GENERATION).contains(&revision) {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |session, grant| {
+                    let target = Member {
+                        scope: self.store.scope,
+                        id: &grant.member,
+                    };
+                    let accepted = self.store.consent_in_transaction(
+                        session,
+                        target,
+                        grant.revision,
+                        revision,
+                    )?;
+                    Ok(Ok(json!({
+                        "ok": true,
+                        "member": grant.member,
+                        "generation": grant.revision,
+                        "revision": accepted
+                    })))
+                })
+            }
             Command::Leave { session } => {
                 let reply = self.authorized(session, |s, grant| {
                     self.store.leave(
@@ -350,7 +380,7 @@ impl Worker<'_> {
                         scope: self.store.scope,
                         id: &target,
                     };
-                    let (new_revision, retry) = self.store.transfer_in_transaction(
+                    let outcome = self.store.transfer_in_transaction(
                         session,
                         state,
                         actor,
@@ -359,12 +389,15 @@ impl Worker<'_> {
                         target_generation,
                         revision,
                     )?;
-                    Ok(Ok(json!({
-                        "ok": true,
-                        "member": target,
-                        "revision": new_revision,
-                        "retry": retry
-                    })))
+                    Ok(match outcome {
+                        TransferOutcome::Committed { revision, retry } => Ok(json!({
+                            "ok": true,
+                            "member": target,
+                            "revision": revision,
+                            "retry": retry
+                        })),
+                        TransferOutcome::Denied => Err(Failure::Denied),
+                    })
                 })
             }
             Command::Post {

@@ -1,5 +1,6 @@
 use super::*;
 use intercord_storage::admission::InviteDigest;
+use intercord_storage::ownership::Consent;
 use mongodb::bson::{spec::BinarySubtype, Binary};
 
 const ALICE: Member = Member {
@@ -117,6 +118,42 @@ fn invalid_policy_and_invite_fields_fail_closed() {
     }
     offer.insert("revoked", true);
     assert!(rows::invite(scope, digest, &offer).unwrap().is_none());
+}
+
+#[test]
+fn ownership_consent_rows_are_scoped_and_exact() {
+    let scope = ALICE.scope;
+    let target = Member { id: "bob", ..ALICE };
+    let consent = Consent {
+        target,
+        target_generation: 4,
+        revision: 2,
+    };
+    let row = rows::consent_row(consent);
+    assert!(rows::consent(scope, target, &row).unwrap() == consent);
+    for malformed in [
+        doc! { "_id": rows::consent_key(scope, target), "generation": 0_i64, "revision": 2_i64 },
+        doc! { "_id": rows::consent_key(scope, target), "generation": 4_i32, "revision": 2_i64 },
+        doc! { "_id": rows::consent_key(scope, target), "generation": 4_i64, "revision": -1_i64 },
+        doc! { "_id": rows::consent_key(scope, target), "generation": 4_i64, "revision": 2_i64, "extra": true },
+        doc! { "_id": rows::consent_key(scope, ALICE), "generation": 4_i64, "revision": 2_i64 },
+    ] {
+        assert!(matches!(
+            rows::consent(scope, target, &malformed),
+            Err(StoreError::Corrupt)
+        ));
+    }
+    assert!(matches!(
+        rows::consent(
+            Scope {
+                community_id: "arcade",
+                ..scope
+            },
+            target,
+            &row
+        ),
+        Err(StoreError::Corrupt)
+    ));
 }
 
 #[test]

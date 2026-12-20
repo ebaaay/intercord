@@ -47,14 +47,21 @@ Build from the root with `cargo build --locked --release --manifest-path service
 
 The gateway submits a pairwise member pseudonym, a digest of a verified one-use proof (at most 120 seconds remaining) and a fresh bearer digest. A proof is spent even when admission later fails. Resume never joins. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, records the event and fences concurrent posts. Every authorized operation rechecks the current revision in its transaction.
 
-The first admitted member creates the scoped ownership record. An authenticated
-owner can call `POST /v1/communities/{id}/ownership/transfer` with `target`,
-`target_generation` and `revision`. The worker compares the owner identity,
-both active generations and revision in the same transaction, then updates the
-ownership record and inserts one `ownership_transferred` audit event. Repeating
-the exact request after a committed response returns the same revision without
-another event. The former owner remains a member but has no owner-only authority
-until ownership is transferred back.
+The first admitted member creates the scoped ownership record. Before an owner
+can call `POST /v1/communities/{id}/ownership/transfer`, the authenticated
+recipient must call `POST /v1/communities/{id}/ownership/consent` with the
+current ownership `revision`. The worker binds that consent to the recipient's
+active generation and revision. The transfer request still carries `target`,
+`target_generation` and `revision`; the worker compares the owner identity, both
+active generations, revision and the exact consent in one transaction. It
+atomically deletes the consent, updates ownership and inserts one
+`ownership_transferred` audit event. A stale or otherwise denied owner attempt
+also consumes a matching consent, so the owner must obtain a fresh recipient
+decision. Repeating the exact request after a committed response returns the
+same revision without another event or consent check. A recipient departure
+removes any pending consent, so a rejoin requires a fresh decision. The former
+owner remains a member but has no owner-only authority until ownership is
+transferred back.
 
 Existing databases need an explicit ownership backfill before this route can
 be used. The worker keeps serving membership when the `ownership` collection is
@@ -63,7 +70,9 @@ records the chosen current owner and that member's active generation. Verify
 the member row in the same scoped database before inserting a row such as
 `{_id: {origin, community}, member, generation, revision: 0}`. Take a backup
 and record the operator and verification time. A missing or malformed row is
-treated as unavailable and never inferred from an arbitrary member.
+treated as unavailable and never inferred from an arbitrary member. The
+`ownership_consents` collection must also exist, but starts empty; never
+backfill a consent because it records a recipient decision.
 
 This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
@@ -83,6 +92,7 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
+| ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
 | audit | member (full member key), generation (int64), or scoped transfer revision | event: joined, left or ownership_transferred |

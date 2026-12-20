@@ -120,6 +120,23 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, _, "POST", @community <> "/ownership/consent") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- consent_command(fields, session),
+         {:ok, %{"member" => member, "generation" => generation, "revision" => revision}}
+         when is_binary(member) and is_integer(generation) and is_integer(revision) <-
+           MemberStore.request(command),
+         true <-
+           MemberProof.member?(member) and generation in 1..@max_revision and
+             revision == command.revision do
+      {:ok, %{member_id: member, target_generation: generation, revision: revision}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", @community <> "/ownership") do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"owner" => owner, "revision" => revision, "targets" => targets}}
@@ -290,12 +307,29 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp post_command(_, _), do: {:error, 422}
 
-  defp transfer_command(%{"target" => target, "target_generation" => generation, "revision" => revision} = fields, session)
+  defp consent_command(%{"revision" => revision} = fields, session)
+       when map_size(fields) == 1 and is_integer(revision) and revision in 0..@max_revision,
+       do: {:ok, %{op: "consent_ownership", session: session, revision: revision}}
+
+  defp consent_command(_, _), do: {:error, 422}
+
+  defp transfer_command(
+         %{"target" => target, "target_generation" => generation, "revision" => revision} = fields,
+         session
+       )
        when map_size(fields) == 3 and is_binary(target) and is_integer(generation) and
-              is_integer(revision) and generation in 1..@max_revision and revision in 0..@max_revision do
+              is_integer(revision) and generation in 1..@max_revision and
+              revision in 0..@max_revision do
     if Regex.match?(~r/\Am_[A-Za-z0-9_-]{43}\z/, target),
-      do: {:ok, %{op: "transfer_ownership", session: session, target: target,
-        target_generation: generation, revision: revision}},
+      do:
+        {:ok,
+         %{
+           op: "transfer_ownership",
+           session: session,
+           target: target,
+           target_generation: generation,
+           revision: revision
+         }},
       else: {:error, 422}
   end
 

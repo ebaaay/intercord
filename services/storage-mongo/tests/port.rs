@@ -206,16 +206,32 @@ fn two_members_and_restart() {
 
     let mut other = Port::start(&fixture);
     assert!(other.send(proof(&a, "other", None))["active"] == true);
+    let transfer = json!({
+        "op":"transfer_ownership",
+        "session":hash("newA"),
+        "target":b,
+        "target_generation":1,
+        "revision":0
+    });
+    fresh.reject(transfer.clone(), "denied");
     assert!(
         fresh.send(json!({
-            "op":"transfer_ownership",
-            "session":hash("newA"),
-            "target":b,
-            "target_generation":1,
-            "revision":0
+            "op":"consent_ownership", "session":hash("newB"), "revision":0
         }))["ok"]
             == true
     );
+    let mut stale = transfer.clone();
+    stale["revision"] = json!(1);
+    fresh.reject(stale, "denied");
+    fresh.reject(transfer.clone(), "denied");
+    assert!(
+        fresh.send(json!({
+            "op":"consent_ownership", "session":hash("newB"), "revision":0
+        }))["ok"]
+            == true
+    );
+    assert!(fresh.send(transfer.clone())["ok"] == true);
+    assert!(fresh.send(transfer)["retry"] == true);
     assert!(fresh.send(json!({"op":"leave","session":hash("newA")}))["ok"] == true);
     other.reject(history("other"), "unauthorized");
     other.reject(post("other", "one 🟢"), "unauthorized");
