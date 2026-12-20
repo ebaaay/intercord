@@ -296,20 +296,19 @@ impl Worker<'_> {
             }
             Command::Ownership { session } => {
                 self.owner_authorized(session, |session, _, grant| {
-                    let (owner, owner_generation, revision, candidates) =
-                        self.store.ownership_state(session)?;
-                    if owner != grant.member
-                        || owner_generation != grant.revision
-                        || revision > MAX_GENERATION
+                    let state = self.store.ownership_state(session)?;
+                    if state.owner != grant.member
+                        || state.owner_generation != grant.revision
+                        || state.revision > MAX_GENERATION
                     {
                         return Err(denied());
                     }
-                    let targets = candidates
+                    let targets = state.candidates
                         .into_iter()
                         .map(|(member, generation)| json!({"member":member, "generation":generation}))
                         .collect::<Vec<_>>();
                     Ok(Ok(json!({
-                        "ok": true, "owner": owner, "revision": revision, "targets": targets
+                        "ok": true, "owner": state.owner, "revision": state.revision, "targets": targets
                     })))
                 })
             }

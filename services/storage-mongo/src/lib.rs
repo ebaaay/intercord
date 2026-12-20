@@ -53,6 +53,13 @@ struct Snapshot<'a> {
     persisted: bool,
 }
 
+struct OwnershipState {
+    owner: String,
+    owner_generation: i64,
+    revision: i64,
+    candidates: Vec<(String, i64)>,
+}
+
 struct CompareMiss;
 
 fn changed(result: UpdateResult) -> MongoResult<()> {
@@ -108,7 +115,7 @@ impl<'a> Store<'a> {
     pub(crate) fn ownership_state(
         &self,
         session: &mut ClientSession,
-    ) -> MongoResult<(String, i64, i64, Vec<(String, i64)>)> {
+    ) -> MongoResult<OwnershipState> {
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -137,12 +144,12 @@ impl<'a> Store<'a> {
             return Err(Error::custom(StoreError::Corrupt));
         }
         candidates.sort();
-        Ok((
-            owner.member.id.to_owned(),
-            owner.generation,
-            owner.revision,
+        Ok(OwnershipState {
+            owner: owner.member.id.to_owned(),
+            owner_generation: owner.generation,
+            revision: owner.revision,
             candidates,
-        ))
+        })
     }
 
     /// Atomically transfer the scoped owner after rechecking both active
