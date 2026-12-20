@@ -351,3 +351,126 @@ test("a delayed leave cannot revoke a replacement visit or be sent twice", async
     assert.equal(requests.filter(r => r.method === "DELETE").length, 1);
     await native.close(e, bobVisit);
 });
+test("owner transfer re-reads authoritative ownership state and sends exact target generation and revision", async t => {
+    const state = fixture(t, { owner: alice });
+    const { requests } = state;
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await join(a, aliceVisit, alice);
+    await signIn(b, bobVisit, bob);
+    await join(b, bobVisit, bob);
+    assert.deepEqual(await native.ownership(a, aliceVisit), {
+        owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }]
+    });
+    assert.equal(await native.ownership(b, bobVisit), undefined);
+    assert.equal((await native.status(b, bobVisit)).state, "active");
+    const before = requests.length;
+    const result = await native.transfer(a, aliceVisit, bob);
+    assert.deepEqual(result, { member: bob, revision: 1, retry: false });
+
+    assert.equal(state.ownershipOwner, bob);
+    assert.deepEqual(requests.slice(before).map(({ method, path, body }) => [method, path, body]), [
+        ["GET", base + "/ownership", undefined],
+        ["POST", base + "/ownership/transfer", { target: bob, target_generation: 1, revision: 0 }]
+    ]);
+    assert.equal(await native.ownership(a, aliceVisit), undefined);
+    assert.equal((await native.status(a, aliceVisit)).state, "active");
+    assert.equal((await native.ownership(b, bobVisit)).owner, bob);
+});
+
+test("ownership transfer rejects non-owners without sending a mutation", async t => {
+    const state = fixture(t, { owner: bob });
+    const { requests } = state;
+    const a = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await join(a, aliceVisit, alice);
+    const before = requests.length;
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /Not community owner/);
+    assert.equal(state.ownershipOwner, bob);
+    assert.deepEqual(requests.slice(before).map(({ method, path }) => [method, path]), [["GET", base + "/ownership"]]);
+    assert.ok(!requests.some(r => r.method === "POST" && r.path.endsWith("/ownership/transfer")));
+});
+
+test("ownership transfer validates response shape, revision and member identity", async t => {
+    const variants = [
+        { member_id: bob, revision: 2, retry: false },
+        { member_id: alice, revision: 1, retry: false },
+        { member_id: bob, revision: 1, retry: "no" },
+        { member_id: bob, revision: 1 },
+        { member_id: bob, revision: 1, retry: false, extra: true }
+    ];
+    for (const response of variants) {
+        const options = { owner: alice, ownershipResponse: response };
+        fixture(t, options);
+        const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+        await signIn(a, aliceVisit, alice);
+        await join(a, aliceVisit, alice);
+        await signIn(b, bobVisit, bob);
+        await join(b, bobVisit, bob);
+        await assert.rejects(native.transfer(a, aliceVisit, bob), /Ownership transfer failed/);
+        assert.equal((await native.status(a, aliceVisit)).state, "active");
+    }
+});
+
+test("ownership transfer keeps the session usable after stale rejection and rejects duplicate in-flight requests", async t => {
+    const options = { owner: alice };
+    const { requests, ownershipOwner } = fixture(t, options);
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await join(a, aliceVisit, alice);
+    await signIn(b, bobVisit, bob);
+    await join(b, bobVisit, bob);
+    options.transferStatus = 403;
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /Ownership transfer was rejected/);
+    assert.equal((await native.status(a, aliceVisit)).state, "active");
+    assert.equal(ownershipOwner, alice);
+    delete options.transferStatus;
+    const pendingTransfer = native.transfer(a, aliceVisit, bob);
+    await assert.rejects(native.transfer(a, aliceVisit, bob), /already in progress/);
+    assert.deepEqual(await pendingTransfer, { member: bob, revision: 1, retry: false });
+    assert.equal(requests.filter(r => r.method === "POST" && r.path === base + "/ownership/transfer").length, 2);
+});
+
+test("ownership transfer retires the visit after an unauthorized response", async t => {
+    const options = { owner: alice, transferStatus: 401 };
+    fixture(t, options);
+    const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+    await signIn(a, aliceVisit, alice);
+    await join(a, aliceVisit, alice);
+    await signIn(b, bobVisit, bob);
+    await join(b, bobVisit, bob);
+    await assert.rejects(native.transfer(a, aliceVisit, bob));
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "disconnected" });
+});
+
+test("ownership state rejects malformed snapshots instead of inventing owner proof", async t => {
+    const invalid = [
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }, { member: bob, generation: 2 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 0 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: -1 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: "1" }] },
+        { owner: alice, revision: 0, targets: [{ member: alice, generation: 1 }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1, extra: true }] },
+        { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }], extra: true },
+        { owner: alice, revision: -1, targets: [] },
+        { owner: alice, revision: 1.5, targets: [] },
+        { owner: "owner", revision: 0, targets: [] }
+    ];
+    for (const ownershipState of invalid) {
+        const options = { owner: alice, ownershipState };
+        const { requests } = fixture(t, options);
+        const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() };
+        await signIn(a, aliceVisit, alice);
+        await join(a, aliceVisit, alice);
+        await signIn(b, bobVisit, bob);
+        await join(b, bobVisit, bob);
+        const before = requests.length;
+        await assert.rejects(native.ownership(a, aliceVisit),
+            error => error.message === "Ownership state request failed" && error.cause?.message === "Invalid ownership state");
+        await assert.rejects(native.transfer(a, aliceVisit, bob),
+            error => error.message === "Ownership state request failed" && error.cause?.message === "Invalid ownership state");
+        assert.ok(requests.slice(before).every(r => r.method === "GET" && r.path === base + "/ownership"));
+        assert.equal(await native.ownership(b, bobVisit), undefined);
+        assert.equal((await native.status(a, aliceVisit)).state, "active");
+    }
+});

@@ -26,11 +26,12 @@ const community = compile("Community.tsx", "loadDirectory, Conversation");
 
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
-function fixture(overrides = {}, api = {}, accountId = "123") {
+function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const calls = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
-        status: () => active, close() {}, cancel() {}, signOut: () => true, ...overrides
+        status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
+        transfer: () => { throw new Error("No ownership transfer"); }, ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
         return implementation(...args);
@@ -44,12 +45,15 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     const timers = new Set();
     const cleanup = [];
     const stub = () => {};
+    let hookIndex = 0;
     const host = {
         api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
-        useRef: current => ({ current }), useMemo: make => make(),
+        useRef: current => ({ current }),
+        useMemo: make => make(),
         useState(initial) {
-            const i = states.push(initial) - 1;
-            return [initial, next => { states[i] = typeof next === "function" ? next(states[i]) : next; }];
+            const i = hookIndex++;
+            if (i >= states.length) states.push(initial);
+            return [states[i], next => { states[i] = typeof next === "function" ? next(states[i]) : next; }];
         },
         useLayoutEffect(run) { cleanup.push(run()); },
         useEffect(run) { cleanup.push(run()); },
@@ -73,7 +77,10 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         });
         return exports;
     }
-    const { openVisit, MembershipPrompt } = load(admission);
+    const { openVisit, MembershipPrompt: PromptView } = load(admission);
+    function MembershipPrompt(mainScreen) {
+        return PromptView({ screen: mainScreen.state === "active" && mainScreen.confirmation ? mainScreen.confirmation : mainScreen });
+    }
     const { loadDirectory, Conversation } = load(community);
     let screen, close, unmountConversation, draftState;
     function display(next) {
@@ -106,9 +113,9 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         calls, apiCalls, chat, timers, states,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
-        input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
+        input() { return find(MembershipPrompt(screen), item => item?.type === "input"); },
         action(label, value) {
-            const view = MembershipPrompt({ screen });
+            const view = MembershipPrompt(screen);
             const input = find(view, item => item?.type === "input");
             if (input) input.ref.current = { value, reportValidity: () => !!value && new RegExp("^" + input.pattern + "$", "v").test(value) };
             return find(view, item => item?.type === "button" && item.children[0] === label)?.onClick;
@@ -122,20 +129,37 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
         conversation(server, text, refresh = assert.fail) {
             const { session } = screen;
             const firstEffect = cleanup.length;
-            const room = {
-                address, server, session, channel: server.channels[0],
+            const value = {
+                address, server, session, channel: server.channels[0], ...room,
                 revoked: session.disconnect, refreshDirectory: { current: refresh }
             };
             draftState = { text };
-            const view = Conversation({ room, draft: draftState, update: change => {
-                draftState = { ...draftState, ...change };
-            } });
-            const form = view.chat.children.find(child => child?.room);
-            const footer = form.type(form);
+            function render() {
+                hookIndex = 0;
+                const view = Conversation({ room: value, draft: draftState, update: change => {
+                    draftState = { ...draftState, ...change };
+                } });
+                const form = view.chat.children.find(child => child?.room);
+                const footer = form.type(form);
+                return { view, form, footer };
+            }
+            const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
             const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
+            const transfer = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Transfer ownership");
+            const dialog = () => {
+                const current = find(render().footer, item => item?.type === "div" && item["aria-label"] === "Transfer ownership");
+                if (!current) return undefined;
+                const select = find(current, item => item?.type === "select");
+                const confirm = find(current, item => item?.type === "button" && (item.children[0] === "Confirm transfer" || item.children[0] === "Transferring"));
+                const cancel = find(current, item => item?.type === "button" && item.children[0] === "Cancel");
+                return { node: current, select, confirm, cancel };
+            };
             const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
+                transfer: () => transfer(), dialog,
+                choose: id => dialog()?.select.onChange({ target: { value: id } }),
+                confirm: () => dialog()?.confirm.onClick(), cancel: () => dialog()?.cancel.onClick(),
                 draft: () => draftState };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
@@ -144,11 +168,11 @@ function fixture(overrides = {}, api = {}, accountId = "123") {
     };
 }
 
-function desktop(account) {
+function desktop(account, room) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "transfer"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
-    return fixture(bridge, bridge, account);
+    return fixture(bridge, bridge, account, room);
 }
 
 async function settle(ui) {
@@ -458,3 +482,146 @@ for (const failed of [false, true]) {
         ui.close();
     });
 }
+
+const ownerProof = { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }] };
+
+async function joinCommunity(lab, account, room = {}) {
+    const ui = desktop(account, room);
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    return ui;
+}
+
+async function openChat(ui, text = "unsent draft") {
+    return ui.conversation(await ui.directory(), text);
+}
+
+for (const ownership of [
+    { name: "unproven owner state", room: {} },
+    { name: "non-owner view", room: { ownership: { owner: bob, revision: 0, targets: [{ member: bob, generation: 1 }] } } },
+    { name: "no eligible targets", room: { ownership: { owner: alice, revision: 0, targets: [] } } }
+]) {
+    test("ownership transfer control honors " + ownership.name, async t => {
+        const lab = hostFixture(t, { owner: alice });
+        lab.members.add(alice);
+        lab.members.add(bob);
+        const ui = await joinCommunity(lab, "101", ownership.room);
+        const chat = await openChat(ui);
+        await setImmediate();
+        const button = chat.transfer();
+        assert.equal(chat.dialog(), undefined);
+        if (ownership.room.ownership?.owner === alice) {
+            assert.ok(button, "owner without targets sees a disabled action");
+            assert.equal(button.disabled, true);
+        } else {
+            assert.equal(button, undefined, "no transfer action outside proven owner state with a target");
+        }
+        ui.close();
+    });
+}
+test("owner can open, cancel and confirm a transfer from the member footer", async t => {
+    const lab = hostFixture(t, { owner: alice });
+    lab.members.add(alice);
+    lab.members.add(bob);
+    const ui = await joinCommunity(lab, "101", { ownership: ownerProof });
+    const chat = await openChat(ui);
+    await setImmediate();
+    const button = chat.transfer();
+    assert.ok(button, "owner with candidates sees transfer action");
+    assert.equal(button.disabled, false);
+    assert.equal(chat.dialog(), undefined);
+    button.onClick();
+    const dialog = chat.dialog();
+    assert.ok(dialog);
+    assert.equal(dialog.select.value, "");
+    assert.equal(dialog.confirm.disabled, true);
+    chat.choose(bob);
+    assert.equal(chat.dialog().confirm.disabled, false);
+    chat.cancel();
+    assert.equal(chat.dialog(), undefined);
+    assert.ok(!lab.requests.some(r => r.path === base + "/ownership/transfer"));
+
+    chat.transfer().onClick();
+    chat.choose(bob);
+    chat.confirm();
+    await setImmediate();
+    assert.deepEqual(lab.requests.filter(r => r.method === "POST" && r.path === base + "/ownership/transfer")
+        .map(r => r.body), [{ target: bob, target_generation: 1, revision: 0 }]);
+    assert.equal(chat.dialog(), undefined);
+    assert.equal(chat.draft().text, "unsent draft");
+    ui.close();
+});
+
+test("failed ownership transfer reports uncertainty and keeps the dialog open until retry", async t => {
+    const options = { owner: alice, transferStatus: 503 };
+    const lab = hostFixture(t, options);
+    lab.members.add(alice);
+    lab.members.add(bob);
+    const ui = await joinCommunity(lab, "101", { ownership: ownerProof });
+    const chat = await openChat(ui);
+    await setImmediate();
+    chat.transfer().onClick();
+    chat.choose(bob);
+    chat.confirm();
+    await setImmediate();
+    assert.equal(ui.screen.state, "active", "an uncertain transfer must not close the active visit");
+    const failed = chat.dialog();
+    assert.ok(failed);
+    assert.match(failed.node.children.find(child => child?.type === "span" && child.role === "alert")?.children?.[0] ?? "",
+        /Couldn't confirm ownership transfer/);
+    assert.equal(chat.draft().text, "unsent draft");
+    assert.equal(lab.requests.filter(r => r.path === base + "/ownership/transfer").length, 1);
+
+    delete options.transferStatus;
+    chat.confirm();
+    await setImmediate();
+    assert.equal(chat.dialog(), undefined);
+    assert.equal(lab.ownershipOwner, bob);
+    assert.equal(chat.draft().text, "unsent draft");
+    ui.close();
+});
+
+test("double-clicked transfer confirmation sends one mutation and stays busy until completion", async t => {
+    const options = { owner: alice, delay: base + "/ownership/transfer" };
+    const lab = hostFixture(t, options);
+    lab.members.add(alice);
+    lab.members.add(bob);
+    const ui = await joinCommunity(lab, "101", { ownership: ownerProof });
+    const chat = await openChat(ui);
+    await setImmediate();
+    chat.transfer().onClick();
+    chat.choose(bob);
+    const confirm = chat.dialog().confirm.onClick;
+    confirm();
+    confirm();
+    await setImmediate();
+    assert.equal(lab.requests.filter(r => r.path === base + "/ownership/transfer").length, 1);
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.cancel();
+    assert.ok(chat.dialog(), "cancel is ignored while a transfer is in flight");
+    options.release();
+    for (let i = 0; i < 2; i++) await setImmediate();
+    assert.equal(chat.dialog(), undefined);
+    assert.equal(chat.draft().text, "unsent draft");
+    assert.equal(lab.ownershipOwner, bob);
+    assert.equal(lab.requests.filter(r => r.path === base + "/ownership/transfer").length, 1);
+    ui.close();
+});
+
+test("unauthorized transfer retires the visit instead of leaving a stale action", async t => {
+    const options = { owner: alice, transferStatus: 401 };
+    const lab = hostFixture(t, options);
+    lab.members.add(alice);
+    lab.members.add(bob);
+    const ui = await joinCommunity(lab, "101", { ownership: ownerProof });
+    const chat = await openChat(ui);
+    await setImmediate();
+    chat.transfer().onClick();
+    chat.choose(bob);
+    chat.confirm();
+    await setImmediate();
+    assert.equal(ui.screen.title, "Disconnected on this device");
+    assert.equal(ui.screen.state, "prompt");
+    ui.close();
+});

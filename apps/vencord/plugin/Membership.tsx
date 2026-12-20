@@ -3,7 +3,7 @@ import { Paragraph } from "@components/Paragraph";
 import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-import { membership, type MembershipObservation, type MembershipStatus, type OwnershipState } from "./api";
+import { membership, type MembershipObservation, type MembershipStatus, type OwnershipState, type OwnershipTransfer } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
@@ -23,6 +23,7 @@ export interface MemberVisit {
     signOut: () => void;
     leave: () => void;
     ownership: () => Promise<OwnershipState | undefined>;
+    transfer: (target: string) => Promise<OwnershipTransfer>;
 }
 
 interface Prompt {
@@ -197,6 +198,24 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
             ownership() {
                 return refreshOwnership().catch(error => {
                     if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
+                    throw error;
+                });
+            },
+            transfer(target: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.transfer(visit, target).then(result => {
+                    if (current !== screen) throw new Error("No member session");
+                    return result;
+                }, async error => {
+                    // An uncertain transfer must keep the confirmation open. Reconcile
+                    // local status so 401/disconnect retires the visit, while stale
+                    // failures leave the dialog showing its retry guidance.
+                    if (current !== screen) throw error;
+                    const next = await bridge.status(visit).catch(() => undefined);
+                    if (current !== screen) throw error;
+                    if (!next) return disconnected();
+                    if (next.state === "expired") return expired();
+                    if (next.state === "disconnected" || next.state !== "active" || next.memberId !== memberId) return disconnected();
                     throw error;
                 });
             },

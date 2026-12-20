@@ -218,6 +218,10 @@ export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }
 
+export async function transfer({ sender }: Event, visit: string, target: string) {
+    return membership.transfer(sender, visit, target);
+}
+
 function client(event: Event, visit: string | undefined, address: string) {
     return visit === undefined ? chat : membership.chat(event.sender, visit, address);
 }

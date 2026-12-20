@@ -155,6 +155,44 @@
     overflow-wrap: anywhere;
 }
 
+.ic-transfer {
+    display: grid;
+    gap: 8px;
+    margin: 0 8px 8px;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    font-size: 14px;
+}
+
+.ic-transfer p {
+    margin: 0;
+}
+
+.ic-transfer label {
+    display: grid;
+    gap: 4px;
+}
+
+.ic-transfer select {
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 4px);
+    background: var(--background-base-lowest);
+    color: var(--text-default);
+}
+
+.ic-transfer [role="alert"] {
+    color: var(--text-feedback-critical);
+}
+
+.ic-transfer-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .ic-loading,
 .ic-status {
     display: flex;

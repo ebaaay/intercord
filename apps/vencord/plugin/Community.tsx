@@ -17,7 +17,7 @@ import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
-import { api as Native, live, type OwnershipState } from "./api";
+import { api as Native, live, type OwnershipState, type OwnershipTransfer } from "./api";
 import type { MemberVisit } from "./Membership";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
@@ -61,7 +61,8 @@ interface Props {
 
 type Directory = Awaited<ReturnType<typeof Native.community>>;
 type Room = {
-    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit;
+    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipState;
+    ownershipTransferred?: (result: OwnershipTransfer) => void;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
@@ -481,7 +482,50 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             </div>
         </div>
     </div>;
+    const { ownership, ownershipTransferred, server: directory } = room;
+    const [transferOpen, setTransferOpen] = useState(false);
+    const [transferTarget, setTransferTarget] = useState("");
+    const [transferring, setTransferring] = useState(false);
+    const [transferFailed, setTransferFailed] = useState(false);
+    const transferBusy = useRef(false);
+    const ownerId = room.session?.memberId;
+    const transferable = server.members.filter(member => member.id !== ownerId &&
+        ownership?.targets.some(target => target.member === member.id));
+    const transferCandidates = transferable.filter(member => member.id === transferTarget);
+    const canTransfer = !!room.session?.transfer && !!ownership && ownership.owner === ownerId &&
+        transferCandidates.length === 1 && !transferring && !transferBusy.current && !sending;
+    function closeTransfer() {
+        if (transferring || transferBusy.current) return;
+        setTransferOpen(false);
+        setTransferTarget("");
+        setTransferFailed(false);
+    }
+    async function confirmTransfer() {
+        if (transferBusy.current || !canTransfer || !room.session) return;
+        const candidate = transferCandidates[0];
+        transferBusy.current = true;
+        setTransferring(true);
+        setTransferFailed(false);
+        try {
+            const result = await room.session.transfer(candidate.id);
+            transferBusy.current = false;
+            setTransferring(false);
+            setTransferOpen(false);
+            setTransferTarget("");
+            ownershipTransferred?.(result);
+        } catch {
+            transferBusy.current = false;
+            setTransferring(false);
+            setTransferFailed(true);
+        }
+    }
     return <footer className="ic-composer" ref={footer} tabIndex={-1} aria-busy={sending} onKeyDownCapture={e => {
+        if (e.key === "Escape" && transferOpen && !transferring && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            closeTransfer();
+            return;
+        }
         if (e.key === "Escape" && (reply || sending) && !e.nativeEvent.isComposing) {
             e.preventDefault();
             e.stopPropagation();
@@ -524,6 +568,25 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             {remaining < 100 && <span role="status">{remaining}</span>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.signOut}>Sign out</Button>}
             {session && <Button size="small" variant="secondary" disabled={sending} onClick={session.leave}>Leave community</Button>}
+            {session?.transfer && ownership?.owner === ownerId && <Button size="small" variant="secondary" disabled={sending || !transferable.length}
+                onClick={() => { setTransferOpen(true); setTransferFailed(false); }}>Transfer ownership</Button>}
+        </div>}
+        {transferOpen && ownership && <div className="ic-transfer" role="dialog" aria-label="Transfer ownership">
+            <p>Transfer ownership of <bdi>{directory.name}</bdi>? You will remain a member and lose owner-only controls.</p>
+            <label>New owner
+                <select value={transferTarget} onChange={e => { setTransferTarget(e.target.value); setTransferFailed(false); }}
+                    disabled={transferring || !transferable.length}>
+                    <option value="">Select a member</option>
+                    {transferable.map(member => <option key={member.id} value={member.id}><bdi>{member.name}</bdi></option>)}
+                </select>
+            </label>
+            {transferFailed && <span role="alert">Couldn't confirm ownership transfer. Check ownership state before retrying.</span>}
+            <div className="ic-transfer-buttons">
+                <Button size="small" disabled={!canTransfer} onClick={() => { void confirmTransfer(); }}>
+                    {transferring ? "Transferring" : "Confirm transfer"}
+                </Button>
+                <Button size="small" variant="secondary" disabled={transferring} onClick={closeTransfer}>Cancel</Button>
+            </div>
         </div>}
     </footer>;
 }
@@ -603,6 +666,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const [failed, setFailed] = useState(false);
     const [ownership, setOwnership] = useState<{ state?: OwnershipState; }>();
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
+    const ownershipGeneration = useRef(0);
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
@@ -687,13 +751,24 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useEffect(() => {
         let stopped = false;
+        const generation = ++ownershipGeneration.current;
         setOwnership(undefined);
         if (!sessionOwnership || !server) return;
         sessionOwnership().then(state => {
-            if (!stopped && state?.owner === sessionMember) setOwnership({ state });
+            if (!stopped && generation === ownershipGeneration.current && state?.owner === sessionMember) setOwnership({ state });
         }).catch(() => {});
         return () => { stopped = true; };
     }, [sessionOwnership, sessionMember, server]);
+
+    const ownershipTransferred = (result: OwnershipTransfer) => {
+        ownershipGeneration.current += 1;
+        setOwnership(undefined);
+        if (sessionOwnership && result.member !== sessionMember) {
+            sessionOwnership().then(state => {
+                if (state?.owner === sessionMember) setOwnership({ state });
+            }).catch(() => {});
+        }
+    };
 
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
@@ -718,7 +793,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }
     }}>
             {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership: ownership?.state,
+                ownership: ownership?.state, ownershipTransferred,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;

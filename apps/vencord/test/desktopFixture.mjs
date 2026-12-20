@@ -138,10 +138,11 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/ownership/transfer") {
             assert.equal(method, "POST");
-            if (options.transferStatus) return error(options.transferStatus);
+            if (options.transferFailure) return error(options.transferFailure);
             if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
             if (ownershipOwner !== member) return error(403);
             assert.deepEqual(Object.keys(body).sort(), ["revision", "target", "target_generation"]);
+            if (options.transferStatus) return error(options.transferStatus);
             if (options.ownershipResponse) return [200, options.ownershipResponse];
             if (!members.has(body.target) || body.target === ownershipOwner || body.revision !== ownershipRevision ||
                 body.target_generation !== (memberGenerations.get(body.target) ?? 1)) return error(409);
