@@ -1,4 +1,4 @@
-import { type Connection, createChat, ForbiddenResponse, NonceConflict } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
@@ -9,6 +9,7 @@ export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     | ({ state: "unavailable"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
+export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -61,7 +62,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
-    let active: { chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
+    let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
         active?.logout();
@@ -96,7 +97,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         try {
                             return await anonymous.request(hostname, path, limit);
                         } catch (error) {
-                            if (error instanceof ForbiddenResponse) stop("disconnected");
+                            if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) stop("disconnected");
                             throw error;
                         }
                     }
@@ -117,9 +118,9 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         if (status().state !== "active") throw new Error();
                         return result;
                     } catch (error) {
-                        if (error instanceof ForbiddenResponse) {
+                        if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
-                            throw error;
+                            throw new ForbiddenResponse("Member access revoked");
                         }
                         if (error instanceof NonceConflict) throw error;
                     }
@@ -161,6 +162,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         if (signal.aborted) return coordinator.logout();
         if (installed) {
             active = {
+                member: memberId,
                 chat: client(memberId), logout: coordinator.logout,
                 use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential)))
             };
@@ -198,7 +200,73 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return response;
     }
 
-    return { start, status, stop, revoke, chat: () => status().state === "active" ? active?.chat : undefined };
+    function validOwner(value: unknown): value is string {
+        return typeof value === "string" && /^m_[A-Za-z0-9_-]{43}$/.test(value);
+    }
+
+    function validGeneration(value: unknown): value is number {
+        return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
+    }
+
+    function ownershipState(doc: unknown, memberId: string): OwnershipState | undefined {
+        if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validOwner(doc.owner) ||
+            typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
+            doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256) {
+            throw new Error("Invalid ownership state");
+        }
+        if (doc.owner !== memberId) return undefined;
+        const seen = new Set<string>();
+        const targets = doc.targets.map(target => {
+            if (!record(target) || Object.keys(target).length !== 2 || !validOwner(target.member) ||
+                target.member === doc.owner || !validGeneration(target.generation) || seen.has(target.member)) {
+                throw new Error("Invalid ownership state");
+            }
+            seen.add(target.member);
+            return { member: target.member, generation: target.generation };
+        });
+        return { owner: doc.owner, revision: doc.revision, targets };
+    }
+
+    function currentMember(memberId: string): boolean {
+        if (!active || status().state !== "active" || active.member !== memberId) {
+            stop("expired");
+            return false;
+        }
+        return true;
+    }
+
+    async function ownership(memberId: string) {
+        if (!currentMember(memberId)) throw new Error("No member session");
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let response: Promise<unknown> | undefined;
+        if (!active!.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/ownership", method: "GET", credential, signal: deadline, limit: 64 * 1024
+            });
+        }) || !response) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        try {
+            const result = await response;
+            if (status().state !== "active") throw new Error("No member session");
+            const state = ownershipState(result, memberId);
+            if (!currentMember(memberId)) throw new Error("No member session");
+            return state;
+        } catch (error) {
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw error;
+            }
+            if (error instanceof ForbiddenResponse) return undefined;
+            throw new Error("Ownership state request failed", { cause: error });
+        }
+    }
+
+    return { start, status, stop, revoke, ownership, chat: () => {
+        const current = status();
+        return current.state === "active" ? active?.chat : undefined;
+    } };
 }
 
 // No global "current user": IPC sender + visit lifetime is the local owner.
@@ -276,6 +344,13 @@ export function createDesktopMembership(driver: Driver) {
         },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
+        ownership(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.ownership(status.memberId);
+        },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
             const chat = owner?.session?.chat();

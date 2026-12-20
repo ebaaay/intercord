@@ -120,6 +120,21 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, _, "GET", @community <> "/ownership") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"owner" => owner, "revision" => revision, "targets" => targets}}
+         when is_binary(owner) and is_integer(revision) and is_list(targets) <-
+           MemberStore.request(%{op: "ownership", session: session}),
+         true <-
+           MemberProof.member?(owner) and revision in 0..@max_revision and
+             valid_ownership_targets?(targets, owner) do
+      {:ok, %{owner: owner, revision: revision, targets: targets}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
@@ -285,6 +300,20 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp transfer_command(_, _), do: {:error, 422}
+
+  defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
+    Enum.all?(targets, fn
+      %{"member" => member, "generation" => generation} = target
+      when map_size(target) == 2 and is_binary(member) and is_integer(generation) and
+             generation in 1..@max_revision ->
+        member != owner and MemberProof.member?(member)
+
+      _ ->
+        false
+    end)
+  end
+
+  defp valid_ownership_targets?(_, _), do: false
 
   defp valid_content?(content) do
     is_binary(content) and String.trim(content) != "" and

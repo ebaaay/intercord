@@ -193,6 +193,34 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
+  test "ownership state forwards only an authenticated owner snapshot and validates targets" do
+    owner = "m_" <> random()
+    target = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+    {from, command} = command()
+    assert command == %{"op" => "ownership", "session" => sha(token)}
+    respond(from, %{owner: owner, revision: 2, targets: [%{member: target, generation: 4}]})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "owner" => owner,
+             "revision" => 2,
+             "targets" => [%{"member" => target, "generation" => 4}]
+           }
+
+    for invalid <- [
+          %{owner: owner, revision: 2, targets: [%{member: owner, generation: 1}]},
+          %{owner: owner, revision: 2, targets: [%{member: target, generation: 0}]},
+          %{owner: owner, revision: 2, targets: [%{member: target, generation: 1, extra: true}]},
+          %{owner: "guest", revision: 2, targets: []}
+        ] do
+      task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+      {bad_from, _} = command()
+      respond(bad_from, invalid)
+      assert Task.await(task).status == 503
+    end
+  end
+
   test "revoking one session leaves the other member able to send and read", %{private: key} do
     alice = "m_" <> random()
     bob = "m_" <> random()

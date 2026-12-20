@@ -3,7 +3,7 @@ import { Paragraph } from "@components/Paragraph";
 import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-import { membership, type MembershipObservation, type MembershipStatus } from "./api";
+import { membership, type MembershipObservation, type MembershipStatus, type OwnershipState } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
@@ -22,6 +22,7 @@ export interface MemberVisit {
     disconnect: () => void;
     signOut: () => void;
     leave: () => void;
+    ownership: () => Promise<OwnershipState | undefined>;
 }
 
 interface Prompt {
@@ -144,6 +145,20 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
 
         admissionFocus?.approve();
         let confirmation: Prompt | undefined;
+        let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
+        async function readOwnership() {
+            const state = await bridge.ownership(visit);
+            if (current !== screen) throw new Error("No member session");
+            return state;
+        }
+        function refreshOwnership() {
+            if (!ownershipRequest) {
+                ownershipRequest = readOwnership().finally(() => {
+                    ownershipRequest = undefined;
+                });
+            }
+            return ownershipRequest;
+        }
         const screen: View = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -178,7 +193,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 };
                 confirmation = dialog;
                 display({ ...screen, confirmation });
-            }
+            },
+            ownership() {
+                return refreshOwnership().catch(error => {
+                    if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
+                    throw error;
+                });
+            },
         } };
         show(screen);
         const check = watch(screen, 5000, verify);

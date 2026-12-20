@@ -39,7 +39,7 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 
 function fixture(t, options = {}) {
     const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
-    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
     const metadata = { id, name, membership: { version: 1, direct: true } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
@@ -108,6 +108,7 @@ function fixture(t, options = {}) {
             offers.delete(body.admission);
             if (!metadata.membership.direct && (!options.invite || body.invite !== options.invite)) return error();
             members.add(member);
+            memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return grant(member);
         }
         const member = sessions.get(authorization);
@@ -124,7 +125,29 @@ function fixture(t, options = {}) {
             assert.equal(body, undefined);
             for (const [token, owner] of sessions) if (owner === member) sessions.delete(token);
             members.delete(member);
+            memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return [204];
+        }
+        if (path === base + "/ownership") {
+            assert.equal(method, "GET");
+            if (options.ownershipStatus) return error(options.ownershipStatus);
+            if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
+            if (ownershipOwner !== member) return error(403);
+            const targets = options.ownershipTargets ?? [...members].filter(id => id !== ownershipOwner).map(id => ({ member: id, generation: memberGenerations.get(id) ?? 1 }));
+            return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
+        }
+        if (path === base + "/ownership/transfer") {
+            assert.equal(method, "POST");
+            if (options.transferStatus) return error(options.transferStatus);
+            if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
+            if (ownershipOwner !== member) return error(403);
+            assert.deepEqual(Object.keys(body).sort(), ["revision", "target", "target_generation"]);
+            if (options.ownershipResponse) return [200, options.ownershipResponse];
+            if (!members.has(body.target) || body.target === ownershipOwner || body.revision !== ownershipRevision ||
+                body.target_generation !== (memberGenerations.get(body.target) ?? 1)) return error(409);
+            ownershipOwner = body.target;
+            ownershipRevision += 1;
+            return [200, { member_id: body.target, revision: ownershipRevision, retry: false }];
         }
         if (path === base + "/channels") {
             return [200, {
@@ -178,7 +201,7 @@ function fixture(t, options = {}) {
         };
         return stream;
     });
-    return { requests, metadata, discovery, members, sessions, messages, attempts };
+    return { requests, metadata, discovery, members, sessions, messages, attempts, get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; } };
 }
 
 export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture };

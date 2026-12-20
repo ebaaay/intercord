@@ -47,6 +47,9 @@ pub(super) enum Command {
     Auth {
         session: Digest,
     },
+    Ownership {
+        session: Digest,
+    },
     Revoke {
         session: Digest,
     },
@@ -148,6 +151,11 @@ mod tests {
         let mut duplicate = transfer;
         duplicate["unknown"] = json!(true);
         assert!(serde_json::from_value::<Command>(duplicate).is_err());
+        let ownership = json!({"op":"ownership","session":"b".repeat(64)});
+        assert!(matches!(
+            serde_json::from_value::<Command>(ownership),
+            Ok(Command::Ownership { .. })
+        ));
     }
 
     #[test]

@@ -44,6 +44,20 @@ pub(super) fn ownership<'a>(scope: Scope<'a>, row: &'a Document) -> Result<Owner
     })
 }
 
+pub(super) fn member_from_row(scope: Scope, row: &Document) -> Result<(String, i64), StoreError> {
+    let key = row.get_document("_id").map_err(|_| Corrupt)?;
+    let id = key.get_str("member").map_err(|_| Corrupt)?;
+    let member = Member { scope, id };
+    if !intercord_storage::admission::valid_member(member) || key != &member_key(member) {
+        return Err(Corrupt);
+    }
+    let generation = match membership(member, Some(row))? {
+        Membership::Active { generation, .. } => generation,
+        Membership::Inactive { .. } => return Err(Corrupt),
+    };
+    Ok((id.to_owned(), generation))
+}
+
 pub(super) fn owner(owner: Owner<'_>) -> Document {
     doc! { "_id": key(owner.member.scope), "member": owner.member.id,
     "generation": owner.generation, "revision": owner.revision }

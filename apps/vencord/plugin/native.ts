@@ -4,7 +4,7 @@ import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { type Connection, createChat, ForbiddenResponse, NonceConflict } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
 import { createDesktopMembership, type Sender } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
@@ -101,8 +101,9 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
                 return;
             }
             if (response.statusCode !== 200) {
-                const Failure = response.statusCode === 403 || (member && response.statusCode === 401) ? ForbiddenResponse :
-                    member && response.statusCode === 409 ? NonceConflict : Error;
+                const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
+                    response.statusCode === 403 ? ForbiddenResponse :
+                        member && response.statusCode === 409 ? NonceConflict : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
@@ -211,6 +212,10 @@ export async function leave({ sender }: Event, visit: string) {
 
 export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
+}
+
+export async function ownership({ sender }: Event, visit: string) {
+    return membership.ownership(sender, visit);
 }
 
 function client(event: Event, visit: string | undefined, address: string) {
