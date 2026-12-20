@@ -125,7 +125,8 @@ impl<'a> Store<'a> {
             .session(&mut *session)
             .run()?;
         let mut candidates = Vec::new();
-        while let Some(row) = cursor.try_next()? {
+        while let Some(row) = cursor.next(session) {
+            let row = row?;
             let (id, generation) =
                 rows::member_from_row(self.scope, &row).map_err(Error::custom)?;
             if id != owner.member.id {
