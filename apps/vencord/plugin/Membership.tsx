@@ -3,12 +3,24 @@ import { Paragraph } from "@components/Paragraph";
 import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
-import { membership, type MembershipObservation, type MembershipStatus, type OwnershipState } from "./api";
+import { membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { record } from "./validation";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id">;
 type Bridge = NonNullable<typeof membership>;
+
+function consentResponse(doc: unknown, memberId: string): OwnershipConsent {
+    if (!record(doc) || Object.keys(doc).length !== 3 || doc.memberId !== memberId ||
+        typeof doc.targetGeneration !== "number" || !Number.isSafeInteger(doc.targetGeneration) ||
+        doc.targetGeneration < 1 || doc.targetGeneration > 9_007_199_254_740_991 ||
+        typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
+        doc.revision > 9_007_199_254_740_991) {
+        throw new Error("Invalid ownership consent response");
+    }
+    return { memberId, targetGeneration: doc.targetGeneration, revision: doc.revision };
+}
 
 export interface MemberVisit {
     visit: string;
@@ -23,6 +35,7 @@ export interface MemberVisit {
     signOut: () => void;
     leave: () => void;
     ownership: () => Promise<OwnershipState | undefined>;
+    consentOwnership: () => Promise<OwnershipConsent>;
 }
 
 interface Prompt {
@@ -198,6 +211,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                 return refreshOwnership().catch(error => {
                     if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
                     throw error;
+                });
+            },
+            consentOwnership() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.consentOwnership(visit, host.origin, host.id).then(result => {
+                    if (current !== screen) throw new Error("No member session");
+                    return consentResponse(result, memberId);
                 });
             },
         } };

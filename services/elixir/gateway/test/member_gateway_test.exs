@@ -229,7 +229,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
-  test "ownership state forwards only an authenticated owner snapshot and validates targets" do
+  test "members read ownership revision while only the owner receives targets" do
     owner = "m_" <> random()
     target = "m_" <> random()
     token = encode(:crypto.strong_rand_bytes(32))
@@ -242,6 +242,17 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "owner" => owner,
              "revision" => 2,
              "targets" => [%{"member" => target, "generation" => 4}]
+           }
+
+    task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+    {from, command} = command()
+    assert command == %{"op" => "ownership", "session" => sha(token)}
+    respond(from, %{owner: owner, revision: 2, targets: []})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "owner" => owner,
+             "revision" => 2,
+             "targets" => []
            }
 
     for invalid <- [
