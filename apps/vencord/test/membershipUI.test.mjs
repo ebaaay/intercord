@@ -23,7 +23,7 @@ function compile(name, extra) {
     }).outputText;
 }
 const admission = compile("Membership.tsx", "openVisit, MembershipPrompt");
-const community = compile("Community.tsx", "loadDirectory, Conversation, ownershipSummary");
+const community = compile("Community.tsx", "loadDirectory, Conversation, ownershipSummary, ownershipView");
 
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
@@ -32,7 +32,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
-        consentOwnership: () => { throw new Error("No ownership consent"); }, ...overrides
+        consentOwnership: () => { throw new Error("No ownership consent"); },
+        transfer: () => { throw new Error("No ownership transfer"); }, ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
         return implementation(...args);
@@ -78,7 +79,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         return exports;
     }
     const { openVisit, MembershipPrompt } = load(admission);
-    const { loadDirectory, Conversation, ownershipSummary } = load(community);
+    const { loadDirectory, Conversation, ownershipSummary, ownershipView } = load(community);
     let screen, close, unmountConversation, draftState;
     function display(next) {
         // Membership renders its child only while active. Model that unmount
@@ -107,7 +108,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, chat, timers, states, ownershipSummary,
+        calls, apiCalls, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
@@ -156,11 +157,36 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
                 const status = find(current, item => item?.type === "p" && item.role === "status");
                 return { node: current, record, close, alert, status };
             };
+            const transfer = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Transfer ownership");
+            const transferDialog = () => {
+                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
+                    item["aria-label"] === "Transfer ownership");
+                if (!current) return undefined;
+                const select = find(current, item => item?.type === "select");
+                const options = [];
+                (function collect(node) {
+                    if (node?.type === "option") options.push(node);
+                    for (const child of node?.children ?? []) {
+                        if (Array.isArray(child)) child.forEach(collect);
+                        else collect(child);
+                    }
+                })(select);
+                const confirm = find(current, item => item?.type === "button" &&
+                    ["Confirm transfer", "Transferring"].includes(item.children[0]));
+                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
+                const alert = find(current, item => item?.type === "p" && item.role === "alert");
+                return { node: current, select, options, confirm, close, alert };
+            };
             const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
                 consent: () => consent(), consentDialog,
                 openConsent: () => consent()?.onClick(),
                 recordConsent: () => consentDialog()?.record?.onClick(),
                 closeConsent: () => consentDialog()?.close?.onClick(),
+                transfer: () => transfer(), transferDialog,
+                openTransfer: () => transfer()?.onClick(),
+                chooseTransfer: id => transferDialog()?.select?.onChange({ target: { value: id } }),
+                confirmTransfer: () => transferDialog()?.confirm?.onClick(),
+                closeTransfer: () => transferDialog()?.close?.onClick(),
                 draft: () => draftState };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
@@ -171,7 +197,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 
 function desktop(account, room) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -598,5 +624,160 @@ test("recipient consent retires a revoked visit without retrying", async t => {
     assert.equal(ui.screen.title, "Disconnected on this device");
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
     assert.equal(lab.consents.size, 0);
+    ui.close();
+});
+
+const transferPath = base + "/ownership/transfer";
+const transferProof = { owner: alice, revision: 0, targets: [{ member: bob, generation: 1 }] };
+
+test("ownership UI exposes candidate targets only to the current owner", () => {
+    const ui = fixture();
+    const state = { owner: alice, revision: 4, targets: [{ member: bob, generation: 4 }] };
+    const owner = ui.ownershipView(state, alice);
+    assert.equal(owner.owner, alice);
+    assert.equal(owner.revision, 4);
+    assert.deepEqual(Array.from(owner.targets, target => [target.member, target.generation]), [[bob, 4]]);
+    const recipient = ui.ownershipView(state, bob);
+    assert.equal(recipient.owner, alice);
+    assert.equal(recipient.revision, 4);
+    assert.equal("targets" in recipient, false);
+    ui.close();
+});
+
+for (const scenario of [
+    { name: "recipient", owner: bob, state: { owner: bob, revision: 2, targets: [{ member: alice, generation: 1 }] }, visible: false },
+    { name: "owner without authoritative targets", owner: alice, state: { owner: alice, revision: 2, targets: [] }, visible: true, disabled: true },
+    { name: "owner with an authoritative target", owner: alice, state: transferProof, visible: true, disabled: false }
+]) {
+    test("transfer control is owner-only and candidate lists stay hidden for " + scenario.name, async t => {
+        const { ui, chat } = await activeMemberChat(t, scenario.owner, { ownership: scenario.state });
+        const button = chat.transfer();
+        if (!scenario.visible) {
+            assert.equal(button, undefined);
+            assert.equal(chat.transferDialog(), undefined);
+        } else {
+            assert.ok(button);
+            assert.equal(button.disabled, !!scenario.disabled);
+            assert.equal(chat.transferDialog(), undefined);
+        }
+        ui.close();
+    });
+}
+
+test("owner transfer requires an explicit target and confirmation, preserves the draft and sends the authoritative versions", async t => {
+    const lab = hostFixture(t, { owner: alice });
+    lab.members.add(alice);
+    lab.members.add(bob);
+    lab.consents.set(bob, { targetGeneration: 1, revision: 0 });
+    const ui = desktop("101", { ownership: transferProof });
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    const chat = ui.conversation(await ui.directory(), "unsent draft");
+    await setImmediate();
+    assert.equal(chat.transfer().disabled, false);
+    chat.openTransfer();
+    assert.ok(chat.transferDialog());
+    assert.equal(chat.transferDialog().select.value, "");
+    assert.equal(chat.transferDialog().confirm.disabled, true);
+    assert.deepEqual(chat.transferDialog().options.map(option => option.value), ["", bob]);
+    chat.chooseTransfer(bob);
+    assert.equal(chat.transferDialog().confirm.disabled, false);
+    chat.closeTransfer();
+    assert.equal(chat.transferDialog(), undefined);
+    assert.ok(!lab.requests.some(request => request.path === transferPath));
+
+    chat.openTransfer();
+    chat.chooseTransfer(bob);
+    chat.confirmTransfer();
+    chat.confirmTransfer();
+    await setImmediate();
+    assert.deepEqual(lab.requests.filter(request => request.method === "POST" && request.path === transferPath)
+        .map(request => request.body), [{ target: bob, target_generation: 1, revision: 0 }]);
+    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.draft().text, "unsent draft");
+    assert.equal(lab.ownershipOwner, bob);
+    ui.close();
+});
+
+for (const status of [403, 409]) {
+    test("a " + status + " transfer response is terminal, visible and never retried", async t => {
+        const lab = hostFixture(t, { owner: alice, transferStatus: status });
+        lab.members.add(alice);
+        lab.members.add(bob);
+        lab.consents.set(bob, { targetGeneration: 1, revision: 0 });
+        const ui = desktop("101", { ownership: transferProof });
+        await settle(ui);
+        ui.action("Sign in to join")();
+        await settle(ui);
+        const chat = ui.conversation(await ui.directory(), "unsent draft");
+        await setImmediate();
+        chat.openTransfer();
+        chat.chooseTransfer(bob);
+        chat.confirmTransfer();
+        for (let i = 0; i < 2; i++) await setImmediate();
+        assert.equal(ui.screen.state, "active");
+        const dialog = chat.transferDialog();
+        assert.ok(dialog);
+        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        assert.equal(dialog.confirm, undefined);
+        assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
+        chat.closeTransfer();
+        await setImmediate();
+        assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
+        assert.equal(chat.draft().text, "unsent draft");
+        ui.close();
+    });
+}
+
+test("a double-clicked transfer confirmation keeps one mutation in flight and ignores cancel", async t => {
+    const options = { owner: alice, delay: transferPath };
+    const lab = hostFixture(t, options);
+    lab.members.add(alice);
+    lab.members.add(bob);
+    lab.consents.set(bob, { targetGeneration: 1, revision: 0 });
+    const ui = desktop("101", { ownership: transferProof });
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    const chat = ui.conversation(await ui.directory(), "unsent draft");
+    await setImmediate();
+    chat.openTransfer();
+    chat.chooseTransfer(bob);
+    chat.confirmTransfer();
+    chat.confirmTransfer();
+    await setImmediate();
+    assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
+    assert.equal(chat.transferDialog().confirm.disabled, true);
+    assert.equal(chat.transferDialog().confirm.children[0], "Transferring");
+    chat.closeTransfer();
+    assert.ok(chat.transferDialog(), "cancel is ignored while the mutation is in flight");
+    options.release();
+    for (let i = 0; i < 3; i++) await setImmediate();
+    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.draft().text, "unsent draft");
+    assert.equal(lab.ownershipOwner, bob);
+    assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
+    ui.close();
+});
+
+test("a revoked transfer response retires the visit instead of leaving owner controls", async t => {
+    const lab = hostFixture(t, { owner: alice, transferStatus: 401 });
+    lab.members.add(alice);
+    lab.members.add(bob);
+    lab.consents.set(bob, { targetGeneration: 1, revision: 0 });
+    const ui = desktop("101", { ownership: transferProof });
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    const chat = ui.conversation(await ui.directory(), "unsent draft");
+    await setImmediate();
+    chat.openTransfer();
+    chat.chooseTransfer(bob);
+    chat.confirmTransfer();
+    for (let i = 0; i < 4; i++) await setImmediate();
+    assert.equal(ui.screen.state, "prompt");
+    assert.equal(ui.screen.title, "Disconnected on this device");
+    assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
     ui.close();
 });

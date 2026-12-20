@@ -155,7 +155,8 @@
     overflow-wrap: anywhere;
 }
 
-.ic-consent {
+.ic-consent,
+.ic-transfer {
     display: grid;
     gap: 8px;
     margin: 0 8px 8px;
@@ -166,18 +167,34 @@
     font-size: 14px;
 }
 
-.ic-consent p {
+.ic-consent p,
+.ic-transfer p {
     margin: 0;
 }
 
-.ic-consent [role="alert"] {
+.ic-consent [role="alert"],
+.ic-transfer [role="alert"] {
     color: var(--text-feedback-critical);
 }
 
-.ic-consent-buttons {
+.ic-consent-buttons,
+.ic-transfer-buttons {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ic-transfer label {
+    display: grid;
+    gap: 4px;
+}
+
+.ic-transfer select {
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 4px);
+    background: var(--background-base-lowest);
+    color: var(--text-default);
 }
 
 .ic-loading,
