@@ -53,6 +53,13 @@ struct Snapshot<'a> {
     persisted: bool,
 }
 
+struct OwnershipState {
+    owner: String,
+    owner_generation: i64,
+    revision: i64,
+    candidates: Vec<(String, i64)>,
+}
+
 struct CompareMiss;
 
 fn changed(result: UpdateResult) -> MongoResult<()> {
@@ -101,6 +108,48 @@ impl<'a> Store<'a> {
     /// never a refreshed generation or a different admission method.
     pub fn admit(&self, request: Request<'_>) -> Result<Admission, StoreError> {
         self.admit_checked(request, |_, _| Ok(()))
+    }
+
+    /// Read one consistent owner snapshot in the same transaction as the
+    /// caller's owner check. Absent or malformed state fails closed.
+    pub(crate) fn ownership_state(
+        &self,
+        session: &mut ClientSession,
+    ) -> MongoResult<OwnershipState> {
+        let owner_row = self
+            .read(session, "ownership", rows::key(self.scope))?
+            .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        let owner = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        let mut cursor = self
+            .db
+            .collection::<Document>("members")
+            .find(doc! {
+                "_id.origin": self.scope.origin,
+                "_id.community": self.scope.community_id,
+                "active": true
+            })
+            .limit(257)
+            .session(&mut *session)
+            .run()?;
+        let mut candidates = Vec::new();
+        while let Some(row) = cursor.next(session) {
+            let row = row?;
+            let (id, generation) =
+                rows::member_from_row(self.scope, &row).map_err(Error::custom)?;
+            if id != owner.member.id {
+                candidates.push((id, generation));
+            }
+        }
+        if candidates.len() > 256 {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        candidates.sort();
+        Ok(OwnershipState {
+            owner: owner.member.id.to_owned(),
+            owner_generation: owner.generation,
+            revision: owner.revision,
+            candidates,
+        })
     }
 
     /// Atomically transfer the scoped owner after rechecking both active

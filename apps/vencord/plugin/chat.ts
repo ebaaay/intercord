@@ -282,6 +282,7 @@ type Write =
 
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
+export class UnauthorizedResponse extends Error {}
 export class NonceConflict extends Error {}
 
 type MemberPin = {
@@ -479,7 +480,8 @@ export function createChat(connect: (address: string) => Connection) {
                 } catch (error) {
                     // Only a history GET can revoke this view. Return a value that survives desktop IPC.
                     if (error instanceof ForbiddenResponse) return "revoked" as const;
-                    throw error;
+                    const detail = error instanceof Error ? error.message : String(error);
+                    throw new Error("Community request failed: " + detail, { cause: error });
                 }
                 if (!channel.discordId) {
                     const directory = currentDirectory(session, data);

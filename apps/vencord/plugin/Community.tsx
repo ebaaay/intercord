@@ -17,7 +17,7 @@ import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
-import { api as Native, live } from "./api";
+import { api as Native, live, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
@@ -597,8 +597,11 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
 }
 
 function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite }: Props) {
+    const sessionOwnership = session?.ownership;
+    const sessionMember = session?.memberId;
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
+    const [ownership, setOwnership] = useState<{ state?: OwnershipState; }>();
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
     const source = view?.source;
     const server = view?.server;
@@ -682,6 +685,16 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
     }, [server, channel]);
 
+    useEffect(() => {
+        let stopped = false;
+        setOwnership(undefined);
+        if (!sessionOwnership || !server) return;
+        sessionOwnership().then(state => {
+            if (!stopped && state?.owner === sessionMember) setOwnership({ state });
+        }).catch(() => {});
+        return () => { stopped = true; };
+    }, [sessionOwnership, sessionMember, server]);
+
     const draftKey = channel && channelDraftKey(channel);
     const owner = draftKey && view?.owners.get(draftKey);
     return <>
@@ -705,6 +718,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }
     }}>
             {view && server && channel && draftKey && owner ? <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                ownership: ownership?.state,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;

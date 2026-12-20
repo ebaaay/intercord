@@ -294,6 +294,24 @@ impl Worker<'_> {
             Command::Auth { session } => {
                 self.authorized(session, |_, grant| Ok(Ok(grant.response())))
             }
+            Command::Ownership { session } => {
+                self.owner_authorized(session, |session, _, grant| {
+                    let state = self.store.ownership_state(session)?;
+                    if state.owner != grant.member
+                        || state.owner_generation != grant.revision
+                        || state.revision > MAX_GENERATION
+                    {
+                        return Err(denied());
+                    }
+                    let targets = state.candidates
+                        .into_iter()
+                        .map(|(member, generation)| json!({"member":member, "generation":generation}))
+                        .collect::<Vec<_>>();
+                    Ok(Ok(json!({
+                        "ok": true, "owner": state.owner, "revision": state.revision, "targets": targets
+                    })))
+                })
+            }
             Command::Leave { session } => {
                 let reply = self.authorized(session, |s, grant| {
                     self.store.leave(
