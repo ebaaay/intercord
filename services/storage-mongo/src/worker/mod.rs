@@ -302,18 +302,22 @@ impl Worker<'_> {
                 self.authorized(session, |_, grant| Ok(Ok(grant.response())))
             }
             Command::Ownership { session } => {
-                self.owner_authorized(session, |session, _, grant| {
+                self.authorized(session, |session, grant| {
                     let state = self.store.ownership_state(session)?;
-                    if state.owner != grant.member
-                        || state.owner_generation != grant.revision
-                        || state.revision > MAX_GENERATION
-                    {
+                    if state.revision > MAX_GENERATION {
                         return Err(denied());
                     }
-                    let targets = state.candidates
+                    let targets = if state.owner == grant.member {
+                        if state.owner_generation != grant.revision {
+                            return Err(denied());
+                        }
+                        state.candidates
                         .into_iter()
                         .map(|(member, generation)| json!({"member":member, "generation":generation}))
-                        .collect::<Vec<_>>();
+                        .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
                     Ok(Ok(json!({
                         "ok": true, "owner": state.owner, "revision": state.revision, "targets": targets
                     })))

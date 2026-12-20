@@ -132,8 +132,9 @@ function fixture(t, options = {}) {
             assert.equal(method, "GET");
             if (options.ownershipStatus) return error(options.ownershipStatus);
             if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
-            if (ownershipOwner !== member) return error(403);
-            const targets = options.ownershipTargets ?? [...members].filter(id => id !== ownershipOwner).map(id => ({ member: id, generation: memberGenerations.get(id) ?? 1 }));
+            const targets = ownershipOwner === member
+                ? options.ownershipTargets ?? [...members].filter(id => id !== ownershipOwner).map(id => ({ member: id, generation: memberGenerations.get(id) ?? 1 }))
+                : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
         }
         if (path === base + "/ownership/transfer") {
