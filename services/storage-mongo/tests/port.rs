@@ -232,6 +232,9 @@ fn two_members_and_restart() {
     );
     assert!(fresh.send(transfer.clone())["ok"] == true);
     assert!(fresh.send(transfer)["retry"] == true);
+    let mut former_owner_retry = transfer.clone();
+    former_owner_retry["session"] = json!(hash("other"));
+    other.reject(former_owner_retry, "denied");
     assert!(fresh.send(json!({"op":"leave","session":hash("newA")}))["ok"] == true);
     other.reject(history("other"), "unauthorized");
     other.reject(post("other", "one 🟢"), "unauthorized");

@@ -236,6 +236,7 @@ impl<'a> Store<'a> {
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
         if current.member == target
+            && current.member == actor
             && matches!(
                 actor_membership,
                 Membership::Active { receipt, generation }
