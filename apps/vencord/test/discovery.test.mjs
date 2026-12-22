@@ -67,10 +67,7 @@ test("community name limits count whole code points and reject unpaired surrogat
     for (const half of ["\uD83C", "\uDFAE"]) {
         assert.throws(() => parseMetadata({ id, name: "Retro " + half }, id), /Invalid community metadata/);
     }
-});
-
-
-test("branding metadata is optional and strict", () => {
+});\n\ntest("branding metadata is optional and strict", () => {
     assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon: "https://cdn.example/icon.png" } }), { version: 1, description: "Classic games", icon: "https://cdn.example/icon.png" });
     assert.equal(parseBranding({ id: "community", name: "Retro Games" }), undefined);
     assert.throws(() => parseBranding({ branding: { version: 1, icon: "http://cdn.example/icon.png" } }));
