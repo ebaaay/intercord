@@ -86,11 +86,13 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
-) -> [(&'static str, Vec<Document>); 4] {
+) -> [(&'static str, Vec<Document>); 6] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];
     let mut audit = vec![];
+    let mut ownership = vec![];
+    let ownership_consents = vec![];
     for (scope, uses, joined) in [
         (HOST, 1, winner),
         (OTHER_HOST, 2, other_joined.then_some("alice")),
@@ -116,12 +118,20 @@ fn expected(
                 members.push(doc! { "_id": key, "active": false, "generation": 0_i64 });
             }
         }
+        if let Some(owner) = joined {
+            ownership.push(doc! {
+                "_id": key(scope), "member": owner, "generation": 1_i64,
+                "revision": 0_i64
+            });
+        }
     }
     [
         ("policies", policies),
         ("invites", invites),
         ("members", members),
         ("audit", audit),
+        ("ownership", ownership),
+        ("ownership_consents", ownership_consents),
     ]
 }
 
@@ -185,6 +195,7 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
     let members = rows(client, "members");
     let invites = rows(client, "invites");
     let audit = rows(client, "audit");
+    let ownership = rows(client, "ownership");
     let Method::Invite(token) = request.method else {
         panic!("invite-only fixture")
     };
@@ -198,6 +209,7 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
         .and_run(|session| {
             let policy = policies.find_one(doc! { "_id": key(scope) })
                 .session(&mut *session).run()?.expect("missing policy");
+            let first_join = policy.get_i32("joins").unwrap() == 0;
             let member = members.find_one(doc! { "_id": member_key(request.member) })
                 .session(&mut *session).run()?.expect("missing member");
             let offer = invites.find_one(doc! { "_id": invite_key(scope, token), "revoked": false })
@@ -253,6 +265,12 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
                 "_id": { "member": key, "generation": generation },
                 "event": "joined"
             }).session(&mut *session).run()?;
+            if first_join {
+                ownership.insert_one(doc! {
+                    "_id": key(scope), "member": request.member.id,
+                    "generation": generation, "revision": 0_i64
+                }).session(&mut *session).run()?;
+            }
             if matches!(mode, Mode::Interrupt) {
                 return Err(Error::custom(Interrupted));
             }
