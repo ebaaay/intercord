@@ -66,7 +66,7 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(_, config, "GET", @community) do
     with {:ok, direct} <- policy(config) do
       {:ok,
-       %{id: config.community, name: Retro.name(), membership: %{version: 1, direct: direct}}}
+       %{id: config.community, name: Retro.name(), branding: Retro.branding(), membership: %{version: 1, direct: direct}}}
     end
   end
 

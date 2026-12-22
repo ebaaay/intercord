@@ -129,6 +129,7 @@ defmodule Intercord.Gateway.Retro do
 
   def id, do: "0194ad36-298f-7b7a-aee5-a860e50fef23"
   def name, do: "Retro Games"
+  def branding, do: %{version: 1, description: "A community for classic games, hardware and high scores.", icon: nil}
 
   def guild do
     host = Application.fetch_env!(:gateway, Endpoint)[:url][:host]

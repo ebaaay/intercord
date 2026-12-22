@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { selectCommunity } from "../src/discovery.ts";
-import { parseAddress, parseMetadata } from "../plugin/protocol.ts";
+import { parseAddress, parseBranding, parseMetadata } from "../plugin/protocol.ts";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 
 test("selects the advertised default or an explicit community", () => {
@@ -67,4 +67,10 @@ test("community name limits count whole code points and reject unpaired surrogat
     for (const half of ["\uD83C", "\uDFAE"]) {
         assert.throws(() => parseMetadata({ id, name: "Retro " + half }, id), /Invalid community metadata/);
     }
+});
+
+test("branding metadata is optional and strict", () => {
+    assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon: "https://cdn.example/icon.png" } }), { version: 1, description: "Classic games", icon: "https://cdn.example/icon.png" });
+    assert.equal(parseBranding({ id: "community", name: "Retro Games" }), undefined);
+    assert.throws(() => parseBranding({ branding: { version: 1, icon: "http://cdn.example/icon.png" } }));
 });

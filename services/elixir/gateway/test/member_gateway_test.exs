@@ -76,6 +76,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              %{
                "id" => @id,
                "name" => "Retro Games",
+               "branding" => %{"version" => 1, "description" => "A community for classic games, hardware and high scores.", "icon" => nil},
                "membership" => %{"version" => 1, "direct" => false}
              }
   end

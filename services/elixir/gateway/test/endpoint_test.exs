@@ -28,6 +28,7 @@ defmodule Intercord.Gateway.EndpointTest do
     assert %{
              "id" => ^id,
              "name" => "Retro Games",
+             "branding" => %{"version" => 1, "description" => "A community for classic games, hardware and high scores.", "icon" => nil},
              "messageActions" => %{"version" => 1},
              "liveDelivery" => %{"version" => 1},
              "guildSnapshot" => %{"version" => 1, "id" => guild}

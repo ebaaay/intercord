@@ -1,4 +1,4 @@
-import { parseAddress, parseDiscovery, parseMetadata } from "./protocol";
+import { parseAddress, parseBranding, parseDiscovery, parseMetadata } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
 
@@ -10,6 +10,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const { origin, communityId: id } = parseDiscovery(discovery, slug);
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
+    const branding = parseBranding(metadata);
     const guildSnapshot = parseSnapshotMetadata(metadata);
     let messageActions: { version: 1; } | undefined;
     if (record(metadata) && "messageActions" in metadata) {
@@ -33,7 +34,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         membership = { version: 1, direct: capability.direct };
     }
     return {
-        domain, origin, id, name, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
+        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery }
     };
 }
