@@ -54,3 +54,21 @@ export function parseMetadata(doc: unknown, id: string) {
     if (!name || Array.from(name).length > 100) throw new Error("Invalid community name");
     return name;
 }
+
+export interface CommunityBranding { version: 1; description?: string; icon?: string; }
+
+export function parseBranding(doc: unknown): CommunityBranding | undefined {
+    if (!record(doc) || !("branding" in doc)) return undefined;
+    const branding = doc.branding;
+    if (!record(branding) || branding.version !== 1 || Object.keys(branding).some(key => !["version", "description", "icon"].includes(key)) ||
+        ("description" in branding && (typeof branding.description !== "string" || /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(branding.description) || Array.from(branding.description.trim()).length > 160)) ||
+        ("icon" in branding && branding.icon !== null && typeof branding.icon !== "string")) throw new Error("Invalid community branding");
+    const description = typeof branding.description === "string" ? branding.description.trim() : undefined;
+    if ("description" in branding && !description) throw new Error("Invalid community branding");
+    let icon: string | undefined;
+    if (typeof branding.icon === "string") {
+        try { const url = new URL(branding.icon); if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error(); icon = url.toString(); }
+        catch { throw new Error("Invalid community branding"); }
+    }
+    return { version: 1, ...description && { description }, ...icon && { icon } };
+}
