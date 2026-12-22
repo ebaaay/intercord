@@ -878,7 +878,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const owner = draftKey && view?.owners.get(draftKey);
     return <>
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
-            header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onInvite={onInvite} />}
+            header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
+                onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={next => {
                     if (visible.current !== server) return;

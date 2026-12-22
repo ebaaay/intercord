@@ -13,11 +13,12 @@ const header = findCssClassesLazy("inviteButton", "guildDropdown", "guildBadgeAn
 interface Props {
     guildId: string;
     name: string;
+    description?: string;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
 }
 
-export function ServerHeader({ guildId, name, onMenu, onInvite }: Props) {
+export function ServerHeader({ guildId, name, description, onMenu, onInvite }: Props) {
     const guild = useMemo(() => guilds.dangerouslyConstructGuildRecordFromUntypedObject({
         id: guildId, name, features: []
     }), [guildId, name]);
@@ -26,7 +27,7 @@ export function ServerHeader({ guildId, name, onMenu, onInvite }: Props) {
 
     // The built-in invite action always opens Discord. Intercept it on this header alone.
     const intercept = (target: EventTarget) => target instanceof Element && !!target.closest("." + header.inviteButton);
-    return <div className="ic-guild-header" onClickCapture={event => {
+    return <div className="ic-guild-header" aria-label={description} title={description} onClickCapture={event => {
         if (intercept(event.target)) {
             event.preventDefault();
             event.stopPropagation();
