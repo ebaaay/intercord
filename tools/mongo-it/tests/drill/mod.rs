@@ -34,7 +34,14 @@ pub(super) fn capture(client: &Client, path: &Path, expires: i64, winner: &str) 
                 "version": 1, "source": source, "expires": expires, "winner": winner
             };
             // One snapshot, not a sequence of independent majority reads.
-            for name in ["policies", "invites", "members", "audit"] {
+            for name in [
+                "policies",
+                "invites",
+                "members",
+                "audit",
+                "ownership",
+                "ownership_consents",
+            ] {
                 let mut cursor = rows(client, name)
                     .find(doc! {})
                     .session(&mut *session)
@@ -106,12 +113,21 @@ fn import(client: &Client, target: ObjectId, bytes: &[u8]) -> Result<Option<(i64
         return Ok(None);
     };
     assert_ne!(target, point.source, "source replica set was reused");
+    let db = client.database("intercord_test");
+    for (name, records) in &point.collections {
+        if records.is_empty() {
+            db.create_collection(*name).run()?;
+        }
+    }
     let mut session = client.start_session().run()?;
     session
         .start_transaction()
         .write_concern(WriteConcern::majority())
         .and_run(|session| {
             for (name, records) in &point.collections {
+                if records.is_empty() {
+                    continue;
+                }
                 rows(client, name)
                     .insert_many(records)
                     .session(&mut *session)
@@ -159,6 +175,21 @@ pub(super) fn restore(client: &Client, path: &Path) -> Result<(i64, &'static str
     let altered = encode(&altered);
     assert_eq!(altered.len(), bytes.len());
     assert!(import(client, target, &altered)?.is_none());
+    assert!(db.list_collection_names().run()?.is_empty());
+
+    // Ownership is part of the checkpoint contract. A malformed owner row
+    // must invalidate the complete restore instead of being imported as a
+    // partially trusted membership snapshot.
+    let mut malformed = Document::from_reader(&bytes[..]).unwrap();
+    malformed
+        .get_array_mut("ownership")
+        .unwrap()
+        .first_mut()
+        .unwrap()
+        .as_document_mut()
+        .unwrap()
+        .insert("generation", 0_i64);
+    assert!(import(client, target, &encode(&malformed))?.is_none());
     assert!(db.list_collection_names().run()?.is_empty());
 
     Ok(import(client, target, &bytes)?.expect("valid checkpoint must restore"))
