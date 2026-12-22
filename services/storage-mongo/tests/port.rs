@@ -231,7 +231,7 @@ fn two_members_and_restart() {
             == true
     );
     assert!(fresh.send(transfer.clone())["ok"] == true);
-    assert!(fresh.send(transfer)["retry"] == true);
+    assert!(fresh.send(transfer.clone())["retry"] == true);
     let mut former_owner_retry = transfer.clone();
     former_owner_retry["session"] = json!(hash("other"));
     other.reject(former_owner_retry, "denied");
