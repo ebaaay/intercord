@@ -260,7 +260,7 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
             let count = policies.update_one(policy, doc! { "$inc": { "joins": 1 } })
                 .session(&mut *session).run()?;
             assert_eq!(count.modified_count, 1);
-            let key = member_key(receipt.member);
+            let member_id = member_key(receipt.member);
             let update = doc! {
                 "$set": {
                     "active": true, "generation": generation,
@@ -270,7 +270,7 @@ fn join(client: &Client, scope: Scope, request: Request, mode: Mode) -> Result<O
             let changed = members.update_one(member, update).session(&mut *session).run()?;
             assert_eq!(changed.modified_count, 1);
             audit.insert_one(doc! {
-                "_id": { "member": key, "generation": generation },
+                "_id": { "member": member_id, "generation": generation },
                 "event": "joined"
             }).session(&mut *session).run()?;
             if first_join {

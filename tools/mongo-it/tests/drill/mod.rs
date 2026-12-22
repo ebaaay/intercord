@@ -118,11 +118,6 @@ fn import(client: &Client, target: ObjectId, bytes: &[u8]) -> Result<Option<(i64
     };
     assert_ne!(target, point.source, "source replica set was reused");
     let db = client.database("intercord_test");
-    for (name, records) in &point.collections {
-        if records.is_empty() {
-            db.create_collection(*name).run()?;
-        }
-    }
     let mut session = client.start_session().run()?;
     session
         .start_transaction()
@@ -139,6 +134,14 @@ fn import(client: &Client, target: ObjectId, bytes: &[u8]) -> Result<Option<(i64
             }
             Ok(())
         })?;
+    // Empty collections have no rows to insert. Create them after the data
+    // transaction commits so a failed restore cannot leave an empty schema
+    // behind while its non-empty collections are still absent.
+    for (name, records) in &point.collections {
+        if records.is_empty() {
+            db.create_collection(*name).run()?;
+        }
+    }
     Ok(Some((point.expires, point.winner)))
 }
 
