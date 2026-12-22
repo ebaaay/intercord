@@ -86,13 +86,17 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
-) -> [(&'static str, Vec<Document>); 6] {
+) -> [(&'static str, Vec<Document>); 10] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];
     let mut audit = vec![];
     let mut ownership = vec![];
     let ownership_consents = vec![];
+    let chat_counters = vec![];
+    let messages = vec![];
+    let nonces = vec![];
+    let proofs = vec![];
     for (scope, uses, joined) in [
         (HOST, 1, winner),
         (OTHER_HOST, 2, other_joined.then_some("alice")),
@@ -132,6 +136,10 @@ fn expected(
         ("audit", audit),
         ("ownership", ownership),
         ("ownership_consents", ownership_consents),
+        ("chat_counters", chat_counters),
+        ("messages", messages),
+        ("nonces", nonces),
+        ("proofs", proofs),
     ]
 }
 
