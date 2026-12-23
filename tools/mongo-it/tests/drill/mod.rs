@@ -41,6 +41,7 @@ pub(super) fn capture(client: &Client, path: &Path, expires: i64, winner: &str) 
                 "audit",
                 "ownership",
                 "ownership_consents",
+                "member_timeouts",
                 "chat_counters",
                 "messages",
                 "nonces",

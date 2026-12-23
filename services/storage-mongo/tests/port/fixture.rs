@@ -184,6 +184,7 @@ impl Fixture {
             "policies",
             "ownership",
             "ownership_consents",
+            "member_timeouts",
             "community_settings",
             "role_config",
             "channel_tombstones",

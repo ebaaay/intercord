@@ -86,13 +86,14 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
-) -> [(&'static str, Vec<Document>); 13] {
+) -> [(&'static str, Vec<Document>); 14] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];
     let mut audit = vec![];
     let mut ownership = vec![];
     let ownership_consents = vec![];
+    let member_timeouts = vec![];
     let chat_counters = vec![];
     let messages = vec![];
     let nonces = vec![];
@@ -150,6 +151,7 @@ fn expected(
         ("audit", audit),
         ("ownership", ownership),
         ("ownership_consents", ownership_consents),
+        ("member_timeouts", member_timeouts),
         ("chat_counters", chat_counters),
         ("messages", messages),
         ("nonces", nonces),

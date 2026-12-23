@@ -370,3 +370,142 @@ fn uncertain_commit_is_not_an_ordinary_failure_or_a_denial() {
         assert_eq!(classify(error.into()), expected);
     }
 }
+
+#[test]
+fn member_timeout_rows_round_trip_and_reject_malformed_state() {
+    let scope = ALICE.scope;
+    let member = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let record = rows::TimeoutRecord {
+        member: member.into(),
+        generation: 3,
+        until: 1_800_000_000_000,
+        revision: 2,
+        request_id: "req-1".into(),
+    };
+    let row = rows::timeout_row(scope, &record);
+    assert_eq!(rows::timeout(scope, member, &row).unwrap(), record);
+    assert_eq!(rows::timeout_from_row(scope, &row).unwrap(), record);
+
+    let reversed = doc! {
+        "_id": {"community": scope.community_id, "origin": scope.origin, "member": member},
+        "generation": 3_i64, "until": 1_800_000_000_000_i64,
+        "revision": 2_i64, "requestId": "req-1"
+    };
+    let missing = doc! {
+        "_id": rows::timeout_key(scope, member),
+        "generation": 3_i64, "until": 1_800_000_000_000_i64,
+        "revision": 2_i64
+    };
+    let mut malformed = vec![
+        reversed,
+        missing,
+        doc! {"_id": rows::timeout_key(scope, "m_short"), "generation": 1_i64, "until": 1_i64, "revision": 0_i64, "requestId": "req"},
+    ];
+    for mutation in [
+        ("generation", Bson::Int32(3)),
+        ("generation", Bson::Int64(0)),
+        ("until", Bson::Double(1.8e12)),
+        ("until", Bson::Int64(0)),
+        ("revision", Bson::Int32(2)),
+        ("revision", Bson::Int64(-1)),
+        ("revision", Bson::Int64(rows::MAX_MEMBER_VALUE + 1)),
+        ("requestId", Bson::String(String::new())),
+        ("requestId", Bson::String("x".repeat(129))),
+        ("requestId", Bson::String("bad id".into())),
+    ] {
+        let mut bad = row.clone();
+        bad.insert(mutation.0, mutation.1);
+        malformed.push(bad);
+    }
+    let mut extra = row.clone();
+    extra.insert("extra", true);
+    malformed.push(extra);
+    let mut wrong_member = row.clone();
+    wrong_member.insert(
+        "_id",
+        rows::timeout_key(scope, "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+    );
+    malformed.push(wrong_member);
+    for bad in malformed {
+        assert!(matches!(
+            rows::timeout(scope, member, &bad),
+            Err(StoreError::Corrupt)
+        ));
+    }
+}
+
+#[test]
+fn timeout_receipts_round_trip_and_reject_malformed_state() {
+    let scope = ALICE.scope;
+    let actor = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let target = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let receipt = rows::TimeoutReceipt {
+        actor: actor.into(),
+        actor_generation: 3,
+        target: target.into(),
+        target_generation: 4,
+        duration_seconds: 60,
+        until: 1_800_000_000_000,
+        revision: 0,
+        request_id: "req-1".into(),
+    };
+    let row = rows::timeout_receipt_row(scope, &receipt);
+    assert_eq!(
+        rows::timeout_receipt(scope, "req-1", &row).unwrap(),
+        receipt
+    );
+
+    let reversed = doc! {
+        "_id": {
+            "community": scope.community_id, "origin": scope.origin,
+            "event": "timeout_applied", "request": "req-1"
+        },
+        "event": "timeout_applied", "actor": actor,
+        "actorGeneration": 3_i64, "target": target,
+        "targetGeneration": 4_i64, "durationSeconds": 60_i64,
+        "until": 1_800_000_000_000_i64, "revision": 0_i64
+    };
+    let mut malformed = vec![reversed];
+    for (field, bad) in [
+        ("event", Bson::String("other".into())),
+        ("actor", Bson::String("bad".into())),
+        ("target", Bson::String("bad".into())),
+        ("actor", Bson::String(target.into())),
+        ("actorGeneration", Bson::Int32(3)),
+        ("actorGeneration", Bson::Int64(0)),
+        ("targetGeneration", Bson::Int64(rows::MAX_MEMBER_VALUE + 1)),
+        ("durationSeconds", Bson::Int32(60)),
+        ("durationSeconds", Bson::Int64(0)),
+        (
+            "durationSeconds",
+            Bson::Int64(rows::MAX_TIMEOUT_SECONDS + 1),
+        ),
+        ("until", Bson::Int32(1)),
+        ("until", Bson::Int64(0)),
+        ("revision", Bson::Int32(0)),
+        ("revision", Bson::Int64(-1)),
+    ] {
+        let mut doc = row.clone();
+        doc.insert(field, bad);
+        malformed.push(doc);
+    }
+    let mut extra = row.clone();
+    extra.insert("extra", true);
+    malformed.push(extra);
+    let mut missing = row.clone();
+    missing.remove("revision");
+    malformed.push(missing);
+    for (index, bad) in malformed.into_iter().enumerate() {
+        assert!(
+            matches!(
+                rows::timeout_receipt(scope, "req-1", &bad),
+                Err(StoreError::Corrupt)
+            ),
+            "accepted malformed receipt case {index}"
+        );
+    }
+    assert!(matches!(
+        rows::timeout_receipt(scope, "req-2", &row),
+        Err(StoreError::Corrupt)
+    ));
+}

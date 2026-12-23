@@ -170,6 +170,17 @@ pub(super) enum Command {
         target_generation: i64,
         revision: i64,
     },
+    #[serde(rename = "apply_timeout")]
+    ApplyTimeout {
+        session: Digest,
+        target: String,
+        target_generation: i64,
+        duration_seconds: i64,
+        request_id: String,
+    },
+    Timeouts {
+        session: Digest,
+    },
     Post {
         session: Digest,
         channel: String,
@@ -369,6 +380,88 @@ mod tests {
             r#"{"op":"history_page","session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","channel":"general","before":1,"before":2}"#
         )
         .is_err());
+        let timeout = json!({
+            "op":"apply_timeout","session":"b".repeat(64),
+            "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "target_generation":1,"duration_seconds":60,"request_id":"req-1"
+        });
+        assert!(matches!(
+            serde_json::from_value::<Command>(timeout.clone()),
+            Ok(Command::ApplyTimeout {
+                target_generation: 1,
+                duration_seconds: 60,
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("target", json!(1)),
+            ("target_generation", json!("1")),
+            ("target_generation", json!(1.5)),
+            ("duration_seconds", json!(true)),
+            ("request_id", json!(null)),
+            ("session", json!("A".repeat(64))),
+        ] {
+            let mut cmd = timeout.clone();
+            cmd[key] = bad;
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted invalid timeout field {key}"
+            );
+        }
+        for missing in [
+            "target",
+            "target_generation",
+            "duration_seconds",
+            "request_id",
+        ] {
+            let mut cmd = timeout.clone();
+            cmd.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted missing timeout field {missing}"
+            );
+        }
+        let mut extra = timeout;
+        extra["extra"] = json!(true);
+        assert!(serde_json::from_value::<Command>(extra).is_err());
+        assert!(matches!(
+            serde_json::from_value::<Command>(json!({"op":"timeouts","session":"b".repeat(64)})),
+            Ok(Command::Timeouts { .. })
+        ));
+        assert!(serde_json::from_value::<Command>(
+            json!({"op":"timeouts","session":"b".repeat(64),"extra":true})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn duplicate_timeout_fields_are_rejected_before_dispatch() {
+        for payload in [
+            format!(
+                r#"{{"op":"timeouts","session":"{}","session":"{}"}}"#,
+                "b".repeat(64),
+                "b".repeat(64)
+            ),
+            format!(
+                r#"{{"op":"apply_timeout","session":"{}","target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","target_generation":1,"duration_seconds":60,"request_id":"req-1","request_id":"req-2"}}"#,
+                "b".repeat(64)
+            ),
+        ] {
+            let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+            bytes.extend(payload.as_bytes());
+            let mut replies = vec![];
+            serve(bytes.as_slice(), &mut replies, |_| unreachable!()).unwrap();
+            let mut input = replies.as_slice();
+            let mut header = [0; 4];
+            input.read_exact(&mut header).unwrap();
+            let (frame, tail) = input.split_at(u32::from_be_bytes(header) as usize);
+            assert_eq!(
+                serde_json::from_slice::<Value>(frame).unwrap(),
+                json!({"ok": false, "error": "invalid"})
+            );
+            assert!(tail.is_empty());
+        }
+
     }
 
     #[test]
