@@ -1,7 +1,8 @@
-import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
+import { parseOwnerChannels, serializeChannels, type EditableChannel, type OwnerChannelSnapshot, type RawChannel } from "./channelCatalog";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 type Destination = CommunityLocation & { direct: boolean; };
@@ -12,6 +13,10 @@ export type MembershipObservation =
 export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
 export type OwnershipConsent = { memberId: string; targetGeneration: number; revision: number; };
 export type OwnershipTransfer = { member: string; revision: number; retry: boolean; };
+export type ChannelReplacementResult =
+    | { state: "saved"; revision: number; }
+    | { state: "conflict"; }
+    | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -24,7 +29,7 @@ type Chat = ReturnType<typeof createChat>;
 type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
 type MemberRequest = {
     path: string;
-    method: "GET" | "POST" | "DELETE";
+    method: "GET" | "POST" | "PUT" | "DELETE";
     body?: object;
     credential?: string;
     limit?: number;
@@ -79,6 +84,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let consentRequest: Promise<OwnershipConsent> | undefined;
     let transferRequest: Promise<OwnershipTransfer> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
+    let channelMutation: Promise<ChannelReplacementResult> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
@@ -314,6 +320,91 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         }
     }
 
+    async function ownerCatalog(memberId: string): Promise<{ raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined> {
+        if (!currentMember(memberId)) throw new Error("No member session");
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let response: Promise<unknown> | undefined;
+        if (!active!.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/roles", method: "GET", credential, signal: deadline, limit: 1_048_576
+            });
+        }) || !response) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        try {
+            const result = await response;
+            if (status().state !== "active") throw new Error("No member session");
+            return parseOwnerChannels(result);
+        } catch (error) {
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw error;
+            }
+            if (error instanceof ForbiddenResponse) return undefined;
+            throw new Error("Owner channel catalog request failed", { cause: error });
+        }
+    }
+
+    async function replaceChannels(memberId: string, expectedRevision: number, edits: EditableChannel[]): Promise<ChannelReplacementResult> {
+        if (!currentMember(memberId)) return { state: "unauthorized" };
+        if (channelMutation) return { state: "indeterminate" };
+        const pending = (async (): Promise<ChannelReplacementResult> => {
+            let catalog: { raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined;
+            let preflight = true;
+            try {
+                try {
+                    catalog = await ownerCatalog(memberId);
+                } catch (error) {
+                    if (error instanceof UnauthorizedResponse) {
+                        stop("disconnected");
+                        return { state: "unauthorized" };
+                    }
+                    if (error instanceof ForbiddenResponse) return { state: "denied" };
+                    return { state: "unavailable" };
+                }
+                if (!catalog) return { state: "denied" };
+                if (catalog.snapshot.revision !== expectedRevision) return { state: "conflict" };
+                let channels: ReturnType<typeof serializeChannels>;
+                try {
+                    channels = serializeChannels(catalog.raw, edits);
+                } catch {
+                    return { state: "invalid" };
+                }
+                const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+                let response: Promise<unknown> | undefined;
+                if (!active!.use(credential => {
+                    response = driver.request(origin, {
+                        path: base + "/channels", method: "PUT", credential, signal: deadline,
+                        limit: 1_048_576, body: { revision: expectedRevision, channels }
+                    });
+                }) || !response) return { state: "unauthorized" };
+                preflight = false;
+                const result = await response;
+                if (!record(result) || Object.keys(result).length !== 1 || typeof result.revision !== "number" ||
+                    !Number.isSafeInteger(result.revision) || result.revision !== expectedRevision + 1) {
+                    return { state: "indeterminate" };
+                }
+                return { state: "saved", revision: result.revision };
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    return { state: "unauthorized" };
+                }
+                if (error instanceof NonceConflict) return { state: "conflict" };
+                if (error instanceof ForbiddenResponse) return { state: "denied" };
+                if (error instanceof InvalidResponse || error instanceof TooLargeResponse) return { state: "invalid" };
+                if (preflight) return { state: "unavailable" };
+                return { state: "indeterminate" };
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (channelMutation === tracked) channelMutation = undefined;
+        });
+        channelMutation = tracked;
+        return tracked;
+    }
+
     function ownershipTransfer(doc: unknown, target: string, expected: number): OwnershipTransfer {
         if (!record(doc) || Object.keys(doc).length !== 3 || doc.member_id !== target ||
             typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision !== expected + 1 ||
@@ -428,7 +519,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, consent, transfer, watch, chat: () => {
+    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, watch, chat: () => {
         const current = status();
         return current.state === "active" ? active?.chat : undefined;
     } };
@@ -536,6 +627,20 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") throw new Error("No member session");
             return session.watch(path, handlers);
+        },
+        ownerChannels(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.ownerCatalog(status.memberId).then(result => result?.snapshot);
+        },
+        replaceChannels(sender: Sender, visit: string, expectedRevision: number, edits: EditableChannel[]) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.replaceChannels(status.memberId, expectedRevision, edits);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);

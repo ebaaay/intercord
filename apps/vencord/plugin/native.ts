@@ -4,7 +4,7 @@ import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
 import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
@@ -12,6 +12,7 @@ import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
 import { record } from "./validation";
+import type { EditableChannel } from "./channelCatalog";
 
 const LAB_HOST = "intercord.test";
 const TIMEOUT_MS = 5000;
@@ -104,7 +105,9 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
             if (response.statusCode !== 200) {
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
-                        member && response.statusCode === 409 ? NonceConflict : Error;
+                        member && response.statusCode === 413 ? TooLargeResponse :
+                            member && response.statusCode === 422 ? InvalidResponse :
+                                member && response.statusCode === 409 ? NonceConflict : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
@@ -246,6 +249,17 @@ export async function close({ sender }: Event, visit: string) {
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function ownerChannels({ sender }: Event, visit: string) {
+    return membership.ownerChannels(sender, visit);
+}
+
+export async function replaceChannels({ sender }: Event, visit: string, expectedRevision: number, edits: unknown) {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !Array.isArray(edits)) {
+        throw new Error("Invalid channel replacement request");
+    }
+    return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {

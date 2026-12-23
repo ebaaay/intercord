@@ -8,6 +8,7 @@ import {
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { record } from "./validation";
+import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id">;
@@ -48,6 +49,8 @@ export interface MemberVisit {
     ownership: () => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
+    ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
+    replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
 
 interface Prompt {
@@ -282,6 +285,14 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     }
                     throw error;
                 });
+            },
+            ownerChannels() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.ownerChannels(visit);
+            },
+            replaceChannels(revision: number, edits: EditableChannel[]) {
+                if (current !== screen) return Promise.resolve({ state: "unauthorized" } as const);
+                return bridge.replaceChannels(visit, revision, edits);
             },
         } };
         show(screen);

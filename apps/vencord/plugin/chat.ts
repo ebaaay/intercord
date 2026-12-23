@@ -296,6 +296,8 @@ type Write =
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
+export class InvalidResponse extends Error {}
+export class TooLargeResponse extends Error {}
 export class NonceConflict extends Error {}
 
 type MemberPin = {
