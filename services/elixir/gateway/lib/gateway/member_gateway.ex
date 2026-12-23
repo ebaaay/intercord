@@ -196,23 +196,6 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp directory_members(_session, %{"members" => members}) when is_list(members) do
-    if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
-  end
-
-  defp directory_members(session, _response) do
-    case MemberStore.request(%{op: "history", channel: "general", session: session}) do
-      {:ok, %{"members" => members, "messages" => messages}} ->
-        if valid_history?(members, messages), do: {:ok, {members, messages}}, else: {:error, 503}
-
-      {:error, _} = error ->
-        error
-
-      _ ->
-        {:error, 503}
-    end
-  end
-
   defp dispatch(conn, _, "PUT", @community <> "/channels") do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
@@ -299,6 +282,23 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(_, _, _, _), do: {:error, 404}
+
+  defp directory_members(_session, %{"members" => members}) when is_list(members) do
+    if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
+  end
+
+  defp directory_members(session, _response) do
+    case MemberStore.request(%{op: "history", channel: "general", session: session}) do
+      {:ok, %{"members" => members, "messages" => messages}} ->
+        if valid_history?(members, messages), do: {:ok, {members, messages}}, else: {:error, 503}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, 503}
+    end
+  end
 
   defp policy(config) do
     case MemberStore.request(%{op: "ping"}) do
@@ -672,9 +672,14 @@ defmodule Intercord.Gateway.MemberGateway do
         }
 
         cond do
-          is_binary(channel["latestMessageId"]) -> Map.put(base, :latestMessageId, channel["latestMessageId"])
-          channel["id"] == "general" -> put_latest(base, messages)
-          true -> base
+          is_binary(channel["latestMessageId"]) ->
+            Map.put(base, :latestMessageId, channel["latestMessageId"])
+
+          channel["id"] == "general" ->
+            put_latest(base, messages)
+
+          true ->
+            base
         end
       end)
 
