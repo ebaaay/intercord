@@ -195,6 +195,16 @@ fn canonical_discord_identity_binding() {
     let db = fixture.database();
     let members = db.collection::<Document>("members");
     let audit = db.collection::<Document>("audit");
+    // The first admitted member becomes the scoped owner, and an owner cannot
+    // leave until ownership is transferred. Seed an operator-backfilled owner
+    // so departure below exercises an ordinary member.
+    let owner = format!("m_{}", "e".repeat(43));
+    db.collection::<Document>("ownership")
+        .insert_one(doc! {
+            "_id": key(), "member": owner, "generation": 1_i64, "revision": 0_i64
+        })
+        .run()
+        .checked();
     let mut port = Port::start(&fixture);
 
     // Malformed canonical IDs are rejected by the wire before any dispatch.
@@ -261,10 +271,8 @@ fn canonical_discord_identity_binding() {
 
     // Departure retains the one-to-one mapping, blocking another member from
     // claiming it while allowing the same verified identity to rejoin.
-    assert_eq!(
-        port.send(json!({"op":"leave","session":hash("a-join")}))["ok"],
-        true
-    );
+    let departed_reply = port.send(json!({"op":"leave","session":hash("a-join")}));
+    assert_eq!(departed_reply["ok"], true, "leave reply: {departed_reply}");
     let departed = members
         .find_one(doc! {"_id": member_key(&a)})
         .run()
