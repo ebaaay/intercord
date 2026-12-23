@@ -484,10 +484,12 @@ defmodule Intercord.Gateway.MemberGateway do
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and
               is_list(channels) and length(channels) in 1..200 do
-    if Enum.all?(channels, &valid_catalog_channel?/1),
-      do:
-        {:ok, %{op: "replace_channels", session: session, revision: revision, channels: channels}},
-      else: {:error, 422}
+    if Enum.all?(channels, &valid_catalog_channel?/1) do
+      channels = Enum.map(channels, &Map.put_new(&1, "overwrites", []))
+      {:ok, %{op: "replace_channels", session: session, revision: revision, channels: channels}}
+    else
+      {:error, 422}
+    end
   end
 
   defp channels_command(_, _), do: {:error, 422}
