@@ -821,7 +821,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     useEffect(() => {
         if (!source || !session || !directoryLive) return;
-        const key = `${source.origin}:${source.id}:${session.visit}`;
+        const key = crypto.randomUUID();
         let stopped = false;
         const next = async () => {
             try {

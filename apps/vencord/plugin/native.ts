@@ -180,20 +180,31 @@ const membership = createDesktopMembership({
         return privateRequest(identityLab.gateway, LAB_HOST, options);
     },
     watch(origin, path, credential, signal, handlers: MemberLiveHandlers): MemberLiveSocket {
-        if (identityLab || lab) throw new Error("Member live transport is unavailable on the isolated route");
         const hostname = new URL(origin).hostname;
-        const socket = new WebSocket(`wss://${hostname}${path}`, {
+        const route = identityLab?.gateway;
+        if (route && (lab || !Number.isInteger(route.port) || route.port < 1 || route.port > 65535 ||
+            !new X509Certificate(route.ca).ca || hostname !== LAB_HOST)) {
+            throw new Error("Invalid isolated member route");
+        }
+        const isolatedHost = route?.network === "isolated-compose" && route.port === 443 ? LAB_HOST : "127.0.0.1";
+        const socket = new WebSocket(route ? `wss://${isolatedHost}:${route.port}${path}` : `wss://${hostname}${path}`, {
             agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
             maxPayload: 1024, perMessageDeflate: false, rejectUnauthorized: true,
-            lookup: publicLookup,
-            headers: { Authorization: `Bearer ${credential}` }
+            ...route ? { ca: route.ca, servername: LAB_HOST } : { lookup: publicLookup },
+            headers: { Authorization: `Bearer ${credential}`, ...route && { Host: LAB_HOST } }
         });
+        const abort = () => socket.terminate();
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
         socket.on("message", (data, binary) => binary ? handlers.close() : handlers.message(data.toString()));
-        socket.on("close", code => handlers.close(code));
+        socket.on("close", code => {
+            signal.removeEventListener("abort", abort);
+            handlers.close(code);
+        });
         socket.on("error", () => handlers.close());
         socket.on("unexpected-response", (_request, response) => {
             response.destroy();
-            handlers.close(response.statusCode === 1008 ? 1008 : undefined);
+            handlers.close([401, 403].includes(response.statusCode ?? 0) ? 1008 : undefined);
         });
         return { send: text => socket.send(text), close: () => socket.terminate() };
     }
