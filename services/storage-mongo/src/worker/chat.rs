@@ -1,12 +1,12 @@
 //! One channel, append-only. The message, durable nonce receipt, and
 //! sequence number commit together. A retry never advances the counter.
 use super::{
-    Channel, ClientSession, DateTime, Document, Failure, MAX_MEMBERS, Member, Membership,
-    MongoResult, Reply, Store, changed, corrupt, pairwise, rows,
+    changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure, Member,
+    Membership, MongoResult, Reply, Store, MAX_MEMBERS, Channel,
 };
 use mongodb::bson::doc;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -104,15 +104,8 @@ impl Store<'_> {
         session: &mut ClientSession,
         channels: &[&Channel],
     ) -> MongoResult<Vec<String>> {
-        let mut members = self
-            .active_members(session)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        for channel in channels
-            .iter()
-            .copied()
-            .filter(|channel| channel.kind != "category")
-        {
+        let mut members = self.active_members(session)?.into_iter().collect::<BTreeSet<_>>();
+        for channel in channels.iter().copied().filter(|channel| channel.kind != "category") {
             let history = self.history(session, &channel.id)?;
             let history_members = history
                 .get("members")
