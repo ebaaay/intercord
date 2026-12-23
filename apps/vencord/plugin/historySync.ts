@@ -41,8 +41,29 @@ export function createHistorySync() {
     return { beginRead, beginPrepend, write, invalidate };
 }
 
+function memberSequence(message: Message) {
+    if (message.discordId !== undefined) return undefined;
+    const match = /^msg-([1-9][0-9]{0,19})$/.exec(message.id);
+    if (!match) return undefined;
+    const sequence = BigInt(match[1]);
+    return sequence <= 0x7fffffffffffffffn ? sequence : undefined;
+}
+
+function memberHistoryPage(page: Message[]) {
+    return page.length > 0 && page.every(message => memberSequence(message) !== undefined);
+}
+
 // The later range wins on overlap, including deletions inside its bounds.
 export function mergeHistoryPages(earlier: Message[], later: Message[]) {
+    if (memberHistoryPage(later)) {
+        const first = memberSequence(later[0])!;
+        const ids = new Set(later.map(m => m.id));
+        // Member rows are chronological keyset pages without Discord IDs.
+        // Keep only strictly older rows; gaps, overlap and deletions in the
+        // later range are authoritative.
+        const prefix = earlier.filter(m => !ids.has(m.id) && (memberSequence(m) ?? first) < first);
+        return [...prefix, ...later];
+    }
     const first = later[0]?.discordId;
     if (!first) return later;
     const ids = new Set(later.map(m => m.id));
@@ -54,7 +75,10 @@ export function mergeHistoryPages(earlier: Message[], later: Message[]) {
 }
 
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
-    const rows = expanded && old && page.length === 50 ? mergeHistoryPages(old, page) : page;
+    // Member pages use opaque sequence cursors and may shrink after deletions
+    // while still covering the known older history. Legacy Discord pages keep
+    // their full-page refresh rule.
+    const rows = expanded && old && (memberHistoryPage(page) || page.length === 50) ? mergeHistoryPages(old, page) : page;
     return old?.length === rows.length && old.every((m, i) => {
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&

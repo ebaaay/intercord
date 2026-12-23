@@ -10,8 +10,8 @@ function browserApi() {
     return {
         ...client,
         // Reserve the desktop visit argument so both transports receive the same cursor.
-        history(address: string, origin: string, id: string, channel: string, _visit?: string, before?: string) {
-            return client.history(address, origin, id, channel, before);
+        history(address: string, origin: string, id: string, channel: string, _visit?: string, cursor?: string) {
+            return client.history(address, origin, id, channel, cursor);
         }
     };
 }

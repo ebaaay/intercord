@@ -149,7 +149,7 @@ test("a hidden or stopped directory does not start a queued read", async () => {
 
 test("identity changes stop the directory immediately, even with a queued reconnect", async () => {
     for (const change of [{ id: "other" }, { origin: "https://other.example" },
-        { guildSnapshot: { id: "2" } }, { messageActions: undefined }]) {
+        { guildSnapshot: { id: "2" } }, { messageActions: undefined }, { historyPagination: { version: 1 } }]) {
         const { refresh, requests, applied } = fixture();
         refresh();
         refresh();
@@ -159,4 +159,16 @@ test("identity changes stop the directory immediately, even with a queued reconn
         assert.equal(requests.length, 1);
         assert.deepEqual(applied, [undefined]);
     }
+});
+
+test("removing the historyPagination capability stops the directory", async () => {
+    const paginated = { ...original, historyPagination: { version: 1 } };
+    const response = Promise.withResolvers();
+    const applied = [];
+    const { refresh } = createDirectoryRefresh(paginated, () => response.promise, next => applied.push(next),
+        () => false, { current: undefined });
+    refresh();
+    response.resolve({ ...paginated, historyPagination: undefined });
+    await setImmediate();
+    assert.deepEqual(applied, [undefined]);
 });

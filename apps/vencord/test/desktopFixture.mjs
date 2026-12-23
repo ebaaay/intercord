@@ -40,7 +40,8 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 function fixture(t, options = {}) {
     const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
     const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
-    const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true } };
+    const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
+        ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
     let counter = 16;
@@ -173,6 +174,13 @@ function fixture(t, options = {}) {
                 members: [...members].map(id => ({ id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE", ...options.member }))
             }];
         }
+        const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
+        if (options.historyPagination === true && historyPath && method === "GET") {
+            if (options.historyStatus) return error(options.historyStatus);
+            if (!options.historyPage) return error(400);
+            const reply = options.historyPage(historyPath[1]);
+            return Array.isArray(reply) ? reply : [200, reply];
+        }
         assert.equal(path, "/v1/channels/general/messages");
         if (method === "GET") return [200, messages];
         assert.equal(method, "POST");
@@ -226,4 +234,10 @@ function fixture(t, options = {}) {
     };
 }
 
-export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture };
+const historyCursor = sequence => {
+    const payload = Buffer.alloc(8);
+    payload.writeBigInt64BE(BigInt(sequence));
+    return "mhc1." + payload.toString("base64url") + "." + Buffer.alloc(32, 1).toString("base64url");
+};
+
+export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture, historyCursor };

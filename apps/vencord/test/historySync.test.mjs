@@ -154,3 +154,26 @@ test("concurrent writes reconcile out-of-order responses; failures do not invali
     assert.equal(accept(), true);
     assert.deepEqual(events, ["second", "refresh"]);
 });
+
+const memberRow = (sequence, extra = {}) => ({
+    id: "msg-" + sequence, authorId: "author", content: "message " + sequence,
+    createdAt: "2026-01-01T00:00:00.000Z", ...extra
+});
+
+test("member history merges chronological sequence pages with gaps, overlap and edits", () => {
+    const older = [memberRow(1), memberRow(3), memberRow(4), memberRow(6)];
+    const later = [memberRow(4, { content: "edited" }), memberRow(6), memberRow(9)];
+    const merged = mergeHistoryPages(older, later);
+    assert.deepEqual(merged, [memberRow(1), memberRow(3), later[0], later[1], later[2]]);
+    assert.ok(merged.every(message => message.discordId === undefined));
+});
+
+test("refreshHistory merges expanded member pages and preserves gaps and deletions", () => {
+    const old = [memberRow(1), memberRow(2), memberRow(5), memberRow(9)];
+    const page = [memberRow(5, { content: "edited" }), memberRow(9)];
+    const expanded = refreshHistory(old, page, true);
+    assert.deepEqual(expanded, [memberRow(1), memberRow(2), page[0], page[1]]);
+    assert.equal(refreshHistory(expanded, page.map(row => ({ ...row })), true), expanded);
+    assert.deepEqual(refreshHistory(old, page, false), page);
+    assert.deepEqual(refreshHistory(old, [], true), []);
+});
