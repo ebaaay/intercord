@@ -74,6 +74,18 @@ treated as unavailable and never inferred from an arbitrary member. The
 `ownership_consents` collection must also exist, but starts empty; never
 backfill a consent because it records a recipient decision.
 
+The next settings increment will add a `community_settings` collection for
+read-only member metadata. Each scope has one exact row with `_id` containing
+`origin` and `community`, a validated `name`, nullable `description` and
+nullable HTTPS `icon`, plus a nonnegative `revision`. The worker must reject a
+missing, cross-scoped, extra-field or malformed row instead of inventing
+defaults. Its read command projects only the public name and versioned
+branding fields. It never returns the revision, owner, session or database
+keys. Existing databases require an operator backfill after verifying the
+scope and chosen values in a backup. No consent, ownership, member or audit
+row is inferred during that backfill. Mutating settings will require a later
+owner-authorized compare-and-swap transaction.
+
 This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
 ## Calling the store
@@ -93,6 +105,7 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
+| community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
 | audit | member (full member key), generation (int64), or scoped transfer revision | event: joined, left or ownership_transferred |
