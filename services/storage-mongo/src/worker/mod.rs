@@ -7,6 +7,7 @@ mod wire;
 
 use super::{changed, rows, Admission, Snapshot, State, Store, StoreError, TransferOutcome};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
+use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},
@@ -15,6 +16,7 @@ use mongodb::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::HashMap,
     env, io,
     time::{Duration, Instant},
@@ -122,6 +124,14 @@ struct Worker<'a> {
     store: Store<'a>,
     // Never persist sessions. A worker restart requires a fresh assertion.
     grants: HashMap<[u8; 32], Grant>,
+    completed_transfers: HashMap<[u8; 32], TransferReceipt>,
+}
+
+#[derive(Clone)]
+struct TransferReceipt {
+    target: String,
+    target_generation: i64,
+    revision: i64,
 }
 
 /// Entry point for the gateway's local subprocess, never a network listener.
@@ -146,12 +156,83 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     let mut worker = Worker {
         store: Store::new(&client, "intercord", scope),
         grants: HashMap::new(),
+        completed_transfers: HashMap::new(),
     };
     worker.store.ready().is_ok()
         && (check || wire::serve(input, output, |cmd| worker.dispatch(cmd)).is_ok())
 }
 
 impl Store<'_> {
+    fn roles(&self, session: &mut ClientSession) -> MongoResult<Config> {
+        let row = self
+            .read(session, "role_config", rows::key(self.scope))?
+            .ok_or_else(corrupt)?;
+        let config = rows::role_config(self.scope, &row).map_err(Error::custom)?;
+        roles::validate(&config, |id| {
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            self.read(session, "members", rows::member_key(member))
+                .ok()
+                .flatten()
+                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
+                    Membership::Active { generation, .. } => Some(generation),
+                    Membership::Inactive { .. } => None,
+                })
+        })
+        .map_err(|_| corrupt())?;
+        Ok(config)
+    }
+
+    fn replace_roles(
+        &self,
+        session: &mut ClientSession,
+        config: &Config,
+        next: &Config,
+    ) -> MongoResult<()> {
+        roles::validate(next, |id| {
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            self.read(session, "members", rows::member_key(member))
+                .ok()
+                .flatten()
+                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
+                    Membership::Active { generation, .. } => Some(generation),
+                    Membership::Inactive { .. } => None,
+                })
+        })
+        .map_err(|_| corrupt())?;
+        self.departure_fence(session)?;
+        let mut stored = next.clone();
+        stored.revision = config
+            .revision
+            .checked_add(1)
+            .filter(|revision| *revision <= roles::MAX_REVISION)
+            .ok_or_else(corrupt)?;
+        changed(
+            self.db
+                .collection::<Document>("role_config")
+                .replace_one(
+                    doc! {"_id": rows::key(self.scope), "revision": config.revision},
+                    rows::role_config_row(self.scope, &stored),
+                )
+                .session(&mut *session)
+                .run()?,
+        )?;
+        self.db
+            .collection::<Document>("audit")
+            .insert_one(
+                doc! {"_id": {"origin": self.scope.origin, "community": self.scope.community_id,
+                "event": "roles", "revision": stored.revision}, "event": "roles"},
+            )
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
     fn ready(&self) -> MongoResult<bool> {
         let hello = self.db.run_command(doc! {"hello": 1}).run()?;
         if hello.get_bool("isWritablePrimary") != Ok(true)
@@ -163,6 +244,8 @@ impl Store<'_> {
         for name in [
             "policies",
             "ownership_consents",
+            "community_settings",
+            "role_config",
             "members",
             "audit",
             "invites",
@@ -181,6 +264,10 @@ impl Store<'_> {
             .read(&mut session, "policies", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
         let (policy, _) = rows::policy(self.scope, &row).map_err(Error::custom)?;
+        let settings = self
+            .read(&mut session, "community_settings", rows::key(self.scope))?
+            .ok_or_else(corrupt)?;
+        rows::settings(self.scope, &settings).map_err(Error::custom)?;
         self.counter(&mut session)?;
         Ok(policy.allow_direct)
     }
@@ -244,6 +331,18 @@ impl Store<'_> {
             .checked_add(1)
             .filter(|v| *v <= MAX_GENERATION)
             .ok_or_else(corrupt)?;
+        // Validate the role aggregate while the departing member is still
+        // active, then strip every assignment and member overwrite bound to
+        // this member in the same transaction as the membership change.
+        let mut role_config = self.roles(session)?;
+        let strip_roles = roles::remove_member(&mut role_config, member.id);
+        let role_revision = role_config.revision;
+        if strip_roles {
+            role_config.revision = role_revision
+                .checked_add(1)
+                .filter(|revision| *revision <= roles::MAX_REVISION)
+                .ok_or_else(corrupt)?;
+        }
         // Every new post touches this same document. Without the shared
         // write, a concurrent post could commit using a pre-leave snapshot.
         self.departure_fence(session)?;
@@ -257,6 +356,18 @@ impl Store<'_> {
                 .session(&mut *session)
                 .run()?,
         )?;
+        if strip_roles {
+            changed(
+                self.db
+                    .collection::<Document>("role_config")
+                    .replace_one(
+                        doc! {"_id": rows::key(self.scope), "revision": role_revision},
+                        rows::role_config_row(self.scope, &role_config),
+                    )
+                    .session(&mut *session)
+                    .run()?,
+            )?;
+        }
         // A departure revokes any pending offer to receive ownership.
         self.db
             .collection::<Document>("ownership_consents")
@@ -273,12 +384,167 @@ impl Store<'_> {
 }
 
 impl Worker<'_> {
+    fn config_from_wire(
+        &self,
+        revision: i64,
+        role_inputs: Vec<wire::RoleInput>,
+        assignments: Vec<wire::AssignmentInput>,
+        channels: Vec<wire::ChannelInput>,
+    ) -> Result<Config, Failure> {
+        if !(0..=roles::MAX_REVISION).contains(&revision)
+            || role_inputs.len() > roles::MAX_ROLES
+            || assignments.len() > roles::MAX_ASSIGNMENTS
+            || channels.len() != 1
+        {
+            return Err(Failure::Invalid);
+        }
+        let decimal = |value: String| -> Result<u64, Failure> {
+            if value.is_empty()
+                || (value.len() > 1 && value.starts_with('0'))
+                || !value.bytes().all(|b| b.is_ascii_digit())
+            {
+                return Err(Failure::Invalid);
+            }
+            value.parse().map_err(|_| Failure::Invalid)
+        };
+        let roles = role_inputs
+            .into_iter()
+            .map(|role| {
+                Ok(Role {
+                    id: role.id,
+                    name: role.name,
+                    position: role.position,
+                    color: role.color,
+                    hoist: role.hoist,
+                    permissions: decimal(role.permissions)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Failure>>()?;
+        let assignments = assignments
+            .into_iter()
+            .map(|assignment| {
+                Ok(Assignment {
+                    member: assignment.member,
+                    generation: assignment.generation,
+                    role_ids: assignment.role_ids,
+                })
+            })
+            .collect::<Result<Vec<_>, Failure>>()?;
+        let channels = channels
+            .into_iter()
+            .map(|channel| {
+                let overwrites = channel
+                    .overwrites
+                    .into_iter()
+                    .map(|overwrite| {
+                        Ok(Overwrite {
+                            kind: overwrite.kind,
+                            id: overwrite.id,
+                            generation: overwrite.generation,
+                            allow: decimal(overwrite.allow)?,
+                            deny: decimal(overwrite.deny)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Failure>>()?;
+                Ok(Channel {
+                    id: channel.id,
+                    overwrites,
+                })
+            })
+            .collect::<Result<Vec<_>, Failure>>()?;
+        let config = Config {
+            revision,
+            roles,
+            assignments,
+            channels,
+        };
+        Ok(config)
+    }
+
+    fn roles_response(
+        &self,
+        session: &mut ClientSession,
+        grant: &Grant,
+        config: &Config,
+    ) -> MongoResult<Value> {
+        let active = |id: &str| {
+            let member = Member {
+                scope: self.store.scope,
+                id,
+            };
+            self.store
+                .read(session, "members", rows::member_key(member))
+                .ok()
+                .flatten()
+                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
+                    Membership::Active { generation, .. } => Some(generation),
+                    _ => None,
+                })
+        };
+        roles::validate(config, active).map_err(|_| corrupt())?;
+        let (owner, _) = self.store.ownership_binding(session)?;
+        let permissions = roles::permissions(
+            config,
+            Some((&grant.member, grant.revision)),
+            Some(&owner),
+            "general",
+            Action::Send,
+        )
+        .map_err(|_| corrupt())?;
+        Ok(json!({
+            "ok": true,
+            "revision": config.revision,
+            "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
+            "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
+            "channels": config.channels.iter().map(|channel| json!({"id":channel.id,"overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":permissions == roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES}]
+        }))
+    }
+
     fn dispatch(&mut self, cmd: Command) -> Reply {
         match cmd {
             Command::Ping {} => {
                 let direct = self.store.ready().map_err(|_| Failure::Unavailable)?;
                 Ok(json!({"ok":true, "origin":self.store.scope.origin,
                     "communityId":self.store.scope.community_id, "direct":direct}))
+            }
+            Command::Settings {} => {
+                let settings = self.store.settings()?;
+                let mut branding = serde_json::Map::from_iter([
+                    ("version".to_owned(), json!(1)),
+                ]);
+                if let Some(description) = settings.description {
+                    branding.insert("description".to_owned(), json!(description));
+                }
+                if let Some(icon) = settings.icon {
+                    branding.insert("icon".to_owned(), json!(icon));
+                }
+                Ok(json!({
+                    "ok": true,
+                    "name": settings.name,
+                    "branding": branding
+                }))
+            }
+            Command::Roles { session } => self.authorized(session, |s, grant| {
+                let config = self.store.roles(s)?;
+                Ok(Ok(self.roles_response(s, grant, &config)?))
+            }),
+            Command::ReplaceRoles { session, revision, roles, assignments, channels } => {
+                let config = self.config_from_wire(revision, roles, assignments, channels)?;
+                self.owner_authorized(session, |s, _state, grant| {
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    if owner != grant.member || owner_generation != grant.revision {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let current = self.store.roles(s)?;
+                    if current.revision != config.revision { return Ok(Err(Failure::Conflict)); }
+                    if current.assignments.iter().any(|assignment| assignment.member == grant.member) &&
+                        !config.assignments.iter().any(|assignment| assignment.member == grant.member) {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    self.store.replace_roles(s, &current, &config)?;
+                    Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
+                })
             }
             Command::Resume {
                 member,
@@ -375,7 +641,13 @@ impl Worker<'_> {
                 {
                     return Err(Failure::Invalid);
                 }
-                self.owner_authorized(session, |session, state, grant| {
+                let allow_retry = self.completed_transfers.get(&session.0).is_some_and(|receipt| {
+                    receipt.target == target
+                        && receipt.target_generation == target_generation
+                        && receipt.revision == revision
+                });
+                let committed = Cell::new(false);
+                let reply = self.owner_authorized(session, |session, state, grant| {
                     let actor = Member {
                         scope: self.store.scope,
                         id: &grant.member,
@@ -392,17 +664,34 @@ impl Worker<'_> {
                         target_member,
                         target_generation,
                         revision,
+                        allow_retry,
                     )?;
                     Ok(match outcome {
-                        TransferOutcome::Committed { revision, retry } => Ok(json!({
+                        TransferOutcome::Committed { revision, retry } => {
+                            if !retry {
+                                committed.set(true);
+                            }
+                            Ok(json!({
                             "ok": true,
                             "member": target,
                             "revision": revision,
                             "retry": retry
-                        })),
+                            }))
+                        }
                         TransferOutcome::Denied => Err(Failure::Denied),
                     })
-                })
+                })?;
+                if committed.get() {
+                    self.completed_transfers.insert(
+                        session.0,
+                        TransferReceipt {
+                            target,
+                            target_generation,
+                            revision,
+                        },
+                    );
+                }
+                Ok(reply)
             }
             Command::Post {
                 session,
@@ -414,6 +703,14 @@ impl Worker<'_> {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let owner = self.store.ownership_state(s)?.owner;
+                    let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::Send)
+                        .map_err(|_| corrupt())?;
+                    if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+                        != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES) {
+                        return Ok(Err(Failure::Denied));
+                    }
                     self.store.post(s, &grant.member, &nonce, &content)
                 })
             }
@@ -421,7 +718,17 @@ impl Worker<'_> {
                 if channel != chat::CHANNEL {
                     return Err(Failure::Invalid);
                 }
-                self.authorized(session, |s, _| Ok(Ok(self.store.history(s)?)))
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let owner = self.store.ownership_state(s)?.owner;
+                    let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::History)
+                        .map_err(|_| corrupt())?;
+                    if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+                        != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY) {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    Ok(Ok(self.store.history(s)?))
+                })
             }
         }
     }

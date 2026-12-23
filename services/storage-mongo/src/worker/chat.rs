@@ -50,6 +50,10 @@ fn timestamp(value: DateTime) -> MongoResult<String> {
     ))
 }
 
+fn bucket(value: DateTime) -> i64 {
+    value.timestamp_millis().div_euclid(86_400_000)
+}
+
 fn field<'a>(doc: &'a Document, name: &str) -> MongoResult<&'a str> {
     doc.get_str(name).map_err(|_| corrupt())
 }
@@ -161,12 +165,48 @@ impl Store<'_> {
         key
     }
 
+    fn message_bounds(&self) -> Document {
+        doc! {"_id":{"$gte":self.message_key(1),"$lte":self.message_key(i64::MAX)}}
+    }
+
+    /// The highest persisted sequence in this channel. `chat_counters.next`
+    /// is a scope-wide write fence, not a per-channel message count.
+    fn channel_latest(&self, session: &mut ClientSession) -> MongoResult<i64> {
+        let mut cursor = self
+            .db
+            .collection::<Document>("messages")
+            .find(self.message_bounds())
+            .sort(doc! {"_id":-1})
+            .limit(1)
+            .session(&mut *session)
+            .run()?;
+        let Some(row) = cursor.next(session) else {
+            return Ok(0);
+        };
+        let row = row?;
+        let key = row.get_document("_id").map_err(|_| corrupt())?;
+        let seq = key.get_i64("seq").map_err(|_| corrupt())?;
+        exact_key(&row, self.message_key(seq))?;
+        if seq <= 0 {
+            return Err(corrupt());
+        }
+        Ok(seq)
+    }
+
     fn message(&self, row: &Document, seq: i64) -> MongoResult<Message> {
         exact_key(row, self.message_key(seq))?;
+        let message_id = seq.to_string();
         let author = field(row, "author")?;
         let content = field(row, "content")?;
         let at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        if row.len() != 4 || !pairwise(author) || !valid_content(content) || seq <= 0 {
+        if !matches!(row.len(), 4 | 6)
+            || (row.len() == 6
+                && (row.get_str("messageId") != Ok(message_id.as_str())
+                    || row.get_i64("bucket").is_err()))
+            || !pairwise(author)
+            || !valid_content(content)
+            || seq <= 0
+        {
             return Err(corrupt());
         }
         Ok(Message {
@@ -179,13 +219,15 @@ impl Store<'_> {
 
     pub(super) fn history(&self, session: &mut ClientSession) -> MongoResult<Value> {
         let mut people = self.roster(session)?;
-        let latest = self.counter(session)?;
+        // The shared counter remains the liveness/fence check even though a
+        // channel's positions are derived from its own message keys.
+        let _ = self.counter(session)?;
+        let latest = self.channel_latest(session)?;
         let mut messages = Vec::new();
-        let bounds = doc! {"_id":{"$gte":self.message_key(1),"$lte":self.message_key(i64::MAX)}};
         let mut cursor = self
             .db
             .collection::<Document>("messages")
-            .find(bounds)
+            .find(self.message_bounds())
             .sort(doc! {"_id":-1})
             .limit(PAGE)
             .session(&mut *session)
@@ -219,10 +261,18 @@ impl Store<'_> {
         key.insert("author", author);
         key.insert("nonce", nonce);
         let hash = hex::encode(Sha256::digest(content.as_bytes()));
-        let last = self.counter(session)?;
+        // The scope counter is still the shared write fence, but each
+        // channel's sequence is derived from that channel's messages.
+        let seen = self.counter(session)?;
         if let Some(receipt) = self.read(session, "nonces", key.clone())? {
             let seq = receipt.get_i64("seq").map_err(|_| corrupt())?;
-            if receipt.len() != 3 || !(1..=last).contains(&seq) {
+            let message_id = seq.to_string();
+            if !matches!(receipt.len(), 3 | 5)
+                || (receipt.len() == 5
+                    && (receipt.get_str("messageId") != Ok(message_id.as_str())
+                        || receipt.get_i64("bucket").is_err()))
+                || seq <= 0
+            {
                 return Err(corrupt());
             }
             let row = self
@@ -259,15 +309,19 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::RateLimited));
         }
-        let seq = last.checked_add(1).ok_or_else(corrupt)?;
-        let row =
-            doc! {"_id":self.message_key(seq),"author":author,"content":content,"createdAt":now};
+        let _ = seen.checked_add(1).ok_or_else(corrupt)?;
+        let seq = self
+            .channel_latest(session)?
+            .checked_add(1)
+            .ok_or_else(corrupt)?;
+        let row = doc! {"_id":self.message_key(seq),"author":author,"content":content,
+        "createdAt":now,"messageId":seq.to_string(),"bucket":bucket(now)};
         let msg = self.message(&row, seq)?;
-        self.advance(session, last, doc! {"next":1_i64})?;
+        self.advance(session, seen, doc! {"next":1_i64})?;
         messages.insert_one(row).session(&mut *session).run()?;
         self.db
             .collection::<Document>("nonces")
-            .insert_one(doc! {"_id":key,"seq":seq,"hash":hash})
+            .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(now)})
             .session(session)
             .run()?;
         Ok(Ok(json!({"ok":true,"message":msg,"replay":false})))

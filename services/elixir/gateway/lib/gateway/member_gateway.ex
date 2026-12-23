@@ -64,9 +64,10 @@ defmodule Intercord.Gateway.MemberGateway do
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
 
   defp dispatch(_, config, "GET", @community) do
-    with {:ok, direct} <- policy(config) do
+    with {:ok, direct} <- policy(config),
+         {:ok, settings} <- settings(config) do
       {:ok,
-       %{id: config.community, name: Retro.name(), branding: Retro.branding(), membership: %{version: 1, direct: direct}}}
+       %{id: config.community, name: settings["name"], branding: settings["branding"], membership: %{version: 1, direct: direct}}}
     end
   end
 
@@ -152,6 +153,30 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, _, "GET", @community <> "/roles") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, response} <- MemberStore.request(%{op: "roles", session: session}),
+         true <- valid_roles_response?(response) do
+      {:ok, response}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "PUT", @community <> "/roles") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- roles_command(fields, session),
+         {:ok, %{"revision" => revision}} when is_integer(revision) and revision in 1..@max_revision <-
+           MemberStore.request(command) do
+      {:ok, %{revision: revision}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
@@ -196,6 +221,60 @@ defmodule Intercord.Gateway.MemberGateway do
         {:error, 503}
     end
   end
+
+  defp settings(_config) do
+    case MemberStore.request(%{op: "settings"}) do
+      {:ok, %{"name" => name, "branding" => branding}}
+      when is_binary(name) and is_map(branding) ->
+        with true <- valid_name?(name),
+             {:ok, branding} <- valid_branding(branding) do
+          {:ok, %{"name" => name, "branding" => branding}}
+        else
+          _ -> {:error, 503}
+        end
+
+      _ ->
+        {:error, 503}
+    end
+  end
+
+  defp valid_name?(name) do
+    trimmed = String.trim(name)
+    String.length(trimmed) in 1..100 and not String.match?(name, ~r/[\x00-\x1F\x7F]/)
+  end
+
+  defp valid_branding(%{"version" => 1} = branding) do
+    with true <- map_size(branding) in 1..3,
+         true <- Map.keys(branding) -- ["version", "description", "icon"] == [],
+         true <- valid_description?(Map.get(branding, "description")),
+         true <- valid_optional_icon?(Map.get(branding, "icon")) do
+      {:ok, Map.reject(branding, fn {_key, value} -> is_nil(value) end)}
+    else
+      _ -> {:error, 503}
+    end
+  end
+
+  defp valid_branding(_), do: {:error, 503}
+
+  defp valid_description?(nil), do: true
+  defp valid_description?(description) when is_binary(description),
+    do: String.length(String.trim(description)) in 1..160
+  defp valid_description?(_), do: false
+
+  defp valid_optional_icon?(nil), do: true
+  defp valid_optional_icon?(icon), do: valid_icon?(icon)
+
+  defp valid_icon?(icon) when is_binary(icon) do
+    case URI.parse(icon) do
+      %URI{scheme: "https", host: host, userinfo: nil, fragment: nil} when is_binary(host) ->
+        String.length(icon) <= 2048 and not String.match?(icon, ~r/[\s\x00-\x1F\x7F]/)
+
+      _ ->
+        false
+    end
+  end
+
+  defp valid_icon?(_), do: false
 
   defp join_command(fields, revision) when map_size(fields) == 2,
     do: {:ok, %{op: "join", revision: revision}}
@@ -334,6 +413,28 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp transfer_command(_, _), do: {:error, 422}
+
+  defp roles_command(%{"revision" => revision, "roles" => roles, "assignments" => assignments, "channels" => channels} = fields, session)
+       when map_size(fields) == 4 and is_integer(revision) and revision in 0..@max_revision and
+              is_list(roles) and is_list(assignments) and is_list(channels) do
+    if length(roles) <= 250 and length(assignments) <= 256 and length(channels) == 1 and
+         Enum.all?(roles, &is_map/1) and Enum.all?(assignments, &is_map/1) and Enum.all?(channels, &is_map/1),
+       do: {:ok, %{op: "replace_roles", session: session, revision: revision, roles: roles, assignments: assignments, channels: channels}},
+       else: {:error, 422}
+  end
+
+  defp roles_command(_, _), do: {:error, 422}
+
+  defp valid_roles_response?(%{"revision" => revision, "roles" => roles, "assignments" => assignments,
+                              "channels" => channels, "effectivePermissions" => effective} = response)
+       when map_size(response) == 5 and is_integer(revision) and revision in 0..@max_revision and
+              is_list(roles) and is_list(assignments) and is_list(channels) and is_list(effective) do
+    length(roles) in 1..250 and length(assignments) <= 256 and length(channels) == 1 and
+      Enum.all?(roles, &is_map/1) and Enum.all?(assignments, &is_map/1) and
+      Enum.all?(channels, &is_map/1) and Enum.all?(effective, &is_map/1)
+  end
+
+  defp valid_roles_response?(_), do: false
 
   defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
     Enum.all?(targets, fn
