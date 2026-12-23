@@ -15,7 +15,9 @@ use intercord_storage::ownership::{
 };
 use mongodb::{
     bson::{doc, DateTime, Document},
-    error::{Error, Result as MongoResult, UNKNOWN_TRANSACTION_COMMIT_RESULT},
+    error::{
+        Error, ErrorKind, Result as MongoResult, WriteFailure, UNKNOWN_TRANSACTION_COMMIT_RESULT,
+    },
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
@@ -55,6 +57,7 @@ struct Snapshot<'a> {
     joins: i64,
     membership: Membership<'a>,
     persisted: bool,
+    discord_id: Option<String>,
 }
 
 struct OwnershipState {
@@ -70,6 +73,30 @@ pub(crate) enum TransferOutcome {
 }
 
 struct CompareMiss;
+
+pub(crate) fn valid_discord_id(value: &str) -> bool {
+    if !(1..=20).contains(&value.len()) {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    bytes[0] != b'0'
+        && bytes[0].is_ascii_digit()
+        && bytes[1..].iter().all(u8::is_ascii_digit)
+        && value.parse::<u64>().is_ok()
+}
+
+fn member_write(error: Error, canonical: bool) -> Error {
+    if canonical
+        && matches!(
+            error.kind.as_ref(),
+            ErrorKind::Write(WriteFailure::WriteError(write)) if write.code == 11000
+        )
+    {
+        Error::custom(StoreError::Conflict)
+    } else {
+        error
+    }
+}
 
 fn changed(result: UpdateResult) -> MongoResult<()> {
     match (result.matched_count, result.modified_count) {
@@ -112,9 +139,30 @@ impl<'a> Store<'a> {
     }
 
     /// Read a consistent view without joining. An absent row on a configured
-    /// scope means a new member only after a successful read.
+    /// scope means a new member only after a successful read. This compatibility
+    /// path does not bind or verify a canonical Discord identity.
     pub fn recover(&self, member: Member<'_>) -> Result<State, StoreError> {
-        self.transaction(member, |_, state| {
+        self.recover_mode(member, None)
+    }
+
+    /// Read without joining while binding a legacy row or verifying that the
+    /// member's persisted canonical Discord identity matches the verified proof.
+    pub fn recover_bound(&self, member: Member<'_>, discord_id: &str) -> Result<State, StoreError> {
+        if !valid_discord_id(discord_id) {
+            return Err(StoreError::Invalid);
+        }
+        self.recover_mode(member, Some(discord_id))
+    }
+
+    fn recover_mode(
+        &self,
+        member: Member<'_>,
+        discord_id: Option<&str>,
+    ) -> Result<State, StoreError> {
+        self.transaction(member, |session, mut state| {
+            if let Some(discord_id) = discord_id {
+                self.bind_discord(session, member, discord_id, &mut state)?;
+            }
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
                 Membership::Active { generation, .. } => State::Active(generation),
@@ -123,9 +171,144 @@ impl<'a> Store<'a> {
     }
 
     /// Request an explicit join. Replay the same request after a lost response,
-    /// never a refreshed generation or a different admission method.
+    /// never a refreshed generation or a different admission method. This
+    /// compatibility path does not bind or verify a canonical Discord identity.
     pub fn admit(&self, request: Request<'_>) -> Result<Admission, StoreError> {
-        self.admit_checked(request, |_, _| Ok(()))
+        self.admit_checked(request, None, |_, _| Ok(()))
+    }
+
+    /// Admit a member while transactionally binding or verifying the canonical
+    /// Discord identity from the signed proof.
+    pub fn admit_bound(
+        &self,
+        request: Request<'_>,
+        discord_id: &str,
+    ) -> Result<Admission, StoreError> {
+        if !valid_discord_id(discord_id) {
+            return Err(StoreError::Invalid);
+        }
+        self.admit_checked(request, Some(discord_id), |_, _| Ok(()))
+    }
+
+    fn discord_owners(
+        &self,
+        session: &mut ClientSession,
+        discord_id: &str,
+    ) -> MongoResult<Vec<String>> {
+        let mut cursor = self
+            .db
+            .collection::<Document>("members")
+            .find(doc! {
+                "_id.origin": self.scope.origin,
+                "_id.community": self.scope.community_id,
+                "discord_id": discord_id,
+            })
+            .limit(2)
+            .session(&mut *session)
+            .run()?;
+        let mut owners = Vec::new();
+        while let Some(row) = cursor.next(&mut *session) {
+            let row = row?;
+            let key = row
+                .get_document("_id")
+                .map_err(|_| Error::custom(StoreError::Corrupt))?;
+            let id = key
+                .get_str("member")
+                .map_err(|_| Error::custom(StoreError::Corrupt))?;
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            if !valid_member(member) || key != &rows::member_key(member) {
+                return Err(Error::custom(StoreError::Corrupt));
+            }
+            let _ = rows::membership(member, Some(&row)).map_err(Error::custom)?;
+            if rows::discord_id(&row).map_err(Error::custom)?.as_deref() != Some(discord_id) {
+                return Err(Error::custom(StoreError::Corrupt));
+            }
+            owners.push(id.to_owned());
+        }
+        Ok(owners)
+    }
+
+    /// Bind a legacy row or verify an existing one-to-one canonical mapping.
+    /// The caller must already be inside a transaction with `state` read from
+    /// the same snapshot. Modern exact retries perform no write; only a legacy
+    /// row without the field is atomically upgraded.
+    fn bind_discord(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        discord_id: &str,
+        state: &mut Snapshot<'_>,
+    ) -> MongoResult<()> {
+        let owners = self.discord_owners(session, discord_id)?;
+        if owners.len() > 1 {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        match state.discord_id.as_deref() {
+            Some(stored) if stored != discord_id => Err(Error::custom(StoreError::Conflict)),
+            Some(_) => {
+                if owners.len() != 1 || owners[0].as_str() != member.id {
+                    return Err(Error::custom(StoreError::Corrupt));
+                }
+                Ok(())
+            }
+            None => {
+                if let Some(owner) = owners.first() {
+                    if owner.as_str() != member.id {
+                        return Err(Error::custom(StoreError::Conflict));
+                    }
+                    return Err(Error::custom(StoreError::Corrupt));
+                }
+                if state.persisted {
+                    let (active, generation) = match state.membership {
+                        Membership::Inactive { generation, .. } => (false, generation),
+                        Membership::Active { generation, .. } => (true, generation),
+                    };
+                    let id = rows::member_key(member);
+                    let result = self
+                        .db
+                        .collection::<Document>("members")
+                        .update_one(
+                            doc! {
+                                "_id": &id,
+                                "active": active,
+                                "generation": generation,
+                                "discord_id": { "$exists": false },
+                            },
+                            doc! { "$set": { "discord_id": discord_id } },
+                        )
+                        .session(&mut *session)
+                        .run()
+                        .map_err(|error| member_write(error, true))?;
+                    changed(result)?;
+                }
+                state.discord_id = Some(discord_id.to_owned());
+                Ok(())
+            }
+        }
+    }
+
+    /// Recheck the persisted scoped mapping on every authorized operation.
+    /// A missing or reassigned mapping denies; an ambiguous mapping is corrupt.
+    pub(crate) fn verify_discord_binding(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        discord_id: &str,
+    ) -> MongoResult<()> {
+        if !valid_discord_id(discord_id) {
+            return Err(Error::custom(StoreError::Denied));
+        }
+        let owners = self.discord_owners(session, discord_id)?;
+        if owners.len() > 1 {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        match owners.first() {
+            Some(owner) if owner.as_str() == member.id => Ok(()),
+            _ => Err(Error::custom(StoreError::Denied)),
+        }
     }
 
     /// Read one consistent owner snapshot in the same transaction as the
@@ -349,13 +532,19 @@ impl<'a> Store<'a> {
     }
 
     // The port can veto a new admission inside the transaction (e.g. an
-    // expired assertion or a full community). Exact retries do not write.
+    // expired assertion or a full community). An exact retry for a modern
+    // bound row does not write; the first binding of a legacy row is the sole
+    // retry-time upgrade.
     fn admit_checked(
         &self,
         request: Request<'_>,
+        discord_id: Option<&str>,
         before_commit: impl Fn(&mut ClientSession, bool) -> MongoResult<()>,
     ) -> Result<Admission, StoreError> {
-        self.transaction(request.member, |session, state| {
+        self.transaction(request.member, |session, mut state| {
+            if let Some(discord_id) = discord_id {
+                self.bind_discord(session, request.member, discord_id, &mut state)?;
+            }
             // An exact retry does not depend on the invite still existing.
             let invite = match (state.membership, request.method) {
                 (Membership::Inactive { .. }, Method::Invite(digest)) => {
@@ -434,6 +623,12 @@ impl<'a> Store<'a> {
                     let row = self.read(session, "members", rows::member_key(member))?;
                     let membership =
                         rows::membership(member, row.as_ref()).map_err(Error::custom)?;
+                    let discord_id = row
+                        .as_ref()
+                        .map(rows::discord_id)
+                        .transpose()
+                        .map_err(Error::custom)?
+                        .flatten();
                     operation(
                         session,
                         Snapshot {
@@ -441,6 +636,7 @@ impl<'a> Store<'a> {
                             joins,
                             membership,
                             persisted: row.is_some(),
+                            discord_id,
                         },
                     )
                 })
@@ -498,19 +694,34 @@ impl<'a> Store<'a> {
 
         let members = self.db.collection::<Document>("members");
         let id = rows::member_key(receipt.member);
-        let active = rows::active(receipt, generation);
+        let active = match state.discord_id.as_deref() {
+            Some(discord_id) => rows::active_bound(receipt, generation, discord_id),
+            None => rows::active(receipt, generation),
+        };
         if state.persisted {
-            let inactive = doc! {
+            let mut selector = doc! {
                 "_id": &id, "active": false, "generation": receipt.previous_generation
             };
-            changed(
-                members
-                    .replace_one(inactive, active)
-                    .session(&mut *session)
-                    .run()?,
-            )?;
+            match state.discord_id.as_deref() {
+                Some(discord_id) => {
+                    selector.insert("discord_id", discord_id);
+                }
+                None => {
+                    selector.insert("discord_id", doc! { "$exists": false });
+                }
+            }
+            let result = members
+                .replace_one(selector, active)
+                .session(&mut *session)
+                .run()
+                .map_err(|error| member_write(error, state.discord_id.is_some()))?;
+            changed(result)?;
         } else {
-            members.insert_one(active).session(&mut *session).run()?;
+            members
+                .insert_one(active)
+                .session(&mut *session)
+                .run()
+                .map_err(|error| member_write(error, state.discord_id.is_some()))?;
         }
         self.db
             .collection::<Document>("audit")

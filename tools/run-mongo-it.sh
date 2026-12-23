@@ -78,11 +78,13 @@ run_phase() {
 run_phase source last_invite_transaction
 run_phase target fresh_replica_restore
 run_phase adapter adapter::atomic_admission
+run_phase binding adapter::canonical_discord_binding
 
 # Require every named pass even if an entire phase is accidentally omitted.
 grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
 grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
 grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
+grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result"
 
 # Exercise the gateway's real executable against isolated authenticated
 # single-member replicas. Each test owns its database and verifies the worker
@@ -95,6 +97,7 @@ grep -Fxq 'test two_members_and_restart ... ok' "$work/port-two-members.result"
 grep -q '^test result: ok\. 1 passed;' "$work/port-two-members.result"
 
 for test_name in \
+    canonical_discord_identity_binding \
     durable_roles_update_permissions_atomically \
     departure_strips_assignments_and_member_overwrites \
     history_and_post_use_channel_local_sequences \

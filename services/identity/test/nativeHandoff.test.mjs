@@ -140,7 +140,8 @@ test("a mismatched operator, community or invalid subject retires that publicati
     const owner = {};
     for (const [destination, subject] of [
         [{ ...target, origin: "https://other.example" }, "202"], [{ ...target, communityId: "Retro" }, "202"],
-        [target, "0202"], [target, "18446744073709551616"], [target, { id: "202" }]
+        [target, "0"], [target, "0202"], [target, "-202"], [target, "+202"], [target, " 202"], [target, "202 "],
+        [target, "20a"], [target, "100000000000000000000"], [target, "18446744073709551616"], [target, { id: "202" }]
     ]) {
         const request = handoff.begin(owner, target, challenge(proofA));
         assert.throws(() => request.publish(destination, subject), denied);

@@ -9,13 +9,15 @@ use intercord_storage_mongo::{
     Admission::{self, Committed, Retry},
     State::{Active, Inactive},
     Store,
-    StoreError::{self, Corrupt, Denied, Unavailable},
+    StoreError::{self, Conflict, Corrupt, Denied, Invalid, Unavailable},
 };
 use mongodb::{
     bson::{doc, DateTime, RawDocumentBuf},
     error::Result as MongoResult,
     event::{command::CommandEvent, EventHandler},
+    options::IndexOptions,
     sync::Client,
+    IndexModel,
 };
 use std::{
     sync::{Arc, Condvar, Mutex},
@@ -174,6 +176,270 @@ fn atomic_admission() -> MongoResult<()> {
     client.clone().shutdown().run();
     assert_eq!(disconnected.recover(winner.member), Err(Unavailable));
     assert_eq!(disconnected.admit(winner), Err(Unavailable));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a fresh adapter replica set from tools/run-mongo-it.sh"]
+fn canonical_discord_binding() -> MongoResult<()> {
+    let (client, _) = replica::start("binding")?;
+    let members = rows(&client, "members");
+    members
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! {"_id.origin":1,"_id.community":1,"discord_id":1})
+                .options(
+                    IndexOptions::builder()
+                        .name("scoped_canonical_discord_id".to_string())
+                        .unique(true)
+                        .partial_filter_expression(doc! {
+                            "discord_id": {"$type": "string"}
+                        })
+                        .build(),
+                )
+                .build(),
+        )
+        .run()?;
+    rows(&client, "policies")
+        .insert_many(vec![
+            doc! {"_id":key(HOST),"direct":true,"joins":0_i64},
+            doc! {"_id":key(OTHER_HOST),"direct":true,"joins":0_i64},
+            doc! {"_id":key(OTHER_COMMUNITY),"direct":true,"joins":0_i64},
+        ])
+        .run()?;
+    let db = client.database("intercord_test");
+    for name in ["audit", "ownership"] {
+        db.run_command(doc! {"create": name}).run()?;
+    }
+
+    let writes = Arc::new(Mutex::new(0_usize));
+    let counted = writes.clone();
+    let mut options = replica::options()?;
+    options.command_event_handler = Some(EventHandler::callback(move |event| {
+        if let CommandEvent::Started(event) = event {
+            if matches!(
+                event.command_name.as_str(),
+                "insert" | "update" | "delete" | "findAndModify" | "bulkWrite"
+            ) {
+                *counted.lock().unwrap() += 1;
+            }
+        }
+    }));
+    let observed = Client::with_options(options)?;
+    let store = Store::new(&observed, "intercord_test", HOST);
+    let alice = Request {
+        method: Method::Direct,
+        ..request(HOST, "alice")
+    };
+    let bob = Request {
+        method: Method::Direct,
+        ..request(HOST, "bob")
+    };
+    let alice_id = "810000000000000001";
+    let bob_id = "810000000000000002";
+
+    // Confirmed absence is not a write; the first join binds the mapping.
+    assert_eq!(store.recover_bound(alice.member, alice_id), Ok(Inactive(0)));
+    assert_eq!(*writes.lock().unwrap(), 0, "absent resume wrote");
+    assert_eq!(
+        members.count_documents(doc! {}).run()?,
+        0,
+        "resume must not insert a member"
+    );
+    assert_eq!(store.admit_bound(alice, alice_id), Ok(Committed(1)));
+    assert!(*writes.lock().unwrap() > 0, "first bind did not write");
+    let alice_row = members
+        .find_one(doc! {"_id": member_key(alice.member)})
+        .run()?
+        .unwrap();
+    assert_eq!(alice_row.get_str("discord_id"), Ok(alice_id));
+    assert_eq!(alice_row.get_bool("active"), Ok(true));
+
+    // Modern exact retries and reads verify without writing.
+    *writes.lock().unwrap() = 0;
+    assert_eq!(store.admit_bound(alice, alice_id), Ok(Retry(1)));
+    assert_eq!(*writes.lock().unwrap(), 0, "exact retry wrote");
+    *writes.lock().unwrap() = 0;
+    assert_eq!(store.recover_bound(alice.member, alice_id), Ok(Active(1)));
+    assert_eq!(*writes.lock().unwrap(), 0, "bound resume wrote");
+
+    // A conflicting ID for the same member never overwrites the mapping.
+    assert_eq!(store.recover_bound(alice.member, bob_id), Err(Conflict));
+    assert_eq!(store.admit_bound(alice, bob_id), Err(Conflict));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(alice.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(alice_id)
+    );
+
+    // Another member in the same scope cannot claim the mapping, and the
+    // unique partial index rejects a direct duplicate write.
+    assert_eq!(store.admit_bound(bob, alice_id), Err(Conflict));
+    assert_eq!(
+        members
+            .count_documents(doc! {"_id": member_key(bob.member)})
+            .run()?,
+        0
+    );
+    assert!(members
+        .insert_one(doc! {
+            "_id": member_key(bob.member), "active": false, "generation": 0_i64,
+            "discord_id": alice_id
+        })
+        .run()
+        .is_err());
+
+    // A legacy active row is upgraded by an exact retry without an audit event.
+    let carol = Request {
+        method: Method::Direct,
+        ..request(HOST, "carol")
+    };
+    let carol_id = "810000000000000003";
+    members
+        .insert_one(doc! {
+            "_id": member_key(carol.member), "active": true, "generation": 1_i64,
+            "receipt": {"previous": 0_i64, "direct": true}
+        })
+        .run()?;
+    assert_eq!(store.admit_bound(carol, carol_id), Ok(Retry(1)));
+    let carol_row = members
+        .find_one(doc! {"_id": member_key(carol.member)})
+        .run()?
+        .unwrap();
+    assert_eq!(carol_row.get_str("discord_id"), Ok(carol_id));
+    assert_eq!(
+        rows(&client, "audit")
+            .count_documents(doc! {"_id.member": member_key(carol.member)})
+            .run()?,
+        0
+    );
+
+    // A legacy inactive row is upgraded on resume, then keeps the mapping on
+    // admission.
+    let dave = Request {
+        method: Method::Direct,
+        ..request(HOST, "dave")
+    };
+    let dave_id = "810000000000000004";
+    members
+        .insert_one(doc! {
+            "_id": member_key(dave.member), "active": false, "generation": 0_i64
+        })
+        .run()?;
+    assert_eq!(store.recover_bound(dave.member, dave_id), Ok(Inactive(0)));
+    assert_eq!(store.admit_bound(dave, dave_id), Ok(Committed(1)));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(dave.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(dave_id)
+    );
+
+    // The same canonical public ID is independent when only the origin differs
+    // and when only the community differs, even with the same host-local key.
+    let other = Store::new(&observed, "intercord_test", OTHER_HOST);
+    let other_alice = Request {
+        method: Method::Direct,
+        ..request(OTHER_HOST, "alice")
+    };
+    assert_eq!(
+        other.recover_bound(other_alice.member, alice_id),
+        Ok(Inactive(0))
+    );
+    assert_eq!(other.admit_bound(other_alice, alice_id), Ok(Committed(1)));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(other_alice.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(alice_id)
+    );
+    let other_community = Store::new(&observed, "intercord_test", OTHER_COMMUNITY);
+    let community_alice = Request {
+        method: Method::Direct,
+        ..request(OTHER_COMMUNITY, "alice")
+    };
+    assert_eq!(
+        other_community.recover_bound(community_alice.member, alice_id),
+        Ok(Inactive(0))
+    );
+    assert_eq!(
+        other_community.admit_bound(community_alice, alice_id),
+        Ok(Committed(1))
+    );
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(community_alice.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(alice_id)
+    );
+
+    // Every store entry point rejects malformed canonical IDs before touching
+    // the database; persisted malformed values are corrupt, never legacy.
+    for bad in [
+        "",
+        "0",
+        "01",
+        "-1",
+        "+1",
+        " 1",
+        "1 ",
+        "1a",
+        "100000000000000000000",
+        "18446744073709551616",
+    ] {
+        assert_eq!(store.recover_bound(alice.member, bad), Err(Invalid));
+        assert_eq!(store.admit_bound(alice, bad), Err(Invalid));
+    }
+    let mallory = Request {
+        method: Method::Direct,
+        ..request(HOST, "mallory")
+    };
+    members
+        .insert_one(doc! {
+            "_id": member_key(mallory.member), "active": false, "generation": 0_i64,
+            "discord_id": "01"
+        })
+        .run()?;
+    assert_eq!(
+        store.recover_bound(mallory.member, "810000000000000005"),
+        Err(Corrupt)
+    );
+
+    // Without the unique index, two scoped owners are ambiguous and fail
+    // closed rather than choosing one.
+    members.drop_index("scoped_canonical_discord_id").run()?;
+    let frank = Request {
+        method: Method::Direct,
+        ..request(HOST, "frank")
+    };
+    let grace = Request {
+        method: Method::Direct,
+        ..request(HOST, "grace")
+    };
+    let ambiguous = "810000000000000006";
+    members
+        .insert_many(vec![
+            doc! {
+                "_id": member_key(frank.member), "active": false, "generation": 0_i64,
+                "discord_id": ambiguous
+            },
+            doc! {
+                "_id": member_key(grace.member), "active": false, "generation": 0_i64,
+                "discord_id": ambiguous
+            },
+        ])
+        .run()?;
+    assert_eq!(store.recover_bound(frank.member, ambiguous), Err(Corrupt));
+    assert_eq!(store.admit_bound(frank, ambiguous), Err(Corrupt));
     Ok(())
 }
 

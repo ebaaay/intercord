@@ -101,14 +101,35 @@ fn hash(seed: &str) -> String {
     hex::encode(Sha256::digest(seed.as_bytes()))
 }
 
+fn canonical(member: &str) -> String {
+    let digest = Sha256::digest(member.as_bytes());
+    let raw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    if raw == 0 {
+        "1".to_owned()
+    } else {
+        raw.to_string()
+    }
+}
+
 fn proof(member: &str, seed: &str, revision: Option<i64>) -> Value {
-    let mut body = json!({"op":"resume","member":member,"proof":hash(&format!("proof.{seed}")),
+    proof_with_discord(member, seed, revision, &canonical(member))
+}
+
+fn proof_with_discord(member: &str, seed: &str, revision: Option<i64>, discord_id: &str) -> Value {
+    let mut body = json!({"op":"resume","member":member,"discord_id":discord_id,
+        "proof":hash(&format!("proof.{seed}")),
         "expires":DateTime::now().timestamp_millis()+115_000,"session":hash(seed)});
     if let Some(generation) = revision {
         body["op"] = json!("join");
         body["revision"] = json!(generation);
     }
     body
+}
+
+fn member_key(member: &str) -> Document {
+    let mut id = key();
+    id.insert("member", member);
+    id
 }
 
 fn post(seed: &str, content: &str) -> Value {
@@ -159,6 +180,198 @@ fn persisted(db: &Database, posts: u64) {
         assert!(nonce.get_str("messageId").is_ok());
         assert!(nonce.get_i64("bucket").is_ok());
     }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn canonical_discord_identity_binding() {
+    let fixture = Fixture::create();
+    let a = format!("m_{}", "a".repeat(43));
+    let b = format!("m_{}", "b".repeat(43));
+    let c = format!("m_{}", "c".repeat(43));
+    let d = format!("m_{}", "d".repeat(43));
+    let a_id = canonical(&a);
+    let b_id = canonical(&b);
+    let db = fixture.database();
+    let members = db.collection::<Document>("members");
+    let audit = db.collection::<Document>("audit");
+    // The first admitted member becomes the scoped owner, and an owner cannot
+    // leave until ownership is transferred. Seed an operator-backfilled owner
+    // so departure below exercises an ordinary member.
+    let owner = format!("m_{}", "e".repeat(43));
+    db.collection::<Document>("ownership")
+        .insert_one(doc! {
+            "_id": key(), "member": owner, "generation": 1_i64, "revision": 0_i64
+        })
+        .run()
+        .checked();
+    let mut port = Port::start(&fixture);
+
+    // Malformed canonical IDs are rejected by the wire before any dispatch.
+    let mut malformed = proof(&a, "malformed", None);
+    malformed["discord_id"] = json!("01");
+    port.reject(malformed, "invalid");
+    let mut missing = proof(&a, "missing", None);
+    missing.as_object_mut().unwrap().remove("discord_id");
+    port.reject(missing, "invalid");
+    assert_eq!(members.count_documents(doc! {}).run().checked(), 0);
+
+    // Confirmed absence resumes without inserting a row.
+    assert_eq!(
+        port.send(proof(&a, "a-first", None)),
+        json!({"ok":true,"active":false,"member":a,"revision":0})
+    );
+    assert_eq!(members.count_documents(doc! {}).run().checked(), 0);
+
+    // First admission binds the canonical ID to the host-local member key.
+    assert_eq!(port.send(proof(&a, "a-join", Some(0)))["revision"], 1);
+    let row = members
+        .find_one(doc! {"_id": member_key(&a)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_str("discord_id"), Ok(a_id.as_str()));
+    assert_eq!(row.get_bool("active"), Ok(true));
+    assert_eq!(row.get_i64("generation"), Ok(1));
+    assert_eq!(audit.count_documents(doc! {}).run().checked(), 1);
+
+    // Exact retry verifies the same binding and writes no second audit row.
+    assert_eq!(port.send(proof(&a, "a-retry", Some(0)))["revision"], 1);
+    assert_eq!(audit.count_documents(doc! {}).run().checked(), 1);
+
+    // A different canonical ID for the same member is a conflict.
+    port.reject(
+        proof_with_discord(&a, "a-conflict", None, &b_id),
+        "conflict",
+    );
+    port.reject(
+        proof_with_discord(&a, "a-conflict-join", Some(0), &b_id),
+        "conflict",
+    );
+
+    // A second scoped member cannot claim the first member's Discord ID.
+    port.reject(
+        proof_with_discord(&b, "b-duplicate", Some(0), &a_id),
+        "conflict",
+    );
+    assert_eq!(
+        members
+            .count_documents(doc! {"_id": member_key(&b)})
+            .run()
+            .checked(),
+        0
+    );
+    assert!(members
+        .insert_one(doc! {
+            "_id": member_key(&b), "active": false, "generation": 0_i64,
+            "discord_id": &a_id
+        })
+        .run()
+        .is_err());
+
+    // Departure retains the one-to-one mapping, blocking another member from
+    // claiming it while allowing the same verified identity to rejoin.
+    let departed_reply = port.send(json!({"op":"leave","session":hash("a-join")}));
+    assert_eq!(departed_reply["ok"], true, "leave reply: {departed_reply}");
+    let departed = members
+        .find_one(doc! {"_id": member_key(&a)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(departed.get_bool("active"), Ok(false));
+    assert_eq!(departed.get_i64("generation"), Ok(2));
+    assert_eq!(departed.get_str("discord_id"), Ok(a_id.as_str()));
+    port.reject(
+        proof_with_discord(&b, "b-after-leave", Some(0), &a_id),
+        "conflict",
+    );
+    assert_eq!(
+        port.send(proof(&a, "a-after-leave", None)),
+        json!({"ok":true,"active":false,"member":a,"revision":2})
+    );
+    assert_eq!(port.send(proof(&a, "a-rejoin", Some(2)))["revision"], 3);
+
+    // A grant is not authority by itself: removing the persisted mapping
+    // invalidates the next authorized operation.
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("a-rejoin")}))["ok"],
+        true
+    );
+    members
+        .update_one(
+            doc! {"_id": member_key(&a)},
+            doc! {"$unset": {"discord_id": ""}},
+        )
+        .run()
+        .checked();
+    port.reject(
+        json!({"op":"auth","session":hash("a-rejoin")}),
+        "unauthorized",
+    );
+    assert_eq!(port.send(proof(&a, "a-restore", None))["active"], true);
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(&a)})
+            .run()
+            .checked()
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(a_id.as_str())
+    );
+
+    // Legacy inactive rows are upgraded atomically on resume, then retain the
+    // mapping through the first bound admission.
+    members
+        .insert_one(doc! {
+            "_id": member_key(&c), "active": false, "generation": 0_i64
+        })
+        .run()
+        .checked();
+    assert_eq!(
+        port.send(proof(&c, "c-legacy-resume", None)),
+        json!({"ok":true,"active":false,"member":c,"revision":0})
+    );
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(&c)})
+            .run()
+            .checked()
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(canonical(&c).as_str())
+    );
+    assert_eq!(
+        port.send(proof(&c, "c-legacy-join", Some(0)))["revision"],
+        1
+    );
+
+    // A legacy active row is upgraded by an exact join retry without adding a
+    // second membership event.
+    members
+        .insert_one(doc! {
+            "_id": member_key(&d), "active": true, "generation": 1_i64,
+            "receipt": {"previous": 0_i64, "direct": true}
+        })
+        .run()
+        .checked();
+    assert_eq!(
+        port.send(proof(&d, "d-legacy-retry", Some(0)))["revision"],
+        1
+    );
+    let upgraded = members
+        .find_one(doc! {"_id": member_key(&d)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(upgraded.get_str("discord_id"), Ok(canonical(&d).as_str()));
+    assert_eq!(upgraded.get_i64("generation"), Ok(1));
+    assert_eq!(
+        audit
+            .count_documents(doc! {"_id.member": member_key(&d)})
+            .run()
+            .checked(),
+        0
+    );
 }
 
 #[test]

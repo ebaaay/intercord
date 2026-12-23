@@ -7,6 +7,8 @@ import { browser, challenge, discord, issuer, local, materials, provider, random
 
 const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
+const aliceId = "810000000000000001";
+const bobId = "810000000000000002";
 const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\./.test(source));
 
 function canonicalBytes(value, size) {
@@ -16,7 +18,7 @@ function canonicalBytes(value, size) {
     return bytes;
 }
 
-function checkRedemption(body, publicKey, intent) {
+function checkRedemption(body, publicKey, intent, expectedDiscordId) {
     const result = JSON.parse(body);
     assert.deepEqual(Object.keys(result).sort(), ["community_id", "member_id", "origin", "proof"]);
     assert.ok(JSON.stringify(result) === body && !/81000000000000000|@alice|@bob/.test(body));
@@ -31,26 +33,31 @@ function checkRedemption(body, publicKey, intent) {
     assert.ok(verify(null, Buffer.from(version + "." + payload), publicKey, canonicalBytes(signature, 64)));
 
     const claims = JSON.parse(Buffer.from(payload, "base64url"));
-    assert.deepEqual(Object.keys(claims).sort(), ["aud", "community_id", "exp", "iat", "intent", "iss", "jti", "sub"]);
+    assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
     const json = JSON.stringify(claims);
     assert.ok(Buffer.from(json).toString("base64url") === payload);
-    noLeaks(json);
+    assert.ok(!/access_token|refresh_token|code_verifier|request_id|pairing_handle|@alice|@bob/.test(json));
+    assert.ok(!/81000000000000000/.test(JSON.stringify({ ...claims, discord_id: undefined })));
     assert.ok(claims.iss === issuer && claims.aud === origin && claims.community_id === community_id &&
         claims.sub === member_id && claims.intent === intent);
-    // A short username can occur by chance inside either opaque identifier.
+    assert.ok(typeof claims.discord_id === "string" && /^[1-9][0-9]{0,19}$/.test(claims.discord_id) &&
+        BigInt(claims.discord_id) < 1n << 64n);
+    if (expectedDiscordId !== undefined) assert.equal(claims.discord_id, expectedDiscordId);
+    // A short username can occur by chance inside any opaque identifier.
     canonicalBytes(claims.jti, 32);
     assert.ok(Number.isSafeInteger(claims.iat) && Number.isSafeInteger(claims.exp) &&
         claims.iat > 0 && claims.exp > claims.iat && claims.exp - claims.iat <= 60_000);
     return claims;
 }
 
-test("redemption allows incidental names in opaque IDs but rejects provider data even in signed claims", () => {
+test("redemption allows incidental names in opaque IDs but accepts only the canonical Discord ID claim", () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const opaque = word => ("Q_" + word).padEnd(43, "A");
     const member_id = "m_" + opaque("alice");
     function check(overrides = {}, extra = {}) {
         const claims = {
-            iss: issuer, aud: scope.origin, community_id: scope.community_id, sub: member_id,
+            iss: issuer, aud: scope.origin, community_id: scope.community_id,
+            discord_id: aliceId, sub: member_id,
             jti: opaque("bob"), iat: 1700000000000, exp: 1700000060000, intent: "join", ...overrides
         };
         const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
@@ -58,12 +65,20 @@ test("redemption allows incidental names in opaque IDs but rejects provider data
         checkRedemption(JSON.stringify({ ...scope, member_id, proof, ...extra }), publicKey, "join");
     }
     check();
+    check({ discord_id: "1" });
+    check({ discord_id: "18446744073709551615" });
     const other = "m_" + opaque("bob");
     check({ sub: other, jti: opaque("alice") }, { member_id: other });
     for (const leak of [
         { username: "alice" }, { access_token: opaque("secret") }, { aud: "bob" }, { sub: "alice" },
         { jti: "bob" }, { jti: opaque("810000000000000001") }, { jti: opaque("access_token") },
-        { jti: opaque("bob").slice(0, -1) + "B" }, { iat: "1700000000000" }
+        { jti: opaque("bob").slice(0, -1) + "B" }, { iat: "1700000000000" },
+        { discord_id: undefined }, { discord_id: null }, { discord_id: 810_000_000_000_000 },
+        { discord_id: "" }, { discord_id: "0" }, { discord_id: "0810000000000000001" },
+        { discord_id: "-810000000000000001" }, { discord_id: "+810000000000000001" },
+        { discord_id: " 810000000000000001" }, { discord_id: "810000000000000001 " },
+        { discord_id: "81000000000000000a" }, { discord_id: "100000000000000000000" },
+        { discord_id: "18446744073709551616" }
     ]) assert.throws(() => check(leak), assert.AssertionError);
     assert.throws(() => check({}, { username: "bob" }), assert.AssertionError);
     assert.throws(() => check({ sub: "m_alice" }, { member_id: "m_alice" }), assert.AssertionError);
@@ -85,11 +100,11 @@ async function setup(t) {
         assert.equal(result.status, 200);
         const { request_id, pairing_handle: handle } = JSON.parse(result.body);
         const redeem = () => json("redeem", { request_id, verifier });
-        async function finish() {
+        async function finish(expectedDiscordId) {
             const response = await redeem();
             assert.equal(response.status, 200);
             assert.ok(!response.headers["set-cookie"]);
-            const claims = checkRedemption(response.body, publicKey, intent);
+            const claims = checkRedemption(response.body, publicKey, intent, expectedDiscordId);
             assert.ok(![request_id, handle, verifier].includes(claims.jti));
             assert.equal((await redeem()).status, 403);
             return claims;
@@ -146,16 +161,17 @@ test("product TLS sign-in: separate browser accounts, consent, one-use signed pr
         noLeaks(result.body);
         assert.equal((await confirm()).status, 403);
     }
-    const a = await one.finish(), b = await two.finish();
+    const a = await one.finish(aliceId), b = await two.finish(bobId);
     assert.ok(a.sub !== b.sub && a.jti !== b.jti);
+    assert.ok(a.discord_id === aliceId && b.discord_id === bobId);
     const prior = alice.jar.get(identityCookie);
     assert.ok((await alice.signOut()).location === "/pair" && alice.jar.size === 0);
     const again = await login("alice");
     assert.ok(again.jar.get(identityCookie) !== prior);
     const next = await begin("resume");
     await (await pair(again, next, "alice"))();
-    const c = await next.finish();
-    assert.ok(c.sub === a.sub && c.jti !== a.jti);
+    const c = await next.finish(aliceId);
+    assert.ok(c.sub === a.sub && c.discord_id === a.discord_id && c.jti !== a.jti);
     assert.deepEqual(peer.stats, { authorize: 3, grant: 3, profile: 3, rejected: 0, aborted: 0 });
 });
 

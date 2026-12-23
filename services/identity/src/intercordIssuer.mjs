@@ -19,6 +19,8 @@ const token = () => randomBytes(32).toString("base64url");
 const single = (headers, name) => headers[name]?.length === 1 ? headers[name][0] : undefined;
 const opaque = value => typeof value === "string" && value.length === 43 &&
     Buffer.from(value, "base64url").toString("base64url") === value;
+const snowflake = value => typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value) &&
+    BigInt(value) < 1n << 64n;
 const digest = value => createHash("sha256").update(value).digest();
 const only = (value, names) => value && typeof value === "object" && !Array.isArray(value) &&
     Reflect.ownKeys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
@@ -145,11 +147,13 @@ export function createIntercordIssuer(options) {
     }
 
     function issue(a, result, iat, exp) {
+        if (!snowflake(result.subject)) throw new Error("Invalid identity");
         // Scope the pseudonym independently of the rotating signing key.
         const scoped = JSON.stringify(["ic-member-v1", issuer, origin, communityId, result.subject]);
         const sub = "m_" + createHmac("sha256", aliasKey).update(scoped).digest("base64url");
         const claims = {
-            iss: issuer, aud: origin, community_id: communityId, sub, jti: token(), iat, exp, intent: a.intent
+            iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
+            sub, jti: token(), iat, exp, intent: a.intent
         };
         const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
         const proof = input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
@@ -214,8 +218,7 @@ export function createIntercordIssuer(options) {
         const session = verifySession(credential);
         if (types.isPromise(session)) session.catch(() => {});
         if (!session || !(session.signal instanceof AbortSignal) || session.signal.aborted || !validLabel(session.displayName) ||
-            typeof session.subject !== "string" || !/^[1-9][0-9]{0,19}$/.test(session.subject) ||
-            BigInt(session.subject) >= 1n << 64n || session.displayName.includes(session.subject) || !Number.isFinite(clock())) return deny();
+            !snowflake(session.subject) || session.displayName.includes(session.subject) || !Number.isFinite(clock())) return deny();
         const reviewKey = readCookie(headers, reviewCookie);
         if (reviewKey === null) return deny();
         const previous = reviews.get(reviewKey);
@@ -240,8 +243,9 @@ export function createIntercordIssuer(options) {
             return send(html("<h1>Sign in to " + title + "?</h1><p>Account: " + label(session.displayName) + "</p>" +
                 "<p>Discovery domain: " + discovery + "</p>" +
                 "<p>Operator: " + origin + "</p><p>Community: " + communityId + "</p><p>" + intent + "</p>" +
-                "<p>The operator receives a community-specific member ID and can read ordinary messages. " +
-                "Your provider ID and credentials are not shared. Cancel if you did not start this request.</p>" +
+                "<p>The operator receives a community-specific membership ID and can read ordinary messages. " +
+                "Your Discord user ID is the canonical public identity bound to that membership; " +
+                "your Discord credentials are not shared. Cancel if you did not start this request.</p>" +
                 '<form method="post" action="/consent"><input type="hidden" name="nonce" value="' + nonce + '">' +
                 '<button name="action" value="approve">Approve sign-in</button><button name="action" value="cancel">Cancel</button></form>'),
             reviewCookie + "=" + review + cookieFlags + "120");

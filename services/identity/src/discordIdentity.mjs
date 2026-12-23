@@ -131,8 +131,9 @@ export function createDiscordIdentity({ issuer, destination, clientId, signingSe
         return "<h1>Sign in with Intercord ID</h1><p>Requested community: <bdi>" + escape(destination.name) + "</bdi>.</p>" +
             "<p>Discovery domain: " + destination.domain + "</p><p>Operator: " + destination.origin +
             "</p><p>Community: " + destination.communityId + "</p>" +
-            "<p>Discord shares your basic profile with Intercord ID. We use your ID to create a separate member ID for this community, " +
-            "and show your username here so you can check the account. Signing in does not join you or share your Discord credentials.</p>" +
+            "<p>Discord shares your basic profile with Intercord ID. Your Discord user ID is the canonical public identity; " +
+            "this community binds it to a community-local membership key, and we show your username here so you can check the account. " +
+            "Signing in does not join you or share your Discord credentials.</p>" +
             form("/sign-in", entry.csrf, "Continue to Discord");
     }
 

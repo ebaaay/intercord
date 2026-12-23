@@ -440,6 +440,7 @@ defmodule Intercord.Gateway.MemberGateway do
     request =
       Map.merge(command, %{
         member: member,
+        discord_id: proof.discord_id,
         proof: MemberProof.digest([command.op, 0, proof.jti]),
         expires: proof.expires,
         session: MemberProof.digest(credential)
