@@ -46,13 +46,16 @@ After a host confirms a successful join, the client idempotently upserts the ver
 
 On another PC, the client authenticates to the account directory, downloads the bookmark list, verifies each host independently, and resumes only memberships that the host still reports as active. A bookmark is never auto-joined. Host deletion, account logout and account switching clear pending directory operations and local host secrets.
 
-The directory is a privacy-sensitive service because its records reveal a person's community list. The first persistent implementation should use an account-authenticated transport, least-privilege storage, explicit disclosure and deletion, and encrypted bookmark payloads where the account provider supports a client-held key. The service must not become a cross-community tracking identity sent to hosts.
+The directory is a privacy-sensitive service because its records reveal a person's community list. The first persistent implementation should use an account-authenticated transport, least-privilege storage, explicit disclosure and deletion, and encrypted bookmark payloads where the account provider supports a client-held key. The service must not send its account record or bookmark list to hosts. The public Discord user snowflake remains an intentional compatibility identity on Discord-shaped host responses.
 
 ## Transport contract
 
 The client transport uses a configured bare HTTPS origin and requests
 `GET /v1/accounts/{account_id}/communities` and `PUT` to the same path. The
-account identifier is URL encoded. Responses are capped at 256 KiB and must
+account identifier is URL encoded. The deployed service must derive the account
+from the authenticated Discord-backed session and reject a path identifier that
+does not match it before reading or writing. The path is a routing parameter,
+not an authorization claim. Responses are capped at 256 KiB and must
 match the strict versioned document contract. A write sends an `If-Match`
 header containing the last server revision. The service returns `409` when
 that revision is stale. The client reloads and merges once, keeping the newest
@@ -63,9 +66,9 @@ platform.
 
 ## Bounded implementation
 
-The first implementation slice adds the pure client contract, strict origin and
-community ID validation, duplicate scope rejection, stale bookmark handling,
+The first implementation slice defines the pure client contract, strict origin
+and community ID validation, duplicate scope rejection, stale bookmark handling,
 leave tombstones, offline entries and an injected optimistic-concurrency
-transport. The Vencord settings store persists `joinedCommunities` per Discord
-account, while the host membership flow remains unchanged. A persistent
-account service and its identity-provider integration remain deployment work.
+transport. The Vencord account-directory implementation is published as a
+separate child change. A persistent account service and its identity-provider
+integration remain deployment work.

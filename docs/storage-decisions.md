@@ -8,7 +8,7 @@ does not require changing membership, role, channel, ownership or gateway APIs.
 ## Current adapter
 
 MongoDB is the right current adapter for the small-host deployment because the
-membership, ownership, role and channel operations need multi-document
+membership and ownership operations need multi-document
 authorization fences, compare-and-swap revisions, audit records and restore
 verification. A replica set supplies the transaction and majority-write
 semantics already covered by the real Debian tests.
@@ -19,9 +19,9 @@ differs.
 - Messages use a scoped channel key and a sortable immutable message ID.
 - Nonce reservations store the channel, author, nonce, stable message ID and
   payload hash.
-- Membership and role assignments are scoped by immutable origin, community ID
-  and host-local member identity. Role assignments are bound to membership
-  generations.
+- Membership rows are scoped by immutable origin, community ID and host-local
+  member identity. The later role and channel aggregates will bind assignments
+  to membership generations.
 - Permissions use decimal unsigned-compatible masks and separate allow and deny
   overrides.
 - Durable changes will feed one deterministic outbox event contract before
