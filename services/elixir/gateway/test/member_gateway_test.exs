@@ -609,7 +609,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert post(request(), @community <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
              400
 
-    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 16_385)).status ==
+    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 262_145)).status ==
              413
 
     assert post(

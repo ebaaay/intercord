@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, io,
     time::{Duration, Instant},
 };
@@ -47,6 +47,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
             StoreError::Corrupt | StoreError::Unavailable => Self::Unavailable,
         }
@@ -232,7 +233,7 @@ impl Store<'_> {
                     Membership::Inactive { .. } => None,
                 })
         })
-        .map_err(|_| corrupt())?;
+        .map_err(|_| Error::custom(StoreError::Invalid))?;
         self.departure_fence(session)?;
         let mut stored = next.clone();
         stored.revision = config
@@ -581,7 +582,7 @@ impl Worker<'_> {
         Ok(json!({
             "ok": true,
             "revision": config.revision,
-            "members": self.store.active_members(session)?,
+            "members": self.store.members_for_channels(session, &visible)?,
             "channels": channel_values
         }))
     }
@@ -660,6 +661,25 @@ impl Worker<'_> {
             .collect()
     }
 
+    fn merge_role_channels(
+        &self,
+        current: &Config,
+        incoming: &Config,
+    ) -> Result<Vec<Channel>, Failure> {
+        let mut seen = HashSet::new();
+        let mut channels = current.channels.clone();
+        for update in &incoming.channels {
+            if !seen.insert(update.id.as_str()) {
+                return Err(Failure::Invalid);
+            }
+            let Some(existing) = channels.iter_mut().find(|channel| channel.id == update.id) else {
+                return Err(Failure::Invalid);
+            };
+            existing.overwrites = update.overwrites.clone();
+        }
+        Ok(channels)
+    }
+
     fn dispatch(&mut self, cmd: Command) -> Reply {
         match cmd {
             Command::Ping {} => {
@@ -684,7 +704,11 @@ impl Worker<'_> {
                     "branding": branding
                 }))
             }
-            Command::Roles { session } => self.authorized(session, |s, grant| {
+            Command::Roles { session } => self.owner_authorized(session, |s, _state, grant| {
+                let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                if owner != grant.member || owner_generation != grant.revision {
+                    return Ok(Err(Failure::Denied));
+                }
                 let config = self.store.roles(s)?;
                 Ok(Ok(self.roles_response(s, grant, &config)?))
             }),
@@ -710,9 +734,10 @@ impl Worker<'_> {
                     if current.revision != revision {
                         return Ok(Err(Failure::Conflict));
                     }
-                    let channels = self
-                        .channels_from_wire(channels.clone(), &current)
-                        .map_err(|_| corrupt())?;
+                    let channels = match self.channels_from_wire(channels.clone(), &current) {
+                        Ok(channels) => channels,
+                        Err(error) => return Ok(Err(error)),
+                    };
                     let next = Config {
                         revision,
                         roles: current.roles.clone(),
@@ -737,14 +762,10 @@ impl Worker<'_> {
                         return Ok(Err(Failure::Denied));
                     }
                     let mut next = config.clone();
-                    if next.channels.len() == 1 {
-                        let incoming_id = next.channels[0].id.clone();
-                        let incoming_overwrites = next.channels[0].overwrites.clone();
-                        next.channels = current.channels.clone();
-                        if let Some(existing) = next.channels.iter_mut().find(|entry| entry.id == incoming_id) {
-                            existing.overwrites = incoming_overwrites;
-                        }
-                    }
+                    next.channels = match self.merge_role_channels(&current, &config) {
+                        Ok(channels) => channels,
+                        Err(error) => return Ok(Err(error)),
+                    };
                     self.store.replace_roles(s, &current, &next)?;
                     Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
                 })

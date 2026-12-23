@@ -2,13 +2,13 @@
 //! sequence number commit together. A retry never advances the counter.
 use super::{
     changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure, Member,
-    Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    Membership, MongoResult, Reply, Store, MAX_MEMBERS, Channel,
 };
 use mongodb::bson::doc;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
 
 const PAGE: i64 = 50;
@@ -97,6 +97,31 @@ impl Store<'_> {
             .into_iter()
             .filter_map(|(id, active)| active.then_some(id))
             .collect())
+    }
+
+    pub(super) fn members_for_channels(
+        &self,
+        session: &mut ClientSession,
+        channels: &[&Channel],
+    ) -> MongoResult<Vec<String>> {
+        let mut members = self.active_members(session)?.into_iter().collect::<BTreeSet<_>>();
+        for channel in channels.iter().copied().filter(|channel| channel.kind != "category") {
+            let history = self.history(session, &channel.id)?;
+            let history_members = history
+                .get("members")
+                .and_then(Value::as_array)
+                .ok_or_else(corrupt)?;
+            for value in history_members {
+                let member = value.as_str().ok_or_else(corrupt)?;
+                if !pairwise(member)
+                    || (!members.contains(member) && members.len() >= MAX_MEMBERS as usize)
+                {
+                    return Err(corrupt());
+                }
+                members.insert(member.to_owned());
+            }
+        }
+        Ok(members.into_iter().collect())
     }
 
     pub(super) fn latest_message_id(

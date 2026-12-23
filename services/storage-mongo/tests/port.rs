@@ -384,7 +384,7 @@ fn two_members_and_restart() {
 fn role_replace(session: &str, revision: i64, assignments: Value, overwrites: Value) -> Value {
     json!({"op":"replace_roles","session":hash(session),"revision":revision,
         "roles":[
-            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
             {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
         "assignments":assignments,
         "channels":[{"id":"general","overwrites":overwrites}]})
@@ -428,9 +428,10 @@ fn durable_roles_update_permissions_atomically() {
     );
     let allowed = port.send(post("role-b", "member allowed"));
     assert!(allowed["ok"] == true && allowed["replay"] == false);
-    let roles = port.send(json!({"op":"roles","session":hash("role-b")}));
-    assert_eq!(roles["revision"], 2);
-    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+    port.reject(json!({"op":"roles","session":hash("role-b")}), "denied");
+    let channels = port.send(json!({"op":"channels","session":hash("role-b")}));
+    assert_eq!(channels["revision"], 2);
+    assert_eq!(channels["channels"][0]["canSend"], true);
 
     // Recreate the worker while MongoDB keeps running. In-memory grants are
     // lost, but durable roles and member overwrites must still enforce.
@@ -439,15 +440,13 @@ fn durable_roles_update_permissions_atomically() {
     port.reject(history("role-a"), "unauthorized");
     assert!(port.send(proof(&a, "role-a-restart", None))["active"] == true);
     assert!(port.send(proof(&b, "role-b-restart", None))["active"] == true);
-    let roles = port.send(json!({"op":"roles","session":hash("role-b-restart")}));
-    assert_eq!(roles["revision"], 2);
-    assert_eq!(roles["roles"].as_array().unwrap().len(), 2);
-    assert_eq!(roles["assignments"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        roles["channels"][0]["overwrites"].as_array().unwrap().len(),
-        1
+    port.reject(
+        json!({"op":"roles","session":hash("role-b-restart")}),
+        "denied",
     );
-    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+    let channels = port.send(json!({"op":"channels","session":hash("role-b-restart")}));
+    assert_eq!(channels["revision"], 2);
+    assert_eq!(channels["channels"][0]["canSend"], true);
     let mut persisted = post("role-b-restart", "persisted allow");
     persisted["nonce"] = json!("after-restart");
     let posted = port.send(persisted);
@@ -458,7 +457,7 @@ fn durable_roles_update_permissions_atomically() {
     let no_send = json!({
         "op":"replace_roles","session":hash("role-a-restart"),"revision":2,
         "roles":[
-            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
             {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"0"}],
         "assignments":[{"member":a,"generation":1,"roleIds":["writer"]}],
         "channels":[{"id":"general","overwrites":[
@@ -467,8 +466,13 @@ fn durable_roles_update_permissions_atomically() {
     assert_eq!(port.send(no_send), json!({"ok":true,"revision":3}));
     let owner_roles = port.send(json!({"op":"roles","session":hash("role-a-restart")}));
     assert_eq!(owner_roles["effectivePermissions"][0]["canSend"], true);
-    let member_roles = port.send(json!({"op":"roles","session":hash("role-b-restart")}));
-    assert_eq!(member_roles["effectivePermissions"][0]["canSend"], false);
+    port.reject(
+        json!({"op":"roles","session":hash("role-b-restart")}),
+        "denied",
+    );
+    let member_channels =
+        port.send(json!({"op":"channels","session":hash("role-b-restart")}));
+    assert_eq!(member_channels["channels"][0]["canSend"], false);
     let mut denied = post("role-b-restart", "member denied");
     denied["nonce"] = json!("member-denied");
     port.reject(denied, "denied");
@@ -601,6 +605,23 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
         ]
     });
     assert_eq!(port.send(replacement), json!({"ok":true,"revision":1}));
+
+    let role_update = json!({
+        "op":"replace_roles","session":hash("catalog-owner"),"revision":1,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}
+        ],
+        "assignments":[],
+        "channels":[{"id":"chat","overwrites":[]}]
+    });
+    assert_eq!(port.send(role_update), json!({"ok":true,"revision":2}));
+    let catalog = port.send(json!({"op":"channels","session":hash("catalog-owner")}));
+    assert_eq!(catalog["revision"], 2);
+    assert_eq!(catalog["channels"][0]["id"], "news");
+    assert_eq!(catalog["channels"][2]["topic"], "Open discussion");
+    assert_eq!(catalog["channels"][2]["slowmode"], 30);
+
     let mut chat_post = post("catalog-owner", "chat message");
     chat_post["channel"] = json!("chat");
     chat_post["nonce"] = json!("chat-message");
@@ -621,7 +642,7 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
     );
     port.reject(
         json!({
-            "op":"replace_channels","session":hash("catalog-member"),"revision":1,
+            "op":"replace_channels","session":hash("catalog-member"),"revision":2,
             "channels":[{"id":"chat","name":"chat","type":"text","parentId":null,
                          "position":0,"topic":"Open discussion","slowmode":0,"overwrites":[]}]
         }),
@@ -632,7 +653,7 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
     let mut port = Port::start(&fixture);
     assert!(port.send(proof(&owner, "catalog-owner-restart", None))["active"] == true);
     let persisted = port.send(json!({"op":"channels","session":hash("catalog-owner-restart")}));
-    assert_eq!(persisted["revision"], 1);
+    assert_eq!(persisted["revision"], 2);
     assert_eq!(persisted["channels"][0]["id"], "news");
     assert_eq!(persisted["channels"][1]["type"], "announcement");
     assert_eq!(persisted["channels"][1]["slowmode"], 30);

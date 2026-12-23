@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
   @max_revision 9_007_199_254_740_991
-  @max_body 16_384
+  @max_body 262_144
 
   @impl true
   def init(opts), do: opts
@@ -582,20 +582,22 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_channels_response?(_, _), do: false
 
-  defp valid_catalog_channel?(%{
-         "id" => id,
-         "name" => name,
-         "type" => type,
-         "parentId" => parent,
-         "position" => position,
-         "topic" => topic,
-         "slowmode" => slowmode
-       })
+  defp valid_catalog_channel?(
+         %{
+           "id" => id,
+           "name" => name,
+           "type" => type,
+           "parentId" => parent,
+           "position" => position,
+           "topic" => topic,
+           "slowmode" => slowmode
+         } = channel
+       )
        when is_binary(id) and is_binary(name) and type in ["category", "text", "announcement"] and
               (is_nil(parent) or is_binary(parent)) and is_integer(position) and position >= 0 and
               (is_nil(topic) or is_binary(topic)) and is_integer(slowmode) and
               slowmode in 0..21_600,
-       do: true
+       do: is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))
 
   defp valid_catalog_channel?(%Jason.OrderedObject{values: pairs}),
     do: valid_catalog_channel?(Map.new(pairs))
@@ -670,6 +672,11 @@ defmodule Intercord.Gateway.MemberGateway do
           type: channel["type"],
           slowmode: channel["slowmode"]
         }
+
+        base =
+          if is_boolean(channel["canSend"]),
+            do: Map.put(base, :canSend, channel["canSend"]),
+            else: base
 
         cond do
           is_binary(channel["latestMessageId"]) ->

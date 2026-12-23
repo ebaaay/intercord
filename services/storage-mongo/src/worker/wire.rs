@@ -173,7 +173,7 @@ pub(super) fn serve(
         }
         input.read_exact(&mut header[1..])?;
         let len = u32::from_be_bytes(header) as usize;
-        if !(1..=16 * 1024).contains(&len) {
+        if !(1..=256 * 1024).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; len];
