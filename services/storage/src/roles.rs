@@ -1,0 +1,612 @@
+//! Durable community roles and permission resolution.
+//!
+//! This module contains storage-independent validation. MongoDB and any later
+//! adapter serialize the same bounded aggregate and must validate it before
+//! committing a replacement.
+
+pub const MAX_ROLES: usize = 250;
+pub const MAX_ASSIGNMENTS: usize = 256;
+pub const MAX_OVERWRITES: usize = 1000;
+pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
+
+pub const VIEW_CHANNEL: u64 = 1 << 10;
+pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+pub const ADMINISTRATOR: u64 = 1 << 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Role {
+    pub id: String,
+    pub name: String,
+    pub position: u16,
+    pub color: Option<String>,
+    pub hoist: bool,
+    pub permissions: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assignment {
+    pub member: String,
+    pub generation: i64,
+    pub role_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overwrite {
+    pub kind: String,
+    pub id: String,
+    pub generation: Option<i64>,
+    pub allow: u64,
+    pub deny: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Channel {
+    pub id: String,
+    pub overwrites: Vec<Overwrite>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub revision: i64,
+    pub roles: Vec<Role>,
+    pub assignments: Vec<Assignment>,
+    pub channels: Vec<Channel>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    History,
+    Send,
+}
+
+fn valid_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn valid_member(value: &str) -> bool {
+    value.len() == 45
+        && value.starts_with("m_")
+        && value[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn valid_name(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= 100
+        && !value.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\u{061c}' | '\u{200e}' | '\u{200f}')
+                || ('\u{202a}'..='\u{202e}').contains(&character)
+                || ('\u{2066}'..='\u{2069}').contains(&character)
+                || matches!(character, '\u{2028}' | '\u{2029}')
+        })
+}
+
+fn valid_color(value: Option<&str>) -> bool {
+    value.is_none_or(|color| {
+        color.len() == 7
+            && color.starts_with('#')
+            && color[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+pub fn validate(
+    config: &Config,
+    mut active_generations: impl FnMut(&str) -> Option<i64>,
+) -> Result<(), &'static str> {
+    if !(0..=MAX_REVISION).contains(&config.revision)
+        || config.roles.is_empty()
+        || config.roles.len() > MAX_ROLES
+        || config.assignments.len() > MAX_ASSIGNMENTS
+        || config.channels.len() != 1
+    {
+        return Err("invalid role configuration bounds");
+    }
+
+    let Some(everyone) = config.roles.iter().find(|role| role.id == "everyone") else {
+        return Err("missing everyone role");
+    };
+    if everyone.position != 0
+        || config
+            .roles
+            .iter()
+            .filter(|role| role.position == 0)
+            .count()
+            != 1
+    {
+        return Err("everyone must be the only role at position zero");
+    }
+    let mut ids = std::collections::HashSet::new();
+    let mut positions = std::collections::HashSet::new();
+    for role in &config.roles {
+        if !valid_id(&role.id)
+            || !valid_name(&role.name)
+            || role.position as usize >= MAX_ROLES
+            || !valid_color(role.color.as_deref())
+            || !ids.insert(role.id.as_str())
+            || !positions.insert(role.position)
+            || (role.id == "everyone") != (role.position == 0)
+        {
+            return Err("invalid role");
+        }
+    }
+    let mut assignment_members = std::collections::HashSet::new();
+    for assignment in &config.assignments {
+        if !valid_member(&assignment.member)
+            || active_generations(&assignment.member) != Some(assignment.generation)
+            || !assignment_members.insert(assignment.member.as_str())
+            || assignment.role_ids.len() >= config.roles.len()
+        {
+            return Err("invalid assignment");
+        }
+        let mut assigned = std::collections::HashSet::new();
+        for role in &assignment.role_ids {
+            if role == "everyone" || !ids.contains(role.as_str()) || !assigned.insert(role.as_str())
+            {
+                return Err("invalid assignment role");
+            }
+        }
+    }
+    let channel = &config.channels[0];
+    if channel.id != "general" || channel.overwrites.len() > MAX_OVERWRITES {
+        return Err("invalid channel");
+    }
+    let mut overwrite_ids = std::collections::HashSet::new();
+    for overwrite in &channel.overwrites {
+        let valid_target = match overwrite.kind.as_str() {
+            "role" => overwrite.generation.is_none() && ids.contains(overwrite.id.as_str()),
+            "member" => {
+                valid_member(&overwrite.id)
+                    && overwrite.generation.is_some()
+                    && active_generations(&overwrite.id) == overwrite.generation
+            }
+            _ => false,
+        };
+        if !valid_target
+            || overwrite.allow & overwrite.deny != 0
+            || overwrite.allow & ADMINISTRATOR != 0
+            || !overwrite_ids.insert((overwrite.kind.as_str(), overwrite.id.as_str()))
+        {
+            return Err("invalid channel overwrite");
+        }
+    }
+    Ok(())
+}
+
+/// Remove every role assignment and member overwrite for one member.
+///
+/// The caller must persist the updated aggregate atomically with the member
+/// departure and advance the aggregate revision when this returns `true`.
+pub fn remove_member(config: &mut Config, member: &str) -> bool {
+    let assignments = config.assignments.len();
+    config
+        .assignments
+        .retain(|assignment| assignment.member != member);
+    let mut changed = config.assignments.len() != assignments;
+    for channel in &mut config.channels {
+        let overwrites = channel.overwrites.len();
+        channel
+            .overwrites
+            .retain(|overwrite| !(overwrite.kind == "member" && overwrite.id == member));
+        changed |= channel.overwrites.len() != overwrites;
+    }
+    changed
+}
+
+/// Resolve the required permission bits for one channel action.
+///
+/// The order matches Discord's channel permission rules and the gateway's
+/// static resolver: base `@everyone` plus assigned roles, an owner or
+/// `ADMINISTRATOR` full bypass, the `@everyone` overwrite, the combined
+/// assigned-role overwrite tier, and finally the exact-generation member
+/// overwrite. All assigned roles form one tier; an allow wins over a deny
+/// regardless of role position or input order.
+pub fn permissions(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    action: Action,
+) -> Result<u64, &'static str> {
+    let channel = config
+        .channels
+        .iter()
+        .find(|entry| entry.id == channel)
+        .ok_or("unknown channel")?;
+    let assigned = member
+        .and_then(|(id, generation)| {
+            config
+                .assignments
+                .iter()
+                .find(|assignment| assignment.member == id && assignment.generation == generation)
+        })
+        .map(|assignment| assignment.role_ids.as_slice())
+        .unwrap_or(&[]);
+    let mut bits = config
+        .roles
+        .iter()
+        .filter(|role| role.id == "everyone" || assigned.iter().any(|id| id == &role.id))
+        .fold(0, |bits, role| bits | role.permissions);
+    let required = match action {
+        Action::History => VIEW_CHANNEL | READ_MESSAGE_HISTORY,
+        Action::Send => VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES,
+    };
+    if member.is_some_and(|(id, _)| owner == Some(id)) || bits & ADMINISTRATOR != 0 {
+        return Ok(required);
+    }
+    if let Some(overwrite) = channel
+        .overwrites
+        .iter()
+        .find(|overwrite| overwrite.kind == "role" && overwrite.id == "everyone")
+    {
+        bits = (bits & !overwrite.deny) | overwrite.allow;
+    }
+    let (role_allow, role_deny) = channel
+        .overwrites
+        .iter()
+        .filter(|overwrite| {
+            overwrite.kind == "role"
+                && overwrite.id != "everyone"
+                && assigned.iter().any(|id| id == &overwrite.id)
+        })
+        .fold((0, 0), |(allow, deny), overwrite| {
+            (allow | overwrite.allow, deny | overwrite.deny)
+        });
+    bits = (bits & !role_deny) | role_allow;
+    if let Some((id, generation)) = member {
+        if let Some(overwrite) = channel.overwrites.iter().find(|overwrite| {
+            overwrite.kind == "member"
+                && overwrite.id == id
+                && overwrite.generation == Some(generation)
+        }) {
+            bits = (bits & !overwrite.deny) | overwrite.allow;
+        }
+    }
+    Ok(bits & required)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MEMBER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    fn config() -> Config {
+        Config {
+            revision: 1,
+            roles: vec![
+                Role {
+                    id: "everyone".into(),
+                    name: "@everyone".into(),
+                    position: 0,
+                    color: None,
+                    hoist: false,
+                    permissions: VIEW_CHANNEL | READ_MESSAGE_HISTORY,
+                },
+                Role {
+                    id: "member".into(),
+                    name: "Member".into(),
+                    position: 1,
+                    color: None,
+                    hoist: true,
+                    permissions: SEND_MESSAGES,
+                },
+            ],
+            assignments: vec![Assignment {
+                member: "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+                generation: 1,
+                role_ids: vec!["member".into()],
+            }],
+            channels: vec![Channel {
+                id: "general".into(),
+                overwrites: vec![],
+            }],
+        }
+    }
+
+    #[test]
+    fn validates_generations_and_resolves_required_bits() {
+        let config = config();
+        assert!(
+            validate(&config, |member| (member == config.assignments[0].member)
+                .then_some(1))
+            .is_ok()
+        );
+        assert_eq!(
+            permissions(
+                &config,
+                Some((&config.assignments[0].member, 1)),
+                None,
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES
+        );
+        assert_eq!(
+            permissions(
+                &config,
+                Some((&config.assignments[0].member, 2)),
+                None,
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            VIEW_CHANNEL | READ_MESSAGE_HISTORY
+        );
+        assert!(validate(&config, |_| Some(2)).is_err());
+    }
+
+    #[test]
+    fn rejects_admin_overwrites_and_duplicate_roles() {
+        let mut config = config();
+        config.channels[0].overwrites.push(Overwrite {
+            kind: "role".into(),
+            id: "everyone".into(),
+            generation: None,
+            allow: ADMINISTRATOR,
+            deny: 0,
+        });
+        assert!(validate(&config, |_| Some(1)).is_err());
+        config.channels[0].overwrites.clear();
+        config.roles.push(config.roles[1].clone());
+        assert!(validate(&config, |_| Some(1)).is_err());
+    }
+
+    fn role_overwrite(id: &str, allow: u64, deny: u64) -> Overwrite {
+        Overwrite {
+            kind: "role".into(),
+            id: id.into(),
+            generation: None,
+            allow,
+            deny,
+        }
+    }
+
+    fn member_overwrite(generation: i64, allow: u64, deny: u64) -> Overwrite {
+        Overwrite {
+            kind: "member".into(),
+            id: MEMBER.into(),
+            generation: Some(generation),
+            allow,
+            deny,
+        }
+    }
+
+    #[test]
+    fn everyone_overwrite_and_assigned_role_tier_apply_in_order() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let send = read | SEND_MESSAGES;
+        let mut config = config();
+        config.roles[1].permissions = 0;
+
+        // @everyone allows send, but the assigned-role tier denies it.
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", SEND_MESSAGES, 0),
+            role_overwrite("member", 0, SEND_MESSAGES),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+
+        // @everyone denies send, but the assigned-role tier allows it.
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", 0, SEND_MESSAGES),
+            role_overwrite("member", SEND_MESSAGES, 0),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            send
+        );
+    }
+
+    #[test]
+    fn assigned_role_overwrites_combine_allow_over_deny() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let send = read | SEND_MESSAGES;
+        let mut config = config();
+        config.roles[1].permissions = 0;
+        config.roles.push(Role {
+            id: "granter".into(),
+            name: "Granter".into(),
+            position: 2,
+            color: None,
+            hoist: false,
+            permissions: 0,
+        });
+        config.assignments[0].role_ids = vec!["member".into(), "granter".into()];
+        config.channels[0].overwrites = vec![
+            role_overwrite("member", 0, SEND_MESSAGES),
+            role_overwrite("granter", SEND_MESSAGES, 0),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            send
+        );
+
+        config.channels[0].overwrites = vec![role_overwrite("member", 0, SEND_MESSAGES)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+    }
+
+    #[test]
+    fn owner_and_administrator_bypass_channel_overwrites() {
+        let required = VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES;
+        let mut config = config();
+        config.roles[0].permissions = 0;
+        config.roles[1].permissions = 0;
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", 0, required),
+            role_overwrite("member", 0, required),
+            member_overwrite(1, 0, required),
+        ];
+
+        assert_eq!(
+            permissions(
+                &config,
+                Some((MEMBER, 1)),
+                Some(MEMBER),
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            required
+        );
+        assert_eq!(
+            permissions(
+                &config,
+                Some((MEMBER, 1)),
+                Some("m_other"),
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            0
+        );
+
+        config.roles[1].permissions = ADMINISTRATOR;
+        assert_eq!(
+            permissions(
+                &config,
+                Some((MEMBER, 1)),
+                Some("m_other"),
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            required
+        );
+
+        config.roles[1].permissions = 0;
+        assert_eq!(
+            permissions(
+                &config,
+                Some((MEMBER, 1)),
+                Some("m_other"),
+                "general",
+                Action::Send
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn resolver_conflicts_follow_documented_tier_order() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let send = read | SEND_MESSAGES;
+        let mut config = config();
+        config.roles[1].permissions = SEND_MESSAGES;
+
+        // Base @everyone plus assigned roles, then the @everyone overwrite.
+        config.channels[0].overwrites = vec![role_overwrite("everyone", 0, SEND_MESSAGES)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+
+        // The combined assigned-role tier overrides @everyone; an allow from
+        // one assigned role wins over a deny from another.
+        config.roles[1].permissions = 0;
+        config.roles.push(Role {
+            id: "granter".into(),
+            name: "Granter".into(),
+            position: 2,
+            color: None,
+            hoist: false,
+            permissions: 0,
+        });
+        config.assignments[0].role_ids = vec!["member".into(), "granter".into()];
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", 0, SEND_MESSAGES),
+            role_overwrite("member", 0, SEND_MESSAGES),
+            role_overwrite("granter", SEND_MESSAGES, 0),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            send
+        );
+
+        // The exact-generation member overwrite overrides the role tier.
+        config.channels[0]
+            .overwrites
+            .push(member_overwrite(1, 0, SEND_MESSAGES));
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+
+        // A stale-generation member overwrite cannot override the role tier.
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", SEND_MESSAGES, 0),
+            role_overwrite("member", 0, SEND_MESSAGES),
+            member_overwrite(2, SEND_MESSAGES, 0),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+
+        config.channels[0].overwrites.pop();
+        config.channels[0]
+            .overwrites
+            .push(member_overwrite(1, SEND_MESSAGES, 0));
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            send
+        );
+    }
+
+    #[test]
+    fn member_overwrite_requires_exact_generation_and_overrides_role_tier() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let send = read | SEND_MESSAGES;
+        let mut config = config();
+        config.roles[1].permissions = 0;
+
+        config.channels[0].overwrites = vec![member_overwrite(2, SEND_MESSAGES, 0)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+
+        config.channels[0].overwrites = vec![
+            role_overwrite("member", 0, SEND_MESSAGES),
+            member_overwrite(1, SEND_MESSAGES, 0),
+        ];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            send
+        );
+
+        config.roles[1].permissions = SEND_MESSAGES;
+        config.channels[0].overwrites = vec![member_overwrite(1, 0, SEND_MESSAGES)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
+            read
+        );
+    }
+
+    #[test]
+    fn removing_a_member_strips_assignments_and_member_overwrites() {
+        let mut config = config();
+        config.channels[0].overwrites = vec![
+            role_overwrite("everyone", SEND_MESSAGES, 0),
+            member_overwrite(1, 0, SEND_MESSAGES),
+        ];
+        assert!(remove_member(&mut config, MEMBER));
+        assert!(config.assignments.is_empty());
+        assert_eq!(config.channels[0].overwrites.len(), 1);
+        assert_eq!(config.channels[0].overwrites[0].kind, "role");
+        assert!(!remove_member(&mut config, MEMBER));
+    }
+}
