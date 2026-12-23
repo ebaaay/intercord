@@ -8,7 +8,15 @@ defmodule Intercord.Gateway.MemberGateway do
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
   alias Intercord.Gateway
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, LiveSocket, MemberProof, MemberStore, Retro}
+
+  alias Intercord.Gateway.{
+    ChannelLiveSocket,
+    LiveFeed,
+    LiveSocket,
+    MemberProof,
+    MemberStore,
+    Retro
+  }
 
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
@@ -29,10 +37,15 @@ defmodule Intercord.Gateway.MemberGateway do
 
         case route(conn, config, conn.method, conn.request_path) do
           {:upgrade, conn, socket_state} ->
-            WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
-              timeout: 45_000,
-              max_frame_size: 256
-            )
+            try do
+              WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
+                timeout: 45_000,
+                max_frame_size: 256
+              )
+            rescue
+              WebSockAdapter.UpgradeError ->
+                conn |> put_status(400) |> json(%{error: "Bad Request"})
+            end
 
           {:ok, :empty} ->
             send_resp(conn, 204, "")
@@ -41,6 +54,7 @@ defmodule Intercord.Gateway.MemberGateway do
             json(conn, data)
 
           {:error, code} ->
+            code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
@@ -131,13 +145,14 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "DELETE", path)
+  defp dispatch(conn, config, "DELETE", path)
        when path in [@community <> "/membership/session", @community <> "/membership"] do
     op = if path == @community <> "/membership", do: "leave", else: "revoke"
 
     with {:ok, session} <- bearer(conn),
          {:ok, response} when map_size(response) == 0 <-
            MemberStore.request(%{op: op, session: session}) do
+      if op == "leave", do: LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, :empty}
     else
       {:error, _} = error -> error
@@ -152,7 +167,7 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, %{"member" => member, "revision" => revision, "retry" => retry}}
          when is_binary(member) and is_integer(revision) and is_boolean(retry) <-
            MemberStore.request(command) do
-      unless retry, do: LiveFeed.publish_catalog(config.origin, config.community)
+      LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, %{member_id: member, revision: revision, retry: retry}}
     else
       {:error, _} = error -> error
@@ -436,6 +451,8 @@ defmodule Intercord.Gateway.MemberGateway do
         remaining = expires - System.system_time(:millisecond) - 1
 
         if remaining in 1..900_000 do
+          if command.op == "join", do: LiveFeed.publish_catalog(config.origin, config.community)
+
           metadata = %{
             origin: config.origin,
             community_id: config.community,
@@ -472,6 +489,10 @@ defmodule Intercord.Gateway.MemberGateway do
         {:error, 503}
     end
   end
+
+  defp normalize_error_code(code) when is_integer(code), do: code
+  defp normalize_error_code(:bad_request), do: 400
+  defp normalize_error_code(_), do: 503
 
   defp bearer(conn) do
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),

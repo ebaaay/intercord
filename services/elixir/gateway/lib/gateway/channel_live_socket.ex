@@ -9,7 +9,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   @impl true
   def init({origin, community, session, cursor}) do
     with :ok <- authorize(session),
-         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor) do
+         {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor),
+         :ok <- authorize(session) do
       ready = List.last(frames)
 
       state = %{
@@ -23,6 +24,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
       {:push, Enum.map(frames, &encode/1), state}
     else
+      {:error, :temporary} -> {:stop, :normal, 1013, nil}
       _ -> {:stop, :normal, 1008, nil}
     end
   end
@@ -53,14 +55,16 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   defp authorize(session) do
     case MemberStore.request(%{op: "auth", session: session}) do
       {:ok, %{"active" => true, "member" => member}} when is_binary(member) -> :ok
-      _ -> {:error, :unauthorized}
+      {:error, code} when code in [401, 403] -> {:error, :revoked}
+      _ -> {:error, :temporary}
     end
   end
 
   defp deliver(frame, state) do
     case authorize(state.session) do
       :ok -> {:push, encode(frame), state}
-      {:error, _} -> {:stop, :normal, 1008, state}
+      {:error, :revoked} -> {:stop, :normal, 1008, state}
+      {:error, :temporary} -> {:stop, :normal, 1013, state}
     end
   end
 
