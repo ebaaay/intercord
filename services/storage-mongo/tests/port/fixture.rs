@@ -172,7 +172,12 @@ impl Fixture {
             "roles":[{"db":"intercord","role":"readWrite"}]})
             .run()
             .checked();
-        secret(&self.dir.join("uri"),&format!("mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"));
+        secret(
+            &self.dir.join("uri"),
+            &format!(
+                "mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
+            ),
+        );
 
         let db = self.database();
         for name in [

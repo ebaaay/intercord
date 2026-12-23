@@ -470,8 +470,7 @@ fn durable_roles_update_permissions_atomically() {
         json!({"op":"roles","session":hash("role-b-restart")}),
         "denied",
     );
-    let member_channels =
-        port.send(json!({"op":"channels","session":hash("role-b-restart")}));
+    let member_channels = port.send(json!({"op":"channels","session":hash("role-b-restart")}));
     assert_eq!(member_channels["channels"][0]["canSend"], false);
     let mut denied = post("role-b-restart", "member denied");
     denied["nonce"] = json!("member-denied");
