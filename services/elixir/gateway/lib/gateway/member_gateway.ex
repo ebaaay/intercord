@@ -212,12 +212,12 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
+  defp dispatch(conn, _, "GET", @messages) do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
            MemberStore.request(%{op: "history", channel: "general", session: session}),
          true <- valid_history?(members, messages) do
-      {:ok, if(path == @messages, do: messages, else: directory(members, messages))}
+      {:ok, messages}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -610,18 +610,4 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp put_latest(channel, messages),
     do: Map.put(channel, :latestMessageId, List.last(messages)["id"])
-
-  defp directory(ids, messages) do
-    directory(ids, messages, 0, [
-      %{
-        "id" => "general",
-        "name" => "general",
-        "type" => "text",
-        "parentId" => nil,
-        "position" => 0,
-        "topic" => "",
-        "slowmode" => 0
-      }
-    ])
-  end
 end
