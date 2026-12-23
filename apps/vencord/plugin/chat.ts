@@ -65,6 +65,12 @@ export interface Message {
     parentDeleted?: true;
 }
 
+export interface HistoryPage {
+    messages: Message[];
+    authors: string[];
+    nextCursor: string | null;
+}
+
 function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T,
     key: (item: T) => string = item => item.id) {
     if (!Array.isArray(doc) || doc.length > max) throw new Error("Invalid community list");
@@ -217,10 +223,69 @@ function timestamp(value: unknown) {
 
 class UnknownAuthor extends Error {}
 
-export function parseMessage(doc: unknown, members: Member[]): Message {
+const memberIdPattern = /^m_[A-Za-z0-9_-]{43}$/;
+const maxMessageSequence = 0x7fffffffffffffffn;
+const base64urlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+function decodeBase64url(segment: string, bytes: number) {
+    if (segment.length !== Math.ceil(bytes * 8 / 6) || !/^[A-Za-z0-9_-]+$/.test(segment)) {
+        throw new Error("Invalid member history cursor");
+    }
+    const output = new Uint8Array(bytes);
+    let value = 0;
+    let bits = 0;
+    let index = 0;
+    for (const char of segment) {
+        value = (value << 6) | base64urlAlphabet.indexOf(char);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            output[index++] = (value >> bits) & 0xff;
+            value &= (1 << bits) - 1;
+        }
+    }
+    // Reject noncanonical encodings with nonzero padding bits.
+    if (value !== 0) throw new Error("Invalid member history cursor");
+    return output;
+}
+
+// Payloads carry the unsigned keyset sequence that the signed token will
+// resume strictly below. Verify canonical base64url and range before a request.
+export function parseMemberHistoryCursor(token: unknown): bigint {
+    if (typeof token !== "string") throw new Error("Invalid member history cursor");
+    const match = /^mhc1\.([A-Za-z0-9_-]{11})\.([A-Za-z0-9_-]{43})$/.exec(token);
+    if (!match) throw new Error("Invalid member history cursor");
+    const payload = decodeBase64url(match[1], 8);
+    decodeBase64url(match[2], 32);
+    if ((payload[0] & 0x80) !== 0) throw new Error("Invalid member history cursor");
+    let sequence = 0n;
+    for (const byte of payload) sequence = (sequence << 8n) | BigInt(byte);
+    if (sequence < 1n || sequence > maxMessageSequence) throw new Error("Invalid member history cursor");
+    return sequence;
+}
+
+// Narrow member-history route accepted by the native bridge: legacy GET,
+// exact limit=50, and an optional canonical opaque cursor in either order.
+export function parseMemberHistoryPath(path: unknown) {
+    if (typeof path !== "string") throw new Error("Invalid member history path");
+    const match = /^\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages(?:\?([^#]*))?$/.exec(path);
+    if (!match) throw new Error("Invalid member history path");
+    const channel = match[1];
+    const query = match[2];
+    if (query === undefined) return { channel, cursor: undefined as string | undefined };
+    const parts = query.split("&");
+    if (parts.length === 1 && parts[0] === "limit=50") return { channel, cursor: undefined as string | undefined };
+    const cursorPart = parts.length === 2 && parts.includes("limit=50")
+        ? parts.find(part => part.startsWith("cursor=")) : undefined;
+    if (cursorPart === undefined) throw new Error("Invalid member history query");
+    const cursor = cursorPart.slice("cursor=".length);
+    parseMemberHistoryCursor(cursor);
+    return { channel, cursor };
+}
+
+function parseMessageFields(doc: unknown): Message {
     if (!record(doc)) throw new Error("Invalid message");
     const authorId = identifier(doc.authorId);
-    if (!members.some(member => member.id === authorId)) throw new UnknownAuthor("Unknown message author");
     return {
         id: identifier(doc.id), authorId, content: messageContent(doc.content), createdAt: timestamp(doc.createdAt),
         ...doc.editedAt !== undefined && { editedAt: timestamp(doc.editedAt) },
@@ -228,8 +293,83 @@ export function parseMessage(doc: unknown, members: Member[]): Message {
     };
 }
 
+export function parseMessage(doc: unknown, members: Member[]): Message {
+    const message = parseMessageFields(doc);
+    if (!members.some(member => member.id === message.authorId)) throw new UnknownAuthor("Unknown message author");
+    return message;
+}
+
 export function parseHistory(doc: unknown, members: Member[]) {
     return list(doc, 50, item => parseMessage(item, members));
+}
+
+function memberMessageSequence(id: unknown) {
+    if (typeof id !== "string") throw new Error("Invalid message identifier");
+    const match = /^msg-([1-9][0-9]{0,19})$/.exec(id);
+    if (!match) throw new Error("Invalid message identifier");
+    const sequence = BigInt(match[1]);
+    if (sequence > maxMessageSequence) throw new Error("Invalid message identifier");
+    return sequence;
+}
+
+function parseMemberHistoryMessage(doc: unknown): Message {
+    if (!record(doc) || Object.keys(doc).length !== 4 || !("id" in doc) || !("authorId" in doc) ||
+        !("content" in doc) || !("createdAt" in doc)) {
+        throw new Error("Invalid member history message");
+    }
+    memberMessageSequence(doc.id);
+    if (typeof doc.authorId !== "string" || !memberIdPattern.test(doc.authorId)) {
+        throw new Error("Invalid member history author");
+    }
+    // Member rows always use the worker's millisecond UTC timestamp form.
+    if (typeof doc.createdAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(doc.createdAt)) {
+        throw new Error("Invalid member history message");
+    }
+    return {
+        id: doc.id as string, authorId: doc.authorId, content: messageContent(doc.content), createdAt: timestamp(doc.createdAt)
+    };
+}
+
+export function parseHistoryPage(doc: unknown, before?: bigint): HistoryPage {
+    if (!record(doc) || Object.keys(doc).length !== 3 || !("messages" in doc) || !("authors" in doc) ||
+        !("nextCursor" in doc)) {
+        throw new Error("Invalid member history page");
+    }
+    if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
+        doc.messages.length > 50 || doc.authors.length > 50) throw new Error("Invalid member history page");
+    if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxMessageSequence)) {
+        throw new Error("Invalid member history cursor");
+    }
+    const authors = new Set<string>();
+    for (const value of doc.authors) {
+        if (typeof value !== "string" || !memberIdPattern.test(value) || authors.has(value)) {
+            throw new Error("Invalid member history authors");
+        }
+        authors.add(value);
+    }
+    const messages: Message[] = [];
+    const sequences: bigint[] = [];
+    const pageAuthors = new Set<string>();
+    for (const item of doc.messages) {
+        const message = parseMemberHistoryMessage(item);
+        const sequence = memberMessageSequence(message.id);
+        if (sequences.length && sequence <= sequences[sequences.length - 1]) throw new Error("Invalid message order");
+        if (before !== undefined && sequence >= before) throw new Error("Invalid message order");
+        if (!authors.has(message.authorId)) throw new Error("Invalid member history authors");
+        messages.push(message);
+        sequences.push(sequence);
+        pageAuthors.add(message.authorId);
+    }
+    if (pageAuthors.size !== authors.size) throw new Error("Invalid member history authors");
+    let nextCursor: string | null;
+    if (doc.nextCursor === null) nextCursor = null;
+    else {
+        if (typeof doc.nextCursor !== "string") throw new Error("Invalid member history cursor");
+        const sequence = parseMemberHistoryCursor(doc.nextCursor);
+        if (messages.length !== 50 || sequence !== sequences[0]) throw new Error("Invalid member history cursor");
+        nextCursor = doc.nextCursor;
+    }
+    return { messages, authors: [...authors], nextCursor };
 }
 
 function parseDiscordHistory(doc: unknown, channelId: string, members: Member[], before?: string) {
@@ -362,7 +502,8 @@ export function createChat(connect: (address: string) => Connection) {
         return previous.origin !== current.origin || previous.id !== current.id ||
             previous.membership?.direct !== current.membership?.direct ||
             previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
-            previous.messageActions?.version !== current.messageActions?.version;
+            previous.messageActions?.version !== current.messageActions?.version ||
+            previous.historyPagination?.version !== current.historyPagination?.version;
     }
 
     function brandingChanged(previous: CommunityInfo, current: CommunityInfo) {
@@ -501,13 +642,31 @@ export function createChat(connect: (address: string) => Connection) {
         const wire = data.messageActions ? snowflake(channel.discordId) : undefined;
         const legacy = `/v1/channels/${channel.id}/messages`;
         const api = `/api/v10/channels/${channel.discordId}/messages`;
+        const memberPagination = !!connection.member && !!data.historyPagination;
         return {
             wire,
-            async history(before?: string) {
-                if (before !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
+            async history(cursor?: string) {
+                if (memberPagination) {
+                    const before = cursor === undefined ? undefined : parseMemberHistoryCursor(cursor);
+                    const query = cursor === undefined ? "?limit=50" : `?limit=50&cursor=${cursor}`;
+                    let doc: unknown;
+                    try {
+                        doc = await connection.request(host, legacy + query, 1024 * 1024);
+                    } catch (error) {
+                        if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
+                            return "revoked" as const;
+                        }
+                        const detail = error instanceof Error ? error.message : String(error);
+                        throw new Error("Community request failed: " + detail, { cause: error });
+                    }
+                    // The page authors are authoritative for this page, including
+                    // departed authors who are not in the active directory.
+                    return parseHistoryPage(doc, before);
+                }
+                if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
                 let doc: unknown;
                 try {
-                    const query = before === undefined ? "?limit=50" : `?limit=50&before=${snowflake(before)}`;
+                    const query = cursor === undefined ? "?limit=50" : `?limit=50&before=${snowflake(cursor)}`;
                     doc = await connection.request(host, channel.discordId ? api + query : legacy, 1024 * 1024);
                 } catch (error) {
                     // Only a history GET can revoke this view. Return a value that survives desktop IPC.
@@ -528,7 +687,7 @@ export function createChat(connect: (address: string) => Connection) {
                         return parseHistory(doc, accepted.members);
                     }
                 }
-                const page = parseDiscordHistory(doc, channel.discordId, data.members, before);
+                const page = parseDiscordHistory(doc, channel.discordId, data.members, cursor);
                 if (wire) for (const message of page) targets.remember(channel, message);
                 return page;
             },
@@ -575,8 +734,8 @@ export function createChat(connect: (address: string) => Connection) {
             const directory = currentDirectory(session, data);
             return { ...structuredClone(directory), canSend, ...member && { memberId: member.memberId } };
         },
-        async history(address: string, origin: string, id: string, channelId: string, before?: string) {
-            return (await messages(address, origin, id, channelId)).history(before);
+        async history(address: string, origin: string, id: string, channelId: string, cursor?: string) {
+            return (await messages(address, origin, id, channelId)).history(cursor);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
             replyTo?: string, replyDiscordId?: string) {

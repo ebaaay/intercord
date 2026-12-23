@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   import Phoenix.ConnTest
   import Plug.Conn
 
-  alias Intercord.Gateway.{MemberConfig, MemberProof, MemberStore}
+  alias Intercord.Gateway.{MemberConfig, MemberHistory, MemberProof, MemberStore}
   @endpoint Intercord.Gateway.Endpoint
   @id Intercord.Gateway.Retro.id()
   @origin "https://intercord.test"
@@ -799,6 +799,388 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert Task.await(task).status == 503
   end
 
+  test "member history pages are authenticated, cursor-bound and return page authors without the active roster",
+       %{config: config} do
+    alice = "m_" <> random()
+    active_bob = "m_" <> random()
+    departed = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    session = sha(token)
+
+    first = member_message(1, alice)
+    second = member_message(2, departed)
+
+    task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+
+    answer(
+      %{"op" => "history_page", "session" => session, "channel" => "general"},
+      %{
+        members: [alice, active_bob],
+        authors: [alice, departed],
+        messages: [first, second],
+        nextBefore: nil
+      }
+    )
+
+    response = Task.await(task) |> json_response(200)
+
+    assert response == %{
+             "messages" => [first, second],
+             "authors" => [alice, departed],
+             "nextCursor" => nil
+           }
+
+    refute Map.has_key?(response, "members")
+
+    cursor = MemberHistory.encode(9, config, "general")
+
+    for query <- ["limit=50&cursor=#{cursor}", "cursor=#{cursor}&limit=50"] do
+      task = Task.async(fn -> get(auth(token), @messages <> "?" <> query) end)
+
+      answer(
+        %{"op" => "history_page", "session" => session, "channel" => "general", "before" => 9},
+        %{
+          members: [alice],
+          authors: [alice],
+          messages: [member_message(7, alice)],
+          nextBefore: nil
+        }
+      )
+
+      assert Task.await(task) |> json_response(200) == %{
+               "messages" => [member_message(7, alice)],
+               "authors" => [alice],
+               "nextCursor" => nil
+             }
+    end
+
+    # A cursor is bound to its channel; mismatches fail before storage is called.
+    other = MemberHistory.encode(9, config, "news")
+    assert get(auth(token), @messages <> "?limit=50&cursor=#{other}").status == 400
+
+    assert get(auth(token), "/v1/channels/news/messages?limit=50&cursor=#{cursor}").status ==
+             400
+
+    refute_received {:"$gen_call", _, _}
+
+    news =
+      Task.async(fn ->
+        get(auth(token), "/v1/channels/news/messages?limit=50&cursor=#{other}")
+      end)
+
+    answer(
+      %{"op" => "history_page", "session" => session, "channel" => "news", "before" => 9},
+      %{
+        members: [alice],
+        authors: [alice],
+        messages: [member_message(7, alice)],
+        nextBefore: nil
+      }
+    )
+
+    assert Task.await(news) |> json_response(200) == %{
+             "messages" => [member_message(7, alice)],
+             "authors" => [alice],
+             "nextCursor" => nil
+           }
+
+    # A 50-row page signs its oldest selected sequence as the opaque next cursor.
+    rows = Enum.map(1..50, &member_message(&1, alice))
+    task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+
+    answer(
+      %{"op" => "history_page", "session" => session, "channel" => "general"},
+      %{members: [alice], authors: [alice], messages: rows, nextBefore: 1}
+    )
+
+    page = Task.await(task) |> json_response(200)
+    assert length(page["messages"]) == 50
+    assert MemberHistory.decode(page["nextCursor"], config, "general") == {:ok, 1}
+    refute page["nextCursor"] == cursor
+  end
+
+  test "strict member history queries reject malformed, duplicate and unknown parameters before storage",
+       %{config: config} do
+    alice = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    cursor = MemberHistory.encode(5, config, "general")
+
+    for query <- [
+          "cursor=#{cursor}",
+          "limit=51",
+          "limit=050",
+          "limit=50&extra=1",
+          "limit=50&limit=50",
+          "limit=50&cursor=",
+          "limit=50&cursor=invalid",
+          "limit=50&cursor=#{cursor}&cursor=#{cursor}",
+          "limit=50&cursor=#{cursor}&extra=1",
+          "limit=50&before=5",
+          "limit=50&"
+        ] do
+      assert get(auth(token), @messages <> "?" <> query).status == 400, query
+    end
+
+    payload = Jason.encode!(%{nonce: "n", content: "hello"})
+    assert post(auth(token), @messages <> "?limit=50", payload).status == 400
+    assert delete(auth(token), @messages <> "?limit=50").status == 400
+    assert get(auth(token), @community <> "/channels?limit=50").status == 400
+    assert get(auth(token), @messages <> "/extra?limit=50").status == 400
+    refute_received {:"$gen_call", _, _}
+
+    # Authentication precedes query parsing, and anonymous reads never fall back.
+    for query <- ["limit=50", "limit=50&cursor=bad", "limit=51"] do
+      conn = get(request(), @messages <> "?" <> query)
+      assert json_response(conn, 401) == %{"error" => "Unauthorized"}
+    end
+
+    refute_received {:"$gen_call", _, _}
+
+    task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+
+    answer(
+      %{"op" => "history_page", "session" => sha(token), "channel" => "general"},
+      %{members: [alice], authors: [], messages: [], nextBefore: nil}
+    )
+
+    assert Task.await(task) |> json_response(200) == %{
+             "messages" => [],
+             "authors" => [],
+             "nextCursor" => nil
+           }
+  end
+
+  test "member history worker replies must match the exact page contract or fail closed", %{
+    config: config
+  } do
+    alice = "m_" <> random()
+    bob = "m_" <> random()
+    departed = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    session = sha(token)
+    command = %{"op" => "history_page", "session" => session, "channel" => "general"}
+
+    base = %{
+      members: [alice, bob],
+      authors: [alice, bob],
+      messages: [member_message(1, alice), member_message(4, bob)],
+      nextBefore: nil
+    }
+
+    fifty = Enum.map(1..50, &member_message(&1, alice))
+    valid_fifty = %{members: [alice], authors: [alice], messages: fifty, nextBefore: 1}
+
+    # Sequence gaps are allowed, and a full page may sign its oldest sequence.
+    for response <- [base, valid_fifty] do
+      task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+      answer(command, response)
+      body = Task.await(task) |> json_response(200)
+      assert body["messages"] == response.messages
+      assert body["authors"] == response.authors
+
+      if response.nextBefore do
+        assert MemberHistory.decode(body["nextCursor"], config, "general") == {:ok, 1}
+      else
+        assert body["nextCursor"] == nil
+      end
+    end
+
+    invalid = [
+      Map.put(base, :extra, true),
+      Map.delete(base, :members),
+      Map.delete(base, :authors),
+      Map.delete(base, :messages),
+      Map.delete(base, :nextBefore),
+      %{base | members: nil},
+      %{base | members: [alice, alice]},
+      %{base | members: ["guest"]},
+      %{base | members: [1]},
+      %{base | authors: nil},
+      %{base | authors: [alice, alice]},
+      %{base | authors: [alice]},
+      %{base | authors: [alice, bob, departed]},
+      %{base | authors: ["guest", "guest", "guest"]},
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"editedAt" => "2026-01-02T03:04:05.000Z"}),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            Map.delete(member_message(1, alice), "content"),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"content" => ""}),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"id" => "msg-0"}),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"id" => "msg-01"}),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"id" => "m-1"}),
+            member_message(4, bob)
+          ]
+      },
+      %{base | messages: [member_message(1, "guest"), member_message(4, bob)]},
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"createdAt" => "2026-01-02T03:04:05Z"}),
+            member_message(4, bob)
+          ]
+      },
+      %{
+        base
+        | messages: [
+            member_message(1, alice, %{"extra" => true}),
+            member_message(4, bob)
+          ]
+      },
+      %{base | messages: [member_message(4, bob), member_message(1, alice)]},
+      %{base | messages: [member_message(1, alice), member_message(1, alice)]},
+      %{base | nextBefore: "1"},
+      %{base | nextBefore: 0},
+      %{base | nextBefore: -1},
+      %{base | nextBefore: 9_223_372_036_854_775_808},
+      %{base | nextBefore: 1},
+      %{valid_fifty | nextBefore: 2},
+      %{valid_fifty | nextBefore: 51},
+      %{valid_fifty | authors: [alice, bob]},
+      %{valid_fifty | members: [alice, alice]}
+    ]
+
+    for response <- invalid do
+      task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+      answer(command, response)
+      assert Task.await(task).status == 503
+      refute_received {:"$gen_call", _, _}
+    end
+
+    # Cursor pages must contain only rows strictly older than the requested sequence.
+    cursor = MemberHistory.encode(10, config, "general")
+
+    cursor_command = %{
+      "op" => "history_page",
+      "session" => session,
+      "channel" => "general",
+      "before" => 10
+    }
+
+    for response <- [
+          %{
+            members: [alice, bob],
+            authors: [alice, bob],
+            messages: [member_message(9, alice), member_message(10, bob)],
+            nextBefore: nil
+          },
+          %{
+            members: [alice],
+            authors: [alice],
+            messages: [member_message(11, alice)],
+            nextBefore: nil
+          }
+        ] do
+      task = Task.async(fn -> get(auth(token), @messages <> "?limit=50&cursor=#{cursor}") end)
+      answer(cursor_command, response)
+      assert Task.await(task).status == 503
+      refute_received {:"$gen_call", _, _}
+    end
+
+    task = Task.async(fn -> get(auth(token), @messages <> "?limit=50&cursor=#{cursor}") end)
+
+    answer(cursor_command, %{
+      members: [alice, bob],
+      authors: [alice, bob],
+      messages: [member_message(1, alice), member_message(4, bob)],
+      nextBefore: nil
+    })
+
+    assert Task.await(task) |> json_response(200) == %{
+             "messages" => [member_message(1, alice), member_message(4, bob)],
+             "authors" => [alice, bob],
+             "nextCursor" => nil
+           }
+  end
+
+  test "member history authorization failures fail closed without retry or fallback" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    session = sha(token)
+    command = %{"op" => "history_page", "session" => session, "channel" => "general"}
+
+    for {error, status} <- [
+          {"unauthorized", 401},
+          {"denied", 403},
+          {"invalid", 422},
+          {"unavailable", 503}
+        ] do
+      task = Task.async(fn -> get(auth(token), @messages <> "?limit=50") end)
+      answer(command, %{ok: false, error: error})
+      assert Task.await(task).status == status
+      refute_received {:"$gen_call", _, _}
+    end
+  end
+
+  test "metadata advertises historyPagination only for an integer worker capability version 1" do
+    cases = [
+      {:absent, :absent},
+      {1, true},
+      {nil, :invalid},
+      {2, :invalid},
+      {1.0, :invalid},
+      {"1", :invalid},
+      {true, :invalid},
+      {%{version: 1}, :invalid}
+    ]
+
+    for {capability, expected} <- cases do
+      task = Task.async(fn -> get(request(), @community) end)
+      ping = %{origin: @origin, communityId: @id, direct: true}
+
+      ping =
+        case capability do
+          :absent -> ping
+          value -> Map.put(ping, :historyPagination, value)
+        end
+
+      answer(%{"op" => "ping"}, ping)
+
+      if expected == :invalid do
+        assert Task.await(task).status == 503
+        refute_received {:"$gen_call", _, _}
+      else
+        answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+        body = Task.await(task) |> json_response(200)
+
+        if expected == true do
+          assert body["historyPagination"] == %{"version" => 1}
+        else
+          refute Map.has_key?(body, "historyPagination")
+        end
+      end
+    end
+  end
+
   @tag :tmp_dir
   test "partial, mixed guest or invalid profiles never fall back to the demo", %{tmp_dir: dir} do
     key = Path.join(dir, "key")
@@ -839,6 +1221,18 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       config = Map.merge(env, changes)
       assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(config, &1)) end
     end
+  end
+
+  defp member_message(sequence, author, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "id" => "msg-#{sequence}",
+        "authorId" => author,
+        "content" => "seeded #{sequence}",
+        "createdAt" => "2026-01-02T03:04:05.000Z"
+      },
+      overrides
+    )
   end
 
   defp issue(key, member, overrides \\ []) do

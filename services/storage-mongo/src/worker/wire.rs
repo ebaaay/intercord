@@ -21,6 +21,15 @@ fn direct() -> Method {
     Method::Direct
 }
 
+fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+    let before = i64::deserialize(input)?;
+    if before > 0 {
+        Ok(Some(before))
+    } else {
+        Err(D::Error::custom("invalid history cursor"))
+    }
+}
+
 fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
     Ok(Method::Invite(InviteDigest(Digest::deserialize(input)?.0)))
 }
@@ -171,6 +180,13 @@ pub(super) enum Command {
         session: Digest,
         channel: String,
     },
+    #[serde(rename = "history_page")]
+    HistoryPage {
+        session: Digest,
+        channel: String,
+        #[serde(default, deserialize_with = "history_before")]
+        before: Option<i64>,
+    },
 }
 
 pub(super) fn serve(
@@ -319,6 +335,40 @@ mod tests {
         let mut duplicate = consent;
         duplicate["unknown"] = json!(true);
         assert!(serde_json::from_value::<Command>(duplicate).is_err());
+
+        let page = json!({"op":"history_page","session":"b".repeat(64),"channel":"general"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(page.clone()),
+            Ok(Command::HistoryPage { before: None, .. })
+        ));
+        let mut page_with_cursor = page.clone();
+        page_with_cursor["before"] = json!(50);
+        assert!(matches!(
+            serde_json::from_value::<Command>(page_with_cursor),
+            Ok(Command::HistoryPage {
+                before: Some(50),
+                ..
+            })
+        ));
+        for bad in [
+            Value::Null,
+            json!(0),
+            json!(-1),
+            json!("50"),
+            json!(true),
+            json!(1.5),
+        ] {
+            let mut command = page.clone();
+            command["before"] = bad;
+            assert!(serde_json::from_value::<Command>(command).is_err());
+        }
+        let mut extra = page.clone();
+        extra["unknown"] = json!(true);
+        assert!(serde_json::from_value::<Command>(extra).is_err());
+        assert!(serde_json::from_str::<Command>(
+            r#"{"op":"history_page","session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","channel":"general","before":1,"before":2}"#
+        )
+        .is_err());
     }
 
     #[test]

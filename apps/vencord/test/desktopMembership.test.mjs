@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, first, base, fixture } from "./desktopFixture.mjs";
+import { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, first, base, fixture, historyCursor } from "./desktopFixture.mjs";
 
 async function waitFor(event, visit, expected) {
     for (let i = 0; i < 40; i++) {
@@ -494,4 +494,100 @@ test("ownership transfer rejects malformed ownership state without posting", asy
             [["GET", base + "/ownership"]]);
         assert.equal(state.consents.size, 0);
     }
+});
+
+test("member history pagination authenticates each page, forwards opaque cursors and keeps departed authors off the roster", async t => {
+    const departed = "m_" + Buffer.alloc(32, 9).toString("base64url");
+    const row = (sequence, authorId = alice) => ({
+        id: "msg-" + sequence, authorId, content: "seeded " + sequence, createdAt: "2026-12-01T12:00:00.000Z"
+    });
+    const latest = {
+        messages: Array.from({ length: 50 }, (_, index) => row(51 + index, index === 5 ? departed : alice)),
+        authors: [alice, departed], nextCursor: historyCursor(51)
+    };
+    const older = { messages: [row(1, departed), row(2)], authors: [departed, alice], nextCursor: null };
+    const queries = [];
+    const { requests, sessions } = fixture(t, {
+        historyPagination: true,
+        historyPage(query) {
+            queries.push(query);
+            if (query === "limit=50") return latest;
+            if (query === "limit=50&cursor=" + historyCursor(51)) return older;
+            return [400, { error: "Bad Request" }];
+        }
+    });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    const directory = await join(e, aliceVisit, alice);
+    assert.deepEqual(directory.members.map(({ id }) => id), [alice]);
+
+    const thread = [address, origin, id, "general", aliceVisit];
+    const before = requests.length;
+    assert.deepEqual(await native.history(e, ...thread), latest);
+    assert.equal(queries[0], "limit=50");
+    assert.deepEqual(requests.slice(before).map(({ method, path, auth }) =>
+        [method, path, auth && sessions.get(auth) === alice]), [
+        ["GET", "/v1/channels/general/messages?limit=50", true]
+    ]);
+
+    const olderStart = requests.length;
+    assert.deepEqual(await native.history(e, ...thread, historyCursor(51)), older);
+    assert.equal(queries[1], "limit=50&cursor=" + historyCursor(51));
+    assert.deepEqual(requests.slice(olderStart).map(({ method, path, auth }) =>
+        [method, path, auth && sessions.get(auth) === alice]), [
+        ["GET", "/v1/channels/general/messages?limit=50&cursor=" + historyCursor(51), true]
+    ]);
+    assert.deepEqual((await native.community(e, address, aliceVisit)).members.map(({ id }) => id), [alice]);
+});
+
+test("member history pagination revocations disconnect once and invalid cursors never reach the network", async t => {
+    for (const status of [401, 403]) {
+        const { requests } = fixture(t, { historyPagination: true, historyStatus: status });
+        const e = { sender: new EventEmitter() };
+        await signIn(e, aliceVisit, alice);
+        await join(e, aliceVisit, alice);
+        const before = requests.length;
+        assert.equal(await native.history(e, address, origin, id, "general", aliceVisit), "revoked");
+        assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
+        assert.deepEqual(requests.slice(before).map(({ method, path, auth }) => [method, path, Boolean(auth)]), [
+            ["GET", "/v1/channels/general/messages?limit=50", true]
+        ]);
+        await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit), /No member session/);
+        assert.equal(requests.length, before + 1);
+    }
+
+    const { requests } = fixture(t, {
+        historyPagination: true, historyPage: () => ({ messages: [], authors: [], nextCursor: null })
+    });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const before = requests.length;
+    for (const invalid of ["", "mhc1.", historyCursor(0), historyCursor(1) + "=", "msg-1"]) {
+        await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit, invalid), /Invalid member history cursor/);
+    }
+    assert.equal(requests.length, before);
+});
+
+test("member history without the pagination capability keeps the legacy request and response", async t => {
+    const { requests } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const before = requests.length;
+    assert.deepEqual(await native.history(e, address, origin, id, "general", aliceVisit), []);
+    assert.deepEqual(requests.slice(before).map(({ method, path }) => [method, path]), [
+        ["GET", "/v1/channels/general/messages"]
+    ]);
+    const after = requests.length;
+    await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit, "123"), /Pagination requires Discord history/);
+    assert.equal(requests.length, after);
+});
+
+test("invalid historyPagination metadata fails membership observation without authenticating", async t => {
+    const { requests } = fixture(t, { historyPagination: { version: 2 } });
+    const e = { sender: new EventEmitter() };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { state: "failed" });
+    assert.ok(requests.length > 0 && requests.every(request => request.method === "GET" && !request.auth));
+    assert.equal(e.sender.listenerCount("destroyed"), 0);
 });

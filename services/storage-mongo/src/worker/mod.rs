@@ -804,7 +804,8 @@ impl Worker<'_> {
             Command::Ping {} => {
                 let direct = self.store.ready().map_err(|_| Failure::Unavailable)?;
                 Ok(json!({"ok":true, "origin":self.store.scope.origin,
-                    "communityId":self.store.scope.community_id, "direct":direct}))
+                    "communityId":self.store.scope.community_id, "direct":direct,
+                    "historyPagination":1}))
             }
             Command::Settings {} => {
                 let settings = self.store.settings()?;
@@ -1090,28 +1091,55 @@ impl Worker<'_> {
                 })
             }
             Command::History { session, channel } => {
-                if !valid_id(&channel) {
-                    return Err(Failure::Invalid);
-                }
-                self.authorized(session, |s, grant| {
-                    let config = self.store.roles(s)?;
-                    let owner = self.store.ownership_state(s)?.owner;
-                    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
-                        return Ok(Err(Failure::Denied));
-                    };
-                    if entry.kind == "category" {
-                        return Ok(Err(Failure::Denied));
-                    }
-                    let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::History)
-                        .map_err(|_| corrupt())?;
-                    if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
-                        != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY) {
-                        return Ok(Err(Failure::Denied));
-                    }
-                    Ok(Ok(self.store.history(s, &channel)?))
-                })
+                self.history_response(session, channel, None, false)
             }
+            Command::HistoryPage {
+                session,
+                channel,
+                before,
+            } => self.history_response(session, channel, before, true),
         }
+    }
+
+    fn history_response(
+        &self,
+        session: Digest,
+        channel: String,
+        before: Option<i64>,
+        page: bool,
+    ) -> Reply {
+        if !valid_id(&channel) || (page && before.is_some_and(|before| before <= 0)) {
+            return Err(Failure::Invalid);
+        }
+        self.authorized(session, |s, grant| {
+            let config = self.store.roles(s)?;
+            let owner = self.store.ownership_state(s)?.owner;
+            let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+                return Ok(Err(Failure::Denied));
+            };
+            if entry.kind == "category" {
+                return Ok(Err(Failure::Denied));
+            }
+            let permissions = roles::permissions(
+                &config,
+                Some((&grant.member, grant.revision)),
+                Some(&owner),
+                &channel,
+                Action::History,
+            )
+            .map_err(|_| corrupt())?;
+            if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+                != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+            {
+                return Ok(Err(Failure::Denied));
+            }
+            let history = if page {
+                self.store.history_page(s, &channel, before)?
+            } else {
+                self.store.history(s, &channel)?
+            };
+            Ok(Ok(history))
+        })
     }
 
     fn establish(

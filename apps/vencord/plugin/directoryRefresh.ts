@@ -44,7 +44,8 @@ export function createDirectoryRefresh(previous: Directory, read: () => Promise<
         if (stopped) return;
         if (next && (next.id !== previous.id || next.origin !== previous.origin ||
             next.guildSnapshot?.id !== previous.guildSnapshot?.id ||
-            next.messageActions?.version !== previous.messageActions?.version)) {
+            next.messageActions?.version !== previous.messageActions?.version ||
+            next.historyPagination?.version !== previous.historyPagination?.version)) {
             stopped = true;
             apply(undefined, started);
         } else if (next && JSON.stringify(next) !== JSON.stringify(started)) {

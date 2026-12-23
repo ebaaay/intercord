@@ -27,7 +27,7 @@ import {
     changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     type ChannelDrafts, type Draft, type DraftChange, type SendDraft
 } from "./draft";
-import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "./historySync";
+import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 
@@ -114,13 +114,30 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "end">("idle");
-    const requestOlder = useRef<(before: string, capture: () => void) => void>(() => {});
+    const [pageAuthors, setPageAuthors] = useState<string[]>([]);
+    const requestOlder = useRef<(cursor: string | undefined, capture: () => void) => void>(() => {});
     const sync = useMemo(createHistorySync, []);
     const expanded = useRef(false);
     const viewOpen = useRef(false);
     const pollNow = useRef<() => void>(() => {});
+    const memberMode = useRef(false);
+    const pageCursor = useRef<string | null | undefined>(undefined);
     const people = useRef(members);
     people.current = members;
+    const loaded = useRef<Message[] | undefined>(undefined);
+    loaded.current = messages;
+    function rememberAuthors(authors: string[]) {
+        if (!authors.length) return;
+        setPageAuthors(old => {
+            const known = new Set(old);
+            const next = [...old];
+            for (const id of authors) if (!known.has(id)) {
+                known.add(id);
+                next.push(id);
+            }
+            return next.length === old.length ? old : next;
+        });
+    }
     const onRevoked = useRef(revoked);
     onRevoked.current = revoked;
     useLayoutEffect(() => {
@@ -177,21 +194,38 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             let success = false;
             try {
                 const accept = sync.beginRead();
-                const page = await Native.history(address, origin, id, channel.id, session?.visit);
+                const result = await Native.history(address, origin, id, channel.id, session?.visit);
                 if (stopped) return;
-                if (page === "revoked") return revoke();
+                if (result === "revoked") return revoke();
                 if (!accept()) {
                     queued = true;
                     return;
                 }
+                const page = Array.isArray(result) ? result : result.messages;
                 // A second member can join and post between directory polls. Don't
                 // render their message against a roster that can't identify them.
-                if (session && page.some(m => !people.current.some(person => person.id === m.authorId))) {
+                // Member history pages carry authoritative per-page authors instead.
+                if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
                     return;
                 }
+                let resetMemberHistory = false;
+                if (!Array.isArray(result)) {
+                    memberMode.current = true;
+                    rememberAuthors(result.authors);
+                    // A complete page, or a refreshed page beyond the cached sequence
+                    // frontier, cannot be merged without hiding an unrecoverable gap.
+                    // Reset to the refreshed page and keep its cursor usable.
+                    resetMemberHistory = result.nextCursor === null ||
+                        memberHistoryRefreshHasGap(loaded.current ?? [], page);
+                    if (!expanded.current || resetMemberHistory) {
+                        pageCursor.current = result.nextCursor;
+                        if (expanded.current) setOlder(result.nextCursor === null ? "end" : "idle");
+                    }
+                }
                 // The server returns a complete recent page, including edits and deletions.
-                const keepOlder = expanded.current;
+                const keepOlder = expanded.current && !resetMemberHistory &&
+                    (Array.isArray(result) || result.nextCursor !== null);
                 setMessages(old => refreshHistory(old, page, keepOlder));
                 setOffline(false);
                 success = true;
@@ -207,32 +241,44 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
         }
         let loading = false;
         setOlder(status => status === "loading" ? "idle" : status);
-        requestOlder.current = async (before, capture) => {
-            if (loading || stopped || !viewOpen.current || !channel.discordId) return;
+        requestOlder.current = async (cursor, capture) => {
+            const member = memberMode.current;
+            if (loading || stopped || !viewOpen.current || (member ? cursor === undefined : !channel.discordId)) return;
             loading = true;
             expanded.current = true;
             setOlder("loading");
             const accept = sync.beginPrepend();
+            const failOlder = () => {
+                // A newer member-page read may have replaced the cursor or reached
+                // the beginning while this older request was in flight.
+                if (member && pageCursor.current !== cursor) return;
+                setOlder("failed");
+            };
             try {
-                const page = await Native.history(address, origin, id, channel.id, session?.visit, before);
+                const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
-                if (page === "revoked") return revoke();
-                if (session && page.some(m => !people.current.some(person => person.id === m.authorId))) {
+                if (result === "revoked") return revoke();
+                const page = Array.isArray(result) ? result : result.messages;
+                if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
-                    setOlder("failed");
+                    failOlder();
                     return;
                 }
                 if (!accept()) {
-                    setOlder("failed");
+                    failOlder();
                     return;
                 }
                 capture();
+                if (!Array.isArray(result)) {
+                    rememberAuthors(result.authors);
+                    pageCursor.current = result.nextCursor;
+                }
                 if (page.length) setMessages(old => old?.length ? mergeHistoryPages(page, old) : old);
-                setOlder(page.length < 50 ? "end" : "idle");
+                setOlder(Array.isArray(result) ? page.length < 50 ? "end" : "idle" : result.nextCursor === null ? "end" : "idle");
             } catch {
                 if (!stopped) {
                     session?.check();
-                    setOlder("failed");
+                    failOlder();
                 }
             } finally {
                 loading = false;
@@ -253,8 +299,13 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
 
     const before = channel.discordId && messages?.[0]?.discordId;
-    const loadOlder = before && messages && (messages.length >= 50 || expanded.current)
-        ? (capture: () => void) => requestOlder.current(before, capture) : undefined;
+    const frontier = pageCursor.current;
+    const memberEnd = frontier === null && expanded.current && older === "end";
+    const loadOlder = messages && (
+        memberMode.current
+            ? (typeof frontier === "string" || memberEnd)
+            : before && (messages.length >= 50 || expanded.current)
+    ) ? (capture: () => void) => requestOlder.current(memberMode.current ? frontier ?? undefined : before, capture) : undefined;
 
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
@@ -299,7 +350,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
         confirmDeleted();
     }
     return {
-        messages, offline, refresh, older, loadOlder,
+        messages, offline, refresh, older, loadOlder, authors: pageAuthors,
         send: guardHistoryWrite(viewOpen, send),
         edit: guardHistoryWrite(viewOpen, edit),
         remove: guardHistoryWrite(viewOpen, remove)
@@ -422,9 +473,9 @@ function DiscordComposer({ name, audience, draft, change, submit }: {
         onSubmit={async () => ({ shouldClear: await submit(), shouldRefocus: true })} />;
 }
 
-function Composer({ room, draft, update, send, sent, clearSearch }: {
+function Composer({ room, people, draft, update, send, sent, clearSearch }: {
     clearSearch?: () => void;
-    room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
+    people: Member[]; room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
     const { channel, server, session, ownership, ownershipChanged } = room;
     const sender = session?.memberLabel ?? "Lab guest";
@@ -560,7 +611,7 @@ function Composer({ room, draft, update, send, sent, clearSearch }: {
             consentBusy.current = false;
         }
     }
-    const author = reply && server.members.find(m => m.id === reply.authorId);
+    const author = reply && people.find(m => m.id === reply.authorId);
     function jump(event?: MouseEvent) {
         // Follow a keyboard jump unless focus moved while clearing a search.
         const trigger = event?.detail === 0 ? event.currentTarget : null;
@@ -702,7 +753,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, older, loadOlder } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [] } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -714,6 +765,14 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
         retryFocusScope.current = !node && historyAlert.current?.contains(document.activeElement) ? scope : undefined;
         historyAlert.current = node;
     }, [scope]);
+    // Departed authors appear only for rendering this page, never in the roster.
+    const people = useMemo(() => {
+        const known = new Set(server.members.map(member => member.id));
+        const departed = authors.filter(id => !known.has(id)).map(id => ({
+            id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE"
+        }));
+        return departed.length ? [...server.members, ...departed] : server.members;
+    }, [server.members, authors]);
     useLayoutEffect(() => {
         const restore = retryFocusScope.current === scope;
         retryFocusScope.current = undefined;
@@ -732,7 +791,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
     } : undefined;
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
-    const filter = typeof query === "string" ? query : server.members.find(m => m.id === query.authorId)?.name ?? "Unknown member";
+    const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";
     const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
     const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
             <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
@@ -754,10 +813,10 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
-                    people={server.members} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
+                    people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
                     older={older} loadOlder={loadOlder} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
-                <Composer room={room} draft={draft} update={update} send={send}
+                <Composer room={room} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
             </main>} />;

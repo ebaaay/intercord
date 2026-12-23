@@ -9,7 +9,9 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { createChat, parseChannels } = await import("../plugin/chat.ts");
+const { createChat, parseChannels, parseMemberHistoryCursor, parseMemberHistoryPath, ForbiddenResponse, UnauthorizedResponse } =
+    await import("../plugin/chat.ts");
+const { resolveCommunity } = await import("../plugin/discover.ts");
 hooks.deregister();
 
 const metadata = { id: example.communities.retro, name: "Retro Games" };
@@ -145,4 +147,156 @@ test("denials and malformed v10 pages fail without a v1 retry", async () => {
     const { chat, requests } = await fixture(...invalid);
     for (const response of invalid) await assert.rejects(chat.history(...args, channel.id), JSON.stringify(response));
     assert.deepEqual(requests.map(req => req.path), invalid.map(() => path));
+});
+
+const memberId = "m_" + Buffer.alloc(32, 1).toString("base64url");
+const departedId = "m_" + Buffer.alloc(32, 2).toString("base64url");
+const memberChannel = { id: "general", name: "general", category: "Text channels", topic: "", type: "text", canSend: true };
+const memberRecord = { id: memberId, name: "Member " + memberId.slice(2, 10), role: "Members", color: "#C0C5CE" };
+const memberMetadata = {
+    id: metadata.id, name: metadata.name,
+    membership: { version: 1, direct: true }, historyPagination: { version: 1 }
+};
+const memberMessage = (sequence, authorId = memberId) => ({
+    id: "msg-" + sequence, authorId, content: "message " + sequence, createdAt: "2026-01-01T00:00:00.000Z"
+});
+const memberPage = (messages, authors, nextCursor = null) => ({ messages, authors, nextCursor });
+const memberCursor = sequence => {
+    const payload = Buffer.alloc(8);
+    payload.writeBigInt64BE(BigInt(sequence));
+    return "mhc1." + payload.toString("base64url") + "." + Buffer.alloc(32, 1).toString("base64url");
+};
+
+async function memberFixture(history = [], extraMetadata = {}) {
+    const queue = [example, { ...memberMetadata, ...extraMetadata }, { channels: [memberChannel], members: [memberRecord] }, ...history];
+    const requests = [];
+    const identity = {
+        domain: "games.example", origin: example.origin, id: metadata.id, name: metadata.name,
+        direct: true, memberId, current: () => true, invalidate() {}
+    };
+    const chat = createChat(() => ({
+        member: identity, canSend: true,
+        async request(host, path, limit, write) {
+            requests.push({ host, path, limit, write });
+            const doc = queue.shift();
+            if (doc === undefined) throw new Error("No queued response for " + path);
+            if (doc instanceof Error) throw doc;
+            return doc;
+        }
+    }));
+    const directory = await chat.community(address);
+    requests.length = 0;
+    return { chat, requests, directory };
+}
+
+test("member history pagination uses exact limit=50, opaque cursors and departed page authors", async () => {
+    const rows = Array.from({ length: 50 }, (_, index) => memberMessage(51 + index, index === 5 ? departedId : memberId));
+    const first = memberPage(rows, [memberId, departedId], memberCursor(51));
+    const older = memberPage([memberMessage(1, departedId), memberMessage(2, memberId)], [departedId, memberId], null);
+    const { chat, requests, directory } = await memberFixture([first, older]);
+    assert.deepEqual(directory.members.map(entry => entry.id), [memberId]);
+    assert.deepEqual(await chat.history(...args, "general"), first);
+    assert.deepEqual(requests[0], {
+        host: "chat.host.example", path: "/v1/channels/general/messages?limit=50", limit: 1024 * 1024, write: undefined
+    });
+    assert.deepEqual(await chat.history(...args, "general", memberCursor(51)), older);
+    assert.equal(requests[1].path, "/v1/channels/general/messages?limit=50&cursor=" + memberCursor(51));
+});
+
+test("member history pagination accepts sequence gaps and rejects malformed pages without fallback", async () => {
+    const gap = memberPage([memberMessage(1, memberId), memberMessage(5, departedId)], [memberId, departedId], null);
+    const { chat: gapped, requests: gapRequests } = await memberFixture([gap]);
+    assert.deepEqual(await gapped.history(...args, "general"), gap);
+    assert.deepEqual(gapRequests.map(req => req.path), ["/v1/channels/general/messages?limit=50"]);
+
+    const full = Array.from({ length: 50 }, (_, index) => memberMessage(51 + index));
+    const badPages = [
+        null, [], "revoked", { messages: [], authors: [] }, { messages: "x", authors: [], nextCursor: null },
+        { messages: [], authors: {}, nextCursor: null }, { messages: [], authors: [], nextCursor: 1 },
+        { messages: [], authors: [], nextCursor: "bad" }, { messages: [], authors: [], nextCursor: memberCursor(1) },
+        { messages: [], authors: [], nextCursor: null, extra: true },
+        memberPage([memberMessage(1, memberId, "edited"), { ...memberMessage(1, memberId), editedAt: "2026-01-02T00:00:00.000Z" }], [memberId]),
+        memberPage([{ id: "msg-1", authorId: memberId, content: "x" }], [memberId]),
+        memberPage([memberMessage(0)], [memberId]), memberPage([{ ...memberMessage(1), id: "msg-01" }], [memberId]),
+        memberPage([{ ...memberMessage(1), id: "m-1" }], [memberId]),
+        memberPage([{ ...memberMessage(1), authorId: "guest" }], ["guest"]),
+        memberPage([{ ...memberMessage(1), content: "" }], [memberId]),
+        memberPage([{ ...memberMessage(1), createdAt: "2026-01-01T00:00:00Z" }], [memberId]),
+        memberPage([memberMessage(2), memberMessage(1)], [memberId]),
+        memberPage([memberMessage(1), memberMessage(1)], [memberId]),
+        memberPage([memberMessage(1, departedId)], [memberId]),
+        memberPage([memberMessage(1)], [memberId, departedId]),
+        memberPage([memberMessage(1)], [memberId, memberId]),
+        memberPage(Array.from({ length: 51 }, (_, index) => memberMessage(index + 1)), [memberId]),
+        memberPage(full, [memberId], memberCursor(52)),
+        memberPage(full, [memberId], memberCursor(51).replace("AAAAAAAAADM", "AAAAAAAAADN"))
+    ];
+    const { chat, requests } = await memberFixture(badPages);
+    for (const page of badPages) await assert.rejects(chat.history(...args, "general"), "expected rejection: " + JSON.stringify(page));
+    assert.deepEqual(requests.map(req => req.path), badPages.map(() => "/v1/channels/general/messages?limit=50"));
+
+    const crossing = memberPage([memberMessage(99), memberMessage(100)], [memberId], null);
+    const { chat: cursorChat, requests: cursorRequests } = await memberFixture([crossing]);
+    await assert.rejects(cursorChat.history(...args, "general", memberCursor(100)), /Invalid message order/);
+    assert.deepEqual(cursorRequests.map(req => req.path), ["/v1/channels/general/messages?limit=50&cursor=" + memberCursor(100)]);
+});
+
+test("member history pagination maps revocations to revoked without retry or anonymous fallback", async () => {
+    for (const failure of [new ForbiddenResponse("403"), new UnauthorizedResponse("401")]) {
+        const { chat, requests } = await memberFixture([failure]);
+        assert.equal(await chat.history(...args, "general"), "revoked");
+        assert.deepEqual(requests.map(req => req.path), ["/v1/channels/general/messages?limit=50"]);
+    }
+    const { chat, requests } = await memberFixture([new Error("network down")]);
+    await assert.rejects(chat.history(...args, "general"), /Community request failed: network down/);
+    assert.deepEqual(requests.map(req => req.path), ["/v1/channels/general/messages?limit=50"]);
+});
+
+test("member history cursors and paths are canonical, bounded and strictly parsed", () => {
+    assert.equal(parseMemberHistoryCursor(memberCursor(1)), 1n);
+    assert.equal(parseMemberHistoryCursor(memberCursor(0x7fffffffffffffffn)), 0x7fffffffffffffffn);
+    const base = memberCursor(9);
+    const [, payload, signature] = base.split(".");
+    const highBit = Buffer.alloc(8);
+    highBit[0] = 0x80;
+    const invalidCursors = [
+        "", "0", "msg-1", "mhc1.", base + "=", base + "A", "mhc2." + payload + "." + signature,
+        "mhc1." + payload.slice(0, 10) + "." + signature, "mhc1." + payload + "." + signature.slice(0, 42),
+        "mhc1." + payload.slice(0, 10) + (payload.endsWith("A") ? "B" : "A") + "." + signature,
+        "mhc1." + "AAAAAAAAAAl." + signature, "mhc1." + "AAAAAAAAAAk." + signature.replace(/.$/, "/"),
+        memberCursor(0), memberCursor(-1), "mhc1." + highBit.toString("base64url") + "." + signature,
+        "mhc1." + "A".repeat(12) + "." + signature, "mhc1." + payload + "." + "A".repeat(44)
+    ];
+    for (const invalid of invalidCursors) {
+        assert.throws(() => parseMemberHistoryCursor(invalid), /Invalid member history cursor/, invalid);
+    }
+
+    const token = memberCursor(7);
+    assert.deepEqual(parseMemberHistoryPath("/v1/channels/general/messages"), { channel: "general", cursor: undefined });
+    assert.deepEqual(parseMemberHistoryPath("/v1/channels/general/messages?limit=50"), { channel: "general", cursor: undefined });
+    assert.deepEqual(parseMemberHistoryPath("/v1/channels/general/messages?limit=50&cursor=" + token), { channel: "general", cursor: token });
+    assert.deepEqual(parseMemberHistoryPath("/v1/channels/general/messages?cursor=" + token + "&limit=50"), { channel: "general", cursor: token });
+    for (const invalid of [
+        "/v1/channels/general/messages?", "/v1/channels/general/messages?limit=51", "/v1/channels/general/messages?limit=050",
+        "/v1/channels/general/messages?limit=50&limit=50", "/v1/channels/general/messages?limit=50&cursor=",
+        "/v1/channels/general/messages?limit=50&cursor=bad", "/v1/channels/general/messages?limit=50&cursor=" + token + "&extra=1",
+        "/v1/channels/general/messages?limit=50&before=1", "/v1/channels/general/messages?limit=50&",
+        "/v1/channels/general/messages?limit=50#fragment", "/v1/channels//messages?limit=50",
+        "/v1/channels/ge/neral/messages?limit=50", "/v1/communities/x/messages?limit=50",
+        "/v1/channels/general/messages/extra?limit=50", "/v1/channels/" + "a".repeat(129) + "/messages?limit=50",
+        "/v1/channels/general/messages?limit=50&cursor=" + token + "&cursor=" + token
+    ]) assert.throws(() => parseMemberHistoryPath(invalid), /Invalid member history/, invalid);
+});
+
+test("historyPagination metadata is additive, strict and requires membership", async () => {
+    const lookup = metadataDoc => async (host, path) => path === "/.well-known/communities" ? example : metadataDoc;
+    const capability = { id: metadata.id, name: metadata.name, membership: { version: 1, direct: true } };
+    assert.deepEqual((await resolveCommunity(address, lookup({ ...capability, historyPagination: { version: 1 } }))).historyPagination,
+        { version: 1 });
+    assert.equal((await resolveCommunity(address, lookup(capability))).historyPagination, undefined);
+    for (const invalid of [null, true, 1, "1", [], {}, { version: 2 }, { version: 1, extra: true }, { version: "1" }]) {
+        await assert.rejects(resolveCommunity(address, lookup({ ...capability, historyPagination: invalid })), /Unsupported history pagination/);
+    }
+    await assert.rejects(resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, historyPagination: { version: 1 } })),
+        /Unsupported history pagination/);
 });

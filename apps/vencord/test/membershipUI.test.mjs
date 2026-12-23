@@ -8,8 +8,8 @@ import ts from "typescript";
 
 import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
 import { record } from "../plugin/validation.ts";
-import { createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
-import { address, alice, base, bob, first as destination, fixture as hostFixture, native } from "./desktopFixture.mjs";
+import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
+import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
 const active = { state: "active", memberId: alice };
@@ -61,7 +61,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
         useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
-        createHistorySync, guardHistoryWrite, refreshHistory, mergeHistoryPages, deliverDraft
+        createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft
     };
     function load(code) {
         const exports = {};
@@ -139,7 +139,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
                 } });
                 const form = view.chat.children.find(child => child?.room);
                 const footer = form.type(form);
-                return { footer };
+                return { footer, view };
             }
             const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
@@ -187,7 +187,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
                 chooseTransfer: id => transferDialog()?.select?.onChange({ target: { value: id } }),
                 confirmTransfer: () => transferDialog()?.confirm?.onClick(),
                 closeTransfer: () => transferDialog()?.close?.onClick(),
-                draft: () => draftState };
+                draft: () => draftState, render };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
             return result;
@@ -780,4 +780,286 @@ test("a revoked transfer response retires the visit instead of leaving owner con
     assert.equal(ui.screen.title, "Disconnected on this device");
     assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
     ui.close();
+});
+
+test("member history UI renders departed page authors without adding them to the active roster", async t => {
+    const departed = "m_" + Buffer.alloc(32, 7).toString("base64url");
+    const row = (sequence, authorId) => ({
+        id: "msg-" + sequence, authorId, content: "seeded " + sequence, createdAt: "2026-12-01T12:00:00.000Z"
+    });
+    const latest = { messages: [row(51, departed), row(52, alice)], authors: [departed, alice], nextCursor: null };
+    const lab = hostFixture(t, {
+        historyPagination: true,
+        historyPage: query => {
+            assert.equal(query, "limit=50");
+            return latest;
+        }
+    });
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    ui.action("Join community")();
+    await settle(ui);
+    assert.equal(ui.screen.state, "active");
+    const current = await ui.directory();
+    assert.deepEqual(current.members.map(({ id }) => id), [alice]);
+    const chat = ui.conversation(current, "");
+    await setImmediate();
+    await setImmediate();
+    assert.deepEqual(ui.states[0].map(({ id, authorId }) => [id, authorId]), [["msg-51", departed], ["msg-52", alice]]);
+    const { view } = chat.render();
+    const transcript = view.chat.children.find(child => Array.isArray(child?.messages));
+    assert.ok(transcript, "transcript should render");
+    const people = Array.from(transcript.people, person => ({ ...person }));
+    assert.deepEqual(people.map(({ id }) => id), [alice, departed]);
+    assert.deepEqual(people.find(({ id }) => id === departed), {
+        id: departed, name: "Member " + departed.slice(2, 10), role: "Members", color: "#C0C5CE"
+    });
+    const composer = view.chat.children.find(child => child?.room);
+    assert.deepEqual(Array.from(composer.people, ({ id }) => id), [alice, departed]);
+    assert.deepEqual((await ui.directory()).members.map(({ id }) => id), [alice]);
+    assert.ok(lab.requests.some(({ method, path, auth }) =>
+        method === "GET" && path === "/v1/channels/general/messages?limit=50" && lab.sessions.get(auth) === alice));
+    ui.close();
+});
+
+function memberHistoryHarness() {
+    const code = compile("Community.tsx", "useHistory");
+    const calls = [], slots = [], stub = () => {};
+    let position = 0, history;
+    const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
+    function useRef(initial) {
+        const i = position++;
+        if (!(i in slots)) slots[i] = { current: initial };
+        return slots[i];
+    }
+    function useMemo(make, deps) {
+        const i = position++;
+        if (!(i in slots) || !sameDeps(slots[i].deps, deps)) slots[i] = { deps, value: make() };
+        return slots[i].value;
+    }
+    function useEffect(run, deps) {
+        const i = position++;
+        if (!(i in slots) || !sameDeps(slots[i].deps, deps)) {
+            slots[i]?.cleanup?.();
+            slots[i] = { deps, cleanup: run() };
+        }
+    }
+    const host = {
+        findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
+        findComponentByCodeLazy: stub, findExportedComponentLazy: stub,
+        createHistorySync, refreshHistory, mergeHistoryPages, memberHistoryRefreshHasGap, guardHistoryWrite,
+        get api() { return { history: async (...args) => { calls.push(args); return history(args[5]); } }; },
+        useState(initial) {
+            const i = position++;
+            if (!(i in slots)) slots[i] = { value: initial };
+            return [slots[i].value, next => { slots[i].value = typeof next === "function" ? next(slots[i].value) : next; }];
+        },
+        useRef, useMemo, useEffect, useLayoutEffect: useEffect
+    };
+    const exports = {};
+    const document = { hidden: false, addEventListener: stub, removeEventListener: stub };
+    runInNewContext(code, {
+        exports, document, crypto, require: () => host, React: { createElement: stub },
+        setTimeout: () => 0, clearTimeout: stub
+    });
+    const room = {
+        address, session: { visit: "visit", memberId: alice, check: stub, disconnect: stub },
+        server: { origin, id, members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }] },
+        channel: { id: "general", name: "general", type: "text" },
+        revoked: stub, refreshDirectory: { current: stub }, beginDelete: () => stub
+    };
+    function render() {
+        position = 0;
+        return exports.useHistory(room);
+    }
+    return {
+        calls, room,
+        setHistory(handler) { history = handler; },
+        render,
+        unmount() { for (const slot of slots) slot?.cleanup?.(); }
+    };
+}
+
+test("member history paging keeps an opaque frontier across recent polls and resets on a complete page", async () => {
+    const departed = "m_" + Buffer.alloc(32, 7).toString("base64url");
+    const cursor = sequence => {
+        const payload = Buffer.alloc(8);
+        payload.writeBigInt64BE(BigInt(sequence));
+        return "mhc1." + payload.toString("base64url") + "." + Buffer.alloc(32, 1).toString("base64url");
+    };
+    const row = (sequence, authorId = alice) => ({
+        id: "msg-" + sequence, authorId, content: "seeded " + sequence, createdAt: "2026-12-01T12:00:00.000Z"
+    });
+    const page = (first, authors, nextCursor, size = 50) => ({
+        messages: Array.from({ length: size }, (_, index) => row(first + index, authors[index % authors.length])),
+        authors, nextCursor
+    });
+    const latest = page(151, [alice, departed], cursor(151));
+    const middle = page(101, [alice], cursor(101));
+    const shifted = page(152, [alice, departed], cursor(152));
+    const oldest = page(91, [departed], null, 10);
+    const complete = { messages: [row(195), row(196), row(197)], authors: [alice], nextCursor: null };
+    const pending = [latest, middle, shifted, oldest, complete];
+    const harness = memberHistoryHarness();
+    harness.setHistory(() => pending.shift());
+
+    harness.render();
+    await setImmediate();
+    let state = harness.render();
+    assert.equal(state.messages.length, 50);
+    assert.equal(state.messages[0].id, "msg-151");
+    assert.ok(state.messages.every(message => message.discordId === undefined));
+    assert.deepEqual(Array.from(state.authors), [alice, departed]);
+    assert.equal(state.older, "idle");
+    assert.equal(typeof state.loadOlder, "function");
+
+    state.loadOlder(() => {});
+    await setImmediate();
+    state = harness.render();
+    assert.equal(state.messages[0].id, "msg-101");
+    assert.equal(state.messages.at(-1).id, "msg-200");
+    assert.equal(state.older, "idle");
+    assert.deepEqual(Array.from(state.authors), [alice, departed]);
+
+    state.refresh();
+    await setImmediate();
+    state = harness.render();
+    assert.equal(state.messages[0].id, "msg-101");
+    assert.equal(state.messages.length, 101);
+    assert.equal(state.messages.at(-1).id, "msg-201");
+    assert.equal(state.older, "idle");
+
+    state.loadOlder(() => {});
+    await setImmediate();
+    state = harness.render();
+    assert.equal(state.messages[0].id, "msg-91");
+    assert.equal(state.messages.length, 111);
+    assert.equal(state.older, "end");
+    assert.deepEqual(Array.from(state.authors), [alice, departed]);
+
+    state.refresh();
+    await setImmediate();
+    state = harness.render();
+    assert.deepEqual(Array.from(state.messages, message => message.id), ["msg-195", "msg-196", "msg-197"]);
+    assert.equal(state.older, "end");
+    const requests = harness.calls.length;
+    state.loadOlder(() => {});
+    await setImmediate();
+    assert.equal(harness.calls.length, requests);
+    assert.deepEqual(harness.calls.map(call => call[5]), [undefined, cursor(151), undefined, cursor(101), undefined]);
+    assert.ok(harness.calls.every(call => call[0] === address && call[1] === origin && call[2] === id && call[3] === "general" && call[4] === "visit"));
+    assert.deepEqual(harness.room.server.members.map(({ id }) => id), [alice]);
+    harness.unmount();
+});
+
+const historyCursor = sequence => {
+    const payload = Buffer.alloc(8);
+    payload.writeBigInt64BE(BigInt(sequence));
+    return "mhc1." + payload.toString("base64url") + "." + Buffer.alloc(32, 1).toString("base64url");
+};
+const historyRow = (sequence, authorId = alice) => ({
+    id: "msg-" + sequence, authorId, content: "seeded " + sequence, createdAt: "2026-12-01T12:00:00.000Z"
+});
+const historyPage = (first, size, nextCursor) => ({
+    messages: Array.from({ length: size }, (_, index) => historyRow(first + index)),
+    authors: [alice], nextCursor
+});
+
+test("member history refresh resets past a gap larger than one page and keeps an older frontier usable", async () => {
+    const recent = historyPage(151, 50, historyCursor(151));
+    const older = historyPage(101, 50, historyCursor(101));
+    const skipped = historyPage(211, 50, historyCursor(211));
+    const recovered = historyPage(161, 50, historyCursor(161));
+    const responses = [recent, older, skipped, recovered];
+    const harness = memberHistoryHarness();
+    harness.setHistory(() => responses.shift());
+
+    harness.render();
+    await setImmediate();
+    let state = harness.render();
+    assert.equal(state.messages[0].id, "msg-151");
+    state.loadOlder(() => {});
+    await setImmediate();
+    state = harness.render();
+    assert.equal(state.messages[0].id, "msg-101");
+    assert.equal(state.messages.at(-1).id, "msg-200");
+
+    // More than 50 messages arrive while history is expanded: the refreshed
+    // page starts beyond the cached newest sequence and cannot be merged.
+    state.refresh();
+    await setImmediate();
+    state = harness.render();
+    assert.deepEqual(Array.from(state.messages, message => message.id),
+        Array.from({ length: 50 }, (_, index) => "msg-" + (211 + index)));
+    assert.equal(state.older, "idle");
+    assert.equal(harness.calls.at(-1)[5], undefined);
+
+    state.loadOlder(() => {});
+    await setImmediate();
+    state = harness.render();
+    assert.equal(harness.calls.at(-1)[5], historyCursor(211));
+    assert.equal(state.messages[0].id, "msg-161");
+    assert.equal(state.messages.at(-1).id, "msg-260");
+    assert.equal(state.messages.length, 100);
+    for (const sequence of [201, 205, 210]) {
+        assert.ok(state.messages.some(message => message.id === "msg-" + sequence), "missing recovered msg-" + sequence);
+    }
+    assert.equal(state.older, "idle");
+    harness.unmount();
+});
+
+test("a complete recent poll supersedes an older member page in either completion order", async () => {
+    const complete = {
+        messages: [historyRow(98), historyRow(99), historyRow(100)],
+        authors: [alice], nextCursor: null
+    };
+    const scenarios = [
+        { name: "complete poll then stale older page", pollFirst: true, rejectOlder: false },
+        { name: "stale older page then complete poll", pollFirst: false, rejectOlder: false },
+        { name: "complete poll then stale older failure", pollFirst: true, rejectOlder: true }
+    ];
+    for (const scenario of scenarios) {
+        const olderDeferred = Promise.withResolvers();
+        const recentDeferred = Promise.withResolvers();
+        const responses = [historyPage(51, 50, historyCursor(51)), olderDeferred.promise, recentDeferred.promise];
+        const harness = memberHistoryHarness();
+        harness.setHistory(() => responses.shift());
+
+        harness.render();
+        await setImmediate();
+        let state = harness.render();
+        assert.equal(state.messages[0].id, "msg-51", scenario.name);
+
+        state.loadOlder(() => {});
+        state.refresh();
+        assert.equal(harness.calls.length, 3, scenario.name);
+        assert.equal(harness.calls[1][5], historyCursor(51), scenario.name);
+        assert.equal(harness.calls[2][5], undefined, scenario.name);
+
+        if (scenario.pollFirst) {
+            recentDeferred.resolve(complete);
+            await setImmediate();
+            state = harness.render();
+            assert.equal(state.older, "end", scenario.name);
+            if (scenario.rejectOlder) olderDeferred.reject(new Error("stale older page"));
+            else olderDeferred.resolve(historyPage(1, 50, null));
+            await setImmediate();
+        } else {
+            olderDeferred.resolve(historyPage(1, 50, null));
+            await setImmediate();
+            recentDeferred.resolve(complete);
+            await setImmediate();
+        }
+        state = harness.render();
+        assert.deepEqual(Array.from(state.messages, message => message.id),
+            ["msg-98", "msg-99", "msg-100"], scenario.name);
+        assert.equal(state.older, "end", scenario.name);
+        const requests = harness.calls.length;
+        state.loadOlder?.(() => {});
+        await setImmediate();
+        assert.equal(harness.calls.length, requests, scenario.name);
+        harness.unmount();
+    }
 });

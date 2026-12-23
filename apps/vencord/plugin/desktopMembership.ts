@@ -1,4 +1,4 @@
-import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, parseMemberHistoryPath, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
@@ -126,8 +126,19 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             throw error;
                         }
                     }
+                    const directoryPath = path === base + "/channels";
                     const channelMessages = /^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path);
-                    if (hostname !== host || (path !== base + "/channels" && !channelMessages) ||
+                    let historyRead = false;
+                    if (!write && path.startsWith("/v1/channels/")) {
+                        // Validate the complete query shape and canonical cursor before any driver call.
+                        try {
+                            parseMemberHistoryPath(path);
+                            historyRead = true;
+                        } catch {
+                            // Reject below without consuming a credential.
+                        }
+                    }
+                    if (hostname !== host || (!directoryPath && !historyRead && !(write && channelMessages)) ||
                         (write && (write.method !== "POST" || !channelMessages || "replyTo" in write.body))) {
                         stop("disconnected");
                         throw new Error("Unsupported member request");

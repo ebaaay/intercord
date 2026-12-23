@@ -41,8 +41,39 @@ export function createHistorySync() {
     return { beginRead, beginPrepend, write, invalidate };
 }
 
+function memberSequence(message: Message) {
+    if (message.discordId !== undefined) return undefined;
+    const match = /^msg-([1-9][0-9]{0,19})$/.exec(message.id);
+    if (!match) return undefined;
+    const sequence = BigInt(match[1]);
+    return sequence <= 0x7fffffffffffffffn ? sequence : undefined;
+}
+
+function memberHistoryPage(page: Message[]) {
+    return page.length > 0 && page.every(message => memberSequence(message) !== undefined);
+}
+
+// A recent page that starts beyond the cached newest sequence cannot be
+// merged without hiding an intermediate range that only an older cursor can
+// recover. Treat that boundary as a reset so the refreshed frontier stays usable.
+export function memberHistoryRefreshHasGap(old: Message[], page: Message[]) {
+    if (!old.length || !memberHistoryPage(page)) return false;
+    const cachedNewest = memberSequence(old[old.length - 1]);
+    const refreshedOldest = memberSequence(page[0])!;
+    return cachedNewest !== undefined && refreshedOldest > cachedNewest + 1n;
+}
+
 // The later range wins on overlap, including deletions inside its bounds.
 export function mergeHistoryPages(earlier: Message[], later: Message[]) {
+    if (memberHistoryPage(later)) {
+        const first = memberSequence(later[0])!;
+        const ids = new Set(later.map(m => m.id));
+        // Member rows are chronological keyset pages without Discord IDs.
+        // Keep only strictly older rows; gaps, overlap and deletions in the
+        // later range are authoritative.
+        const prefix = earlier.filter(m => !ids.has(m.id) && (memberSequence(m) ?? first) < first);
+        return [...prefix, ...later];
+    }
     const first = later[0]?.discordId;
     if (!first) return later;
     const ids = new Set(later.map(m => m.id));
@@ -54,7 +85,13 @@ export function mergeHistoryPages(earlier: Message[], later: Message[]) {
 }
 
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
-    const rows = expanded && old && page.length === 50 ? mergeHistoryPages(old, page) : page;
+    // Member pages use opaque sequence cursors and may shrink after deletions
+    // while still covering the known older history. Legacy Discord pages keep
+    // their full-page refresh rule. A refreshed range beyond the cached
+    // sequence frontier cannot be merged without dropping the skipped range.
+    const member = memberHistoryPage(page);
+    const merge = member ? !memberHistoryRefreshHasGap(old ?? [], page) : page.length === 50;
+    const rows = expanded && old && merge ? mergeHistoryPages(old, page) : page;
     return old?.length === rows.length && old.every((m, i) => {
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&

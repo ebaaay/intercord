@@ -33,8 +33,17 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         membership = { version: 1, direct: capability.direct };
     }
+    let historyPagination: { version: 1; } | undefined;
+    if (record(metadata) && "historyPagination" in metadata) {
+        const capability = metadata.historyPagination;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !membership) {
+            throw new Error("Unsupported history pagination");
+        }
+        historyPagination = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
-        ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery }
+        ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
+        ...historyPagination && { historyPagination }
     };
 }
