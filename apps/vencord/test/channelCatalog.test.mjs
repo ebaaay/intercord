@@ -42,3 +42,11 @@ test("rejects invalid parents and conversion of general", () => {
     assert.throws(() => serializeChannels(parsed.raw, parsed.snapshot.channels.map(channel =>
         channel.id === "general" ? { ...channel, parentId: "missing" } : channel)));
 });
+
+test("metadata edits cannot create, remove, or change channel kinds", () => {
+    const raw = parseOwnerChannels(catalog).raw;
+    const edits = raw.map(({ overwrites, ...channel }) => channel);
+    assert.throws(() => serializeChannels(raw, edits.slice(1)), /edit set/);
+    assert.throws(() => serializeChannels(raw, edits.map(channel => ({ ...channel, id: "new-channel" }))), /edit set/);
+    assert.throws(() => serializeChannels(raw, edits.map(channel => channel.id === "general" ? { ...channel, type: "announcement" } : channel)), /edit/);
+});

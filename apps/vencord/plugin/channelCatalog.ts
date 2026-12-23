@@ -94,22 +94,29 @@ export function parseOwnerChannels(doc: unknown): { raw: RawChannel[]; snapshot:
 }
 
 export function serializeChannels(raw: RawChannel[], edits: EditableChannel[]) {
-    if (edits.length < 1 || edits.length > 200 || new Set(edits.map(channel => channel.id)).size !== edits.length) {
+    const existing = new Map(raw.map(channel => [channel.id, channel]));
+    if (edits.length !== raw.length || edits.length < 1 || edits.length > 200 ||
+        new Set(edits.map(channel => channel.id)).size !== edits.length ||
+        edits.some(channel => !existing.has(channel.id))) {
         throw new Error("Invalid channel edit set");
     }
-    const existing = new Map(raw.map(channel => [channel.id, channel]));
+    if (raw.some(channel => !edits.some(edit => edit.id === channel.id))) throw new Error("Invalid channel edit set");
     const categories = new Set(edits.filter(channel => channel.type === "category").map(channel => channel.id));
     const next = edits.map((edit, position) => {
         const old = existing.get(edit.id);
+        if (!old || (edit.type !== "category" && edit.type !== "text" && edit.type !== "announcement") || edit.type !== old.type) {
+            throw new Error("Invalid channel edit");
+        }
+        const parentId = edit.parentId === null ? null : identifier(edit.parentId);
         const name = nullableText(edit.name, 100);
         if (!name) throw new Error("Invalid channel name");
-        if (edit.type === "category" && (edit.parentId !== null || edit.topic !== null || edit.slowmode !== 0)) throw new Error("Invalid category edit");
-        if (edit.type !== "category" && edit.parentId !== null && !categories.has(edit.parentId)) throw new Error("Invalid channel parent");
+        if (edit.type === "category" && (parentId !== null || edit.topic !== null || edit.slowmode !== 0)) throw new Error("Invalid category edit");
+        if (edit.type !== "category" && parentId !== null && !categories.has(parentId)) throw new Error("Invalid channel parent");
         if (edit.id === "general" && edit.type !== "text") throw new Error("The general channel must remain text");
-        const permissionsMode = old?.permissionsMode ?? (edit.parentId === null ? "custom" : "category");
-        const overwrites = old?.overwrites ?? [];
+        const permissionsMode = old.permissionsMode;
+        const overwrites = old.overwrites;
         return {
-            id: identifier(edit.id), name, type: edit.type, parentId: edit.type === "category" ? null : edit.parentId,
+            id: identifier(edit.id), name, type: edit.type, parentId: edit.type === "category" ? null : parentId,
             position, topic: edit.type === "category" ? null : nullableText(edit.topic, 1024),
             slowmode: integer(edit.slowmode, 21_600), permissionsMode, overwrites
         };
