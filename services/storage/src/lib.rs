@@ -1,5 +1,6 @@
 //! Host configuration, admission and ownership rules shared by the future database adapters.
 pub mod admission;
+pub mod channels;
 pub mod ownership;
 pub mod roles;
 

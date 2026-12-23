@@ -7,6 +7,7 @@ mod wire;
 
 use super::{changed, rows, Admission, Snapshot, State, Store, StoreError, TransferOutcome};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
+use intercord_storage::channels::{self, Catalog, Channel as CatalogChannel};
 use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -163,6 +164,67 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
 }
 
 impl Store<'_> {
+    fn channel_catalog(&self, session: &mut ClientSession) -> MongoResult<Catalog> {
+        let Some(row) = self.read(session, "channel_catalog", rows::key(self.scope))? else {
+            return Ok(Catalog {
+                revision: 0,
+                channels: vec![CatalogChannel {
+                    id: "general".into(),
+                    name: "general".into(),
+                    kind: "text".into(),
+                    parent_id: None,
+                    position: 0,
+                    topic: None,
+                    slowmode_seconds: 0,
+                }],
+            });
+        };
+        rows::channel_catalog(self.scope, &row).map_err(Error::custom)
+    }
+
+    fn replace_channel_catalog(
+        &self,
+        session: &mut ClientSession,
+        current: &Catalog,
+        next: &Catalog,
+    ) -> MongoResult<()> {
+        channels::validate(next).map_err(|_| corrupt())?;
+        self.departure_fence(session)?;
+        let mut stored = next.clone();
+        stored.revision = current
+            .revision
+            .checked_add(1)
+            .filter(|revision| *revision <= channels::MAX_REVISION)
+            .ok_or_else(corrupt)?;
+        let result = self
+            .db
+            .collection::<Document>("channel_catalog")
+            .replace_one(
+                doc! {"_id": rows::key(self.scope), "revision": current.revision},
+                rows::channel_catalog_row(self.scope, &stored),
+            )
+            .upsert(true)
+            .session(&mut *session)
+            .run()?;
+        if (result.matched_count, result.modified_count, result.upserted_id.is_some())
+            != (1, 1, false)
+            && (result.matched_count, result.modified_count, result.upserted_id.is_some())
+                != (0, 0, true)
+        {
+            return Err(Error::custom(StoreError::Unavailable));
+        }
+        self.db
+            .collection::<Document>("audit")
+            .insert_one(doc! {
+                "_id": {"origin": self.scope.origin, "community": self.scope.community_id,
+                "event": "channels", "revision": stored.revision},
+                "event": "channels"
+            })
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
     fn roles(&self, session: &mut ClientSession) -> MongoResult<Config> {
         let row = self
             .read(session, "role_config", rows::key(self.scope))?
@@ -501,6 +563,23 @@ impl Worker<'_> {
         }))
     }
 
+    fn channels_response(&self, session: &mut ClientSession) -> MongoResult<Value> {
+        let catalog = self.store.channel_catalog(session)?;
+        Ok(json!({
+            "ok": true,
+            "revision": catalog.revision,
+            "channels": catalog.channels.iter().map(|channel| json!({
+                "id": channel.id,
+                "name": channel.name,
+                "type": channel.kind,
+                "parentId": channel.parent_id,
+                "position": channel.position,
+                "topic": channel.topic,
+                "slowmode": channel.slowmode_seconds
+            })).collect::<Vec<_>>()
+        }))
+    }
+
     fn dispatch(&mut self, cmd: Command) -> Reply {
         match cmd {
             Command::Ping {} => {
@@ -529,6 +608,48 @@ impl Worker<'_> {
                 let config = self.store.roles(s)?;
                 Ok(Ok(self.roles_response(s, grant, &config)?))
             }),
+            Command::Channels { session } => self.authorized(session, |s, _grant| {
+                Ok(Ok(self.channels_response(s)?))
+            }),
+            Command::ReplaceChannels {
+                session,
+                revision,
+                channels,
+            } => {
+                if !(0..=channels::MAX_REVISION).contains(&revision)
+                    || channels.len() > channels::MAX_CHANNELS
+                {
+                    return Err(Failure::Invalid);
+                }
+                let catalog = Catalog {
+                    revision,
+                    channels: channels
+                        .into_iter()
+                        .map(|channel| CatalogChannel {
+                            id: channel.id,
+                            name: channel.name,
+                            kind: channel.kind,
+                            parent_id: channel.parent_id,
+                            position: channel.position,
+                            topic: channel.topic,
+                            slowmode_seconds: channel.slowmode,
+                        })
+                        .collect(),
+                };
+                channels::validate(&catalog).map_err(|_| Failure::Invalid)?;
+                self.owner_authorized(session, |s, _state, grant| {
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    if owner != grant.member || owner_generation != grant.revision {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let current = self.store.channel_catalog(s)?;
+                    if current.revision != catalog.revision {
+                        return Ok(Err(Failure::Conflict));
+                    }
+                    self.store.replace_channel_catalog(s, &current, &catalog)?;
+                    Ok(Ok(json!({"ok": true, "revision": catalog.revision + 1})))
+                })
+            }
             Command::ReplaceRoles { session, revision, roles, assignments, channels } => {
                 let config = self.config_from_wire(revision, roles, assignments, channels)?;
                 self.owner_authorized(session, |s, _state, grant| {

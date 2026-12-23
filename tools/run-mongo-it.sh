@@ -97,7 +97,8 @@ grep -q '^test result: ok\. 1 passed;' "$work/port-two-members.result"
 for test_name in \
     durable_roles_update_permissions_atomically \
     departure_strips_assignments_and_member_overwrites \
-    history_and_post_use_channel_local_sequences; do
+    history_and_post_use_channel_local_sequences \
+    owner_can_replace_channel_catalog_and_restart_preserves_it; do
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
             --test port -- --ignored --exact "$test_name" --color never | tee "$work/port-$test_name.result"

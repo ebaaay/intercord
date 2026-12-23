@@ -64,12 +64,35 @@ pub(super) struct ChannelInput {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CatalogChannelInput {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "parentId")]
+    pub parent_id: Option<String>,
+    pub position: u16,
+    pub topic: Option<String>,
+    pub slowmode: u32,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Command {
     Ping {},
     Settings {},
     Roles {
         session: Digest,
+    },
+    Channels {
+        session: Digest,
+    },
+    #[serde(rename = "replace_channels")]
+    ReplaceChannels {
+        session: Digest,
+        revision: i64,
+        channels: Vec<CatalogChannelInput>,
     },
     #[serde(rename = "replace_roles")]
     ReplaceRoles {
@@ -219,6 +242,18 @@ mod tests {
         assert!(matches!(
             serde_json::from_value::<Command>(roles),
             Ok(Command::Roles { .. })
+        ));
+        let channels = json!({"op":"channels","session":"b".repeat(64)});
+        assert!(matches!(
+            serde_json::from_value::<Command>(channels),
+            Ok(Command::Channels { .. })
+        ));
+        let replacement = json!({"op":"replace_channels","session":"b".repeat(64),"revision":0,
+            "channels":[{"id":"general","name":"general","type":"text","parentId":null,
+                "position":0,"topic":null,"slowmode":0}]});
+        assert!(matches!(
+            serde_json::from_value::<Command>(replacement),
+            Ok(Command::ReplaceChannels { .. })
         ));
         let replacement = json!({"op":"replace_roles","session":"b".repeat(64),"revision":0,
             "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"}],

@@ -572,3 +572,48 @@ fn history_and_post_use_channel_local_sequences() {
         .collect();
     assert_eq!(ids, vec![json!("msg-1"), json!("msg-2")]);
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "catalog-owner", Some(0))) ["revision"] == 1);
+    assert!(port.send(proof(&member, "catalog-member", Some(0))) ["revision"] == 1);
+
+    let initial = port.send(json!({"op":"channels","session":hash("catalog-owner")}));
+    assert_eq!(initial["revision"], 0);
+    assert_eq!(initial["channels"].as_array().unwrap().len(), 2);
+
+    let replacement = json!({
+        "op":"replace_channels","session":hash("catalog-owner"),"revision":0,
+        "channels":[
+            {"id":"news","name":"News","type":"category","parentId":null,
+             "position":0,"topic":null,"slowmode":0},
+            {"id":"announcements","name":"announcements","type":"announcement","parentId":"news",
+             "position":1,"topic":"Official updates","slowmode":30},
+            {"id":"chat","name":"chat","type":"text","parentId":null,
+             "position":2,"topic":"Open discussion","slowmode":0}
+        ]
+    });
+    assert_eq!(port.send(replacement), json!({"ok":true,"revision":1}));
+    port.reject(
+        json!({
+            "op":"replace_channels","session":hash("catalog-member"),"revision":1,
+            "channels":[{"id":"chat","name":"chat","type":"text","parentId":null,
+                         "position":0,"topic":"Open discussion","slowmode":0}]
+        }),
+        "denied",
+    );
+
+    drop(port);
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "catalog-owner-restart", None))["active"] == true);
+    let persisted = port.send(json!({"op":"channels","session":hash("catalog-owner-restart")}));
+    assert_eq!(persisted["revision"], 1);
+    assert_eq!(persisted["channels"][0]["id"], "news");
+    assert_eq!(persisted["channels"][1]["type"], "announcement");
+    assert_eq!(persisted["channels"][1]["slowmode"], 30);
+}
