@@ -552,8 +552,7 @@ impl Worker<'_> {
             .channels
             .iter()
             .filter(|channel| {
-                channel.kind == "category"
-                    || visible_id(&config, grant, &owner, &channel.id)
+                channel.kind == "category" || visible_id(&config, grant, &owner, &channel.id)
             })
             .filter(|channel| {
                 channel.kind != "category"
@@ -606,10 +605,12 @@ impl Worker<'_> {
                     .kind
                     .or_else(|| existing.map(|entry| entry.kind.clone()))
                     .unwrap_or_else(|| "text".into());
-                let parent_id = channel.parent_id.unwrap_or_else(|| {
-                    existing.and_then(|entry| entry.parent_id.clone())
-                });
-                let topic = channel.topic.unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
+                let parent_id = channel
+                    .parent_id
+                    .unwrap_or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
+                let topic = channel
+                    .topic
+                    .unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
                 let slowmode_seconds = channel
                     .slowmode
                     .or_else(|| existing.map(|entry| entry.slowmode_seconds))
@@ -617,9 +618,17 @@ impl Worker<'_> {
                 let permissions_mode = channel
                     .permissions_mode
                     .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
-                    .unwrap_or_else(|| if parent_id.is_some() { "category".into() } else { "custom".into() });
+                    .unwrap_or_else(|| {
+                        if parent_id.is_some() {
+                            "category".into()
+                        } else {
+                            "custom".into()
+                        }
+                    });
                 let overwrites = if channel.overwrites.is_none() {
-                    existing.map(|entry| entry.overwrites.clone()).unwrap_or_default()
+                    existing
+                        .map(|entry| entry.overwrites.clone())
+                        .unwrap_or_default()
                 } else {
                     channel
                         .overwrites

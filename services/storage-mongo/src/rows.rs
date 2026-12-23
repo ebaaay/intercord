@@ -178,7 +178,15 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
                     if id != "general" {
                         return Err(Corrupt);
                     }
-                    ("general".to_owned(), "text".to_owned(), None, 0, None, 0, "custom".to_owned())
+                    (
+                        "general".to_owned(),
+                        "text".to_owned(),
+                        None,
+                        0,
+                        None,
+                        0,
+                        "custom".to_owned(),
+                    )
                 } else {
                     let parent_id = match channel.get("parentId") {
                         Some(Bson::Null) => None,
