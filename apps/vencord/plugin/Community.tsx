@@ -27,7 +27,7 @@ import {
     changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     type ChannelDrafts, type Draft, type DraftChange, type SendDraft
 } from "./draft";
-import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "./historySync";
+import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 
@@ -124,6 +124,8 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
     const pageCursor = useRef<string | null | undefined>(undefined);
     const people = useRef(members);
     people.current = members;
+    const loaded = useRef<Message[] | undefined>(undefined);
+    loaded.current = messages;
     function rememberAuthors(authors: string[]) {
         if (!authors.length) return;
         setPageAuthors(old => {
@@ -207,16 +209,23 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                     refreshDirectory.current();
                     return;
                 }
+                let resetMemberHistory = false;
                 if (!Array.isArray(result)) {
                     memberMode.current = true;
                     rememberAuthors(result.authors);
-                    // A member page without a next cursor is the whole channel, so
-                    // deletions may have emptied ranges that were loaded earlier.
-                    if (!expanded.current || result.nextCursor === null) pageCursor.current = result.nextCursor;
-                    if (expanded.current && result.nextCursor === null) setOlder("end");
+                    // A complete page, or a refreshed page beyond the cached sequence
+                    // frontier, cannot be merged without hiding an unrecoverable gap.
+                    // Reset to the refreshed page and keep its cursor usable.
+                    resetMemberHistory = result.nextCursor === null ||
+                        memberHistoryRefreshHasGap(loaded.current ?? [], page);
+                    if (!expanded.current || resetMemberHistory) {
+                        pageCursor.current = result.nextCursor;
+                        if (expanded.current) setOlder(result.nextCursor === null ? "end" : "idle");
+                    }
                 }
                 // The server returns a complete recent page, including edits and deletions.
-                const keepOlder = expanded.current && (Array.isArray(result) || result.nextCursor !== null);
+                const keepOlder = expanded.current && !resetMemberHistory &&
+                    (Array.isArray(result) || result.nextCursor !== null);
                 setMessages(old => refreshHistory(old, page, keepOlder));
                 setOffline(false);
                 success = true;
@@ -239,6 +248,12 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             expanded.current = true;
             setOlder("loading");
             const accept = sync.beginPrepend();
+            const failOlder = () => {
+                // A newer member-page read may have replaced the cursor or reached
+                // the beginning while this older request was in flight.
+                if (member && pageCursor.current !== cursor) return;
+                setOlder("failed");
+            };
             try {
                 const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
@@ -246,11 +261,11 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 const page = Array.isArray(result) ? result : result.messages;
                 if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
-                    setOlder("failed");
+                    failOlder();
                     return;
                 }
                 if (!accept()) {
-                    setOlder("failed");
+                    failOlder();
                     return;
                 }
                 capture();
@@ -263,7 +278,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
             } catch {
                 if (!stopped) {
                     session?.check();
-                    setOlder("failed");
+                    failOlder();
                 }
             } finally {
                 loading = false;
@@ -285,9 +300,10 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
 
     const before = channel.discordId && messages?.[0]?.discordId;
     const frontier = pageCursor.current;
+    const memberEnd = frontier === null && expanded.current && older === "end";
     const loadOlder = messages && (
         memberMode.current
-            ? frontier !== undefined && (frontier !== null || expanded.current)
+            ? (typeof frontier === "string" || memberEnd)
             : before && (messages.length >= 50 || expanded.current)
     ) ? (capture: () => void) => requestOlder.current(memberMode.current ? frontier ?? undefined : before, capture) : undefined;
 

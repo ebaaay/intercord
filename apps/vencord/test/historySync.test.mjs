@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "../plugin/historySync.ts";
+import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "../plugin/historySync.ts";
 
 test("merging history pages deduplicates overlapping rows and keeps older rows first", () => {
     const older = [{ id: "1", discordId: "1" }, { id: "2", discordId: "2" }];
@@ -176,4 +176,27 @@ test("refreshHistory merges expanded member pages and preserves gaps and deletio
     assert.equal(refreshHistory(expanded, page.map(row => ({ ...row })), true), expanded);
     assert.deepEqual(refreshHistory(old, page, false), page);
     assert.deepEqual(refreshHistory(old, [], true), []);
+});
+
+test("member history refresh detects a gap beyond the cached newest sequence", () => {
+    const old = Array.from({ length: 100 }, (_, index) => memberRow(index + 1));
+    const skipped = Array.from({ length: 50 }, (_, index) => memberRow(111 + index));
+    assert.equal(memberHistoryRefreshHasGap(old, Array.from({ length: 50 }, (_, index) => memberRow(101 + index))), false);
+    assert.equal(memberHistoryRefreshHasGap(old, [memberRow(100), memberRow(101)]), false);
+    assert.equal(memberHistoryRefreshHasGap(old, skipped), true);
+    assert.equal(memberHistoryRefreshHasGap([], skipped), false);
+    assert.equal(memberHistoryRefreshHasGap(old, []), false);
+    const legacy = old.map(row => ({ ...row, discordId: row.id.replace("msg-", "") }));
+    assert.equal(memberHistoryRefreshHasGap(legacy, skipped), false);
+});
+
+test("refreshHistory resets to a gapped member page instead of hiding the missed range", () => {
+    const old = Array.from({ length: 100 }, (_, index) => memberRow(index + 1));
+    const skipped = Array.from({ length: 50 }, (_, index) => memberRow(111 + index));
+    assert.deepEqual(refreshHistory(old, skipped, true), skipped);
+    assert.deepEqual(refreshHistory(old, skipped, false), skipped);
+    // Exactly one page of new messages starts at the first missing sequence and
+    // still merges, preserving every cached row below the refreshed range.
+    const contiguous = Array.from({ length: 50 }, (_, index) => memberRow(101 + index));
+    assert.deepEqual(refreshHistory(old, contiguous, true), [...old, ...contiguous]);
 });
