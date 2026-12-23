@@ -470,7 +470,7 @@ impl Worker<'_> {
         grant: &Grant,
         config: &Config,
     ) -> MongoResult<Value> {
-        let mut active = |id: &str| {
+        let active = |id: &str| {
             let member = Member {
                 scope: self.store.scope,
                 id,
