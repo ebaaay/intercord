@@ -3,8 +3,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   import Phoenix.ConnTest
   import Plug.Conn
+  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, MemberConfig, MemberHistory, MemberProof, MemberStore}
 
-  alias Intercord.Gateway.{MemberConfig, MemberHistory, MemberProof, MemberStore}
   @endpoint Intercord.Gateway.Endpoint
   @id Intercord.Gateway.Retro.id()
   @origin "https://intercord.test"
@@ -1223,7 +1223,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
-  defp member_message(sequence, author, overrides \\ %{}) do
+defp member_message(sequence, author, overrides \\ %{}) do
     Map.merge(
       %{
         "id" => "msg-#{sequence}",
@@ -1233,6 +1233,263 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       },
       overrides
     )
+test "moderation timeout routes forward exact commands, validate state and publish catalog invalidation" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    path = @community <> "/moderation/timeouts"
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          path,
+          Jason.encode!(%{
+            target: target,
+            target_generation: 3,
+            duration_seconds: 60,
+            request_id: "req-1"
+          })
+        )
+      end)
+
+    {from, command} = command()
+
+    assert command == %{
+             "op" => "apply_timeout",
+             "session" => sha(token),
+             "target" => target,
+             "target_generation" => 3,
+             "duration_seconds" => 60,
+             "request_id" => "req-1"
+           }
+
+    respond(from, %{
+      member: target,
+      generation: 3,
+      until: 1_800_000_000_000,
+      revision: 2,
+      retry: false
+    })
+
+    assert Task.await(task) |> json_response(200) == %{
+             "member_id" => target,
+             "target_generation" => 3,
+             "until" => 1_800_000_000_000,
+             "revision" => 2,
+             "retry" => false
+           }
+
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next}}
+    assert next == seq + 1
+
+    # An exact retry stays idempotent across the gateway and still invalidates
+    # the catalog so the affected member is reauthorized immediately.
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          path,
+          Jason.encode!(%{
+            target: target,
+            target_generation: 3,
+            duration_seconds: 60,
+            request_id: "req-1"
+          })
+        )
+      end)
+
+    {from, retry_command} = command()
+    assert retry_command == command
+
+    respond(from, %{
+      member: target,
+      generation: 3,
+      until: 1_800_000_000_000,
+      revision: 2,
+      retry: true
+    })
+
+    assert Task.await(task) |> json_response(200) == %{
+             "member_id" => target,
+             "target_generation" => 3,
+             "until" => 1_800_000_000_000,
+             "revision" => 2,
+             "retry" => true
+           }
+
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next2}}
+    assert next2 == next + 1
+
+    task = Task.async(fn -> get(auth(token), path) end)
+    {from, params} = command()
+    assert params == %{"op" => "timeouts", "session" => sha(token)}
+
+    respond(from, %{
+      members: [%{member: target, generation: 3}],
+      timeouts: [
+        %{member: target, generation: 3, until: 1_800_000_000_000, revision: 2}
+      ]
+    })
+
+    assert Task.await(task) |> json_response(200) == %{
+             "members" => [%{"member" => target, "generation" => 3}],
+             "timeouts" => [
+               %{
+                 "member" => target,
+                 "generation" => 3,
+                 "until" => 1_800_000_000_000,
+                 "revision" => 2
+               }
+             ]
+           }
+
+    # The published invalidation reauthorizes an existing live socket; a
+    # timed-out member is closed instead of receiving the update.
+    event = %{op: "event", epoch: epoch, seq: next2, kind: "update"}
+
+    state = %{
+      origin: @origin,
+      community: @id,
+      session: sha(token),
+      epoch: epoch,
+      seq: next,
+      monitor: make_ref()
+    }
+
+    socket =
+      Task.async(fn -> ChannelLiveSocket.handle_info({:live, event}, state) end)
+
+    answer(%{"op" => "auth", "session" => sha(token)}, %{ok: false, error: "unauthorized"})
+    assert {:stop, :normal, 1008, stopped} = Task.await(socket)
+    assert stopped == %{state | seq: next2}
+  end
+
+  test "moderation timeout input fails closed before any worker dispatch" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    path = @community <> "/moderation/timeouts"
+    base = %{target: target, target_generation: 1, duration_seconds: 60, request_id: "req-1"}
+
+    assert post(request(), path, Jason.encode!(base)).status == 401
+
+    invalid = [
+      Map.delete(base, :target),
+      Map.delete(base, :target_generation),
+      Map.delete(base, :duration_seconds),
+      Map.delete(base, :request_id),
+      Map.put(base, :extra, true),
+      %{base | target: "guest"},
+      %{base | target: "m_" <> String.duplicate("a", 42)},
+      %{base | target: 1},
+      %{base | target_generation: 0},
+      %{base | target_generation: -1},
+      %{base | target_generation: 9_007_199_254_740_992},
+      %{base | target_generation: 1.5},
+      %{base | target_generation: "1"},
+      %{base | duration_seconds: 0},
+      %{base | duration_seconds: -1},
+      %{base | duration_seconds: 2_419_201},
+      %{base | duration_seconds: 1.5},
+      %{base | duration_seconds: true},
+      %{base | request_id: ""},
+      %{base | request_id: String.duplicate("x", 129)},
+      %{base | request_id: "bad id"},
+      %{base | request_id: "bad/id"},
+      %{base | request_id: 1}
+    ]
+
+    for body <- invalid do
+      assert post(auth(token), path, Jason.encode!(body)).status == 422
+    end
+
+    duplicate =
+      ~s({"target":"#{target}","target_generation":1,"duration_seconds":60,"request_id":"a","request_id":"b"})
+
+    assert post(auth(token), path, duplicate).status == 400
+    assert get(request(), path).status == 401
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "moderation timeout responses reject malformed or inconsistent worker state" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    other = "m_" <> random()
+    path = @community <> "/moderation/timeouts"
+
+    request_body =
+      Jason.encode!(%{
+        target: target,
+        target_generation: 3,
+        duration_seconds: 60,
+        request_id: "req-1"
+      })
+
+    valid_apply = %{
+      member: target,
+      generation: 3,
+      until: 1_800_000_000_000,
+      revision: 2,
+      retry: false
+    }
+
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+
+    for response <- [
+          %{valid_apply | member: other},
+          %{valid_apply | generation: 2},
+          %{valid_apply | until: 0},
+          %{valid_apply | revision: -1},
+          %{valid_apply | retry: "no"},
+          Map.delete(valid_apply, :until),
+          Map.put(valid_apply, :extra, true)
+        ] do
+      task = Task.async(fn -> post(auth(token), path, request_body) end)
+      {from, _command} = command()
+      respond(from, response)
+      assert Task.await(task).status == 503
+    end
+
+    refute_receive {:live, _}
+
+    for response <- [
+          %{members: [], timeouts: [], extra: true},
+          %{members: [%{member: target, generation: 0}], timeouts: []},
+          %{members: [%{member: target, generation: 1, extra: true}], timeouts: []},
+          %{
+            members: [%{member: target, generation: 1}, %{member: target, generation: 1}],
+            timeouts: []
+          },
+          %{
+            members: [%{member: target, generation: 1}],
+            timeouts: [%{member: target, generation: 2, until: 1, revision: 0}]
+          },
+          %{
+            members: [%{member: target, generation: 1}],
+            timeouts: [%{member: other, generation: 1, until: 1, revision: 0}]
+          },
+          %{
+            members: [%{member: target, generation: 1}],
+            timeouts: [%{member: target, generation: 1, until: 0, revision: 0}]
+          },
+          %{
+            members: [%{member: target, generation: 1}],
+            timeouts: [%{member: target, generation: 1, until: 1, revision: -1}]
+          },
+          %{
+            members: [%{member: target, generation: 1}],
+            timeouts: [
+              %{member: target, generation: 1, until: 1, revision: 0},
+              %{member: target, generation: 1, until: 2, revision: 1}
+            ]
+          }
+        ] do
+      task = Task.async(fn -> get(auth(token), path) end)
+      {from, _command} = command()
+      respond(from, response)
+      assert Task.await(task).status == 503
+    end
+
   end
 
   defp issue(key, member, overrides \\ []) do
