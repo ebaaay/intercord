@@ -66,12 +66,14 @@ interface Props {
     accountId: string;
     address: string;
     onClose: () => void;
+    onJoined?: (host: Destination) => void;
+    onLeft?: (host: Destination) => void;
     children: (session?: MemberVisit) => ReactNode;
 }
 
 // The native bridge owns verification, proof, admission and host credentials.
 // Each prompt, click and asynchronous result also belongs to one visible visit.
-function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, "children">,
+function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLeft }: Omit<Props, "children">,
     display: (view: View) => void, retry: () => void, required: { current: boolean; },
     beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {
     const visit = crypto.randomUUID();
@@ -169,6 +171,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         }
 
         admissionFocus?.approve();
+        onJoined?.(host);
         let confirmation: Prompt | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
@@ -212,7 +215,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (current !== waiting) return;
-                        if (left === true) ended("Left community", "Your sidebar shortcut is still available.");
+                        if (left === true) {
+                            onLeft?.(host);
+                            ended("Left community", "Your sidebar shortcut is still available.");
+                        }
                         else ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
                     } }
                 };
@@ -380,7 +386,7 @@ function LeaveDialog({ screen }: { screen: Prompt; }) {
     </dialog>;
 }
 
-export function Membership({ address, accountId, onClose, children }: Props) {
+export function Membership({ address, accountId, onClose, onJoined, onLeft, children }: Props) {
     const required = useRef(false);
     const region = useRef<HTMLElement | null>(null);
     const focus = useRef<ReturnType<typeof captureAdmissionFocus>>(undefined);
@@ -397,9 +403,9 @@ export function Membership({ address, accountId, onClose, children }: Props) {
             onClose();
             pin?.focus();
         }
-        return openVisit(membership, { accountId, address, onClose: dismiss }, display, () => retry(i => i + 1), required, owner =>
+        return openVisit(membership, { accountId, address, onClose: dismiss, onJoined, onLeft }, display, () => retry(i => i + 1), required, owner =>
             focus.current = region.current ? captureAdmissionFocus(region.current, owner) : undefined);
-    }, [address, accountId, onClose, attempt]);
+    }, [address, accountId, onClose, onJoined, onLeft, attempt]);
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}

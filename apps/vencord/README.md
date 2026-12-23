@@ -13,7 +13,7 @@ Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/
 3. Optionally choose **Look up server** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
 4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. The invite action copies the address and grants no membership or posting rights.
 
-Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. Server names and addresses may sync through Vencord settings. Opening a community fetches its directory and recent history.
+Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. The client keeps joined-community bookmarks per Discord account and can sync them through the strict account-directory transport described in the [account directory contract](../../docs/account-directory.md). The directory never stores host credentials or grants membership. Opening a community fetches its directory and recent history.
 
 ## Browse channels and messages
 

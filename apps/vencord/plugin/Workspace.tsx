@@ -6,6 +6,7 @@ import { Membership } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
+import type { MembershipObservation } from "./desktopMembership";
 
 type Slot = "sidebar" | "page";
 type SlotProps = HTMLAttributes<HTMLDivElement> & { intercordSlot: Slot; };
@@ -32,9 +33,11 @@ interface Props {
     onClose: () => void;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
+    onJoined?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
+    onLeft?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
 }
 
-export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite }: Props) {
+export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, onJoined, onLeft }: Props) {
     const [slots, mount] = useState<{ sidebar: HTMLElement; page: HTMLElement; title?: Element | null; }>();
     useLayoutEffect(() => {
         pendingBackFocus?.abort();
@@ -113,7 +116,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite }: 
 
     if (!slots) return null;
     return <>
-        {ReactDOM.createPortal(<Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose}>
+        {ReactDOM.createPortal(<Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} />}
         </Membership>, slots.page)}
