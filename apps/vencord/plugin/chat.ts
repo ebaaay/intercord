@@ -453,7 +453,7 @@ export function createChat(connect: (address: string) => Connection) {
         const { member } = connection;
         if (!member) return observed;
         const latest = cache.get(key);
-        if (!member.current() || !latest || Date.now() >= latest.expires || directoryChanged(observed, latest.data) ||
+        if (!member.current() || !latest || Date.now() >= latest.expires || identityChanged(observed, latest.data) ||
             !matchesPin(latest.data, member) || !latest.data.members.some(item => item.id === member.memberId)) {
             throw new Error("Unverified member directory");
         }
