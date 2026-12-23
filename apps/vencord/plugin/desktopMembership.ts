@@ -265,10 +265,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
         let socket: MemberLiveSocket | undefined;
         if (!active?.use(credential => {
-            socket = driver.watch(origin, path, credential, deadline, handlers);
+            // The native transport owns its handshake timeout. The session signal
+            // must remain usable for the entire socket lifetime so it only closes
+            // when the visit is actually retired.
+            socket = driver.watch(origin, path, credential, signal, handlers);
         }) || !socket) {
             stop("expired");
             throw new Error("No member session");
