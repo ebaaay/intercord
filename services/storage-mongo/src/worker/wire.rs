@@ -45,7 +45,7 @@ pub(super) struct AssignmentInput {
     pub role_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OverwriteInput {
     #[serde(rename = "type")]
@@ -56,11 +56,32 @@ pub(super) struct OverwriteInput {
     pub deny: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChannelInput {
     pub id: String,
-    pub overwrites: Vec<OverwriteInput>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    #[serde(rename = "parentId", default, deserialize_with = "nullable_string")]
+    pub parent_id: Option<Option<String>>,
+    #[serde(default)]
+    pub position: Option<u16>,
+    #[serde(default, deserialize_with = "nullable_string")]
+    pub topic: Option<Option<String>>,
+    #[serde(default)]
+    pub slowmode: Option<u32>,
+    #[serde(rename = "permissionsMode", default)]
+    pub permissions_mode: Option<String>,
+    #[serde(default)]
+    pub overwrites: Option<Vec<OverwriteInput>>,
+}
+
+fn nullable_string<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(input)?))
 }
 
 #[derive(Deserialize)]
@@ -70,6 +91,15 @@ pub(super) enum Command {
     Settings {},
     Roles {
         session: Digest,
+    },
+    Channels {
+        session: Digest,
+    },
+    #[serde(rename = "replace_channels")]
+    ReplaceChannels {
+        session: Digest,
+        revision: i64,
+        channels: Vec<ChannelInput>,
     },
     #[serde(rename = "replace_roles")]
     ReplaceRoles {
@@ -143,7 +173,7 @@ pub(super) fn serve(
         }
         input.read_exact(&mut header[1..])?;
         let len = u32::from_be_bytes(header) as usize;
-        if !(1..=16 * 1024).contains(&len) {
+        if !(1..=256 * 1024).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; len];
@@ -219,6 +249,18 @@ mod tests {
         assert!(matches!(
             serde_json::from_value::<Command>(roles),
             Ok(Command::Roles { .. })
+        ));
+        let channels = json!({"op":"channels","session":"b".repeat(64)});
+        assert!(matches!(
+            serde_json::from_value::<Command>(channels),
+            Ok(Command::Channels { .. })
+        ));
+        let replacement = json!({"op":"replace_channels","session":"b".repeat(64),"revision":0,
+            "channels":[{"id":"general","name":"general","type":"text","parentId":null,
+                "position":0,"topic":null,"slowmode":0,"overwrites":[]} ]});
+        assert!(matches!(
+            serde_json::from_value::<Command>(replacement),
+            Ok(Command::ReplaceChannels { .. })
         ));
         let replacement = json!({"op":"replace_roles","session":"b".repeat(64),"revision":0,
             "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"}],

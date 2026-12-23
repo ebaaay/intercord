@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     env, io,
     time::{Duration, Instant},
 };
@@ -47,6 +47,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
             StoreError::Corrupt | StoreError::Unavailable => Self::Unavailable,
         }
@@ -66,6 +67,34 @@ fn valid_id(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+    roles::permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        channel,
+        Action::History,
+    )
+    .is_ok_and(|bits| {
+        bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+            == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+    })
+}
+
+fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+    roles::permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        channel,
+        Action::Send,
+    )
+    .is_ok_and(|bits| {
+        bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+            == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+    })
 }
 
 fn pairwise(id: &str) -> bool {
@@ -204,7 +233,7 @@ impl Store<'_> {
                     Membership::Inactive { .. } => None,
                 })
         })
-        .map_err(|_| corrupt())?;
+        .map_err(|_| Error::custom(StoreError::Invalid))?;
         self.departure_fence(session)?;
         let mut stored = next.clone();
         stored.revision = config
@@ -394,7 +423,8 @@ impl Worker<'_> {
         if !(0..=roles::MAX_REVISION).contains(&revision)
             || role_inputs.len() > roles::MAX_ROLES
             || assignments.len() > roles::MAX_ASSIGNMENTS
-            || channels.len() != 1
+            || channels.is_empty()
+            || channels.len() > intercord_storage::channels::MAX_CHANNELS
         {
             return Err(Failure::Invalid);
         }
@@ -432,9 +462,12 @@ impl Worker<'_> {
             .collect::<Result<Vec<_>, Failure>>()?;
         let channels = channels
             .into_iter()
-            .map(|channel| {
+            .enumerate()
+            .map(|(index, channel)| {
+                let id = channel.id;
                 let overwrites = channel
                     .overwrites
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|overwrite| {
                         Ok(Overwrite {
@@ -447,7 +480,14 @@ impl Worker<'_> {
                     })
                     .collect::<Result<Vec<_>, Failure>>()?;
                 Ok(Channel {
-                    id: channel.id,
+                    id: id.clone(),
+                    name: channel.name.unwrap_or(id),
+                    kind: channel.kind.unwrap_or_else(|| "text".into()),
+                    parent_id: channel.parent_id.unwrap_or(None),
+                    position: channel.position.unwrap_or(index as u16),
+                    topic: channel.topic.unwrap_or(None),
+                    slowmode_seconds: channel.slowmode.unwrap_or(0),
+                    permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
                     overwrites,
                 })
             })
@@ -496,9 +536,148 @@ impl Worker<'_> {
             "revision": config.revision,
             "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
             "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
-            "channels": config.channels.iter().map(|channel| json!({"id":channel.id,"overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
-            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":permissions == roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES}]
+            "channels": config.channels.iter().map(|channel| json!({
+                "id":channel.id,"name":channel.name,"type":channel.kind,
+                "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
+                "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
+                "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
+            })).collect::<Vec<_>>(),
+            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)}]
         }))
+    }
+
+    fn channels_response(&self, session: &mut ClientSession, grant: &Grant) -> MongoResult<Value> {
+        let config = self.store.roles(session)?;
+        let owner = self.store.ownership_state(session)?.owner;
+        let visible = config
+            .channels
+            .iter()
+            .filter(|channel| {
+                channel.kind == "category" || visible_id(&config, grant, &owner, &channel.id)
+            })
+            .filter(|channel| {
+                channel.kind != "category"
+                    || config.channels.iter().any(|child| {
+                        child.parent_id.as_deref() == Some(channel.id.as_str())
+                            && visible_id(&config, grant, &owner, &child.id)
+                    })
+            })
+            .collect::<Vec<_>>();
+        let channel_values = visible
+            .iter()
+            .map(|channel| {
+                Ok(json!({
+                    "id": channel.id,
+                    "name": channel.name,
+                    "type": channel.kind,
+                    "parentId": channel.parent_id,
+                    "position": channel.position,
+                    "topic": channel.topic,
+                    "slowmode": channel.slowmode_seconds,
+                    "latestMessageId": self.store.latest_message_id(session, &channel.id)?,
+                    "canSend": can_send(&config, grant, &owner, &channel.id)
+                }))
+            })
+            .collect::<MongoResult<Vec<_>>>()?;
+        Ok(json!({
+            "ok": true,
+            "revision": config.revision,
+            "members": self.store.members_for_channels(session, &visible)?,
+            "channels": channel_values
+        }))
+    }
+
+    fn channels_from_wire(
+        &self,
+        inputs: Vec<wire::ChannelInput>,
+        current: &Config,
+    ) -> Result<Vec<Channel>, Failure> {
+        inputs
+            .into_iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let existing = current.channels.iter().find(|entry| entry.id == channel.id);
+                let id = channel.id;
+                let name = channel
+                    .name
+                    .or_else(|| existing.map(|entry| entry.name.clone()))
+                    .unwrap_or_else(|| id.clone());
+                let kind = channel
+                    .kind
+                    .or_else(|| existing.map(|entry| entry.kind.clone()))
+                    .unwrap_or_else(|| "text".into());
+                let parent_id = channel
+                    .parent_id
+                    .unwrap_or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
+                let topic = channel
+                    .topic
+                    .unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
+                let slowmode_seconds = channel
+                    .slowmode
+                    .or_else(|| existing.map(|entry| entry.slowmode_seconds))
+                    .unwrap_or(0);
+                let permissions_mode = channel
+                    .permissions_mode
+                    .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
+                    .unwrap_or_else(|| {
+                        if parent_id.is_some() {
+                            "category".into()
+                        } else {
+                            "custom".into()
+                        }
+                    });
+                let overwrites = if channel.overwrites.is_none() {
+                    existing
+                        .map(|entry| entry.overwrites.clone())
+                        .unwrap_or_default()
+                } else {
+                    channel
+                        .overwrites
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|overwrite| {
+                            Ok(Overwrite {
+                                kind: overwrite.kind,
+                                id: overwrite.id,
+                                generation: overwrite.generation,
+                                allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
+                                deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Failure>>()?
+                };
+                Ok(Channel {
+                    id,
+                    name,
+                    kind,
+                    parent_id,
+                    position: channel.position.unwrap_or(index as u16),
+                    topic,
+                    slowmode_seconds,
+                    permissions_mode,
+                    overwrites,
+                })
+            })
+            .collect()
+    }
+
+    fn merge_role_channels(
+        &self,
+        current: &Config,
+        incoming: &Config,
+    ) -> Result<Vec<Channel>, Failure> {
+        let mut seen = HashSet::new();
+        let mut channels = current.channels.clone();
+        for update in &incoming.channels {
+            if !seen.insert(update.id.as_str()) {
+                return Err(Failure::Invalid);
+            }
+            let Some(existing) = channels.iter_mut().find(|channel| channel.id == update.id) else {
+                return Err(Failure::Invalid);
+            };
+            existing.overwrites = update.overwrites.clone();
+        }
+        Ok(channels)
     }
 
     fn dispatch(&mut self, cmd: Command) -> Reply {
@@ -525,10 +704,50 @@ impl Worker<'_> {
                     "branding": branding
                 }))
             }
-            Command::Roles { session } => self.authorized(session, |s, grant| {
+            Command::Roles { session } => self.owner_authorized(session, |s, _state, grant| {
+                let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                if owner != grant.member || owner_generation != grant.revision {
+                    return Ok(Err(Failure::Denied));
+                }
                 let config = self.store.roles(s)?;
                 Ok(Ok(self.roles_response(s, grant, &config)?))
             }),
+            Command::Channels { session } => self.authorized(session, |s, grant| {
+                Ok(Ok(self.channels_response(s, grant)?))
+            }),
+            Command::ReplaceChannels {
+                session,
+                revision,
+                channels,
+            } => {
+                if !(0..=roles::MAX_REVISION).contains(&revision)
+            || channels.len() > intercord_storage::channels::MAX_CHANNELS
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.owner_authorized(session, |s, _state, grant| {
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    if owner != grant.member || owner_generation != grant.revision {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let current = self.store.roles(s)?;
+                    if current.revision != revision {
+                        return Ok(Err(Failure::Conflict));
+                    }
+                    let channels = match self.channels_from_wire(channels.clone(), &current) {
+                        Ok(channels) => channels,
+                        Err(error) => return Ok(Err(error)),
+                    };
+                    let next = Config {
+                        revision,
+                        roles: current.roles.clone(),
+                        assignments: current.assignments.clone(),
+                        channels,
+                    };
+                    self.store.replace_roles(s, &current, &next)?;
+                    Ok(Ok(json!({"ok": true, "revision": revision + 1})))
+                })
+            }
             Command::ReplaceRoles { session, revision, roles, assignments, channels } => {
                 let config = self.config_from_wire(revision, roles, assignments, channels)?;
                 self.owner_authorized(session, |s, _state, grant| {
@@ -542,7 +761,12 @@ impl Worker<'_> {
                         !config.assignments.iter().any(|assignment| assignment.member == grant.member) {
                         return Ok(Err(Failure::Denied));
                     }
-                    self.store.replace_roles(s, &current, &config)?;
+                    let mut next = config.clone();
+                    next.channels = match self.merge_role_channels(&current, &config) {
+                        Ok(channels) => channels,
+                        Err(error) => return Ok(Err(error)),
+                    };
+                    self.store.replace_roles(s, &current, &next)?;
                     Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
                 })
             }
@@ -699,35 +923,64 @@ impl Worker<'_> {
                 nonce,
                 content,
             } => {
-                if channel != chat::CHANNEL || !valid_id(&nonce) || !chat::valid_content(&content) {
+                if !valid_id(&channel) || !valid_id(&nonce) || !chat::valid_content(&content) {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
-                    let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::Send)
-                        .map_err(|_| corrupt())?;
+                    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+                        return Ok(Err(Failure::Denied));
+                    };
+                    if entry.kind == "category" {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let permissions = roles::permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(&owner),
+                        &channel,
+                        Action::Send,
+                    )
+                    .map_err(|_| corrupt())?;
                     if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
                         != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES) {
                         return Ok(Err(Failure::Denied));
                     }
-                    self.store.post(s, &grant.member, &nonce, &content)
+                    self.store.post(
+                        s,
+                        chat::PostRequest {
+                            channel: &channel,
+                            author: &grant.member,
+                            nonce: &nonce,
+                            content: &content,
+                            slowmode_seconds: entry.slowmode_seconds,
+                            bypass_slowmode: grant.member == owner
+                                || roles::administrator(&config, Some((&grant.member, grant.revision))),
+                        },
+                    )
                 })
             }
             Command::History { session, channel } => {
-                if channel != chat::CHANNEL {
+                if !valid_id(&channel) {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
+                    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+                        return Ok(Err(Failure::Denied));
+                    };
+                    if entry.kind == "category" {
+                        return Ok(Err(Failure::Denied));
+                    }
                     let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::History)
                         .map_err(|_| corrupt())?;
                     if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
                         != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY) {
                         return Ok(Err(Failure::Denied));
                     }
-                    Ok(Ok(self.store.history(s)?))
+                    Ok(Ok(self.store.history(s, &channel)?))
                 })
             }
         }

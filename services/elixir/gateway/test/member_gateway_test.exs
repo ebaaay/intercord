@@ -71,13 +71,24 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     metadata = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
-    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1, description: "A community for classic games, hardware and high scores.", icon: nil}})
+
+    answer(%{"op" => "settings"}, %{
+      name: "Retro Games",
+      branding: %{
+        version: 1,
+        description: "A community for classic games, hardware and high scores.",
+        icon: nil
+      }
+    })
 
     assert Task.await(metadata) |> json_response(200) ==
              %{
                "id" => @id,
                "name" => "Retro Games",
-               "branding" => %{"version" => 1, "description" => "A community for classic games, hardware and high scores."},
+               "branding" => %{
+                 "version" => 1,
+                 "description" => "A community for classic games, hardware and high scores."
+               },
                "membership" => %{"version" => 1, "direct" => false}
              }
   end
@@ -86,6 +97,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     metadata = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
     answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+
     assert Task.await(metadata) |> json_response(200) == %{
              "id" => @id,
              "name" => "Retro Games",
@@ -113,9 +125,26 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       assert Task.await(task) |> json_response(200) == [first, second]
 
       task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+
+      answer(%{"op" => "channels", "session" => sha(token)}, %{
+        revision: 0,
+        channels: [
+          %{
+            id: "general",
+            name: "general",
+            type: "text",
+            parentId: nil,
+            position: 0,
+            topic: nil,
+            slowmode: 0
+          }
+        ]
+      })
+
       answer(command, history)
 
       assert %{
+               "catalogRevision" => 0,
                "channels" => [%{"id" => "general", "latestMessageId" => "msg-2"}],
                "members" => [%{"id" => ^alice}, %{"id" => ^bob}]
              } =
@@ -132,9 +161,14 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   test "community metadata comes from the scoped worker settings row" do
     task = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
+
     answer(%{"op" => "settings"}, %{
       name: "Scoped Games",
-      branding: %{version: 1, description: "Stored description", icon: "https://intercord.test/icon.png"}
+      branding: %{
+        version: 1,
+        description: "Stored description",
+        icon: "https://intercord.test/icon.png"
+      }
     })
 
     assert Task.await(task) |> json_response(200) == %{
@@ -153,7 +187,16 @@ defmodule Intercord.Gateway.MemberGatewayTest do
        %{private: key} do
     metadata_task = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
-    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1, description: "A community for classic games, hardware and high scores.", icon: nil}})
+
+    answer(%{"op" => "settings"}, %{
+      name: "Retro Games",
+      branding: %{
+        version: 1,
+        description: "A community for classic games, hardware and high scores.",
+        icon: nil
+      }
+    })
+
     assert %{"membership" => %{"direct" => false}} = json_response(Task.await(metadata_task), 200)
 
     member = "m_" <> random()
@@ -308,7 +351,15 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     task = Task.async(fn -> get(auth(token), @community <> "/roles") end)
     {from, params} = command()
     assert params == %{"op" => "roles", "session" => sha(token)}
-    respond(from, %{revision: 7, roles: [%{id: "everyone"}], assignments: [], channels: [%{id: "general"}], effectivePermissions: []})
+
+    respond(from, %{
+      revision: 7,
+      roles: [%{id: "everyone"}],
+      assignments: [],
+      channels: [%{id: "general"}],
+      effectivePermissions: []
+    })
+
     assert Task.await(task) |> json_response(200) == %{
              "revision" => 7,
              "roles" => [%{"id" => "everyone"}],
@@ -323,6 +374,101 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           Jason.encode!(%{revision: -1, roles: [], assignments: [], channels: [%{}]})
         ] do
       assert put(auth(token), @community <> "/roles", payload).status == 422
+      refute_received {:"$gen_call", _, _}
+    end
+  end
+
+  test "channel catalog routes preserve owner revision and reject malformed entries" do
+    token = encode(:crypto.strong_rand_bytes(32))
+
+    catalog = [
+      %{
+        id: "text",
+        name: "Text channels",
+        type: "category",
+        parentId: nil,
+        position: 0,
+        topic: nil,
+        slowmode: 0
+      },
+      %{
+        id: "general",
+        name: "general",
+        type: "text",
+        parentId: "text",
+        position: 1,
+        topic: "Chat",
+        slowmode: 5
+      }
+    ]
+
+    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    {from, params} = command()
+    assert params == %{"op" => "channels", "session" => sha(token)}
+    respond(from, %{revision: 4, channels: catalog})
+    history_task = command()
+    {_history_from, history_params} = history_task
+    assert history_params == %{"op" => "history", "channel" => "general", "session" => sha(token)}
+    respond(elem(history_task, 0), %{members: [], messages: []})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "catalogRevision" => 4,
+             "channels" => [
+               %{
+                 "id" => "general",
+                 "name" => "general",
+                 "category" => "Text channels",
+                 "topic" => "Chat",
+                 "type" => "text",
+                 "slowmode" => 5
+               }
+             ],
+             "members" => []
+           }
+
+    replacement = %{revision: 4, channels: catalog}
+
+    task =
+      Task.async(fn ->
+        put(auth(token), @community <> "/channels", Jason.encode!(replacement))
+      end)
+
+    {from, params} = command()
+
+    assert params == %{
+             "op" => "replace_channels",
+             "revision" => 4,
+             "session" => sha(token),
+             "channels" =>
+               Enum.map(catalog, fn channel ->
+                 channel
+                 |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+                 |> Map.put("overwrites", [])
+               end)
+           }
+
+    respond(from, %{revision: 5})
+    assert Task.await(task) |> json_response(200) == %{"revision" => 5}
+
+    for invalid <- [
+          %{revision: 4, channels: []},
+          %{
+            revision: 4,
+            channels: [
+              %{
+                id: "general",
+                name: "general",
+                type: "unknown",
+                parentId: nil,
+                position: 0,
+                topic: nil,
+                slowmode: 0
+              }
+            ]
+          },
+          %{revision: -1, channels: catalog}
+        ] do
+      assert put(auth(token), @community <> "/channels", Jason.encode!(invalid)).status == 422
       refute_received {:"$gen_call", _, _}
     end
   end
@@ -463,7 +609,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert post(request(), @community <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
              400
 
-    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 16_385)).status ==
+    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 262_145)).status ==
              413
 
     assert post(

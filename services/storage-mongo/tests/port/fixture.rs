@@ -172,7 +172,12 @@ impl Fixture {
             "roles":[{"db":"intercord","role":"readWrite"}]})
             .run()
             .checked();
-        secret(&self.dir.join("uri"),&format!("mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"));
+        secret(
+            &self.dir.join("uri"),
+            &format!(
+                "mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
+            ),
+        );
 
         let db = self.database();
         for name in [
@@ -238,7 +243,9 @@ impl Fixture {
         db.collection::<Document>("role_config")
             .insert_one(doc! {"_id":key(),"revision":0_i64,
                 "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"68608"}],
-                "assignments":[],"channels":[{"id":"general","overwrites":[]}]})
+                "assignments":[],"channels":[{"id":"general","name":"general","type":"text",
+                    "parentId":null,"position":0_i32,"topic":null,"slowmode":0_i64,
+                    "permissionsMode":"custom","overwrites":[]}]})
             .run()
             .checked();
     }

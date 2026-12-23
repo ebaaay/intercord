@@ -95,7 +95,17 @@ fn overwrite_doc(overwrite: &Overwrite) -> Document {
 }
 
 fn channel_doc(channel: &Channel) -> Document {
-    doc! { "id": &channel.id, "overwrites": channel.overwrites.iter().map(overwrite_doc).collect::<Vec<_>>() }
+    doc! {
+        "id": &channel.id,
+        "name": &channel.name,
+        "type": &channel.kind,
+        "parentId": channel.parent_id.clone().map_or(Bson::Null, Bson::String),
+        "position": i32::from(channel.position),
+        "topic": channel.topic.clone().map_or(Bson::Null, Bson::String),
+        "slowmode": i64::from(channel.slowmode_seconds),
+        "permissionsMode": &channel.permissions_mode,
+        "overwrites": channel.overwrites.iter().map(overwrite_doc).collect::<Vec<_>>()
+    }
 }
 
 pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreError> {
@@ -159,9 +169,50 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
         .iter()
         .map(|value| {
             let channel = value.as_document().ok_or(Corrupt)?;
-            if channel.len() != 2 {
+            if channel.len() != 2 && channel.len() != 9 {
                 return Err(Corrupt);
             }
+            let id = channel.get_str("id").map_err(|_| Corrupt)?.to_owned();
+            let (name, kind, parent_id, position, topic, slowmode_seconds, permissions_mode) =
+                if channel.len() == 2 {
+                    if id != "general" {
+                        return Err(Corrupt);
+                    }
+                    (
+                        "general".to_owned(),
+                        "text".to_owned(),
+                        None,
+                        0,
+                        None,
+                        0,
+                        "custom".to_owned(),
+                    )
+                } else {
+                    let parent_id = match channel.get("parentId") {
+                        Some(Bson::Null) => None,
+                        Some(Bson::String(value)) => Some(value.clone()),
+                        _ => return Err(Corrupt),
+                    };
+                    let topic = match channel.get("topic") {
+                        Some(Bson::Null) => None,
+                        Some(Bson::String(value)) => Some(value.clone()),
+                        _ => return Err(Corrupt),
+                    };
+                    let slowmode = channel.get_i64("slowmode").map_err(|_| Corrupt)?;
+                    (
+                        channel.get_str("name").map_err(|_| Corrupt)?.to_owned(),
+                        channel.get_str("type").map_err(|_| Corrupt)?.to_owned(),
+                        parent_id,
+                        u16::try_from(channel.get_i32("position").map_err(|_| Corrupt)?)
+                            .map_err(|_| Corrupt)?,
+                        topic,
+                        u32::try_from(slowmode).map_err(|_| Corrupt)?,
+                        channel
+                            .get_str("permissionsMode")
+                            .map_err(|_| Corrupt)?
+                            .to_owned(),
+                    )
+                };
             let overwrites = channel
                 .get_array("overwrites")
                 .map_err(|_| Corrupt)?
@@ -185,7 +236,14 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
                 })
                 .collect::<Result<Vec<_>, StoreError>>()?;
             Ok(Channel {
-                id: channel.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                id,
+                name,
+                kind,
+                parent_id,
+                position,
+                topic,
+                slowmode_seconds,
+                permissions_mode,
                 overwrites,
             })
         })

@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.MemberStore do
   use GenServer
 
   @timeout 5_000
-  @max_request 16_384
+  @max_request 262_144
   @max_reply 1_048_576
   @unavailable {:error, 503}
   @errors %{

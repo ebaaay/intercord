@@ -36,6 +36,7 @@ pub enum Admission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Denied,
+    Invalid,
     Corrupt,
     Unavailable,
     /// Do not infer failure. Recover or replay only the original intent.

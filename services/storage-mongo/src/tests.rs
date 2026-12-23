@@ -37,6 +37,24 @@ fn receipt_round_trip_preserves_the_original_join_method_and_generation() {
 }
 
 #[test]
+fn legacy_general_channel_rows_are_read_with_durable_defaults() {
+    let row = doc! {
+        "_id": rows::key(ALICE.scope),
+        "revision": 0_i64,
+        "roles": [],
+        "assignments": [],
+        "channels": [{"id": "general", "overwrites": []}]
+    };
+
+    let config = rows::role_config(ALICE.scope, &row).unwrap();
+    assert_eq!(config.channels.len(), 1);
+    assert_eq!(config.channels[0].id, "general");
+    assert_eq!(config.channels[0].kind, "text");
+    assert_eq!(config.channels[0].position, 0);
+    assert_eq!(config.channels[0].permissions_mode, "custom");
+}
+
+#[test]
 fn malformed_rows_are_not_new_members_or_retry_receipts() {
     let id = rows::member_key(ALICE);
     let short = Binary {
@@ -208,6 +226,13 @@ fn role_config_rows_round_trip_and_reject_extra_fields() {
         assignments: vec![],
         channels: vec![Channel {
             id: "general".into(),
+            name: "general".into(),
+            kind: "text".into(),
+            parent_id: None,
+            position: 0,
+            topic: None,
+            slowmode_seconds: 0,
+            permissions_mode: "custom".into(),
             overwrites: vec![],
         }],
     };

@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
   @max_revision 9_007_199_254_740_991
-  @max_body 16_384
+  @max_body 262_144
 
   @impl true
   def init(opts), do: opts
@@ -67,7 +67,12 @@ defmodule Intercord.Gateway.MemberGateway do
     with {:ok, direct} <- policy(config),
          {:ok, settings} <- settings(config) do
       {:ok,
-       %{id: config.community, name: settings["name"], branding: settings["branding"], membership: %{version: 1, direct: direct}}}
+       %{
+         id: config.community,
+         name: settings["name"],
+         branding: settings["branding"],
+         membership: %{version: 1, direct: direct}
+       }}
     end
   end
 
@@ -103,7 +108,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, :empty}
     else
       {:error, _} = error -> error
-      _ -> {:error, 503}
+      _ -> {:error, 404}
     end
   end
 
@@ -117,7 +122,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, %{member_id: member, revision: revision, retry: retry}}
     else
       {:error, _} = error -> error
-      _ -> {:error, 503}
+      _ -> {:error, 404}
     end
   end
 
@@ -168,7 +173,8 @@ defmodule Intercord.Gateway.MemberGateway do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- roles_command(fields, session),
-         {:ok, %{"revision" => revision}} when is_integer(revision) and revision in 1..@max_revision <-
+         {:ok, %{"revision" => revision}}
+         when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
       {:ok, %{revision: revision}}
     else
@@ -177,15 +183,58 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", path) when path in [@community <> "/channels", @messages] do
+  defp dispatch(conn, _, "GET", @community <> "/channels") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"revision" => revision, "channels" => channels} = response} <-
+           MemberStore.request(%{op: "channels", session: session}),
+         true <- valid_channels_response?(revision, channels),
+         {:ok, {members, messages}} <- directory_members(session, response) do
+      {:ok, directory(members, messages, revision, channels)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "PUT", @community <> "/channels") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- channels_command(fields, session),
+         {:ok, %{"revision" => revision}}
+         when is_integer(revision) and revision in 1..@max_revision <-
+           MemberStore.request(command) do
+      {:ok, %{revision: revision}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", @messages) do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"members" => members, "messages" => messages}} <-
            MemberStore.request(%{op: "history", channel: "general", session: session}),
          true <- valid_history?(members, messages) do
-      {:ok, if(path == @messages, do: messages, else: directory(members, messages))}
+      {:ok, messages}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", path) do
+    with [channel] <-
+           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+             capture: :all_but_first
+           ),
+         {:ok, session} <- bearer(conn),
+         {:ok, %{"members" => members, "messages" => messages}} <-
+           MemberStore.request(%{op: "history", channel: channel, session: session}),
+         true <- valid_history?(members, messages) do
+      {:ok, messages}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 404}
     end
   end
 
@@ -209,7 +258,47 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, _, "POST", path) do
+    with [channel] <-
+           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+             capture: :all_but_first
+           ),
+         {:ok, session} <- bearer(conn),
+         {:ok, %{"active" => true, "member" => author}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- post_command(fields, session),
+         command = %{command | channel: channel},
+         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
+           MemberStore.request(command),
+         true <-
+           is_boolean(replay) and message["content"] == command.content and
+             valid_message?(message) do
+      {:ok, message}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 404}
+    end
+  end
+
   defp dispatch(_, _, _, _), do: {:error, 404}
+
+  defp directory_members(_session, %{"members" => members}) when is_list(members) do
+    if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
+  end
+
+  defp directory_members(session, _response) do
+    case MemberStore.request(%{op: "history", channel: "general", session: session}) do
+      {:ok, %{"members" => members, "messages" => messages}} ->
+        if valid_history?(members, messages), do: {:ok, {members, messages}}, else: {:error, 503}
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        {:error, 503}
+    end
+  end
 
   defp policy(config) do
     case MemberStore.request(%{op: "ping"}) do
@@ -257,8 +346,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_branding(_), do: {:error, 503}
 
   defp valid_description?(nil), do: true
+
   defp valid_description?(description) when is_binary(description),
     do: String.length(String.trim(description)) in 1..160
+
   defp valid_description?(_), do: false
 
   defp valid_optional_icon?(nil), do: true
@@ -393,7 +484,8 @@ defmodule Intercord.Gateway.MemberGateway do
   defp consent_command(_, _), do: {:error, 422}
 
   defp transfer_command(
-         %{"target" => target, "target_generation" => generation, "revision" => revision} = fields,
+         %{"target" => target, "target_generation" => generation, "revision" => revision} =
+           fields,
          session
        )
        when map_size(fields) == 3 and is_binary(target) and is_integer(generation) and
@@ -414,27 +506,109 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp transfer_command(_, _), do: {:error, 422}
 
-  defp roles_command(%{"revision" => revision, "roles" => roles, "assignments" => assignments, "channels" => channels} = fields, session)
+  defp roles_command(
+         %{
+           "revision" => revision,
+           "roles" => roles,
+           "assignments" => assignments,
+           "channels" => channels
+         } = fields,
+         session
+       )
        when map_size(fields) == 4 and is_integer(revision) and revision in 0..@max_revision and
               is_list(roles) and is_list(assignments) and is_list(channels) do
-    if length(roles) <= 250 and length(assignments) <= 256 and length(channels) == 1 and
-         Enum.all?(roles, &is_map/1) and Enum.all?(assignments, &is_map/1) and Enum.all?(channels, &is_map/1),
-       do: {:ok, %{op: "replace_roles", session: session, revision: revision, roles: roles, assignments: assignments, channels: channels}},
+    if length(roles) <= 250 and length(assignments) <= 256 and length(channels) in 1..200 and
+         Enum.all?(roles, &is_map/1) and Enum.all?(assignments, &is_map/1) and
+         Enum.all?(channels, &valid_role_channel_input?/1),
+       do:
+         {:ok,
+          %{
+            op: "replace_roles",
+            session: session,
+            revision: revision,
+            roles: roles,
+            assignments: assignments,
+            channels: channels
+          }},
        else: {:error, 422}
   end
 
   defp roles_command(_, _), do: {:error, 422}
 
-  defp valid_roles_response?(%{"revision" => revision, "roles" => roles, "assignments" => assignments,
-                              "channels" => channels, "effectivePermissions" => effective} = response)
+  defp valid_role_channel_input?(%{"id" => id, "overwrites" => overwrites})
+       when is_binary(id) and is_list(overwrites),
+       do: true
+
+  defp valid_role_channel_input?(%Jason.OrderedObject{values: pairs}),
+    do: valid_role_channel_input?(Map.new(pairs))
+
+  defp valid_role_channel_input?(_), do: false
+
+  defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
+       when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and
+              is_list(channels) and length(channels) in 1..200 do
+    if Enum.all?(channels, &valid_catalog_channel?/1) do
+      channels = Enum.map(channels, &normalize_catalog_channel/1)
+      {:ok, %{op: "replace_channels", session: session, revision: revision, channels: channels}}
+    else
+      {:error, 422}
+    end
+  end
+
+  defp channels_command(_, _), do: {:error, 422}
+
+  defp valid_roles_response?(
+         %{
+           "revision" => revision,
+           "roles" => roles,
+           "assignments" => assignments,
+           "channels" => channels,
+           "effectivePermissions" => effective
+         } = response
+       )
        when map_size(response) == 5 and is_integer(revision) and revision in 0..@max_revision and
               is_list(roles) and is_list(assignments) and is_list(channels) and is_list(effective) do
-    length(roles) in 1..250 and length(assignments) <= 256 and length(channels) == 1 and
+    length(roles) in 1..250 and length(assignments) <= 256 and length(channels) in 1..200 and
       Enum.all?(roles, &is_map/1) and Enum.all?(assignments, &is_map/1) and
       Enum.all?(channels, &is_map/1) and Enum.all?(effective, &is_map/1)
   end
 
   defp valid_roles_response?(_), do: false
+
+  defp valid_channels_response?(revision, channels)
+       when is_integer(revision) and revision in 0..@max_revision and is_list(channels) and
+              length(channels) in 0..200,
+       do: Enum.all?(channels, &valid_catalog_channel?/1)
+
+  defp valid_channels_response?(_, _), do: false
+
+  defp valid_catalog_channel?(
+         %{
+           "id" => id,
+           "name" => name,
+           "type" => type,
+           "parentId" => parent,
+           "position" => position,
+           "topic" => topic,
+           "slowmode" => slowmode
+         } = channel
+       )
+       when is_binary(id) and is_binary(name) and type in ["category", "text", "announcement"] and
+              (is_nil(parent) or is_binary(parent)) and is_integer(position) and position >= 0 and
+              (is_nil(topic) or is_binary(topic)) and is_integer(slowmode) and
+              slowmode in 0..21_600,
+       do: is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))
+
+  defp valid_catalog_channel?(%Jason.OrderedObject{values: pairs}),
+    do: valid_catalog_channel?(Map.new(pairs))
+
+  defp valid_catalog_channel?(_), do: false
+
+  defp normalize_catalog_channel(%Jason.OrderedObject{values: pairs}) do
+    pairs |> Map.new() |> Map.put_new("overwrites", [])
+  end
+
+  defp normalize_catalog_channel(channel), do: Map.put_new(channel, "overwrites", [])
 
   defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
     Enum.all?(targets, fn
@@ -474,23 +648,53 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_message?(_), do: false
 
-  defp directory(ids, messages) do
+  defp directory(ids, messages, revision, channels) do
     members =
       Enum.map(ids, fn id ->
         %{id: id, name: "Member " <> binary_part(id, 2, 8), role: "Members", color: "#C0C5CE"}
       end)
 
-    channel = %{
-      id: "general",
-      name: "general",
-      category: "Text channels",
-      topic: "",
-      type: "text"
-    }
+    categories =
+      channels
+      |> Enum.filter(&(&1["type"] == "category"))
+      |> Map.new(&{&1["id"], &1["name"]})
 
-    case List.last(messages) do
-      nil -> %{channels: [channel], members: members}
-      last -> %{channels: [Map.put(channel, :latestMessageId, last["id"])], members: members}
-    end
+    visible =
+      channels
+      |> Enum.reject(&(&1["type"] == "category"))
+      |> Enum.sort_by(& &1["position"])
+      |> Enum.map(fn channel ->
+        base = %{
+          id: channel["id"],
+          name: channel["name"],
+          category: Map.get(categories, channel["parentId"], "Text channels"),
+          topic: channel["topic"] || "",
+          type: channel["type"],
+          slowmode: channel["slowmode"]
+        }
+
+        base =
+          if is_boolean(channel["canSend"]),
+            do: Map.put(base, :canSend, channel["canSend"]),
+            else: base
+
+        cond do
+          is_binary(channel["latestMessageId"]) ->
+            Map.put(base, :latestMessageId, channel["latestMessageId"])
+
+          channel["id"] == "general" ->
+            put_latest(base, messages)
+
+          true ->
+            base
+        end
+      end)
+
+    %{catalogRevision: revision, channels: visible, members: members}
   end
+
+  defp put_latest(channel, []), do: channel
+
+  defp put_latest(channel, messages),
+    do: Map.put(channel, :latestMessageId, List.last(messages)["id"])
 end

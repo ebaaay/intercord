@@ -62,6 +62,15 @@ The selected deployment strategy is documented in [storage-decisions.md](storage
 
 ## Channels and posts
 
+The first durable channel slice stores channel metadata in the same revisioned
+role and permission aggregate. Categories, text channels and announcement
+channels have stable IDs, explicit positions, optional category parents,
+ bounded topics, slowmode and explicit permission mode. Owner-only replacement
+uses the same Mongo transaction fence as role changes. Member history and post
+commands now resolve this aggregate by channel ID, while permission-filtered
+directory projection, slowmode enforcement and live invalidation remain
+follow-up work in this increment.
+
 | Type | Behavior |
 |---|---|
 | Category | Groups channels and supplies synced permission defaults |
