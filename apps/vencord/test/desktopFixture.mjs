@@ -40,7 +40,7 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 function fixture(t, options = {}) {
     const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
     const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
-    const metadata = { id, name, membership: { version: 1, direct: true } };
+    const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
     let counter = 16;

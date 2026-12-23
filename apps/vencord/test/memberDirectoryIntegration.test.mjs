@@ -120,6 +120,13 @@ test("an older pin mismatch cannot retire a newer verification; a current mismat
     assert.ok(!requests.slice(before).some(r => r.auth));
 });
 
+test("a branding update replaces the cached directory metadata", async t => {
+    const { metadata, directory } = await setup(t);
+    assert.equal((await directory()).branding.description, "A community for classic games, hardware and high scores.");
+    metadata.branding.description = "A refreshed community description.";
+    assert.equal((await directory()).branding.description, "A refreshed community description.");
+});
+
 test("a missing member in a losing directory fails only that read; the current loss disconnects", async t => {
     const { a, members, options, directory, history } = await setup(t);
     members.delete(alice);
