@@ -45,7 +45,7 @@ pub(super) struct AssignmentInput {
     pub role_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct OverwriteInput {
     #[serde(rename = "type")]
@@ -56,25 +56,25 @@ pub(super) struct OverwriteInput {
     pub deny: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ChannelInput {
     pub id: String,
-    pub overwrites: Vec<OverwriteInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CatalogChannelInput {
-    pub id: String,
-    pub name: String,
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(rename = "parentId")]
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    #[serde(rename = "parentId", default)]
     pub parent_id: Option<String>,
-    pub position: u16,
+    #[serde(default)]
+    pub position: Option<u16>,
+    #[serde(default)]
     pub topic: Option<String>,
-    pub slowmode: u32,
+    #[serde(default)]
+    pub slowmode: Option<u32>,
+    #[serde(rename = "permissionsMode", default)]
+    pub permissions_mode: Option<String>,
+    pub overwrites: Vec<OverwriteInput>,
 }
 
 #[derive(Deserialize)]
@@ -92,7 +92,7 @@ pub(super) enum Command {
     ReplaceChannels {
         session: Digest,
         revision: i64,
-        channels: Vec<CatalogChannelInput>,
+        channels: Vec<ChannelInput>,
     },
     #[serde(rename = "replace_roles")]
     ReplaceRoles {
@@ -250,7 +250,7 @@ mod tests {
         ));
         let replacement = json!({"op":"replace_channels","session":"b".repeat(64),"revision":0,
             "channels":[{"id":"general","name":"general","type":"text","parentId":null,
-                "position":0,"topic":null,"slowmode":0}]});
+                "position":0,"topic":null,"slowmode":0,"overwrites":[]} ]});
         assert!(matches!(
             serde_json::from_value::<Command>(replacement),
             Ok(Command::ReplaceChannels { .. })

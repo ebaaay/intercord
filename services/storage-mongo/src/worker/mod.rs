@@ -7,7 +7,6 @@ mod wire;
 
 use super::{changed, rows, Admission, Snapshot, State, Store, StoreError, TransferOutcome};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
-use intercord_storage::channels::{self, Catalog, Channel as CatalogChannel};
 use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
 use mongodb::{
     bson::{doc, DateTime, Document},
@@ -67,6 +66,34 @@ fn valid_id(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+    roles::permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        channel,
+        Action::History,
+    )
+    .is_ok_and(|bits| {
+        bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+            == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+    })
+}
+
+fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+    roles::permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        channel,
+        Action::Send,
+    )
+    .is_ok_and(|bits| {
+        bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+            == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+    })
 }
 
 fn pairwise(id: &str) -> bool {
@@ -164,67 +191,6 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
 }
 
 impl Store<'_> {
-    fn channel_catalog(&self, session: &mut ClientSession) -> MongoResult<Catalog> {
-        let Some(row) = self.read(session, "channel_catalog", rows::key(self.scope))? else {
-            return Ok(Catalog {
-                revision: 0,
-                channels: vec![CatalogChannel {
-                    id: "general".into(),
-                    name: "general".into(),
-                    kind: "text".into(),
-                    parent_id: None,
-                    position: 0,
-                    topic: None,
-                    slowmode_seconds: 0,
-                }],
-            });
-        };
-        rows::channel_catalog(self.scope, &row).map_err(Error::custom)
-    }
-
-    fn replace_channel_catalog(
-        &self,
-        session: &mut ClientSession,
-        current: &Catalog,
-        next: &Catalog,
-    ) -> MongoResult<()> {
-        channels::validate(next).map_err(|_| corrupt())?;
-        self.departure_fence(session)?;
-        let mut stored = next.clone();
-        stored.revision = current
-            .revision
-            .checked_add(1)
-            .filter(|revision| *revision <= channels::MAX_REVISION)
-            .ok_or_else(corrupt)?;
-        let result = self
-            .db
-            .collection::<Document>("channel_catalog")
-            .replace_one(
-                doc! {"_id": rows::key(self.scope), "revision": current.revision},
-                rows::channel_catalog_row(self.scope, &stored),
-            )
-            .upsert(true)
-            .session(&mut *session)
-            .run()?;
-        if (result.matched_count, result.modified_count, result.upserted_id.is_some())
-            != (1, 1, false)
-            && (result.matched_count, result.modified_count, result.upserted_id.is_some())
-                != (0, 0, true)
-        {
-            return Err(Error::custom(StoreError::Unavailable));
-        }
-        self.db
-            .collection::<Document>("audit")
-            .insert_one(doc! {
-                "_id": {"origin": self.scope.origin, "community": self.scope.community_id,
-                "event": "channels", "revision": stored.revision},
-                "event": "channels"
-            })
-            .session(session)
-            .run()?;
-        Ok(())
-    }
-
     fn roles(&self, session: &mut ClientSession) -> MongoResult<Config> {
         let row = self
             .read(session, "role_config", rows::key(self.scope))?
@@ -494,7 +460,9 @@ impl Worker<'_> {
             .collect::<Result<Vec<_>, Failure>>()?;
         let channels = channels
             .into_iter()
-            .map(|channel| {
+            .enumerate()
+            .map(|(index, channel)| {
+                let id = channel.id;
                 let overwrites = channel
                     .overwrites
                     .into_iter()
@@ -509,7 +477,14 @@ impl Worker<'_> {
                     })
                     .collect::<Result<Vec<_>, Failure>>()?;
                 Ok(Channel {
-                    id: channel.id,
+                    id: id.clone(),
+                    name: channel.name.unwrap_or(id),
+                    kind: channel.kind.unwrap_or_else(|| "text".into()),
+                    parent_id: channel.parent_id,
+                    position: channel.position.unwrap_or(index as u16),
+                    topic: channel.topic,
+                    slowmode_seconds: channel.slowmode.unwrap_or(0),
+                    permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
                     overwrites,
                 })
             })
@@ -558,26 +533,97 @@ impl Worker<'_> {
             "revision": config.revision,
             "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
             "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
-            "channels": config.channels.iter().map(|channel| json!({"id":channel.id,"overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "channels": config.channels.iter().map(|channel| json!({
+                "id":channel.id,"name":channel.name,"type":channel.kind,
+                "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
+                "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
+                "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
+            })).collect::<Vec<_>>(),
             "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":permissions == roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES}]
         }))
     }
 
-    fn channels_response(&self, session: &mut ClientSession) -> MongoResult<Value> {
-        let catalog = self.store.channel_catalog(session)?;
+    fn channels_response(&self, session: &mut ClientSession, grant: &Grant) -> MongoResult<Value> {
+        let config = self.store.roles(session)?;
+        let owner = self.store.ownership_state(session)?.owner;
+        let visible = config
+            .channels
+            .iter()
+            .filter(|channel| {
+                channel.kind == "category"
+                    || visible_id(&config, grant, &owner, &channel.id)
+            })
+            .filter(|channel| {
+                channel.kind != "category"
+                    || config.channels.iter().any(|child| {
+                        child.parent_id.as_deref() == Some(channel.id.as_str())
+                            && visible_id(&config, grant, &owner, &child.id)
+                    })
+            })
+            .collect::<Vec<_>>();
         Ok(json!({
             "ok": true,
-            "revision": catalog.revision,
-            "channels": catalog.channels.iter().map(|channel| json!({
+            "revision": config.revision,
+            "channels": visible.iter().map(|channel| json!({
                 "id": channel.id,
                 "name": channel.name,
                 "type": channel.kind,
                 "parentId": channel.parent_id,
                 "position": channel.position,
                 "topic": channel.topic,
-                "slowmode": channel.slowmode_seconds
+                "slowmode": channel.slowmode_seconds,
+                "canSend": can_send(&config, grant, &owner, &channel.id)
             })).collect::<Vec<_>>()
         }))
+    }
+
+    fn channels_from_wire(
+        &self,
+        inputs: Vec<wire::ChannelInput>,
+        current: &Config,
+    ) -> Result<Vec<Channel>, Failure> {
+        inputs
+            .into_iter()
+            .enumerate()
+            .map(|(index, channel)| {
+                let existing = current.channels.iter().find(|entry| entry.id == channel.id);
+                let id = channel.id;
+                let name = channel
+                    .name
+                    .or_else(|| existing.map(|entry| entry.name.clone()))
+                    .unwrap_or_else(|| id.clone());
+                let kind = channel
+                    .kind
+                    .or_else(|| existing.map(|entry| entry.kind.clone()))
+                    .unwrap_or_else(|| "text".into());
+                let parent_id = channel
+                    .parent_id
+                    .or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
+                let topic = channel
+                    .topic
+                    .or_else(|| existing.and_then(|entry| entry.topic.clone()));
+                let slowmode_seconds = channel
+                    .slowmode
+                    .or_else(|| existing.map(|entry| entry.slowmode_seconds))
+                    .unwrap_or(0);
+                let permissions_mode = channel
+                    .permissions_mode
+                    .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
+                    .unwrap_or_else(|| if parent_id.is_some() { "category".into() } else { "custom".into() });
+                let overwrites = existing.map(|entry| entry.overwrites.clone()).unwrap_or_default();
+                Ok(Channel {
+                    id,
+                    name,
+                    kind,
+                    parent_id,
+                    position: channel.position.unwrap_or(index as u16),
+                    topic,
+                    slowmode_seconds,
+                    permissions_mode,
+                    overwrites,
+                })
+            })
+            .collect()
     }
 
     fn dispatch(&mut self, cmd: Command) -> Reply {
@@ -608,46 +654,39 @@ impl Worker<'_> {
                 let config = self.store.roles(s)?;
                 Ok(Ok(self.roles_response(s, grant, &config)?))
             }),
-            Command::Channels { session } => self.authorized(session, |s, _grant| {
-                Ok(Ok(self.channels_response(s)?))
+            Command::Channels { session } => self.authorized(session, |s, grant| {
+                Ok(Ok(self.channels_response(s, grant)?))
             }),
             Command::ReplaceChannels {
                 session,
                 revision,
                 channels,
             } => {
-                if !(0..=channels::MAX_REVISION).contains(&revision)
-                    || channels.len() > channels::MAX_CHANNELS
+                if !(0..=roles::MAX_REVISION).contains(&revision)
+                    || channels.len() > roles::MAX_ROLES
                 {
                     return Err(Failure::Invalid);
                 }
-                let catalog = Catalog {
-                    revision,
-                    channels: channels
-                        .into_iter()
-                        .map(|channel| CatalogChannel {
-                            id: channel.id,
-                            name: channel.name,
-                            kind: channel.kind,
-                            parent_id: channel.parent_id,
-                            position: channel.position,
-                            topic: channel.topic,
-                            slowmode_seconds: channel.slowmode,
-                        })
-                        .collect(),
-                };
-                channels::validate(&catalog).map_err(|_| Failure::Invalid)?;
                 self.owner_authorized(session, |s, _state, grant| {
                     let (owner, owner_generation) = self.store.ownership_binding(s)?;
                     if owner != grant.member || owner_generation != grant.revision {
                         return Ok(Err(Failure::Denied));
                     }
-                    let current = self.store.channel_catalog(s)?;
-                    if current.revision != catalog.revision {
+                    let current = self.store.roles(s)?;
+                    if current.revision != revision {
                         return Ok(Err(Failure::Conflict));
                     }
-                    self.store.replace_channel_catalog(s, &current, &catalog)?;
-                    Ok(Ok(json!({"ok": true, "revision": catalog.revision + 1})))
+                    let channels = self
+                        .channels_from_wire(channels.clone(), &current)
+                        .map_err(|_| corrupt())?;
+                    let next = Config {
+                        revision,
+                        roles: current.roles.clone(),
+                        assignments: current.assignments.clone(),
+                        channels,
+                    };
+                    self.store.replace_roles(s, &current, &next)?;
+                    Ok(Ok(json!({"ok": true, "revision": revision + 1})))
                 })
             }
             Command::ReplaceRoles { session, revision, roles, assignments, channels } => {

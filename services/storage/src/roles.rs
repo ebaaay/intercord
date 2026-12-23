@@ -43,6 +43,13 @@ pub struct Overwrite {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Channel {
     pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub parent_id: Option<String>,
+    pub position: u16,
+    pub topic: Option<String>,
+    pub slowmode_seconds: u32,
+    pub permissions_mode: String,
     pub overwrites: Vec<Overwrite>,
 }
 
@@ -104,7 +111,7 @@ pub fn validate(
         || config.roles.is_empty()
         || config.roles.len() > MAX_ROLES
         || config.assignments.len() > MAX_ASSIGNMENTS
-        || config.channels.len() != 1
+        || config.channels.len() > crate::channels::MAX_CHANNELS
     {
         return Err("invalid role configuration bounds");
     }
@@ -153,27 +160,39 @@ pub fn validate(
             }
         }
     }
-    let channel = &config.channels[0];
-    if channel.id != "general" || channel.overwrites.len() > MAX_OVERWRITES {
-        return Err("invalid channel");
+    if !config
+        .channels
+        .iter()
+        .any(|channel| channel.id == "general" && channel.kind == "text")
+    {
+        return Err("general channel is required");
     }
-    let mut overwrite_ids = std::collections::HashSet::new();
-    for overwrite in &channel.overwrites {
-        let valid_target = match overwrite.kind.as_str() {
-            "role" => overwrite.generation.is_none() && ids.contains(overwrite.id.as_str()),
-            "member" => {
-                valid_member(&overwrite.id)
-                    && overwrite.generation.is_some()
-                    && active_generations(&overwrite.id) == overwrite.generation
+    crate::channels::validate_metadata(&config.channels)?;
+    for channel in &config.channels {
+        if channel.overwrites.len() > MAX_OVERWRITES {
+            return Err("invalid channel overwrite bounds");
+        }
+        if channel.permissions_mode == "category" && !channel.overwrites.is_empty() {
+            return Err("synchronized channel has custom overwrites");
+        }
+        let mut overwrite_ids = std::collections::HashSet::new();
+        for overwrite in &channel.overwrites {
+            let valid_target = match overwrite.kind.as_str() {
+                "role" => overwrite.generation.is_none() && ids.contains(overwrite.id.as_str()),
+                "member" => {
+                    valid_member(&overwrite.id)
+                        && overwrite.generation.is_some()
+                        && active_generations(&overwrite.id) == overwrite.generation
+                }
+                _ => false,
+            };
+            if !valid_target
+                || overwrite.allow & overwrite.deny != 0
+                || overwrite.allow & ADMINISTRATOR != 0
+                || !overwrite_ids.insert((overwrite.kind.as_str(), overwrite.id.as_str()))
+            {
+                return Err("invalid channel overwrite");
             }
-            _ => false,
-        };
-        if !valid_target
-            || overwrite.allow & overwrite.deny != 0
-            || overwrite.allow & ADMINISTRATOR != 0
-            || !overwrite_ids.insert((overwrite.kind.as_str(), overwrite.id.as_str()))
-        {
-            return Err("invalid channel overwrite");
         }
     }
     Ok(())
@@ -219,6 +238,21 @@ pub fn permissions(
         .iter()
         .find(|entry| entry.id == channel)
         .ok_or("unknown channel")?;
+    let overwrites = if channel.permissions_mode == "category" {
+        let parent = channel
+            .parent_id
+            .as_deref()
+            .ok_or("missing channel category")?;
+        config
+            .channels
+            .iter()
+            .find(|entry| entry.id == parent && entry.kind == "category")
+            .ok_or("unknown channel category")?
+            .overwrites
+            .as_slice()
+    } else {
+        channel.overwrites.as_slice()
+    };
     let assigned = member
         .and_then(|(id, generation)| {
             config
@@ -240,15 +274,13 @@ pub fn permissions(
     if member.is_some_and(|(id, _)| owner == Some(id)) || bits & ADMINISTRATOR != 0 {
         return Ok(required);
     }
-    if let Some(overwrite) = channel
-        .overwrites
+    if let Some(overwrite) = overwrites
         .iter()
         .find(|overwrite| overwrite.kind == "role" && overwrite.id == "everyone")
     {
         bits = (bits & !overwrite.deny) | overwrite.allow;
     }
-    let (role_allow, role_deny) = channel
-        .overwrites
+    let (role_allow, role_deny) = overwrites
         .iter()
         .filter(|overwrite| {
             overwrite.kind == "role"
@@ -260,7 +292,7 @@ pub fn permissions(
         });
     bits = (bits & !role_deny) | role_allow;
     if let Some((id, generation)) = member {
-        if let Some(overwrite) = channel.overwrites.iter().find(|overwrite| {
+        if let Some(overwrite) = overwrites.iter().find(|overwrite| {
             overwrite.kind == "member"
                 && overwrite.id == id
                 && overwrite.generation == Some(generation)
@@ -305,6 +337,13 @@ mod tests {
             }],
             channels: vec![Channel {
                 id: "general".into(),
+                name: "general".into(),
+                kind: "text".into(),
+                parent_id: None,
+                position: 0,
+                topic: None,
+                slowmode_seconds: 0,
+                permissions_mode: "custom".into(),
                 overwrites: vec![],
             }],
         }

@@ -585,17 +585,19 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
 
     let initial = port.send(json!({"op":"channels","session":hash("catalog-owner")}));
     assert_eq!(initial["revision"], 0);
-    assert_eq!(initial["channels"].as_array().unwrap().len(), 2);
+    assert_eq!(initial["channels"].as_array().unwrap().len(), 1);
 
     let replacement = json!({
         "op":"replace_channels","session":hash("catalog-owner"),"revision":0,
         "channels":[
             {"id":"news","name":"News","type":"category","parentId":null,
-             "position":0,"topic":null,"slowmode":0},
+             "position":0,"topic":null,"slowmode":0,"overwrites":[]},
             {"id":"announcements","name":"announcements","type":"announcement","parentId":"news",
-             "position":1,"topic":"Official updates","slowmode":30},
+             "position":1,"topic":"Official updates","slowmode":30,"overwrites":[]},
             {"id":"chat","name":"chat","type":"text","parentId":null,
-             "position":2,"topic":"Open discussion","slowmode":0}
+             "position":2,"topic":"Open discussion","slowmode":0,"overwrites":[]},
+            {"id":"general","name":"general","type":"text","parentId":null,
+             "position":3,"topic":"Community chat","slowmode":0,"overwrites":[]}
         ]
     });
     assert_eq!(port.send(replacement), json!({"ok":true,"revision":1}));
@@ -603,7 +605,7 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
         json!({
             "op":"replace_channels","session":hash("catalog-member"),"revision":1,
             "channels":[{"id":"chat","name":"chat","type":"text","parentId":null,
-                         "position":0,"topic":"Open discussion","slowmode":0}]
+                         "position":0,"topic":"Open discussion","slowmode":0,"overwrites":[]}]
         }),
         "denied",
     );

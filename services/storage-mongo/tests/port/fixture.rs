@@ -181,7 +181,6 @@ impl Fixture {
             "ownership_consents",
             "community_settings",
             "role_config",
-            "channel_catalog",
             "members",
             "audit",
             "invites",
@@ -239,17 +238,9 @@ impl Fixture {
         db.collection::<Document>("role_config")
             .insert_one(doc! {"_id":key(),"revision":0_i64,
                 "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"68608"}],
-                "assignments":[],"channels":[{"id":"general","overwrites":[]}]})
-            .run()
-            .checked();
-        db.collection::<Document>("channel_catalog")
-            .insert_one(doc! {"_id":key(),"revision":0_i64,
-                "channels":[
-                    {"id":"text","name":"Text channels","type":"category","parentId":null,
-                     "position":0_i32,"topic":null,"slowmode":0_i64},
-                    {"id":"general","name":"general","type":"text","parentId":"text",
-                     "position":1_i32,"topic":"Community chat","slowmode":0_i64}
-                ]})
+                "assignments":[],"channels":[{"id":"general","name":"general","type":"text",
+                    "parentId":null,"position":0_i32,"topic":null,"slowmode":0_i64,
+                    "permissionsMode":"custom","overwrites":[]}]})
             .run()
             .checked();
     }

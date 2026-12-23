@@ -208,6 +208,13 @@ fn role_config_rows_round_trip_and_reject_extra_fields() {
         assignments: vec![],
         channels: vec![Channel {
             id: "general".into(),
+            name: "general".into(),
+            kind: "text".into(),
+            parent_id: None,
+            position: 0,
+            topic: None,
+            slowmode_seconds: 0,
+            permissions_mode: "custom".into(),
             overwrites: vec![],
         }],
     };
@@ -217,43 +224,6 @@ fn role_config_rows_round_trip_and_reject_extra_fields() {
     malformed.insert("extra", true);
     assert!(matches!(
         rows::role_config(scope, &malformed),
-        Err(StoreError::Corrupt)
-    ));
-}
-
-#[test]
-fn channel_catalog_rows_round_trip_and_reject_extra_fields() {
-    use intercord_storage::channels::{Catalog, Channel};
-    let scope = ALICE.scope;
-    let catalog = Catalog {
-        revision: 3,
-        channels: vec![
-            Channel {
-                id: "news".into(),
-                name: "News".into(),
-                kind: "category".into(),
-                parent_id: None,
-                position: 0,
-                topic: None,
-                slowmode_seconds: 0,
-            },
-            Channel {
-                id: "announcements".into(),
-                name: "announcements".into(),
-                kind: "announcement".into(),
-                parent_id: Some("news".into()),
-                position: 1,
-                topic: Some("Updates".into()),
-                slowmode_seconds: 30,
-            },
-        ],
-    };
-    let row = rows::channel_catalog_row(scope, &catalog);
-    assert_eq!(rows::channel_catalog(scope, &row).unwrap(), catalog);
-    let mut malformed = row;
-    malformed.insert("extra", true);
-    assert!(matches!(
-        rows::channel_catalog(scope, &malformed),
         Err(StoreError::Corrupt)
     ));
 }
