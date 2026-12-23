@@ -384,7 +384,7 @@ fn two_members_and_restart() {
 fn role_replace(session: &str, revision: i64, assignments: Value, overwrites: Value) -> Value {
     json!({"op":"replace_roles","session":hash(session),"revision":revision,
         "roles":[
-            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
             {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
         "assignments":assignments,
         "channels":[{"id":"general","overwrites":overwrites}]})
