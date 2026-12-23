@@ -539,6 +539,9 @@ defmodule Intercord.Gateway.MemberGateway do
        when is_binary(id) and is_list(overwrites),
        do: true
 
+  defp valid_role_channel_input?(%Jason.OrderedObject{values: pairs}),
+    do: valid_role_channel_input?(Map.new(pairs))
+
   defp valid_role_channel_input?(_), do: false
 
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
@@ -668,7 +671,11 @@ defmodule Intercord.Gateway.MemberGateway do
           slowmode: channel["slowmode"]
         }
 
-        if channel["id"] == "general", do: put_latest(base, messages), else: base
+        cond do
+          is_binary(channel["latestMessageId"]) -> Map.put(base, :latestMessageId, channel["latestMessageId"])
+          channel["id"] == "general" -> put_latest(base, messages)
+          true -> base
+        end
       end)
 
     %{catalogRevision: revision, channels: visible, members: members}

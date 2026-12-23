@@ -64,11 +64,11 @@ pub(super) struct ChannelInput {
     pub name: Option<String>,
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
-    #[serde(rename = "parentId", default)]
+    #[serde(rename = "parentId", default, deserialize_with = "nullable_string")]
     pub parent_id: Option<Option<String>>,
     #[serde(default)]
     pub position: Option<u16>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_string")]
     pub topic: Option<Option<String>>,
     #[serde(default)]
     pub slowmode: Option<u32>,
@@ -76,6 +76,12 @@ pub(super) struct ChannelInput {
     pub permissions_mode: Option<String>,
     #[serde(default)]
     pub overwrites: Option<Vec<OverwriteInput>>,
+}
+
+fn nullable_string<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Ok(Some(Option::<String>::deserialize(input)?))
 }
 
 #[derive(Deserialize)]

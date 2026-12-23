@@ -563,20 +563,27 @@ impl Worker<'_> {
                     })
             })
             .collect::<Vec<_>>();
+        let channel_values = visible
+            .iter()
+            .map(|channel| {
+                Ok(json!({
+                    "id": channel.id,
+                    "name": channel.name,
+                    "type": channel.kind,
+                    "parentId": channel.parent_id,
+                    "position": channel.position,
+                    "topic": channel.topic,
+                    "slowmode": channel.slowmode_seconds,
+                    "latestMessageId": self.store.latest_message_id(session, &channel.id)?,
+                    "canSend": can_send(&config, grant, &owner, &channel.id)
+                }))
+            })
+            .collect::<MongoResult<Vec<_>>>()?;
         Ok(json!({
             "ok": true,
             "revision": config.revision,
             "members": self.store.active_members(session)?,
-            "channels": visible.iter().map(|channel| json!({
-                "id": channel.id,
-                "name": channel.name,
-                "type": channel.kind,
-                "parentId": channel.parent_id,
-                "position": channel.position,
-                "topic": channel.topic,
-                "slowmode": channel.slowmode_seconds,
-                "canSend": can_send(&config, grant, &owner, &channel.id)
-            })).collect::<Vec<_>>()
+            "channels": channel_values
         }))
     }
 
@@ -721,7 +728,7 @@ impl Worker<'_> {
                         return Ok(Err(Failure::Denied));
                     }
                     let mut next = config.clone();
-                    if next.channels.len() == 1 && current.channels.len() > 1 {
+                    if next.channels.len() == 1 {
                         let incoming_id = next.channels[0].id.clone();
                         let incoming_overwrites = next.channels[0].overwrites.clone();
                         next.channels = current.channels.clone();
@@ -892,11 +899,9 @@ impl Worker<'_> {
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
-                    let entry = config
-                        .channels
-                        .iter()
-                        .find(|entry| entry.id == channel)
-                        .ok_or_else(denied)?;
+                    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+                        return Ok(Err(Failure::Denied));
+                    };
                     if entry.kind == "category" {
                         return Ok(Err(Failure::Denied));
                     }
@@ -931,11 +936,9 @@ impl Worker<'_> {
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
-                    let entry = config
-                        .channels
-                        .iter()
-                        .find(|entry| entry.id == channel)
-                        .ok_or_else(denied)?;
+                    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+                        return Ok(Err(Failure::Denied));
+                    };
                     if entry.kind == "category" {
                         return Ok(Err(Failure::Denied));
                     }

@@ -89,6 +89,15 @@ impl Store<'_> {
             .collect())
     }
 
+    pub(super) fn latest_message_id(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<Option<String>> {
+        let latest = self.channel_latest(session, channel)?;
+        Ok((latest > 0).then(|| format!("msg-{latest}")))
+    }
+
     fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
         let mut people = BTreeMap::new();
         let mut cursor = self
