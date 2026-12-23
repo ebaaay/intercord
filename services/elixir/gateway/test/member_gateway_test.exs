@@ -440,10 +440,11 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "revision" => 4,
              "session" => sha(token),
              "channels" =>
-               Enum.map(
-                 catalog,
-                 &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end)
-               )
+               Enum.map(catalog, fn channel ->
+                 channel
+                 |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+                 |> Map.put("overwrites", [])
+               end)
            }
 
     respond(from, %{revision: 5})

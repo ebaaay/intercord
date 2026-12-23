@@ -545,7 +545,7 @@ defmodule Intercord.Gateway.MemberGateway do
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and
               is_list(channels) and length(channels) in 1..200 do
     if Enum.all?(channels, &valid_catalog_channel?/1) do
-      channels = Enum.map(channels, &Map.put_new(&1, "overwrites", []))
+      channels = Enum.map(channels, &normalize_catalog_channel/1)
       {:ok, %{op: "replace_channels", session: session, revision: revision, channels: channels}}
     else
       {:error, 422}
@@ -598,6 +598,12 @@ defmodule Intercord.Gateway.MemberGateway do
     do: valid_catalog_channel?(Map.new(pairs))
 
   defp valid_catalog_channel?(_), do: false
+
+  defp normalize_catalog_channel(%Jason.OrderedObject{values: pairs}) do
+    pairs |> Map.new() |> Map.put_new("overwrites", [])
+  end
+
+  defp normalize_catalog_channel(channel), do: Map.put_new(channel, "overwrites", [])
 
   defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
     Enum.all?(targets, fn
