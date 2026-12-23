@@ -205,7 +205,6 @@ impl Store<'_> {
                 })
         })
         .map_err(|_| corrupt())?;
-        let current = self.counter(session)?;
         self.departure_fence(session)?;
         let mut stored = next.clone();
         stored.revision = config
@@ -231,7 +230,6 @@ impl Store<'_> {
             )
             .session(session)
             .run()?;
-        let _ = current;
         Ok(())
     }
 
@@ -247,7 +245,6 @@ impl Store<'_> {
             "policies",
             "ownership_consents",
             "community_settings",
-            "role_config",
             "role_config",
             "members",
             "audit",
