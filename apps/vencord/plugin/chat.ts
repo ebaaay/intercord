@@ -349,6 +349,16 @@ export function createChat(connect: (address: string) => Connection) {
             previous.messageActions?.version !== current.messageActions?.version;
     }
 
+    function brandingChanged(previous: CommunityInfo, current: CommunityInfo) {
+        return previous.branding?.version !== current.branding?.version ||
+            previous.branding?.description !== current.branding?.description ||
+            previous.branding?.icon !== current.branding?.icon;
+    }
+
+    function directoryChanged(previous: CommunityInfo, current: CommunityInfo) {
+        return identityChanged(previous, current) || brandingChanged(previous, current);
+    }
+
     function matchesPin(info: CommunityInfo, member: MemberPin) {
         return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
             info.name === member.name && info.membership?.direct === member.direct;
@@ -388,7 +398,7 @@ export function createChat(connect: (address: string) => Connection) {
             const { verified } = order;
             if (!verified || revision > verified.revision) {
                 const previous = verified?.info ?? cache.get(key)?.data;
-                if (previous && identityChanged(previous, info)) {
+                if (previous && directoryChanged(previous, info)) {
                     cache.delete(key);
                     order.applied = revision;
                 }
@@ -426,9 +436,9 @@ export function createChat(connect: (address: string) => Connection) {
                 throw new Error("Missing channel Discord ID for message actions");
             }
             // A newer directory or an operator change wins, even after eviction.
-            if (revision < order.applied || (order.verified && identityChanged(order.verified.info, info))) return data;
+            if (revision < order.applied || (order.verified && directoryChanged(order.verified.info, info))) return data;
             const prior = cache.get(key);
-            const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
+            const targets = prior && !directoryChanged(prior.data, info) ? prior.targets : messageTargets();
             cache.delete(key);
             if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
             cache.set(key, { data, expires: Date.now() + CACHE_MS, targets });
@@ -443,7 +453,7 @@ export function createChat(connect: (address: string) => Connection) {
         const { member } = connection;
         if (!member) return observed;
         const latest = cache.get(key);
-        if (!member.current() || !latest || Date.now() >= latest.expires || identityChanged(observed, latest.data) ||
+        if (!member.current() || !latest || Date.now() >= latest.expires || directoryChanged(observed, latest.data) ||
             !matchesPin(latest.data, member) || !latest.data.members.some(item => item.id === member.memberId)) {
             throw new Error("Unverified member directory");
         }
