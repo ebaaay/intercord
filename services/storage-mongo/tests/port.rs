@@ -47,6 +47,17 @@ impl Port {
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true
                 })
         );
+        assert!(
+            worker.send(json!({"op":"settings"}))
+                == json!({
+                    "ok":true,
+                    "name":"Retro Games",
+                    "branding": {
+                        "version":1,
+                        "description":"A community for classic games, hardware and high scores."
+                    }
+                })
+        );
         worker
     }
 
@@ -130,6 +141,24 @@ fn persisted(db: &Database, posts: u64) {
         .checked()
         .unwrap();
     assert_eq!(policy.get_i64("joins"), Ok(2));
+    if posts > 0 {
+        let message = db
+            .collection::<Document>("messages")
+            .find_one(doc! {"_id.channel":"general"})
+            .run()
+            .checked()
+            .unwrap();
+        assert!(message.get_str("messageId").is_ok());
+        assert!(message.get_i64("bucket").is_ok());
+        let nonce = db
+            .collection::<Document>("nonces")
+            .find_one(doc! {"_id.channel":"general"})
+            .run()
+            .checked()
+            .unwrap();
+        assert!(nonce.get_str("messageId").is_ok());
+        assert!(nonce.get_i64("bucket").is_ok());
+    }
 }
 
 #[test]
@@ -350,4 +379,196 @@ fn two_members_and_restart() {
     fresh.reject(history("restartB"), "unavailable");
     fresh.reject(post("restartB", "two"), "unavailable");
     check(&fixture, false);
+}
+
+fn role_replace(session: &str, revision: i64, assignments: Value, overwrites: Value) -> Value {
+    json!({"op":"replace_roles","session":hash(session),"revision":revision,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
+        "assignments":assignments,
+        "channels":[{"id":"general","overwrites":overwrites}]})
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn durable_roles_update_permissions_atomically() {
+    let fixture = Fixture::create();
+    let a = format!("m_{}", "a".repeat(43));
+    let b = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&a, "role-a", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&b, "role-b", Some(0)))["revision"] == 1);
+
+    // Only the current ownership row member can replace roles.
+    let denied = role_replace("role-b", 0, json!([]), json!([]));
+    port.reject(denied, "denied");
+
+    let owner_assignments = json!([{"member":a,"generation":1,"roleIds":["writer"]}]);
+    assert_eq!(
+        port.send(role_replace(
+            "role-a",
+            0,
+            owner_assignments.clone(),
+            json!([])
+        )),
+        json!({"ok":true,"revision":1})
+    );
+    port.reject(post("role-b", "denied"), "denied");
+    assert!(port.send(post("role-a", "allowed"))["ok"] == true);
+    let roles = port.send(json!({"op":"roles","session":hash("role-a")}));
+    assert_eq!(roles["revision"], 1);
+    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+
+    // A per-member allow overwrite grants send without assigning the role.
+    let member_allow = json!([{"type":"member","id":b,"generation":1,"allow":"2048","deny":"0"}]);
+    assert_eq!(
+        port.send(role_replace("role-a", 1, owner_assignments, member_allow)),
+        json!({"ok":true,"revision":2})
+    );
+    let allowed = port.send(post("role-b", "member allowed"));
+    assert!(allowed["ok"] == true && allowed["replay"] == false);
+    let roles = port.send(json!({"op":"roles","session":hash("role-b")}));
+    assert_eq!(roles["revision"], 2);
+    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+
+    // Recreate the worker while MongoDB keeps running. In-memory grants are
+    // lost, but durable roles and member overwrites must still enforce.
+    drop(port);
+    let mut port = Port::start(&fixture);
+    port.reject(history("role-a"), "unauthorized");
+    assert!(port.send(proof(&a, "role-a-restart", None))["active"] == true);
+    assert!(port.send(proof(&b, "role-b-restart", None))["active"] == true);
+    let roles = port.send(json!({"op":"roles","session":hash("role-b-restart")}));
+    assert_eq!(roles["revision"], 2);
+    assert_eq!(roles["roles"].as_array().unwrap().len(), 2);
+    assert_eq!(roles["assignments"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        roles["channels"][0]["overwrites"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+    let mut persisted = post("role-b-restart", "persisted allow");
+    persisted["nonce"] = json!("after-restart");
+    let posted = port.send(persisted);
+    assert!(posted["ok"] == true && posted["replay"] == false);
+
+    // The current owner bypasses a channel deny even when no assigned role
+    // grants send, and the role read reports that same effective permission.
+    let no_send = json!({
+        "op":"replace_roles","session":hash("role-a-restart"),"revision":2,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"0"}],
+        "assignments":[{"member":a,"generation":1,"roleIds":["writer"]}],
+        "channels":[{"id":"general","overwrites":[
+            {"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"}]}]
+    });
+    assert_eq!(port.send(no_send), json!({"ok":true,"revision":3}));
+    let owner_roles = port.send(json!({"op":"roles","session":hash("role-a-restart")}));
+    assert_eq!(owner_roles["effectivePermissions"][0]["canSend"], true);
+    let member_roles = port.send(json!({"op":"roles","session":hash("role-b-restart")}));
+    assert_eq!(member_roles["effectivePermissions"][0]["canSend"], false);
+    let mut denied = post("role-b-restart", "member denied");
+    denied["nonce"] = json!("member-denied");
+    port.reject(denied, "denied");
+    let mut owner_post = post("role-a-restart", "owner bypass");
+    owner_post["nonce"] = json!("owner-bypass");
+    let posted = port.send(owner_post);
+    assert!(posted["ok"] == true && posted["replay"] == false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn departure_strips_assignments_and_member_overwrites() {
+    let fixture = Fixture::create();
+    let a = format!("m_{}", "a".repeat(43));
+    let b = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&a, "leave-a", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&b, "leave-b", Some(0)))["revision"] == 1);
+    let assignments = json!([
+        {"member":a,"generation":1,"roleIds":["writer"]},
+        {"member":b,"generation":1,"roleIds":["writer"]}
+    ]);
+    let overwrites = json!([
+        {"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"},
+        {"type":"role","id":"writer","generation":null,"allow":"2048","deny":"0"},
+        {"type":"member","id":b,"generation":1,"allow":"2048","deny":"0"}
+    ]);
+    assert_eq!(
+        port.send(role_replace("leave-a", 0, assignments, overwrites)),
+        json!({"ok":true,"revision":1})
+    );
+    assert!(port.send(json!({"op":"leave","session":hash("leave-b")}))["ok"] == true);
+
+    // The owner's read re-validates the aggregate against active members, so
+    // a retained generation-bound assignment/overwrite would fail closed.
+    let roles = port.send(json!({"op":"roles","session":hash("leave-a")}));
+    assert_eq!(roles["revision"], 2);
+    let assignments = roles["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 1);
+    assert_eq!(assignments[0]["member"], a);
+    let overwrites = roles["channels"][0]["overwrites"].as_array().unwrap();
+    assert_eq!(overwrites.len(), 2);
+    assert!(overwrites.iter().all(|entry| entry["type"] == "role"));
+    assert_eq!(roles["effectivePermissions"][0]["canSend"], true);
+    port.reject(history("leave-b"), "unauthorized");
+    let mut owner_post = post("leave-a", "owner still writes");
+    owner_post["nonce"] = json!("owner-after-leave");
+    assert!(port.send(owner_post)["ok"] == true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn history_and_post_use_channel_local_sequences() {
+    let fixture = Fixture::create();
+    let a = format!("m_{}", "a".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&a, "channel-a", Some(0)))["revision"] == 1);
+    let first = port.send(post("channel-a", "general one"));
+    assert!(first["ok"] == true && first["message"]["id"] == "msg-1");
+
+    // A channel sequence must not be inferred from the scope-wide write
+    // fence. Even a replay remains valid when that counter lags.
+    let db = fixture.database();
+    db.collection::<Document>("chat_counters")
+        .update_one(doc! {"_id":key()}, doc! {"$set":{"next":0_i64}})
+        .run()
+        .checked();
+    let replayed = port.send(post("channel-a", "general one"));
+    assert!(replayed["replay"] == true && replayed["message"]["id"] == "msg-1");
+
+    let now = DateTime::now();
+    db.collection::<Document>("messages")
+        .insert_one(doc! {
+            "_id":{"origin":ORIGIN,"community":COMMUNITY,"channel":"other","seq":1_i64},
+            "author":&a,"content":"other channel","createdAt":now,
+            "messageId":"1","bucket":now.timestamp_millis().div_euclid(86_400_000)
+        })
+        .run()
+        .checked();
+    db.collection::<Document>("chat_counters")
+        .update_one(doc! {"_id":key()}, doc! {"$set":{"next":5_i64}})
+        .run()
+        .checked();
+
+    let history_before = port.send(history("channel-a"));
+    let messages = history_before["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["id"], "msg-1");
+
+    let mut request = post("channel-a", "general two");
+    request["nonce"] = json!("second");
+    let second = port.send(request);
+    assert_eq!(second["message"]["id"], "msg-2");
+
+    let history_after = port.send(history("channel-a"));
+    let ids: Vec<_> = history_after["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["id"].clone())
+        .collect();
+    assert_eq!(ids, vec![json!("msg-1"), json!("msg-2")]);
 }

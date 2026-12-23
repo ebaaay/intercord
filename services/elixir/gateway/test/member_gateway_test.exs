@@ -71,14 +71,27 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     metadata = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1, description: "A community for classic games, hardware and high scores.", icon: nil}})
 
     assert Task.await(metadata) |> json_response(200) ==
              %{
                "id" => @id,
                "name" => "Retro Games",
-               "branding" => %{"version" => 1, "description" => "A community for classic games, hardware and high scores.", "icon" => nil},
+               "branding" => %{"version" => 1, "description" => "A community for classic games, hardware and high scores."},
                "membership" => %{"version" => 1, "direct" => false}
              }
+  end
+
+  test "settings accepts the worker's omitted nullable branding fields" do
+    metadata = Task.async(fn -> get(request(), @community) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+    assert Task.await(metadata) |> json_response(200) == %{
+             "id" => @id,
+             "name" => "Retro Games",
+             "branding" => %{"version" => 1},
+             "membership" => %{"version" => 1, "direct" => true}
+           }
   end
 
   test "signed login is one operation, explicit admission another; two identities keep authorship",
@@ -116,10 +129,31 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
+  test "community metadata comes from the scoped worker settings row" do
+    task = Task.async(fn -> get(request(), @community) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
+    answer(%{"op" => "settings"}, %{
+      name: "Scoped Games",
+      branding: %{version: 1, description: "Stored description", icon: "https://intercord.test/icon.png"}
+    })
+
+    assert Task.await(task) |> json_response(200) == %{
+             "id" => @id,
+             "name" => "Scoped Games",
+             "branding" => %{
+               "version" => 1,
+               "description" => "Stored description",
+               "icon" => "https://intercord.test/icon.png"
+             },
+             "membership" => %{"version" => 1, "direct" => true}
+           }
+  end
+
   test "a valid invite admits an eligible member when direct joining is disabled",
        %{private: key} do
     metadata_task = Task.async(fn -> get(request(), @community) end)
     answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1, description: "A community for classic games, hardware and high scores.", icon: nil}})
     assert %{"membership" => %{"direct" => false}} = json_response(Task.await(metadata_task), 200)
 
     member = "m_" <> random()
@@ -266,6 +300,30 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       {bad_from, _} = command()
       respond(bad_from, invalid)
       assert Task.await(task).status == 503
+    end
+  end
+
+  test "roles routes preserve the revisioned worker contract and reject malformed replacement bodies" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    task = Task.async(fn -> get(auth(token), @community <> "/roles") end)
+    {from, params} = command()
+    assert params == %{"op" => "roles", "session" => sha(token)}
+    respond(from, %{revision: 7, roles: [%{id: "everyone"}], assignments: [], channels: [%{id: "general"}], effectivePermissions: []})
+    assert Task.await(task) |> json_response(200) == %{
+             "revision" => 7,
+             "roles" => [%{"id" => "everyone"}],
+             "assignments" => [],
+             "channels" => [%{"id" => "general"}],
+             "effectivePermissions" => []
+           }
+
+    for payload <- [
+          Jason.encode!(%{revision: 7, roles: [], assignments: [], channels: []}),
+          Jason.encode!(%{revision: 7, roles: [], assignments: [], channels: [%{}, %{}]}),
+          Jason.encode!(%{revision: -1, roles: [], assignments: [], channels: [%{}]})
+        ] do
+      assert put(auth(token), @community <> "/roles", payload).status == 422
+      refute_received {:"$gen_call", _, _}
     end
   end
 

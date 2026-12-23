@@ -84,10 +84,23 @@ grep -Fxq 'test last_invite_transaction ... ok' "$work/source.result"
 grep -Fxq 'test fresh_replica_restore ... ok' "$work/target.result"
 grep -Fxq 'test adapter::atomic_admission ... ok' "$work/adapter.result"
 
-# Exercise the gateway's real executable against an isolated authenticated
-# single-member replica, including a crash/restart on its own data directory.
+# Exercise the gateway's real executable against isolated authenticated
+# single-member replicas. Each test owns its database and verifies the worker
+# from a clean process, so role and channel regressions cannot hide behind a
+# previous test's state.
 TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
     timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
-        --test port -- --ignored --exact two_members_and_restart --color never | tee "$work/port.result"
-grep -Fxq 'test two_members_and_restart ... ok' "$work/port.result"
-grep -q '^test result: ok\. 1 passed;' "$work/port.result"
+        --test port -- --ignored --exact two_members_and_restart --color never | tee "$work/port-two-members.result"
+grep -Fxq 'test two_members_and_restart ... ok' "$work/port-two-members.result"
+grep -q '^test result: ok\. 1 passed;' "$work/port-two-members.result"
+
+for test_name in \
+    durable_roles_update_permissions_atomically \
+    departure_strips_assignments_and_member_overwrites \
+    history_and_post_use_channel_local_sequences; do
+    TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
+        timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
+            --test port -- --ignored --exact "$test_name" --color never | tee "$work/port-$test_name.result"
+    grep -Fxq "test $test_name ... ok" "$work/port-$test_name.result"
+    grep -q '^test result: ok\. 1 passed;' "$work/port-$test_name.result"
+done

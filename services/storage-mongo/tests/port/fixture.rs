@@ -179,6 +179,8 @@ impl Fixture {
             "policies",
             "ownership",
             "ownership_consents",
+            "community_settings",
+            "role_config",
             "members",
             "audit",
             "invites",
@@ -208,12 +210,35 @@ impl Fixture {
             )
             .run()
             .checked();
+        db.collection::<Document>("messages")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {
+                        "_id.origin":1,"_id.community":1,"_id.channel":1,
+                        "bucket":1,"messageId":-1
+                    })
+                    .build(),
+            )
+            .run()
+            .checked();
         db.collection::<Document>("policies")
             .insert_one(doc! {"_id":key(),"direct":true,"joins":0_i64})
             .run()
             .checked();
+        db.collection::<Document>("community_settings")
+            .insert_one(doc! {"_id":key(),"name":"Retro Games",
+            "description":"A community for classic games, hardware and high scores.",
+            "icon":null,"revision":0_i64})
+            .run()
+            .checked();
         db.collection::<Document>("chat_counters")
             .insert_one(doc! {"_id":key(),"next":0_i64})
+            .run()
+            .checked();
+        db.collection::<Document>("role_config")
+            .insert_one(doc! {"_id":key(),"revision":0_i64,
+                "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"68608"}],
+                "assignments":[],"channels":[{"id":"general","overwrites":[]}]})
             .run()
             .checked();
     }

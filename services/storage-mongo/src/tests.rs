@@ -157,6 +157,71 @@ fn ownership_consent_rows_are_scoped_and_exact() {
 }
 
 #[test]
+fn community_settings_rows_are_scoped_and_strict() {
+    let scope = ALICE.scope;
+    let row = doc! {
+        "_id": rows::key(scope),
+        "name": "Retro Games",
+        "description": "  Classic games  ",
+        "icon": "https://intercord.test/icon.png",
+        "revision": 0_i64
+    };
+    let settings = rows::settings(scope, &row).unwrap();
+    assert_eq!(settings.name, "Retro Games");
+    assert_eq!(settings.description.as_deref(), Some("Classic games"));
+    assert_eq!(
+        settings.icon.as_deref(),
+        Some("https://intercord.test/icon.png")
+    );
+
+    for malformed in [
+        doc! { "_id": rows::key(scope), "name": "   ", "description": null, "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": 1, "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": "   ", "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": "https://user:pass@intercord.test/icon.png", "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": "https://intercord.test/icon.png#fragment", "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": null, "revision": -1_i64 },
+        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": null, "revision": 0_i64, "extra": true },
+        doc! { "_id": rows::key(Scope { community_id: "arcade", ..scope }), "name": "Retro", "description": null, "icon": null, "revision": 0_i64 },
+    ] {
+        assert!(matches!(
+            rows::settings(scope, &malformed),
+            Err(StoreError::Corrupt)
+        ));
+    }
+}
+
+#[test]
+fn role_config_rows_round_trip_and_reject_extra_fields() {
+    use intercord_storage::roles::{Channel, Config, Role};
+    let scope = ALICE.scope;
+    let config = Config {
+        revision: 2,
+        roles: vec![Role {
+            id: "everyone".into(),
+            name: "@everyone".into(),
+            position: 0,
+            color: None,
+            hoist: false,
+            permissions: 66560,
+        }],
+        assignments: vec![],
+        channels: vec![Channel {
+            id: "general".into(),
+            overwrites: vec![],
+        }],
+    };
+    let row = rows::role_config_row(scope, &config);
+    assert_eq!(rows::role_config(scope, &row).unwrap(), config);
+    let mut malformed = row;
+    malformed.insert("extra", true);
+    assert!(matches!(
+        rows::role_config(scope, &malformed),
+        Err(StoreError::Corrupt)
+    ));
+}
+
+#[test]
 fn uncertain_commit_is_not_an_ordinary_failure_or_a_denial() {
     use mongodb::error::{ErrorKind, WriteFailure};
     // Exercise the driver's actual error labels, not a message substring.

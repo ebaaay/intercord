@@ -86,7 +86,7 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
-) -> [(&'static str, Vec<Document>); 10] {
+) -> [(&'static str, Vec<Document>); 12] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];
@@ -97,6 +97,8 @@ fn expected(
     let messages = vec![];
     let nonces = vec![];
     let proofs = vec![];
+    let mut community_settings = vec![];
+    let mut role_config = vec![];
     for (scope, uses, joined) in [
         (HOST, 1, winner),
         (OTHER_HOST, 2, other_joined.then_some("alice")),
@@ -104,6 +106,17 @@ fn expected(
     ] {
         let count = i32::from(joined.is_some());
         policies.push(doc! { "_id": key(scope), "direct": false, "joins": count });
+        community_settings.push(doc! {
+            "_id": key(scope), "name": "Retro Games",
+            "description": "A community for classic games, hardware and high scores.",
+            "icon": null, "revision": 0_i64
+        });
+        role_config.push(doc! {
+            "_id": key(scope), "revision": 0_i64,
+            "roles": [{"id":"everyone", "name":"@everyone", "position":0_i32,
+                "color":null, "hoist":false, "permissions":"68608"}],
+            "assignments": [], "channels": [{"id":"general", "overwrites":[]}]
+        });
         invites.push(doc! {
             "_id": invite_key(scope, DIGEST), "remaining": uses - count,
             "expires": expires, "revoked": false
@@ -140,6 +153,8 @@ fn expected(
         ("messages", messages),
         ("nonces", nonces),
         ("proofs", proofs),
+        ("community_settings", community_settings),
+        ("role_config", role_config),
     ]
 }
 

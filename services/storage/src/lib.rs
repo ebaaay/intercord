@@ -1,6 +1,7 @@
 //! Host configuration, admission and ownership rules shared by the future database adapters.
 pub mod admission;
 pub mod ownership;
+pub mod roles;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Backend {

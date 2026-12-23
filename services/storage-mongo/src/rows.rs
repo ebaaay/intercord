@@ -6,7 +6,204 @@ use intercord_storage::admission::{
     Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
 };
 use intercord_storage::ownership::{Consent, Owner};
+use intercord_storage::roles::{Assignment, Channel, Config, Overwrite, Role};
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
+
+pub(super) struct CommunitySettings {
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+}
+
+fn valid_text(value: &str, max: usize) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= max
+        && !value.chars().any(|character| character.is_control())
+}
+
+fn valid_icon(value: &str) -> bool {
+    if value.len() > 2048 || !value.starts_with("https://") {
+        return false;
+    }
+    let authority_end = value[8..]
+        .find(['/', '?', '#'])
+        .map_or(value.len(), |offset| offset + 8);
+    let authority = &value[8..authority_end];
+    !authority.is_empty()
+        && !authority.contains('@')
+        && !value.contains('#')
+        && !value
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+}
+
+pub(super) fn settings(scope: Scope, row: &Document) -> Result<CommunitySettings, StoreError> {
+    if row.len() != 5 || !row.get_document("_id").is_ok_and(|id| id == &key(scope)) {
+        return Err(Corrupt);
+    }
+    let name = row.get_str("name").map_err(|_| Corrupt)?;
+    if name.trim().chars().count() > 100 || !valid_text(name, 100) {
+        return Err(Corrupt);
+    }
+    let description = match row.get("description") {
+        Some(Bson::Null) => None,
+        Some(Bson::String(value)) if valid_text(value, 160) => Some(value.trim().to_owned()),
+        _ => return Err(Corrupt),
+    };
+    let icon = match row.get("icon") {
+        Some(Bson::Null) => None,
+        Some(Bson::String(value)) if valid_icon(value) => Some(value.clone()),
+        _ => return Err(Corrupt),
+    };
+    if row.get_i64("revision").map_err(|_| Corrupt)? < 0 {
+        return Err(Corrupt);
+    }
+    Ok(CommunitySettings {
+        name: name.to_owned(),
+        description,
+        icon,
+    })
+}
+
+fn decimal(value: &Bson) -> Result<u64, StoreError> {
+    let raw = value.as_str().ok_or(Corrupt)?;
+    if raw.is_empty()
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(Corrupt);
+    }
+    raw.parse().map_err(|_| Corrupt)
+}
+
+fn role_doc(role: &Role) -> Document {
+    doc! { "id": &role.id, "name": &role.name, "position": i32::from(role.position),
+    "color": role.color.clone().map_or(Bson::Null, Bson::String), "hoist": role.hoist,
+    "permissions": role.permissions.to_string() }
+}
+
+fn assignment_doc(assignment: &Assignment) -> Document {
+    doc! { "member": &assignment.member, "generation": assignment.generation,
+    "roleIds": assignment.role_ids.clone() }
+}
+
+fn overwrite_doc(overwrite: &Overwrite) -> Document {
+    doc! { "type": &overwrite.kind, "id": &overwrite.id,
+    "generation": overwrite.generation.map_or(Bson::Null, Bson::Int64),
+    "allow": overwrite.allow.to_string(), "deny": overwrite.deny.to_string() }
+}
+
+fn channel_doc(channel: &Channel) -> Document {
+    doc! { "id": &channel.id, "overwrites": channel.overwrites.iter().map(overwrite_doc).collect::<Vec<_>>() }
+}
+
+pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreError> {
+    let scoped = key(scope);
+    if row.len() != 5 || !row.get_document("_id").is_ok_and(|id| id == &scoped) {
+        return Err(Corrupt);
+    }
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    let roles = row
+        .get_array("roles")
+        .map_err(|_| Corrupt)?
+        .iter()
+        .map(|value| {
+            let role = value.as_document().ok_or(Corrupt)?;
+            if role.len() != 6 {
+                return Err(Corrupt);
+            }
+            Ok(Role {
+                id: role.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                name: role.get_str("name").map_err(|_| Corrupt)?.to_owned(),
+                position: u16::try_from(role.get_i32("position").map_err(|_| Corrupt)?)
+                    .map_err(|_| Corrupt)?,
+                color: match role.get("color") {
+                    Some(Bson::Null) => None,
+                    Some(Bson::String(value)) => Some(value.clone()),
+                    _ => return Err(Corrupt),
+                },
+                hoist: role.get_bool("hoist").map_err(|_| Corrupt)?,
+                permissions: decimal(role.get("permissions").ok_or(Corrupt)?)?,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let assignments = row
+        .get_array("assignments")
+        .map_err(|_| Corrupt)?
+        .iter()
+        .map(|value| {
+            let assignment = value.as_document().ok_or(Corrupt)?;
+            if assignment.len() != 3 {
+                return Err(Corrupt);
+            }
+            let role_ids = assignment
+                .get_array("roleIds")
+                .map_err(|_| Corrupt)?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned).ok_or(Corrupt))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Assignment {
+                member: assignment
+                    .get_str("member")
+                    .map_err(|_| Corrupt)?
+                    .to_owned(),
+                generation: assignment.get_i64("generation").map_err(|_| Corrupt)?,
+                role_ids,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let channels = row
+        .get_array("channels")
+        .map_err(|_| Corrupt)?
+        .iter()
+        .map(|value| {
+            let channel = value.as_document().ok_or(Corrupt)?;
+            if channel.len() != 2 {
+                return Err(Corrupt);
+            }
+            let overwrites = channel
+                .get_array("overwrites")
+                .map_err(|_| Corrupt)?
+                .iter()
+                .map(|value| {
+                    let overwrite = value.as_document().ok_or(Corrupt)?;
+                    if overwrite.len() != 5 {
+                        return Err(Corrupt);
+                    }
+                    Ok(Overwrite {
+                        kind: overwrite.get_str("type").map_err(|_| Corrupt)?.to_owned(),
+                        id: overwrite.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                        generation: match overwrite.get("generation") {
+                            Some(Bson::Null) => None,
+                            Some(Bson::Int64(value)) => Some(*value),
+                            _ => return Err(Corrupt),
+                        },
+                        allow: decimal(overwrite.get("allow").ok_or(Corrupt)?)?,
+                        deny: decimal(overwrite.get("deny").ok_or(Corrupt)?)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            Ok(Channel {
+                id: channel.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                overwrites,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    Ok(Config {
+        revision,
+        roles,
+        assignments,
+        channels,
+    })
+}
+
+pub(super) fn role_config_row(scope: Scope, config: &Config) -> Document {
+    doc! { "_id": key(scope), "revision": config.revision,
+    "roles": config.roles.iter().map(role_doc).collect::<Vec<_>>(),
+    "assignments": config.assignments.iter().map(assignment_doc).collect::<Vec<_>>(),
+    "channels": config.channels.iter().map(channel_doc).collect::<Vec<_>>() }
+}
 
 fn binary(digest: InviteDigest) -> Binary {
     Binary {

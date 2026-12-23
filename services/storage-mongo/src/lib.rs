@@ -100,6 +100,15 @@ impl<'a> Store<'a> {
         }
     }
 
+    pub(crate) fn settings(&self) -> Result<rows::CommunitySettings, StoreError> {
+        let mut session = self.client.start_session().run().map_err(classify)?;
+        let row = self
+            .read(&mut session, "community_settings", rows::key(self.scope))
+            .map_err(classify)?
+            .ok_or(StoreError::Corrupt)?;
+        rows::settings(self.scope, &row)
+    }
+
     /// Read a consistent view without joining. An absent row on a configured
     /// scope means a new member only after a successful read.
     pub fn recover(&self, member: Member<'_>) -> Result<State, StoreError> {
@@ -159,6 +168,19 @@ impl<'a> Store<'a> {
         })
     }
 
+    /// Read the exact current ownership binding without scanning candidates.
+    /// A missing row denies; a malformed row is corrupt rather than absent.
+    pub(crate) fn ownership_binding(
+        &self,
+        session: &mut ClientSession,
+    ) -> MongoResult<(String, i64)> {
+        let owner_row = self
+            .read(session, "ownership", rows::key(self.scope))?
+            .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        let owner = rows::ownership(self.scope, &owner_row).map_err(Error::custom)?;
+        Ok((owner.member.id.to_owned(), owner.generation))
+    }
+
     /// Persist the authenticated target's consent only while it matches the
     /// current ownership revision and active target generation. A later
     /// consent for the same target replaces the old one.
@@ -216,6 +238,7 @@ impl<'a> Store<'a> {
         target: Member<'_>,
         target_generation: i64,
         expected_revision: i64,
+        allow_retry: bool,
     ) -> MongoResult<TransferOutcome> {
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
@@ -235,8 +258,8 @@ impl<'a> Store<'a> {
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
-        if current.member == target
-            && current.member == actor
+        if allow_retry
+            && current.member == target
             && matches!(
                 actor_membership,
                 Membership::Active { receipt, generation }
@@ -494,16 +517,23 @@ impl<'a> Store<'a> {
             })
             .session(&mut *session)
             .run()?;
-        if !state.persisted && state.joins == 0 {
-            self.db
-                .collection::<Document>("ownership")
-                .insert_one(rows::owner(Owner {
-                    member: receipt.member,
-                    generation,
-                    revision: 0,
-                }))
-                .session(&mut *session)
-                .run()?;
+        if state.joins == 0 {
+            match self.read(session, "ownership", rows::key(self.scope))? {
+                Some(row) => {
+                    rows::ownership(self.scope, &row).map_err(Error::custom)?;
+                }
+                None => {
+                    self.db
+                        .collection::<Document>("ownership")
+                        .insert_one(rows::owner(Owner {
+                            member: receipt.member,
+                            generation,
+                            revision: 0,
+                        }))
+                        .session(&mut *session)
+                        .run()?;
+                }
+            }
         }
         Ok(())
     }
