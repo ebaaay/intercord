@@ -34,7 +34,7 @@ Only publish communities intended to be discoverable. For private groups, use an
 
 - The TypeScript plugin renders the sidebar, channel browser and chat. It separates external content from Discord data and never loads code from a host.
 - Elixir/Phoenix handles REST, socket sessions, membership checks, moderation, rate limits and event delivery. Use supervised processes for active communities. Keep durable state out of process memory.
-- Durable roles use one revisioned aggregate for the current bounded `general` channel slice. The Mongo worker validates assignments and permission overwrites against active membership generations and resolves history and post permissions inside the same transaction as the operation.
+- The next durable-roles slice will use one revisioned aggregate for the bounded `general` channel slice. Its Mongo worker will validate assignments and permission overwrites against active membership generations and resolve history and post permissions inside the same transaction as the operation.
 - Rust owns database access behind a private interface. Only the host selects STORAGE_BACKEND=mongodb or STORAGE_BACKEND=scylladb. Avoid browser access to database credentials. Use the official [MongoDB](https://www.mongodb.com/docs/drivers/rust/current/) and [ScyllaDB](https://rust-driver.docs.scylladb.com/stable/) Rust drivers.
 - Object storage holds attachments. Issue short-lived downloads after checking access. Search and thumbnails are derived data with separate access checks.
 
