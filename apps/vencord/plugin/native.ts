@@ -241,14 +241,6 @@ export async function leave({ sender }: Event, visit: string) {
     return membership.leave(sender, visit);
 }
 
-export async function ownerChannels({ sender }: Event, visit: string) {
-    return membership.ownerChannels(sender, visit);
-}
-
-export async function replaceChannels({ sender }: Event, visit: string, expectedRevision: number, edits: unknown) {
-    return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
-}
-
 export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
 }

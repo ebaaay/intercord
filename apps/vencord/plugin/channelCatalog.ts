@@ -49,6 +49,8 @@ function nullableText(value: unknown, max: number) {
     if (typeof value !== "string") throw new Error("Invalid channel text");
     const text = value.trim();
     if (!text) return null;
+    // These controls are forbidden in names and topics because they alter display or parsing.
+    // eslint-disable-next-line no-control-regex
     if (Array.from(text).length > max || /[\u0000-\u001f\u007f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(text)) {
         throw new Error("Invalid channel text");
     }
