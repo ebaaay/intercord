@@ -452,6 +452,30 @@ fn durable_roles_update_permissions_atomically() {
     persisted["nonce"] = json!("after-restart");
     let posted = port.send(persisted);
     assert!(posted["ok"] == true && posted["replay"] == false);
+
+    // The current owner bypasses a channel deny even when no assigned role
+    // grants send, and the role read reports that same effective permission.
+    let no_send = json!({
+        "op":"replace_roles","session":hash("role-a-restart"),"revision":2,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"0"}],
+        "assignments":[{"member":a,"generation":1,"roleIds":["writer"]}],
+        "channels":[{"id":"general","overwrites":[
+            {"type":"role","id":"everyone","generation":null,"allow":"0","deny":"2048"}]}]
+    });
+    assert_eq!(port.send(no_send), json!({"ok":true,"revision":3}));
+    let owner_roles = port.send(json!({"op":"roles","session":hash("role-a-restart")}));
+    assert_eq!(owner_roles["effectivePermissions"][0]["canSend"], true);
+    let member_roles = port.send(json!({"op":"roles","session":hash("role-b-restart")}));
+    assert_eq!(member_roles["effectivePermissions"][0]["canSend"], false);
+    let mut denied = post("role-b-restart", "member denied");
+    denied["nonce"] = json!("member-denied");
+    port.reject(denied, "denied");
+    let mut owner_post = post("role-a-restart", "owner bypass");
+    owner_post["nonce"] = json!("owner-bypass");
+    let posted = port.send(owner_post);
+    assert!(posted["ok"] == true && posted["replay"] == false);
 }
 
 #[test]

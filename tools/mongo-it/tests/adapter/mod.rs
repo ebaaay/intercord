@@ -90,6 +90,22 @@ fn atomic_admission() -> MongoResult<()> {
     let alice = request(HOST, "alice");
     let bob = request(HOST, "bob");
 
+    // Regression: the fixture seeds an inactive tombstone for every member
+    // before the scope has any joins. First-owner creation must key off the
+    // scope's join count, not the presence of a member row, or the winning
+    // first join commits without an ownership row.
+    assert_eq!(
+        rows(&client, "ownership").count_documents(doc! {}).run()?,
+        0
+    );
+    assert!(
+        rows(&client, "members")
+            .find_one(doc! { "_id": member_key(alice.member), "active": false })
+            .run()?
+            .is_some(),
+        "fixture must seed an inactive member row before the first join"
+    );
+
     // Force the last insert to fail on MongoDB's unique _id constraint.
     // Removing only the sentinel must reveal the untouched starting state.
     let audit = rows(&client, "audit");
@@ -109,6 +125,16 @@ fn atomic_admission() -> MongoResult<()> {
     };
     let id = Some(winner.member.id);
     verify(&client, expires, id, false)?;
+    assert!(
+        rows(&client, "ownership")
+            .find_one(doc! {
+                "_id": key(HOST), "member": winner.member.id,
+                "generation": 1_i64, "revision": 0_i64
+            })
+            .run()?
+            .is_some(),
+        "first join over a seeded inactive member row must create ownership"
+    );
     assert_eq!(host().recover(winner.member), Ok(Active(1)));
     assert_eq!(host().recover(loser.member), Ok(Inactive(0)));
     assert_eq!(host().admit(winner), Ok(Retry(1)));

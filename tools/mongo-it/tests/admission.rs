@@ -86,7 +86,7 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
- ) -> [(&'static str, Vec<Document>); 12] {
+) -> [(&'static str, Vec<Document>); 12] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];

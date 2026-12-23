@@ -106,7 +106,7 @@ impl<'a> Store<'a> {
             .read(&mut session, "community_settings", rows::key(self.scope))
             .map_err(classify)?
             .ok_or(StoreError::Corrupt)?;
-        rows::settings(self.scope, &row).map_err(|error| error)
+        rows::settings(self.scope, &row)
     }
 
     /// Read a consistent view without joining. An absent row on a configured

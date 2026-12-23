@@ -481,11 +481,12 @@ impl Worker<'_> {
                     _ => None,
                 })
         };
-        let _ = roles::validate(config, active).map_err(|_| corrupt())?;
+        roles::validate(config, active).map_err(|_| corrupt())?;
+        let (owner, _) = self.store.ownership_binding(session)?;
         let permissions = roles::permissions(
             config,
             Some((&grant.member, grant.revision)),
-            None,
+            Some(&owner),
             "general",
             Action::Send,
         )
