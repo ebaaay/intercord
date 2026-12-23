@@ -8,7 +8,15 @@ defmodule Intercord.Gateway.MemberGateway do
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
   alias Intercord.Gateway
-  alias Intercord.Gateway.{MemberProof, MemberStore, Retro}
+
+  alias Intercord.Gateway.{
+    ChannelLiveSocket,
+    LiveFeed,
+    LiveSocket,
+    MemberProof,
+    MemberStore,
+    Retro
+  }
 
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
@@ -28,6 +36,17 @@ defmodule Intercord.Gateway.MemberGateway do
         conn = put_resp_header(conn, "cache-control", "no-store")
 
         case route(conn, config, conn.method, conn.request_path) do
+          {:upgrade, conn, socket_state} ->
+            try do
+              WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
+                timeout: 45_000,
+                max_frame_size: 256
+              )
+            rescue
+              WebSockAdapter.UpgradeError ->
+                conn |> put_status(400) |> json(%{error: "Bad Request"})
+            end
+
           {:ok, :empty} ->
             send_resp(conn, 204, "")
 
@@ -35,15 +54,24 @@ defmodule Intercord.Gateway.MemberGateway do
             json(conn, data)
 
           {:error, code} ->
+            code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
     end
   end
 
-  defp route(%{query_string: query}, _, _, _) when query != "", do: {:error, 400}
+  defp route(%{query_string: query} = conn, config, method, path) when query != "" do
+    if method == "GET" and path == @community <> "/channels/live" do
+      route(conn, config, method, path, :cursor)
+    else
+      {:error, 400}
+    end
+  end
 
-  defp route(_, config, "GET", "/health") do
+  defp route(conn, config, method, path), do: route(conn, config, method, path, :plain)
+
+  defp route(_, config, "GET", "/health", _) do
     with {:ok, _} <- policy(config) do
       {:ok, %{status: "ok", membership: %{version: 1, storage: "mongo"}}}
     end
@@ -51,14 +79,33 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # The service binds only to 127.0.0.1 behind its own TLS proxy. The operator
   # origin and community never come from forwarded headers or request bodies.
-  defp route(conn, config, method, path) do
+  defp route(conn, config, method, path, query_mode) do
     if "https://" <> conn.host == config.origin and
          get_req_header(conn, "x-forwarded-proto") == ["https"] do
-      dispatch(conn, config, method, path)
+      dispatch(conn, config, method, path, query_mode)
     else
       {:error, 404}
     end
   end
+
+  defp dispatch(conn, config, "GET", @community <> "/channels/live", :cursor) do
+    with {:ok, session} <- bearer(conn),
+         {:ok, cursor} <- LiveSocket.cursor(conn.query_string),
+         {:ok, %{"active" => true, "member" => member}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         true <- is_binary(member) do
+      {:upgrade, conn, {config.origin, config.community, session, cursor}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
+  defp dispatch(conn, config, "GET", @community <> "/channels/live", :plain),
+    do: dispatch(conn, config, "GET", @community <> "/channels/live", :cursor)
+
+  defp dispatch(conn, config, method, path, :plain),
+    do: dispatch(conn, config, method, path)
 
   defp dispatch(_, config, "GET", "/.well-known/communities"),
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
@@ -98,31 +145,33 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "DELETE", path)
+  defp dispatch(conn, config, "DELETE", path)
        when path in [@community <> "/membership/session", @community <> "/membership"] do
     op = if path == @community <> "/membership", do: "leave", else: "revoke"
 
     with {:ok, session} <- bearer(conn),
          {:ok, response} when map_size(response) == 0 <-
            MemberStore.request(%{op: op, session: session}) do
+      if op == "leave", do: LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, :empty}
     else
       {:error, _} = error -> error
-      _ -> {:error, 404}
+      _ -> {:error, 503}
     end
   end
 
-  defp dispatch(conn, _, "POST", @community <> "/ownership/transfer") do
+  defp dispatch(conn, config, "POST", @community <> "/ownership/transfer") do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- transfer_command(fields, session),
          {:ok, %{"member" => member, "revision" => revision, "retry" => retry}}
          when is_binary(member) and is_integer(revision) and is_boolean(retry) <-
            MemberStore.request(command) do
+      LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, %{member_id: member, revision: revision, retry: retry}}
     else
       {:error, _} = error -> error
-      _ -> {:error, 404}
+      _ -> {:error, 503}
     end
   end
 
@@ -169,13 +218,14 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "PUT", @community <> "/roles") do
+  defp dispatch(conn, config, "PUT", @community <> "/roles") do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- roles_command(fields, session),
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
+      LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, %{revision: revision}}
     else
       {:error, _} = error -> error
@@ -196,13 +246,14 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "PUT", @community <> "/channels") do
+  defp dispatch(conn, config, "PUT", @community <> "/channels") do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- channels_command(fields, session),
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
+      LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, %{revision: revision}}
     else
       {:error, _} = error -> error
@@ -234,7 +285,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, messages}
     else
       {:error, _} = error -> error
-      _ -> {:error, 404}
+      _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
     end
   end
 
@@ -277,11 +328,14 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, message}
     else
       {:error, _} = error -> error
-      _ -> {:error, 404}
+      _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
     end
   end
 
   defp dispatch(_, _, _, _), do: {:error, 404}
+
+  defp channel_path?(path),
+    do: Regex.match?(~r/\A\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages\z/, path)
 
   defp directory_members(_session, %{"members" => members}) when is_list(members) do
     if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
@@ -397,6 +451,8 @@ defmodule Intercord.Gateway.MemberGateway do
         remaining = expires - System.system_time(:millisecond) - 1
 
         if remaining in 1..900_000 do
+          if command.op == "join", do: LiveFeed.publish_catalog(config.origin, config.community)
+
           metadata = %{
             origin: config.origin,
             community_id: config.community,
@@ -433,6 +489,10 @@ defmodule Intercord.Gateway.MemberGateway do
         {:error, 503}
     end
   end
+
+  defp normalize_error_code(code) when is_integer(code), do: code
+  defp normalize_error_code(:bad_request), do: 400
+  defp normalize_error_code(_), do: 503
 
   defp bearer(conn) do
     with ["Bearer " <> token] <- get_req_header(conn, "authorization"),
@@ -605,10 +665,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_catalog_channel?(_), do: false
 
   defp normalize_catalog_channel(%Jason.OrderedObject{values: pairs}) do
-    pairs |> Map.new() |> Map.put_new("overwrites", [])
+    Map.new(pairs)
   end
 
-  defp normalize_catalog_channel(channel), do: Map.put_new(channel, "overwrites", [])
+  defp normalize_catalog_channel(channel), do: channel
 
   defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
     Enum.all?(targets, fn

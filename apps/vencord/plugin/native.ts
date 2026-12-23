@@ -6,7 +6,7 @@ import WebSocket from "ws";
 
 import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
-import { createDesktopMembership, type Sender } from "./desktopMembership";
+import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
@@ -178,6 +178,35 @@ const membership = createDesktopMembership({
     async request(origin, options) {
         if (!identityLab || origin !== "https://" + LAB_HOST) throw new Error("No member route");
         return privateRequest(identityLab.gateway, LAB_HOST, options);
+    },
+    watch(origin, path, credential, signal, handlers: MemberLiveHandlers): MemberLiveSocket {
+        const hostname = new URL(origin).hostname;
+        const route = identityLab?.gateway;
+        if (route && (lab || !Number.isInteger(route.port) || route.port < 1 || route.port > 65535 ||
+            !new X509Certificate(route.ca).ca || hostname !== LAB_HOST)) {
+            throw new Error("Invalid isolated member route");
+        }
+        const isolatedHost = route?.network === "isolated-compose" && route.port === 443 ? LAB_HOST : "127.0.0.1";
+        const socket = new WebSocket(route ? `wss://${isolatedHost}:${route.port}${path}` : `wss://${hostname}${path}`, {
+            agent: false, followRedirects: false, handshakeTimeout: TIMEOUT_MS,
+            maxPayload: 1024, perMessageDeflate: false, rejectUnauthorized: true,
+            ...route ? { ca: route.ca, servername: LAB_HOST } : { lookup: publicLookup },
+            headers: { Authorization: `Bearer ${credential}`, ...route && { Host: LAB_HOST } }
+        });
+        const abort = () => socket.terminate();
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+        socket.on("message", (data, binary) => binary ? handlers.close() : handlers.message(data.toString()));
+        socket.on("close", code => {
+            signal.removeEventListener("abort", abort);
+            handlers.close(code);
+        });
+        socket.on("error", () => handlers.close());
+        socket.on("unexpected-response", (_request, response) => {
+            response.destroy();
+            handlers.close([401, 403].includes(response.statusCode ?? 0) ? 1008 : undefined);
+        });
+        return { send: text => socket.send(text), close: () => socket.terminate() };
     }
 });
 
@@ -267,6 +296,7 @@ function subscribe(address: string, origin: string, id: string, channel: string)
 
 type Watch = ReturnType<typeof liveBridge> & { key: string; };
 const watches = new WeakMap<Sender, Watch>();
+const directoryWatches = new WeakMap<Sender, Map<string, Watch>>();
 
 export function watch({ sender }: { sender: Sender; }, key: string, address: string, origin: string, id: string, channel: string) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key)) throw new Error("Invalid subscription");
@@ -297,6 +327,46 @@ export async function nextUpdate({ sender }: { sender: Sender; }, key: string) {
 export function unwatch({ sender }: { sender: Sender; }, key: string) {
     const current = watches.get(sender);
     if (current && current.key === key) current.stop();
+}
+
+export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
+    origin: string, id: string) {
+    if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        throw new Error("Invalid directory subscription");
+    }
+    if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
+    const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
+        `/v1/communities/${id}/channels/live${query}`, handlers));
+    let lease: ReturnType<typeof setTimeout>;
+    function stop() {
+        clearTimeout(lease);
+        sender.removeListener("destroyed", stop);
+        const current = directoryWatches.get(sender);
+        current?.delete(key);
+        if (current?.size === 0) directoryWatches.delete(sender);
+        bridge.stop();
+    }
+    function wait() {
+        clearTimeout(lease);
+        lease = setTimeout(stop, 60_000);
+        return bridge.wait();
+    }
+    let current = directoryWatches.get(sender);
+    if (!current) directoryWatches.set(sender, current = new Map());
+    current.get(key)?.stop();
+    current.set(key, { key, wait, stop });
+    sender.once("destroyed", stop);
+    return wait();
+}
+
+export async function nextDirectoryUpdate({ sender }: { sender: Sender; }, key: string) {
+    return directoryWatches.get(sender)?.get(key)?.wait() ?? "closed" as const;
+}
+
+export function unwatchDirectory({ sender }: { sender: Sender; }, key: string) {
+    directoryWatches.get(sender)?.get(key)?.stop();
 }
 
 export async function discover(_event: unknown, address: string) {

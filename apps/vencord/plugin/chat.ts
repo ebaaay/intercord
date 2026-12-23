@@ -49,6 +49,7 @@ export interface Member {
 interface Directory {
     channels: Channel[];
     members: Member[];
+    catalogRevision?: number;
     roles?: Role[];
     ownerId?: string;
 }
@@ -150,6 +151,13 @@ function parseMember(doc: unknown, index?: Map<string, Role>): Member {
 
 export function parseChannels(doc: unknown): Directory {
     if (!record(doc)) throw new Error("Invalid channel directory");
+    let catalogRevision: number | undefined;
+    if (doc.catalogRevision !== undefined) {
+        if (typeof doc.catalogRevision !== "number" || !Number.isSafeInteger(doc.catalogRevision) || doc.catalogRevision < 0) {
+            throw new Error("Invalid catalog revision");
+        }
+        catalogRevision = doc.catalogRevision;
+    }
     const roles = "roles" in doc ? list(doc.roles, 250, parseRole).sort((a, b) => b.position - a.position) : undefined;
     const index = roles && new Map(roles.map(role => [role.id, role]));
     if (roles && (!index?.has("everyone") || new Set(roles.map(role => role.position)).size !== roles.length)) {
@@ -164,10 +172,10 @@ export function parseChannels(doc: unknown): Directory {
     if (channels.some(channel => channel.discordId) && members.some(member => !member.discordId)) {
         throw new Error("Missing member Discord ID");
     }
-    if (!roles && !("ownerId" in doc)) return { channels, members };
+    if (!roles && !("ownerId" in doc)) return { channels, members, ...catalogRevision !== undefined && { catalogRevision } };
     const ownerId = identifier(doc.ownerId);
     if (!roles || !ids.has(ownerId)) throw new Error("Invalid owner");
-    return { channels, members, roles, ownerId };
+    return { channels, members, roles, ownerId, ...catalogRevision !== undefined && { catalogRevision } };
 }
 
 // VIEW_CHANNEL, SEND_MESSAGES and READ_MESSAGE_HISTORY for the lab writer.
@@ -306,6 +314,7 @@ type Community = CommunityInfo & ReturnType<typeof parseChannels>;
 type DirectoryOrder = {
     pending: number;
     applied: number;
+    catalogRevision?: number;
     verified?: { revision: number; info: CommunityInfo; };
 };
 
@@ -392,7 +401,10 @@ export function createChat(connect: (address: string) => Connection) {
     async function lookup<T>({ key, connection }: ReturnType<typeof open>,
         read: (info: CommunityInfo, order: DirectoryOrder, revision: number) => T | Promise<T>) {
         // Keep ordering only while requests overlap for the same canonical pin.
-        const order = directoryReads.get(key) ?? { pending: 0, applied: 0 };
+        const saved = cache.get(key)?.data;
+        const order = directoryReads.get(key) ?? {
+            pending: 0, applied: 0, catalogRevision: saved?.catalogRevision
+        };
         const revision = ++nextRevision;
         directoryReads.set(key, order);
         order.pending++;
@@ -427,12 +439,15 @@ export function createChat(connect: (address: string) => Connection) {
             const directory = info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
-                : await connection.request(host, `/v1/communities/${info.id}/channels`, 256 * 1024);
+                : await connection.request(host, `/v1/communities/${info.id}/channels`, 1024 * 1024);
             const data = { ...info, ...parseChannels(directory) };
+            if (data.catalogRevision !== undefined && order.catalogRevision !== undefined &&
+                data.catalogRevision < order.catalogRevision) throw new Error("Stale channel directory");
+            if (data.catalogRevision !== undefined) order.catalogRevision = data.catalogRevision;
             if (member && (!data.members.some(item => item.id === member.memberId) ||
                 data.members.some(item => item.discordId || !/^m_[A-Za-z0-9_-]{43}$/.test(item.id) ||
                     item.name !== "Member " + item.id.slice(2, 10) || item.role !== "Members") ||
-                data.channels.length === 0 || !data.channels.some(channel => channel.type !== "category") ||
+                data.channels.length > 0 && !data.channels.some(channel => channel.type !== "category") ||
                 data.channels.some(channel => channel.discordId) || data.roles)) {
                 if (revision >= order.applied) member.invalidate();
                 throw new Error("Invalid member directory");

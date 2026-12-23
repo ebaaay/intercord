@@ -16,8 +16,16 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:publish, channel, kind})
   end
 
+  def publish_catalog(origin, community) when is_binary(origin) and is_binary(community) do
+    GenServer.cast(__MODULE__, {:publish, {:catalog, {origin, community}}, :update})
+  end
+
   def subscribe(channel, cursor) do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
+  end
+
+  def subscribe_catalog(origin, community, cursor) do
+    GenServer.call(__MODULE__, {:subscribe_catalog, {origin, community}, cursor})
   end
 
   @impl true
@@ -34,15 +42,23 @@ defmodule Intercord.Gateway.LiveFeed do
   def handle_call({:subscribe, channel, cursor}, {pid, _}, state) do
     case Retro.authorize(channel, :history) do
       :ok ->
-        current = stream(state, channel)
-        ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
-        frames = replay(current, cursor, ready)
-        next = put_in(current.listeners[Process.monitor(pid)], pid)
-        {:reply, {:ok, frames, self()}, Map.put(state, channel, next)}
+        subscribe_stream(state, channel, cursor, pid)
 
       error ->
         {:reply, error, state}
     end
+  end
+
+  def handle_call({:subscribe_catalog, scope, cursor}, {pid, _}, state) do
+    subscribe_stream(state, {:catalog, scope}, cursor, pid)
+  end
+
+  defp subscribe_stream(state, key, cursor, pid) do
+    current = stream(state, key)
+    ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
+    frames = replay(current, cursor, ready)
+    next = put_in(current.listeners[Process.monitor(pid)], pid)
+    {:reply, {:ok, frames, self()}, Map.put(state, key, next)}
   end
 
   defp replay(_, nil, ready), do: [ready]

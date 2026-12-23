@@ -45,6 +45,23 @@ defmodule Intercord.Gateway.LiveTest do
     assert Enum.map(Enum.drop(frames, -1), & &1.seq) == Enum.to_list((first + 2)..(first + 33))
   end
 
+  test "catalog streams are scoped separately from message streams" do
+    origin = "https://catalog-#{System.unique_integer([:positive])}.test"
+    community = "community-#{System.unique_integer([:positive])}"
+    {:ok, [%{epoch: epoch, seq: 0}], _} =
+      LiveFeed.subscribe_catalog(origin, community, nil)
+
+    LiveFeed.publish_catalog(origin, community)
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: 1}}
+    {:ok, [%{epoch: ^epoch, seq: 1}], _} =
+      LiveFeed.subscribe_catalog(origin, community, {epoch, 1})
+
+    {:ok, [%{epoch: message_epoch, seq: message_seq}], _} = LiveFeed.subscribe("general", nil)
+    LiveFeed.publish("general", :create)
+    assert_receive {:live, %{kind: "create", epoch: ^message_epoch, seq: message_next}}
+    assert message_next == message_seq + 1
+  end
+
   test "heartbeats track delivered events and visibility revocation stops delivery" do
     original = Application.fetch_env!(:gateway, :retro_directory)
     on_exit(fn -> Application.put_env(:gateway, :retro_directory, original) end)

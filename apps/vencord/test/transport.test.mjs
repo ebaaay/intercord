@@ -581,6 +581,13 @@ test("preserves optional latest message IDs only when valid", () => {
     }
 });
 
+test("preserves a safe catalog revision and rejects regressions", () => {
+    assert.equal(parseChannels({ ...directory, catalogRevision: 7 }).catalogRevision, 7);
+    for (const value of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, "7", null]) {
+        assert.throws(() => parseChannels({ ...directory, catalogRevision: value }));
+    }
+});
+
 test("bounds directory and message fields and discards unknown properties", () => {
     assert.deepEqual(parseChannels({ ...directory, channels: [{ ...text, extra: 1 }, news] }), directory);
     for (const channel of [{ id: "../oops" }, { type: "voice" }, { topic: "x".repeat(1025) }, { name: "a\u202Eb" }]) {

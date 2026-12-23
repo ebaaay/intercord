@@ -620,7 +620,7 @@ impl Worker<'_> {
                     "topic": channel.topic,
                     "slowmode": channel.slowmode_seconds,
                     "latestMessageId": self.store.latest_message_id(session, &channel.id)?,
-                    "canSend": can_send(&config, grant, &owner, &channel.id)
+                    "canSend": channel.kind == "text" && can_send(&config, grant, &owner, &channel.id)
                 }))
             })
             .collect::<MongoResult<Vec<_>>>()?;
@@ -977,7 +977,7 @@ impl Worker<'_> {
                     let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
                         return Ok(Err(Failure::Denied));
                     };
-                    if entry.kind == "category" {
+                    if entry.kind != "text" {
                         return Ok(Err(Failure::Denied));
                     }
                     let permissions = roles::permissions(
