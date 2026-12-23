@@ -16,9 +16,10 @@ interface Props {
     description?: string;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
+    onManageChannels?: () => void;
 }
 
-export function ServerHeader({ guildId, name, description, onMenu, onInvite }: Props) {
+export function ServerHeader({ guildId, name, description, onMenu, onInvite, onManageChannels }: Props) {
     const guild = useMemo(() => guilds.dangerouslyConstructGuildRecordFromUntypedObject({
         id: guildId, name, features: []
     }), [guildId, name]);
@@ -38,5 +39,8 @@ export function ServerHeader({ guildId, name, description, onMenu, onInvite }: P
             renderBanner={false} bannerVisible={false} disableBannerAnimation aria-expanded={false}>
             <Chevron size="xs" color="currentColor" />
         </GuildHeader>
+        {onManageChannels && <button type="button" className="ic-channel-settings-trigger" onClick={onManageChannels}>
+            Channel settings
+        </button>}
     </div>;
 }

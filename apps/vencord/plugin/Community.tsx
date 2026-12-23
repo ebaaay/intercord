@@ -6,7 +6,7 @@ import { classes } from "@utils/misc";
 import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy, findExportedComponentLazy, findByPropsLazy } from "@webpack";
 import type { ScrollerBaseRef } from "@vencord/discord-types";
 import { getIntlMessageFromHash as label } from "@utils/discord";
-import { AccessibilityStore, Clickable, i18n, LocaleStore, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { AccessibilityStore, Clickable, i18n, LocaleStore, openModal, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import { createViewIds, type ViewIds } from "./viewIds";
 import { ChannelView, useChannelRecord, type ChannelRecord } from "./ChannelView";
 import { observeReadTail, trackLastChannel, useReadState } from "./readState";
@@ -29,6 +29,7 @@ import {
 } from "./draft";
 import { createHistorySync, guardHistoryWrite, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { ChannelSettings } from "./ChannelSettings";
 
 const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
 const TextIcon = findExportedComponentLazy("TextIcon");
@@ -902,7 +903,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     return <>
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
-                onMenu={onMenu} onInvite={onInvite} />}
+                onMenu={onMenu} onInvite={onInvite}
+                onManageChannels={session && ownership?.owner === sessionMember
+                    ? () => openModal(props => <ChannelSettings modal={props} session={session} />)
+                    : undefined} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={next => {
                     if (visible.current !== server) return;

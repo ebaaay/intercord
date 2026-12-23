@@ -12,6 +12,7 @@ import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { parseAddress } from "./protocol";
 import { record } from "./validation";
+import type { EditableChannel } from "./channelCatalog";
 
 const LAB_HOST = "intercord.test";
 const TIMEOUT_MS = 5000;
@@ -240,12 +241,31 @@ export async function leave({ sender }: Event, visit: string) {
     return membership.leave(sender, visit);
 }
 
+export async function ownerChannels({ sender }: Event, visit: string) {
+    return membership.ownerChannels(sender, visit);
+}
+
+export async function replaceChannels({ sender }: Event, visit: string, expectedRevision: number, edits: unknown) {
+    return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
+}
+
 export async function close({ sender }: Event, visit: string) {
     membership.close(sender, visit);
 }
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function ownerChannels({ sender }: Event, visit: string) {
+    return membership.ownerChannels(sender, visit);
+}
+
+export async function replaceChannels({ sender }: Event, visit: string, expectedRevision: number, edits: unknown) {
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || !Array.isArray(edits)) {
+        throw new Error("Invalid channel replacement request");
+    }
+    return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {

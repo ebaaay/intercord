@@ -1,0 +1,82 @@
+import { Button } from "@components/Button";
+import { Paragraph } from "@components/Paragraph";
+import type { RenderModalProps } from "@vencord/discord-types";
+import { Modal, TextInput, useEffect, useState } from "@webpack/common";
+
+import type { MemberVisit } from "./Membership";
+import type { EditableChannel, OwnerChannel } from "./channelCatalog";
+
+type Draft = EditableChannel;
+
+function draft(channel: OwnerChannel): Draft {
+    return {
+        id: channel.id, name: channel.name, type: channel.type, parentId: channel.parentId,
+        topic: channel.topic, slowmode: channel.slowmode
+    };
+}
+
+export function ChannelSettings({ modal, session }: { modal: RenderModalProps; session: MemberVisit; }) {
+    const [revision, setRevision] = useState<number>();
+    const [channels, setChannels] = useState<Draft[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [message, setMessage] = useState<string>();
+
+    async function load() {
+        setLoading(true);
+        setMessage(undefined);
+        try {
+            const result = await session.ownerChannels();
+            if (!result) {
+                setMessage("You are no longer the community owner.");
+                return;
+            }
+            setRevision(result.revision);
+            setChannels(result.channels.map(draft));
+        } catch {
+            setMessage("Could not load the owner channel catalog.");
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    useEffect(() => { void load(); }, [session]);
+
+    async function save() {
+        if (revision === undefined || saving) return;
+        setSaving(true);
+        setMessage(undefined);
+        const result = await session.replaceChannels(revision, channels).catch(() => ({ state: "indeterminate" as const }));
+        if (result.state === "saved") {
+            setMessage("Saved. Refreshing the authoritative catalog.");
+            await load();
+        } else if (result.state === "conflict") {
+            setMessage("The catalog changed elsewhere. Reload it before saving again.");
+        } else if (result.state === "denied" || result.state === "unauthorized") {
+            setMessage("Owner access is no longer available.");
+        } else {
+            setMessage("The save outcome is unknown. Reload before trying again.");
+        }
+        setSaving(false);
+    }
+
+    return <Modal {...modal} title="Channel settings" subtitle="Owner-only channel metadata">
+        {message && <Paragraph role="status">{message}</Paragraph>}
+        {loading ? <Paragraph>Loading the authoritative catalog…</Paragraph> : <>
+            <div className="ic-channel-settings" aria-label="Editable channels">
+                {channels.map((channel, index) => <section key={channel.id}>
+                    <Paragraph weight="medium">{channel.type} · {channel.id}</Paragraph>
+                    <TextInput aria-label={`Channel ${channel.id} name`} value={channel.name}
+                        onChange={name => setChannels(current => current.map((item, i) => i === index ? { ...item, name } : item))} />
+                    {channel.type !== "category" && <TextInput aria-label={`Channel ${channel.id} topic`} value={channel.topic ?? ""}
+                        onChange={topic => setChannels(current => current.map((item, i) => i === index ? { ...item, topic: topic || null } : item))} />}
+                    {channel.type === "text" && <TextInput aria-label={`Channel ${channel.id} slowmode`} value={String(channel.slowmode)}
+                        onChange={value => setChannels(current => current.map((item, i) => i === index ? { ...item, slowmode: Number(value) } : item))} />}
+                </section>)}
+            </div>
+            <Button onClick={() => void save()} disabled={saving || revision === undefined || loading}>
+                {saving ? "Saving…" : "Save channel settings"}
+            </Button>
+        </>}
+    </Modal>;
+}
