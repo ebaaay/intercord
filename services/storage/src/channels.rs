@@ -90,7 +90,6 @@ pub fn validate(catalog: &Catalog) -> Result<(), &'static str> {
                     .topic
                     .as_ref()
                     .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
-                    || channel.topic.is_none() && channel.kind == "announcement"
                 {
                     return Err("invalid channel topic");
                 }
@@ -148,6 +147,10 @@ mod tests {
     #[test]
     fn accepts_categories_text_channels_and_slowmode() {
         assert!(validate(&catalog()).is_ok());
+        let mut value = catalog();
+        value.channels[1].kind = "announcement".into();
+        value.channels[1].topic = None;
+        assert!(validate(&value).is_ok());
     }
 
     #[test]
