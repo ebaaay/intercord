@@ -422,7 +422,8 @@ impl Worker<'_> {
         if !(0..=roles::MAX_REVISION).contains(&revision)
             || role_inputs.len() > roles::MAX_ROLES
             || assignments.len() > roles::MAX_ASSIGNMENTS
-            || channels.len() != 1
+            || channels.is_empty()
+            || channels.len() > intercord_storage::channels::MAX_CHANNELS
         {
             return Err(Failure::Invalid);
         }
@@ -465,6 +466,7 @@ impl Worker<'_> {
                 let id = channel.id;
                 let overwrites = channel
                     .overwrites
+                    .unwrap_or_default()
                     .into_iter()
                     .map(|overwrite| {
                         Ok(Overwrite {
@@ -480,9 +482,9 @@ impl Worker<'_> {
                     id: id.clone(),
                     name: channel.name.unwrap_or(id),
                     kind: channel.kind.unwrap_or_else(|| "text".into()),
-                    parent_id: channel.parent_id,
+                    parent_id: channel.parent_id.unwrap_or(None),
                     position: channel.position.unwrap_or(index as u16),
-                    topic: channel.topic,
+                    topic: channel.topic.unwrap_or(None),
                     slowmode_seconds: channel.slowmode.unwrap_or(0),
                     permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
                     overwrites,
@@ -539,7 +541,7 @@ impl Worker<'_> {
                 "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
                 "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
             })).collect::<Vec<_>>(),
-            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":permissions == roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES}]
+            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)}]
         }))
     }
 
@@ -564,6 +566,7 @@ impl Worker<'_> {
         Ok(json!({
             "ok": true,
             "revision": config.revision,
+            "members": self.store.active_members(session)?,
             "channels": visible.iter().map(|channel| json!({
                 "id": channel.id,
                 "name": channel.name,
@@ -596,12 +599,10 @@ impl Worker<'_> {
                     .kind
                     .or_else(|| existing.map(|entry| entry.kind.clone()))
                     .unwrap_or_else(|| "text".into());
-                let parent_id = channel
-                    .parent_id
-                    .or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
-                let topic = channel
-                    .topic
-                    .or_else(|| existing.and_then(|entry| entry.topic.clone()));
+                let parent_id = channel.parent_id.unwrap_or_else(|| {
+                    existing.and_then(|entry| entry.parent_id.clone())
+                });
+                let topic = channel.topic.unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
                 let slowmode_seconds = channel
                     .slowmode
                     .or_else(|| existing.map(|entry| entry.slowmode_seconds))
@@ -610,7 +611,24 @@ impl Worker<'_> {
                     .permissions_mode
                     .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
                     .unwrap_or_else(|| if parent_id.is_some() { "category".into() } else { "custom".into() });
-                let overwrites = existing.map(|entry| entry.overwrites.clone()).unwrap_or_default();
+                let overwrites = if channel.overwrites.is_none() {
+                    existing.map(|entry| entry.overwrites.clone()).unwrap_or_default()
+                } else {
+                    channel
+                        .overwrites
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|overwrite| {
+                            Ok(Overwrite {
+                                kind: overwrite.kind,
+                                id: overwrite.id,
+                                generation: overwrite.generation,
+                                allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
+                                deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            })
+                        })
+                        .collect::<Result<Vec<_>, Failure>>()?
+                };
                 Ok(Channel {
                     id,
                     name,
@@ -663,7 +681,7 @@ impl Worker<'_> {
                 channels,
             } => {
                 if !(0..=roles::MAX_REVISION).contains(&revision)
-                    || channels.len() > roles::MAX_ROLES
+            || channels.len() > intercord_storage::channels::MAX_CHANNELS
                 {
                     return Err(Failure::Invalid);
                 }
@@ -702,7 +720,16 @@ impl Worker<'_> {
                         !config.assignments.iter().any(|assignment| assignment.member == grant.member) {
                         return Ok(Err(Failure::Denied));
                     }
-                    self.store.replace_roles(s, &current, &config)?;
+                    let mut next = config.clone();
+                    if next.channels.len() == 1 && current.channels.len() > 1 {
+                        let incoming_id = next.channels[0].id.clone();
+                        let incoming_overwrites = next.channels[0].overwrites.clone();
+                        next.channels = current.channels.clone();
+                        if let Some(existing) = next.channels.iter_mut().find(|entry| entry.id == incoming_id) {
+                            existing.overwrites = incoming_overwrites;
+                        }
+                    }
+                    self.store.replace_roles(s, &current, &next)?;
                     Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
                 })
             }
@@ -892,7 +919,8 @@ impl Worker<'_> {
                         &nonce,
                         &content,
                         entry.slowmode_seconds,
-                        grant.member == owner || permissions & roles::ADMINISTRATOR != 0,
+                        grant.member == owner
+                            || roles::administrator(&config, Some((&grant.member, grant.revision))),
                     )
                 })
             }

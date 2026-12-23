@@ -303,6 +303,22 @@ pub fn permissions(
     Ok(bits & required)
 }
 
+/// Whether the member's assigned roles include the administrator bit.
+pub fn administrator(config: &Config, member: Option<(&str, i64)>) -> bool {
+    let assigned = member.and_then(|(id, generation)| {
+        config
+            .assignments
+            .iter()
+            .find(|assignment| assignment.member == id && assignment.generation == generation)
+    });
+    config.roles.iter().any(|role| {
+        role.permissions & ADMINISTRATOR != 0
+            && (role.id == "everyone"
+                || assigned
+                    .is_some_and(|assignment| assignment.role_ids.iter().any(|id| id == &role.id)))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

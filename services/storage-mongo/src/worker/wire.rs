@@ -65,16 +65,17 @@ pub(super) struct ChannelInput {
     #[serde(rename = "type", default)]
     pub kind: Option<String>,
     #[serde(rename = "parentId", default)]
-    pub parent_id: Option<String>,
+    pub parent_id: Option<Option<String>>,
     #[serde(default)]
     pub position: Option<u16>,
     #[serde(default)]
-    pub topic: Option<String>,
+    pub topic: Option<Option<String>>,
     #[serde(default)]
     pub slowmode: Option<u32>,
     #[serde(rename = "permissionsMode", default)]
     pub permissions_mode: Option<String>,
-    pub overwrites: Vec<OverwriteInput>,
+    #[serde(default)]
+    pub overwrites: Option<Vec<OverwriteInput>>,
 }
 
 #[derive(Deserialize)]

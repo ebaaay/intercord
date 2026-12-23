@@ -81,6 +81,14 @@ impl Store<'_> {
             .run()
     }
 
+    pub(super) fn active_members(&self, session: &mut ClientSession) -> MongoResult<Vec<String>> {
+        Ok(self
+            .roster(session)?
+            .into_iter()
+            .filter_map(|(id, active)| active.then_some(id))
+            .collect())
+    }
+
     fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
         let mut people = BTreeMap::new();
         let mut cursor = self
