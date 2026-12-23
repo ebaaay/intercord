@@ -272,6 +272,27 @@ export async function transfer(event: Event, visit: string, target: string) {
     return membership.transfer(event.sender, visit, target);
 }
 
+export async function timeouts(event: Event, visit: string) {
+    if (arguments.length !== 2 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
+        throw new Error("Invalid timeout observation request");
+    }
+    return membership.timeouts(event.sender, visit);
+}
+
+export async function applyTimeout(event: Event, visit: string, target: string, durationSeconds: number, requestId: string) {
+    if (arguments.length !== 5 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target) ||
+        typeof durationSeconds !== "number" || !Number.isSafeInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 2_419_200 ||
+        typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
+        throw new Error("Invalid member timeout request");
+    }
+    return membership.applyTimeout(event.sender, visit, target, durationSeconds, requestId);
+}
+
 export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {
     if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||

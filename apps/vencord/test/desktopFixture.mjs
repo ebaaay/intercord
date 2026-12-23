@@ -32,14 +32,27 @@ try {
 }
 
 const key = n => Buffer.alloc(32, n).toString("base64url");
-const alice = "m_" + key(1), bob = "m_" + key(2);
+const alice = "m_" + key(1), bob = "m_" + key(2), carol = "m_" + key(3);
 const aliceVisit = "00000000-0000-4000-8000-000000000001";
 const bobVisit = "00000000-0000-4000-8000-000000000002";
+const carolVisit = "00000000-0000-4000-8000-000000000003";
 const first = { state: "ready", domain, origin, id, name, direct: true };
 
 function fixture(t, options = {}) {
-    const requests = [], identities = [alice, bob, alice, bob], messages = [], members = new Set();
-    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map(); let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0; const memberGenerations = new Map();
+    const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map();
+    const timeouts = new Map(), timeoutReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
+    let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0, clock = options.clock ?? Date.now();
+    const memberGenerations = new Map();
+    const generation = member => memberGenerations.get(member) ?? 1;
+    const activeTimeout = member => {
+        const row = timeouts.get(member);
+        return !!row && row.generation === generation(member) && clock < row.until;
+    };
+    const canModerate = member => member === ownershipOwner || moderators.has(member) || admins.has(member);
+    function revokeSessions(member) {
+        for (const [token, owner] of sessions) if (owner === member) sessions.delete(token);
+    }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
@@ -93,6 +106,7 @@ function fixture(t, options = {}) {
             const member = proofs.get(body.proof);
             if (!member) return error();
             proofs.delete(body.proof);
+            if (activeTimeout(member)) return error(401);
             if (members.has(member)) return grant(member);
             const admission = key(++counter);
             offers.set(admission, member);
@@ -120,6 +134,9 @@ function fixture(t, options = {}) {
             sessions.delete(authorization);
             return [204];
         }
+        // Another worker may still hold a session grant. Every authorized
+        // operation rechecks the durable timeout, so a stale grant is denied.
+        if (activeTimeout(member)) return error(401);
         if (path === base + "/membership") {
             if (options.leaveStatus) return error(options.leaveStatus);
             assert.equal(method, "DELETE");
@@ -167,6 +184,55 @@ function fixture(t, options = {}) {
             ownershipOwner = body.target;
             ownershipRevision += 1;
             return [200, { member_id: body.target, revision: ownershipRevision, retry: false }];
+        }
+        if (path === base + "/moderation/timeouts") {
+            if (!ownershipOwner && members.size) ownershipOwner = [...members][0];
+            if (method === "GET") {
+                if (options.timeoutObservationStatus) return error(options.timeoutObservationStatus);
+                if (!canModerate(member)) return error(403);
+                if (options.timeoutState !== undefined) return [200, options.timeoutState];
+                const activeMembers = [...members]
+                    .map(memberId => ({ member: memberId, generation: generation(memberId) }))
+                    .sort((left, right) => left.member < right.member ? -1 : left.member > right.member ? 1 : 0);
+                const activeTimeouts = [...timeouts.values()]
+                    .filter(row => members.has(row.member) && row.generation === generation(row.member) && clock < row.until)
+                    .map(row => ({ member: row.member, generation: row.generation, until: row.until, revision: row.revision }))
+                    .sort((left, right) => left.member < right.member ? -1 : left.member > right.member ? 1 : 0);
+                return [200, { members: activeMembers, timeouts: activeTimeouts }];
+            }
+            assert.equal(method, "POST");
+            assert.deepEqual(Object.keys(body).sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
+            if (options.timeoutStatus) return error(options.timeoutStatus);
+            if (!canModerate(member)) return error(403);
+            const target = body.target;
+            if (target === member || target === ownershipOwner) return error(403);
+            const actorGeneration = generation(member), targetGeneration = generation(target);
+            const receipt = timeoutReceipts.get(body.request_id);
+            if (receipt) {
+                if (receipt.actor !== member || receipt.actorGeneration !== actorGeneration ||
+                    receipt.target !== target || receipt.targetGeneration !== body.target_generation ||
+                    receipt.durationSeconds !== body.duration_seconds) return error(409);
+                if (clock < receipt.until) revokeSessions(target);
+                const response = {
+                    member_id: target, target_generation: receipt.targetGeneration, until: receipt.until,
+                    revision: receipt.revision, retry: true
+                };
+                return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
+            }
+            if (!members.has(target) && !memberGenerations.has(target)) return error(403);
+            if (!members.has(target) || targetGeneration !== body.target_generation) return error(409);
+            const previous = timeouts.get(target);
+            const revision = previous && previous.generation === targetGeneration ? previous.revision + 1 : 0;
+            const until = clock + body.duration_seconds * 1000;
+            const row = { member: target, generation: targetGeneration, until, revision, requestId: body.request_id };
+            timeouts.set(target, row);
+            timeoutReceipts.set(body.request_id, {
+                actor: member, actorGeneration, target, targetGeneration,
+                durationSeconds: body.duration_seconds, until, revision, requestId: body.request_id
+            });
+            revokeSessions(target);
+            const response = { member_id: target, target_generation: targetGeneration, until, revision, retry: false };
+            return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
         }
         if (path === base + "/channels") {
             return [200, {
@@ -219,10 +285,12 @@ function fixture(t, options = {}) {
             if (raw) assert.equal(headers["Content-Type"], "application/json");
             if (login) assert.equal(headers.Authorization, undefined);
             const [status, doc] = login ? issuer(path, body) : host(path, method, body, headers.Authorization);
-            const response = Readable.from(doc ? [Buffer.from(JSON.stringify(doc))] : []);
+            const response = Readable.from(doc === undefined ? [] : [Buffer.from(JSON.stringify(doc))]);
             response.headers = { "content-type": "application/json" };
             response.statusCode = status;
-            if (options.delay === path) options.release = () => respond(response);
+            if (options.delay === path && (options.delayMethod === undefined || options.delayMethod === method)) {
+                options.release = () => respond(response);
+            }
             else respond(response);
         };
         return stream;
@@ -230,6 +298,9 @@ function fixture(t, options = {}) {
     return {
         requests, metadata, discovery, members, sessions, messages, attempts, consents,
         advanceOwnership(value = 1) { ownershipRevision += value; },
+        advanceClock(milliseconds) { clock += milliseconds; },
+        advanceGeneration(member) { memberGenerations.set(member, generation(member) + 1); revokeSessions(member); },
+        timeouts, timeoutReceipts,
         get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; }
     };
 }
@@ -240,4 +311,4 @@ const historyCursor = sequence => {
     return "mhc1." + payload.toString("base64url") + "." + Buffer.alloc(32, 1).toString("base64url");
 };
 
-export { native, ordinary, address, alice, bob, aliceVisit, bobVisit, origin, id, name, domain, first, base, fixture, historyCursor };
+export { native, ordinary, address, alice, bob, carol, aliceVisit, bobVisit, carolVisit, origin, id, name, domain, first, base, fixture, historyCursor };
