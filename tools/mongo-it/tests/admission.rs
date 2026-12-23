@@ -86,7 +86,7 @@ fn expected(
     expires: i64,
     winner: Option<&str>,
     other_joined: bool,
-) -> [(&'static str, Vec<Document>); 12] {
+) -> [(&'static str, Vec<Document>); 13] {
     let mut policies = vec![];
     let mut invites = vec![];
     let mut members = vec![];
@@ -99,6 +99,7 @@ fn expected(
     let proofs = vec![];
     let mut community_settings = vec![];
     let mut role_config = vec![];
+    let channel_tombstones = vec![];
     for (scope, uses, joined) in [
         (HOST, 1, winner),
         (OTHER_HOST, 2, other_joined.then_some("alice")),
@@ -155,6 +156,7 @@ fn expected(
         ("proofs", proofs),
         ("community_settings", community_settings),
         ("role_config", role_config),
+        ("channel_tombstones", channel_tombstones),
     ]
 }
 

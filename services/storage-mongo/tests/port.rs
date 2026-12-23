@@ -656,4 +656,45 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
     assert_eq!(persisted["channels"][0]["id"], "news");
     assert_eq!(persisted["channels"][1]["type"], "announcement");
     assert_eq!(persisted["channels"][1]["slowmode"], 30);
+
+    let removal = json!({
+        "op":"replace_channels","session":hash("catalog-owner-restart"),"revision":2,
+        "channels":[
+            {"id":"news","name":"News","type":"category","parentId":null,
+             "position":0,"topic":null,"slowmode":0,"overwrites":[]},
+            {"id":"chat","name":"chat","type":"text","parentId":null,
+             "position":1,"topic":"Open discussion","slowmode":30,"overwrites":[]},
+            {"id":"general","name":"general","type":"text","parentId":null,
+             "position":2,"topic":"Community chat","slowmode":0,"overwrites":[]}
+        ]
+    });
+    assert_eq!(port.send(removal), json!({"ok":true,"revision":3}));
+    drop(port);
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "catalog-owner-tombstone-restart", None))["active"] == true);
+    let tombstone = fixture
+        .database()
+        .collection::<Document>("channel_tombstones")
+        .find_one(doc! {"_id.channel":"announcements"})
+        .run()
+        .unwrap()
+        .unwrap();
+    assert_eq!(tombstone.get_i64("revision").unwrap(), 3);
+    port.reject(
+        json!({
+            "op":"replace_channels","session":hash("catalog-owner-tombstone-restart"),"revision":3,
+            "channels":[
+                {"id":"news","name":"News","type":"category","parentId":null,
+                 "position":0,"topic":null,"slowmode":0,"overwrites":[]},
+                {"id":"announcements","name":"announcements","type":"announcement",
+                 "parentId":"news","position":1,"topic":"Official updates","slowmode":30,
+                 "overwrites":[]},
+                {"id":"chat","name":"chat","type":"text","parentId":null,
+                 "position":2,"topic":"Open discussion","slowmode":30,"overwrites":[]},
+                {"id":"general","name":"general","type":"text","parentId":null,
+                 "position":3,"topic":"Community chat","slowmode":0,"overwrites":[]}
+            ]
+        }),
+        "conflict",
+    );
 }
