@@ -4,12 +4,12 @@ mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
 
-use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
+use fixture::{COMMUNITY, Checked, Fixture, ORIGIN, key};
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{DateTime, Document, doc},
     sync::Database,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Write},
@@ -470,8 +470,7 @@ fn durable_roles_update_permissions_atomically() {
         json!({"op":"roles","session":hash("role-b-restart")}),
         "denied",
     );
-    let member_channels =
-        port.send(json!({"op":"channels","session":hash("role-b-restart")}));
+    let member_channels = port.send(json!({"op":"channels","session":hash("role-b-restart")}));
     assert_eq!(member_channels["channels"][0]["canSend"], false);
     let mut denied = post("role-b-restart", "member denied");
     denied["nonce"] = json!("member-denied");
