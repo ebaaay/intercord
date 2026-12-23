@@ -28,9 +28,11 @@ import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
 import type { useReadState } from "./readState";
 import { bindList } from "./GuildChannels";
 import { DiscordSlot, Workspace } from "./Workspace";
+import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
 const settings = definePluginSettings({
     pins: { type: OptionType.CUSTOM, default: [] as Pin[] },
+    joinedCommunities: { type: OptionType.CUSTOM, default: {} as AccountBookmarks },
     manage: { type: OptionType.COMPONENT, component: ManagePins }
 });
 
@@ -215,15 +217,32 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     const [address, select] = useState("");
     const close = useCallback(() => select(""), []);
     const active = pins.find(pin => pin.address === address);
+    const rememberJoined = useCallback((host: { origin: string; id: string; name: string; }) => {
+        const bookmark = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "joined", new Date().toISOString());
+        const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
+        settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId, upsertCommunity(current, bookmark));
+    }, [pins, address, accountId]);
+    const rememberLeft = useCallback((host: { origin: string; id: string; name: string; }) => {
+        const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
+        const timestamp = new Date().toISOString();
+        const fallback = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "left", timestamp);
+        settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId,
+            markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
+    }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
             active={address === pin.address} open={() => select(pin.address)} />)}
         {active && accountId && <ErrorBoundary key={address} onError={close}>
-            <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)} />
+            <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)}
+                onJoined={rememberJoined} onLeft={rememberLeft} />
         </ErrorBoundary>}
     </>;
+}
+
+function pinForAddress(pins: readonly Pin[], address: string) {
+    return pins.find(pin => pin.address === address)?.address ?? address;
 }
 
 export default definePlugin({

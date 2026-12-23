@@ -3,7 +3,7 @@ const slugPattern = /^[a-z0-9-]{1,64}$/;
 const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const labelPattern = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-function domainName(host: string) {
+export function domainName(host: string) {
     // Reject URL syntax before using the platform's IDNA and IPv4 normalization.
     if (!host || /[\s\p{Cc}\\/:@%?#\[\]]/u.test(host)) throw new Error("Invalid domain");
     const domain = new URL(`https://${host}`).hostname;

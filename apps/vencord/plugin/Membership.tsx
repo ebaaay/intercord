@@ -66,12 +66,14 @@ interface Props {
     accountId: string;
     address: string;
     onClose: () => void;
+    onJoined?: (host: Destination) => void;
+    onLeft?: (host: Destination) => void;
     children: (session?: MemberVisit) => ReactNode;
 }
 
 // The native bridge owns verification, proof, admission and host credentials.
 // Each prompt, click and asynchronous result also belongs to one visible visit.
-function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, "children">,
+function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLeft }: Omit<Props, "children">,
     display: (view: View) => void, retry: () => void, required: { current: boolean; },
     beginFocus?: (owner: Parameters<typeof captureAdmissionFocus>[1]) => ReturnType<typeof captureAdmissionFocus>) {
     const visit = crypto.randomUUID();
@@ -169,6 +171,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
         }
 
         admissionFocus?.approve();
+        try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
         let confirmation: Prompt | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
@@ -211,9 +214,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose }: Omit<Props, 
                         if (current !== screen || confirmation !== dialog) return;
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
-                        if (current !== waiting) return;
-                        if (left === true) ended("Left community", "Your sidebar shortcut is still available.");
-                        else ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
+                        if (left === true) {
+                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            if (current !== waiting) return;
+                            ended("Left community", "Your sidebar shortcut is still available.");
+                        }
+                        else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
                     } }
                 };
                 confirmation = dialog;
@@ -380,7 +386,7 @@ function LeaveDialog({ screen }: { screen: Prompt; }) {
     </dialog>;
 }
 
-export function Membership({ address, accountId, onClose, children }: Props) {
+export function Membership({ address, accountId, onClose, onJoined, onLeft, children }: Props) {
     const required = useRef(false);
     const region = useRef<HTMLElement | null>(null);
     const focus = useRef<ReturnType<typeof captureAdmissionFocus>>(undefined);
@@ -390,6 +396,12 @@ export function Membership({ address, accountId, onClose, children }: Props) {
     }, []);
     const [attempt, retry] = useState(0);
     const [view, display] = useState<View>();
+    const joinedRef = useRef(onJoined);
+    const leftRef = useRef(onLeft);
+    joinedRef.current = onJoined;
+    leftRef.current = onLeft;
+    const reportJoined = useCallback((host: Destination) => joinedRef.current?.(host), []);
+    const reportLeft = useCallback((host: Destination) => leftRef.current?.(host), []);
     useLayoutEffect(() => {
         if (!membership) return;
         function dismiss() {
@@ -397,9 +409,9 @@ export function Membership({ address, accountId, onClose, children }: Props) {
             onClose();
             pin?.focus();
         }
-        return openVisit(membership, { accountId, address, onClose: dismiss }, display, () => retry(i => i + 1), required, owner =>
+        return openVisit(membership, { accountId, address, onClose: dismiss, onJoined: reportJoined, onLeft: reportLeft }, display, () => retry(i => i + 1), required, owner =>
             focus.current = region.current ? captureAdmissionFocus(region.current, owner) : undefined);
-    }, [address, accountId, onClose, attempt]);
+    }, [address, accountId, onClose, reportJoined, reportLeft, attempt]);
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}
