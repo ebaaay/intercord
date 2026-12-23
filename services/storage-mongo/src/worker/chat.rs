@@ -251,6 +251,12 @@ impl Store<'_> {
         Ok(seq)
     }
 
+    fn load_message(&self, row: &Document, channel: &str) -> MongoResult<(i64, Message)> {
+        let key = row.get_document("_id").map_err(|_| corrupt())?;
+        let seq = key.get_i64("seq").map_err(|_| corrupt())?;
+        Ok((seq, self.message(row, channel, seq)?))
+    }
+
     fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
         exact_key(row, self.message_key(channel, seq))?;
         let message_id = seq.to_string();
@@ -275,37 +281,93 @@ impl Store<'_> {
         })
     }
 
+    fn newest_messages(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> MongoResult<Vec<(i64, Message)>> {
+        let filter = match before {
+            Some(before) if before > 0 => doc! {
+                "_id": {"$gte":self.message_key(channel, 1), "$lt":self.message_key(channel, before)}
+            },
+            Some(_) => return Err(corrupt()),
+            None => self.message_bounds(channel),
+        };
+        let mut cursor = self
+            .db
+            .collection::<Document>("messages")
+            .find(filter)
+            .sort(doc! {"_id":-1})
+            .limit(limit)
+            .session(&mut *session)
+            .run()?;
+        let mut messages = Vec::new();
+        let mut previous = None;
+        for row in cursor.iter(session) {
+            let (seq, msg) = self.load_message(&row?, channel)?;
+            if previous.is_some_and(|last| seq >= last) {
+                return Err(corrupt());
+            }
+            previous = Some(seq);
+            messages.push((seq, msg));
+        }
+        Ok(messages)
+    }
+
     pub(super) fn history(&self, session: &mut ClientSession, channel: &str) -> MongoResult<Value> {
         let mut people = self.roster(session)?;
         // The shared counter remains the liveness/fence check even though a
         // channel's positions are derived from its own message keys.
         let _ = self.counter(session)?;
-        let latest = self.channel_latest(session, channel)?;
-        let mut messages = Vec::new();
-        let mut cursor = self
-            .db
-            .collection::<Document>("messages")
-            .find(self.message_bounds(channel))
-            .sort(doc! {"_id":-1})
-            .limit(PAGE)
-            .session(&mut *session)
-            .run()?;
-        for row in cursor.iter(session) {
-            let msg = self.message(&row?, channel, latest - messages.len() as i64)?;
-            // Keep departed authors identifiable in retained history without
-            // turning the directory into a list of all prior memberships.
-            *people.get_mut(&msg.author_id).ok_or_else(corrupt)? = true;
-            messages.push(msg);
-        }
-        if messages.len() as i64 != latest.min(PAGE) {
-            return Err(corrupt());
-        }
+        let mut messages = self.newest_messages(session, channel, None, PAGE)?;
         messages.reverse();
+        let messages: Vec<_> = messages
+            .into_iter()
+            .map(|(_, msg)| {
+                // Keep departed authors identifiable in retained history without
+                // turning the directory into a list of all prior memberships.
+                *people.get_mut(&msg.author_id).ok_or_else(corrupt)? = true;
+                Ok(msg)
+            })
+            .collect::<MongoResult<_>>()?;
         let members: Vec<_> = people
             .into_iter()
             .filter_map(|(id, show)| show.then_some(id))
             .collect();
         Ok(json!({"ok":true, "members":members, "messages":messages}))
+    }
+
+    pub(super) fn history_page(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        before: Option<i64>,
+    ) -> MongoResult<Value> {
+        let members = self.active_members(session)?;
+        // The shared counter remains the liveness/fence check.
+        let _ = self.counter(session)?;
+        let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
+        let has_more = rows.len() > PAGE as usize;
+        rows.truncate(PAGE as usize);
+        // Even when rows were deleted, the oldest selected row is a durable
+        // keyset cursor for the next older page.
+        let next_before = has_more.then(|| rows.last().map(|(seq, _)| *seq)).flatten();
+        let mut authors = BTreeSet::new();
+        let mut messages = Vec::with_capacity(rows.len());
+        for (_, msg) in rows.into_iter().rev() {
+            authors.insert(msg.author_id.clone());
+            messages.push(msg);
+        }
+        let authors: Vec<_> = authors.into_iter().collect();
+        Ok(json!({
+            "ok":true,
+            "members":members,
+            "authors":authors,
+            "messages":messages,
+            "nextBefore":next_before
+        }))
     }
 
     pub(super) fn post(
