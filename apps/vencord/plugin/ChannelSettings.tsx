@@ -22,19 +22,25 @@ export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModa
     const [saving, setSaving] = useState(false);
     const [message, setMessage] = useState<string>();
 
-    async function load() {
+    async function load(): Promise<boolean> {
         setLoading(true);
         setMessage(undefined);
         try {
             const result = await session.ownerChannels();
             if (!result) {
+                setRevision(undefined);
+                setChannels([]);
                 setMessage("You are no longer the community owner.");
-                return;
+                return false;
             }
             setRevision(result.revision);
             setChannels(result.channels.map(draft));
+            return true;
         } catch {
+            setRevision(undefined);
+            setChannels([]);
             setMessage("Could not load the owner channel catalog.");
+            return false;
         } finally {
             setLoading(false);
         }
@@ -49,13 +55,17 @@ export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModa
         const result = await session.replaceChannels(revision, channels).catch(() => ({ state: "indeterminate" as const }));
         if (result.state === "saved") {
             setMessage("Saved. Refreshing the authoritative catalog.");
-            await load();
-            onSaved?.();
+            if (await load()) onSaved?.();
         } else if (result.state === "conflict") {
-            await load();
-            setMessage("The catalog changed elsewhere. The authoritative catalog was reloaded.");
+            setMessage(await load()
+                ? "The catalog changed elsewhere. The authoritative catalog was reloaded."
+                : "The catalog changed elsewhere, but the authoritative catalog could not be reloaded.");
         } else if (result.state === "denied" || result.state === "unauthorized") {
+            setRevision(undefined);
+            setChannels([]);
             setMessage("Owner access is no longer available.");
+        } else if (result.state === "invalid") {
+            setMessage("The channel metadata is invalid. Correct the highlighted values and try again.");
         } else {
             setMessage("The save outcome is unknown. Reload before trying again.");
         }

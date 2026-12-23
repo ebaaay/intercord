@@ -1,4 +1,4 @@
-import { identifier, record } from "./validation";
+import { identifier, label, record } from "./validation";
 
 export type ChannelKind = "category" | "text" | "announcement";
 
@@ -44,17 +44,14 @@ function integer(value: unknown, max: number) {
     return value;
 }
 
-function nullableText(value: unknown, max: number) {
-    if (value === null) return null;
+function text(value: unknown, max: number, nullable: false): string;
+function text(value: unknown, max: number, nullable: true): string | null;
+function text(value: unknown, max: number, nullable: boolean): string | null {
+    if (nullable && value === null) return null;
     if (typeof value !== "string") throw new Error("Invalid channel text");
-    const text = value.trim();
-    if (!text) return null;
-    // These controls are forbidden in names and topics because they alter display or parsing.
-    // eslint-disable-next-line no-control-regex
-    if (Array.from(text).length > max || /[\u0000-\u001f\u007f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(text)) {
-        throw new Error("Invalid channel text");
-    }
-    return text;
+    if (nullable && !value.trim()) return null;
+    label(value, max);
+    return value;
 }
 
 function parseRaw(value: unknown): RawChannel {
@@ -62,9 +59,8 @@ function parseRaw(value: unknown): RawChannel {
         throw new Error("Invalid owner channel");
     }
     const id = identifier(value.id);
-    const name = nullableText(value.name, 100);
-    if (!name) throw new Error("Invalid owner channel name");
-    const topic = value.type === "category" ? null : nullableText(value.topic, 1024);
+    const name = text(value.name, 100, false);
+    const topic = value.type === "category" ? null : text(value.topic, 1024, true);
     const parentId = value.parentId === null ? null : identifier(value.parentId);
     const permissionsMode = value.permissionsMode === "category" ? "category" : value.permissionsMode === "custom" ? "custom" : undefined;
     if (!permissionsMode || !Array.isArray(value.overwrites)) throw new Error("Invalid owner channel permissions");
@@ -97,28 +93,27 @@ export function serializeChannels(raw: RawChannel[], edits: EditableChannel[]) {
     const existing = new Map(raw.map(channel => [channel.id, channel]));
     if (edits.length !== raw.length || edits.length < 1 || edits.length > 200 ||
         new Set(edits.map(channel => channel.id)).size !== edits.length ||
+        edits.some((channel, index) => channel.id !== raw[index]?.id) ||
         edits.some(channel => !existing.has(channel.id))) {
         throw new Error("Invalid channel edit set");
     }
     if (raw.some(channel => !edits.some(edit => edit.id === channel.id))) throw new Error("Invalid channel edit set");
     const categories = new Set(edits.filter(channel => channel.type === "category").map(channel => channel.id));
-    const next = edits.map((edit, position) => {
+    const next = edits.map(edit => {
         const old = existing.get(edit.id);
         if (!old || (edit.type !== "category" && edit.type !== "text" && edit.type !== "announcement") || edit.type !== old.type) {
             throw new Error("Invalid channel edit");
         }
         const parentId = edit.parentId === null ? null : identifier(edit.parentId);
-        const name = nullableText(edit.name, 100);
-        if (!name) throw new Error("Invalid channel name");
+        const name = text(edit.name, 100, false);
         if (edit.type === "category" && (parentId !== null || edit.topic !== null || edit.slowmode !== 0)) throw new Error("Invalid category edit");
         if (edit.type !== "category" && parentId !== null && !categories.has(parentId)) throw new Error("Invalid channel parent");
         if (edit.id === "general" && edit.type !== "text") throw new Error("The general channel must remain text");
         const permissionsMode = old.permissionsMode;
-        const overwrites = old.overwrites;
         return {
             id: identifier(edit.id), name, type: edit.type, parentId: edit.type === "category" ? null : parentId,
-            position, topic: edit.type === "category" ? null : nullableText(edit.topic, 1024),
-            slowmode: integer(edit.slowmode, 21_600), permissionsMode, overwrites
+            position: old.position, topic: edit.type === "category" ? null : text(edit.topic, 1024, true),
+            slowmode: integer(edit.slowmode, 21_600), permissionsMode
         };
     });
     return next;

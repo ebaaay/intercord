@@ -32,7 +32,7 @@ test("serializes edits while preserving permission metadata and dense ordering",
     })));
     assert.deepEqual(wire.map(channel => channel.position), [0, 1]);
     assert.equal(wire[1].permissionsMode, "category");
-    assert.deepEqual(wire[0].overwrites, [{ id: "everyone" }]);
+    assert.equal("overwrites" in wire[0], false);
 });
 
 test("rejects invalid parents and conversion of general", () => {
@@ -49,4 +49,31 @@ test("metadata edits cannot create, remove, or change channel kinds", () => {
     assert.throws(() => serializeChannels(raw, edits.slice(1)), /edit set/);
     assert.throws(() => serializeChannels(raw, edits.map(channel => ({ ...channel, id: "new-channel" }))), /edit set/);
     assert.throws(() => serializeChannels(raw, edits.map(channel => channel.id === "general" ? { ...channel, type: "announcement" } : channel)), /edit/);
+});
+
+test("metadata edits preserve stored positions and authoritative text", () => {
+    const unsorted = {
+        revision: 4,
+        channels: [
+            { ...catalog.channels[1], name: " general ", topic: " Topic " },
+            { ...catalog.channels[0], name: " News " }
+        ]
+    };
+    const parsed = parseOwnerChannels(unsorted);
+    assert.equal(parsed.snapshot.channels[0].name, " general ");
+    const wire = serializeChannels(parsed.raw, parsed.snapshot.channels);
+    assert.deepEqual(wire.map(channel => channel.position), [1, 0]);
+    assert.equal(wire[0].name, " general ");
+    assert.equal("overwrites" in wire[0], false);
+});
+
+test("metadata text rejects C1 controls and lone surrogates", () => {
+    assert.throws(() => parseOwnerChannels({
+        ...catalog,
+        channels: catalog.channels.map(channel => channel.id === "general" ? { ...channel, name: "bad\u0080" } : channel)
+    }));
+    assert.throws(() => parseOwnerChannels({
+        ...catalog,
+        channels: catalog.channels.map(channel => channel.id === "general" ? { ...channel, topic: "bad\ud800" } : channel)
+    }));
 });

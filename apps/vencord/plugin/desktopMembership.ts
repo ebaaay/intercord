@@ -355,7 +355,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 catalog = await ownerCatalog(memberId);
                 if (!catalog) return { state: "denied" };
                 if (catalog.snapshot.revision !== expectedRevision) return { state: "conflict" };
-                let channels: RawChannel[];
+                let channels: ReturnType<typeof serializeChannels>;
                 try {
                     channels = serializeChannels(catalog.raw, edits);
                 } catch {
