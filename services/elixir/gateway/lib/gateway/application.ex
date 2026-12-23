@@ -17,7 +17,7 @@ defmodule Intercord.Gateway.Application do
 
         config ->
           Application.put_env(:gateway, :membership, config)
-          [{MemberStore, Map.take(config, [:origin, :community, :executable])}, Endpoint]
+          [{MemberStore, Map.take(config, [:origin, :community, :executable])}, LiveFeed, Endpoint]
       end
 
     # A store restart can straddle a durable write and its notification.

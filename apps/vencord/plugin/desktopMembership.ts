@@ -31,6 +31,16 @@ type MemberRequest = {
     signal: AbortSignal;
 };
 
+export interface MemberLiveHandlers {
+    message(text: string): void;
+    close(code?: number): void;
+}
+
+export interface MemberLiveSocket {
+    send(text: string): void;
+    close(): void;
+}
+
 function validInvite(invite: unknown): invite is string {
     return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
 }
@@ -41,6 +51,8 @@ interface Driver {
     configured: (domain: string) => boolean;
     identify: (target: Destination, signal: AbortSignal) => Promise<{ memberId: string; proof: string; }>;
     request: (origin: string, request: MemberRequest) => Promise<unknown>;
+    watch: (origin: string, path: string, credential: string, signal: AbortSignal,
+        handlers: MemberLiveHandlers) => MemberLiveSocket;
 }
 
 function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number) {
@@ -66,9 +78,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let offer: ReturnType<typeof admission> | undefined;
     let consentRequest: Promise<OwnershipConsent> | undefined;
     let transferRequest: Promise<OwnershipTransfer> | undefined;
+    const liveSockets = new Set<MemberLiveSocket>();
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
+        for (const socket of liveSockets) socket.close();
+        liveSockets.clear();
         active?.logout();
         active = undefined;
         offer = undefined;
@@ -105,8 +120,9 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             throw error;
                         }
                     }
-                    if (hostname !== host || (path !== base + "/channels" && path !== "/v1/channels/general/messages") ||
-                        (write && (write.method !== "POST" || path !== "/v1/channels/general/messages" || "replyTo" in write.body))) {
+                    const channelMessages = /^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path);
+                    if (hostname !== host || (path !== base + "/channels" && !channelMessages) ||
+                        (write && (write.method !== "POST" || !channelMessages || "replyTo" in write.body))) {
                         stop("disconnected");
                         throw new Error("Unsupported member request");
                     }
@@ -246,6 +262,26 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             return false;
         }
         return true;
+    }
+
+    function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let socket: MemberLiveSocket | undefined;
+        if (!active?.use(credential => {
+            socket = driver.watch(origin, path, credential, deadline, handlers);
+        }) || !socket) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        const liveSocket = socket;
+        liveSockets.add(liveSocket);
+        return {
+            send: text => liveSocket.send(text),
+            close: () => {
+                liveSockets.delete(liveSocket);
+                liveSocket.close();
+            }
+        };
     }
 
     async function ownership(memberId: string) {
@@ -390,7 +426,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, consent, transfer, chat: () => {
+    return { start, status, stop, revoke, ownership, consent, transfer, watch, chat: () => {
         const current = status();
         return current.state === "active" ? active?.chat : undefined;
     } };
@@ -491,6 +527,13 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.transfer(status.memberId, target);
+        },
+        watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") throw new Error("No member session");
+            return session.watch(path, handlers);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);

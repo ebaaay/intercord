@@ -17,7 +17,7 @@ import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
-import { api as Native, live, type OwnershipState } from "./api";
+import { api as Native, directoryLive, live, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
@@ -818,6 +818,29 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             document.removeEventListener("visibilitychange", check);
         };
     }, [address, source, session]);
+
+    useEffect(() => {
+        if (!source || !session || !directoryLive) return;
+        const key = `${source.origin}:${source.id}:${session.visit}`;
+        let stopped = false;
+        const next = async () => {
+            try {
+                let notice = await directoryLive.watchDirectory(key, session.visit, source.origin, source.id);
+                while (!stopped && notice !== "closed" && notice !== "revoked") {
+                    refreshDirectory.current();
+                    notice = await directoryLive.nextDirectoryUpdate(key);
+                }
+                if (!stopped && notice === "revoked") session.disconnect();
+            } catch {
+                // Polling remains active when the optional live catalog route is unavailable.
+            }
+        };
+        void next();
+        return () => {
+            stopped = true;
+            directoryLive.unwatchDirectory(key);
+        };
+    }, [source, session]);
 
     useEffect(() => {
         let stopped = false;

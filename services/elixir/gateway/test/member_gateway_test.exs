@@ -441,9 +441,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "session" => sha(token),
              "channels" =>
                Enum.map(catalog, fn channel ->
-                 channel
-                 |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
-                 |> Map.put("overwrites", [])
+                 Map.new(channel, fn {key, value} -> {Atom.to_string(key), value} end)
                end)
            }
 
