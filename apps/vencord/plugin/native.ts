@@ -106,8 +106,8 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
                         member && response.statusCode === 413 ? TooLargeResponse :
-                        member && response.statusCode === 422 ? InvalidResponse :
-                        member && response.statusCode === 409 ? NonceConflict : Error;
+                            member && response.statusCode === 422 ? InvalidResponse :
+                                member && response.statusCode === 409 ? NonceConflict : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
