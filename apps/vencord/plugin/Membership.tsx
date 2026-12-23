@@ -171,7 +171,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         }
 
         admissionFocus?.approve();
-        onJoined?.(host);
+        try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
         let confirmation: Prompt | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
@@ -214,12 +214,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                         if (current !== screen || confirmation !== dialog) return;
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
-                        if (current !== waiting) return;
                         if (left === true) {
-                            onLeft?.(host);
+                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
                         }
-                        else ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
+                        else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
                     } }
                 };
                 confirmation = dialog;
@@ -396,6 +396,12 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     }, []);
     const [attempt, retry] = useState(0);
     const [view, display] = useState<View>();
+    const joinedRef = useRef(onJoined);
+    const leftRef = useRef(onLeft);
+    joinedRef.current = onJoined;
+    leftRef.current = onLeft;
+    const reportJoined = useCallback((host: Destination) => joinedRef.current?.(host), []);
+    const reportLeft = useCallback((host: Destination) => leftRef.current?.(host), []);
     useLayoutEffect(() => {
         if (!membership) return;
         function dismiss() {
@@ -403,9 +409,9 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
             onClose();
             pin?.focus();
         }
-        return openVisit(membership, { accountId, address, onClose: dismiss, onJoined, onLeft }, display, () => retry(i => i + 1), required, owner =>
+        return openVisit(membership, { accountId, address, onClose: dismiss, onJoined: reportJoined, onLeft: reportLeft }, display, () => retry(i => i + 1), required, owner =>
             focus.current = region.current ? captureAdmissionFocus(region.current, owner) : undefined);
-    }, [address, accountId, onClose, onJoined, onLeft, attempt]);
+    }, [address, accountId, onClose, reportJoined, reportLeft, attempt]);
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}

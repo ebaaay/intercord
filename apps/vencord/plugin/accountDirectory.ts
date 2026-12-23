@@ -1,4 +1,5 @@
 import { parseAddress } from "./protocol.ts";
+import { snowflake } from "./validation.ts";
 
 export type JoinedCommunity = {
     origin: string;
@@ -32,15 +33,17 @@ export class AccountDirectoryConflict extends Error {
     }
 }
 
-const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const idPattern = /^[A-Za-z0-9_-]{1,128}$/;
+const slugPattern = /^[a-z0-9-]{1,64}$/;
 const memberNamePattern = /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
+const timestampPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function validOrigin(value: unknown): value is string {
     if (typeof value !== "string") return false;
     try {
         const url = new URL(value);
-        return url.protocol === "https:" && !url.username && !url.password && !url.pathname.slice(1) &&
-            !url.search && !url.hash && !!url.hostname;
+        return url.protocol === "https:" && value === url.origin && !url.username && !url.password &&
+            !!url.hostname;
     } catch {
         return false;
     }
@@ -56,9 +59,13 @@ function validBookmark(value: unknown): value is JoinedCommunity {
         typeof row.communityId !== "string" || !idPattern.test(row.communityId) ||
         typeof row.name !== "string" || !row.name.trim() || row.name.length > 100 || memberNamePattern.test(row.name) ||
         !["joined", "left", "offline"].includes(row.state as string) || typeof row.lastSeen !== "string") return false;
-    if ("slug" in row && (typeof row.slug !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(row.slug))) return false;
+    if ("slug" in row && (typeof row.slug !== "string" || !slugPattern.test(row.slug))) return false;
     try {
-        if (Number.isNaN(Date.parse(row.lastSeen))) return false;
+        const address = row.domain + ("slug" in row ? "/" + row.slug : "");
+        const parsed = parseAddress(address);
+        if (parsed.domain !== row.domain || !timestampPattern.test(row.lastSeen) || new Date(row.lastSeen).toISOString() !== row.lastSeen) return false;
+        const origin = new URL(row.origin);
+        if (origin.hostname !== row.domain) return false;
     } catch {
         return false;
     }
@@ -66,6 +73,7 @@ function validBookmark(value: unknown): value is JoinedCommunity {
 }
 
 export function parseAccountDirectory(document: unknown, accountId: string): AccountDirectoryDocument {
+    accountKey(accountId);
     if (!document || typeof document !== "object") throw new Error("Invalid account directory");
     const row = document as Record<string, unknown>;
     const keys = Object.keys(row).sort().join(",");
@@ -95,8 +103,7 @@ function key(row: JoinedCommunity) {
 }
 
 function accountKey(accountId: string) {
-    if (!/^[0-9]{1,32}$/.test(accountId)) throw new Error("Invalid account ID");
-    return accountId;
+    try { return snowflake(accountId); } catch { throw new Error("Invalid account ID"); }
 }
 
 export function accountBookmarks(value: unknown, accountId: string): JoinedCommunity[] {
@@ -104,7 +111,7 @@ export function accountBookmarks(value: unknown, accountId: string): JoinedCommu
     if (Array.isArray(value)) {
         return parseAccountDirectory({ version: 1, accountId, communities: value }, accountId).communities;
     }
-    if (!value || typeof value !== "object" || Object.keys(value).some(id => !/^\d{1,32}$/.test(id))) {
+    if (!value || typeof value !== "object" || Object.keys(value).some(id => { try { accountKey(id); return false; } catch { return true; } })) {
         throw new Error("Invalid account bookmarks");
     }
     const rows = (value as Record<string, unknown>)[accountId];
@@ -119,7 +126,8 @@ export function setAccountBookmarks(value: unknown, accountId: string, communiti
     const current = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
     const result: AccountBookmarks = {};
     for (const [id, rows] of Object.entries(current)) {
-        if (!/^\d{1,32}$/.test(id) || !Array.isArray(rows)) throw new Error("Invalid account bookmarks");
+        accountKey(id);
+        if (!Array.isArray(rows)) throw new Error("Invalid account bookmarks");
         result[id] = parseAccountDirectory({ version: 1, accountId: id, communities: rows }, id).communities;
     }
     result[accountId] = checked;
@@ -153,6 +161,7 @@ export function mergeAccountDirectory(local: AccountDirectoryDocument, remote: A
         merged.set(key(row), previous ? newer(row, previous) : row);
     }
     const communities = [...merged.values()].sort((a, b) => key(a).localeCompare(key(b)));
+    if (communities.length > 1024) throw new Error("Account directory is too large");
     return { version: 1, accountId: local.accountId, communities, revision: remote.revision ?? 0 };
 }
 
@@ -174,7 +183,7 @@ export async function syncAccountDirectory(accountId: string, local: AccountDire
 
 function directoryOrigin(endpoint: string) {
     const url = new URL(endpoint);
-    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) {
+    if (url.protocol !== "https:" || endpoint !== url.origin || url.username || url.password) {
         throw new Error("Account directory endpoint must be a bare HTTPS origin");
     }
     return url;
@@ -183,9 +192,28 @@ function directoryOrigin(endpoint: string) {
 async function jsonResponse(response: Response) {
     if (response.status === 409) throw new AccountDirectoryConflict();
     if (!response.ok) throw new Error(`Account directory request failed (${response.status})`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > 256 * 1024) throw new Error("Account directory response is too large");
-    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    const max = 256 * 1024;
+    const length = response.headers.get("content-length");
+    if (length && (!/^\d+$/.test(length) || Number(length) > max)) throw new Error("Account directory response is too large");
+    if (!response.body) throw new Error("Account directory response has no body");
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+        while (true) {
+            const next = await reader.read();
+            if (next.done) break;
+            size += next.value.byteLength;
+            if (size > max) throw new Error("Account directory response is too large");
+            chunks.push(next.value);
+        }
+    } finally {
+        reader.releaseLock();
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
 }
 
 export function httpAccountDirectory(endpoint: string, fetcher: typeof fetch = fetch): AccountDirectoryTransport {
@@ -193,11 +221,11 @@ export function httpAccountDirectory(endpoint: string, fetcher: typeof fetch = f
     const path = (accountId: string) => `${origin}/v1/accounts/${encodeURIComponent(accountId)}/communities`;
     return {
         async load(accountId, signal) {
-            return jsonResponse(await fetcher(path(accountId), { method: "GET", credentials: "include", redirect: "error", signal }));
+            return jsonResponse(await fetcher(path(accountId), { method: "GET", credentials: "include", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", signal }));
         },
         async save(accountId, document, expectedRevision, signal) {
             return jsonResponse(await fetcher(path(accountId), {
-                method: "PUT", credentials: "include", redirect: "error", signal,
+                method: "PUT", credentials: "include", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer", signal,
                 headers: { "content-type": "application/json", "if-match": `"${expectedRevision}"` },
                 body: JSON.stringify(document)
             }));
@@ -212,10 +240,11 @@ export function upsertCommunity(communities: readonly JoinedCommunity[], next: J
     return [...result, next];
 }
 
-export function markCommunityLeft(communities: readonly JoinedCommunity[], origin: string, communityId: string, lastSeen: string): JoinedCommunity[] {
+export function markCommunityLeft(communities: readonly JoinedCommunity[], origin: string, communityId: string, lastSeen: string,
+    fallback?: Omit<JoinedCommunity, "origin" | "communityId" | "state" | "lastSeen">): JoinedCommunity[] {
     const current = communities.find(row => row.origin === origin && row.communityId === communityId);
-    if (!current) return [...communities];
-    return upsertCommunity(communities, { ...current, state: "left", lastSeen });
+    return upsertCommunity(communities, current ? { ...current, state: "left", lastSeen } :
+        { ...fallback, origin, communityId, state: "left", lastSeen } as JoinedCommunity);
 }
 
 export function bookmarkFromAddress(address: string, origin: string, communityId: string, name: string, state: JoinedCommunity["state"], lastSeen: string): JoinedCommunity {

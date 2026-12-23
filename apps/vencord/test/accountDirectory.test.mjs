@@ -5,7 +5,7 @@ import { AccountDirectoryConflict, accountBookmarks, bookmarkFromAddress, httpAc
 
 const account = "123456789012345678";
 const origin = "https://chat.example";
-const id = "0194ad36-298f-7b7a-aee5-a860e50fef23";
+const id = "retro";
 const now = "2026-12-23T00:00:00.000Z";
 
 function bookmark(overrides = {}) {
@@ -31,6 +31,13 @@ test("leave creates a tombstone and preserves an offline bookmark", () => {
     assert.equal(left[0].state, "left");
     const offline = bookmarkFromAddress("chat.example/retro", origin, id, "Retro Games", "offline", now);
     assert.equal(upsertCommunity(left, offline)[0].state, "offline");
+});
+
+test("leave creates a tombstone when local settings have no bookmark", () => {
+    const left = markCommunityLeft([], origin, id, now, {
+        domain: "chat.example", slug: "retro", name: "Retro Games"
+    });
+    assert.deepEqual(left, [bookmark({ state: "left" })]);
 });
 
 test("bookmark address parsing keeps slug separate from immutable community identity", () => {
@@ -84,6 +91,7 @@ test("HTTP directory transport pins a bare HTTPS origin and sends revision condi
     assert.equal(requests[0][0], `https://directory.example/v1/accounts/${account}/communities`);
     assert.equal(requests[1][1].headers["if-match"], '"7"');
     assert.throws(() => httpAccountDirectory("https://directory.example/path"), /bare HTTPS/);
+    assert.throws(() => httpAccountDirectory("https://DIRECTORY.example"), /bare HTTPS/);
 });
 
 test("account bookmark storage is scoped to the active Discord account", () => {
