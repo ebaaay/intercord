@@ -1,0 +1,77 @@
+# ScyllaDB adapter contract
+
+This is the storage contract for a future ScyllaDB adapter. It follows the
+public Discord storage evidence and the same observable behavior as the
+verified MongoDB adapter. It does not advertise ScyllaDB support until the
+adapter and contract suite exist.
+
+## Message history
+
+Partition messages by immutable scope, channel and a static UTC bucket.
+Cluster by an unsigned decimal Snowflake or an Intercord sortable ID. The
+partition key must remain bounded even for a hot channel.
+
+```sql
+CREATE TABLE messages_by_channel_bucket (
+    origin text,
+    community text,
+    channel text,
+    bucket date,
+    message_id text,
+    author text,
+    content text,
+    created_at timestamp,
+    payload_hash text,
+    PRIMARY KEY ((origin, community, channel, bucket), message_id)
+) WITH CLUSTERING ORDER BY (message_id DESC);
+```
+
+The adapter walks buckets through an opaque cursor. It merges pages by
+`message_id`, removes duplicates, and returns at most the requested page size.
+It never assumes that adjacent buckets are transactionally isolated.
+
+## Nonce reservation
+
+Reserve a nonce with a conditional insert. The reservation stores the stable
+message ID, bucket and content hash. An identical retry reads the same result.
+A changed payload is a conflict. If the reservation and message write are
+interrupted, a repair worker reconciles the reservation with the message row
+before acknowledging a retry.
+
+```sql
+CREATE TABLE message_nonces (
+    origin text,
+    community text,
+    channel text,
+    author text,
+    nonce text,
+    message_id text,
+    bucket date,
+    payload_hash text,
+    PRIMARY KEY ((origin, community, channel, author), nonce)
+);
+```
+
+## Durable events
+
+Every committed message, channel, role, membership and moderation change gets
+a deterministic event ID. Store the outbox by scope and event sequence, then
+publish asynchronously with idempotent consumers. Search and Gateway consumers
+must retry the same event ID and must recheck current visibility before
+returning data.
+
+## Permission and membership rows
+
+Keep member identity composite and bind role assignments and member overrides
+to the active membership generation. Store permission masks as decimal strings
+or unsigned-compatible text and overrides as separate allow and deny values.
+Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
+category name never acts as an identity.
+
+## Migration gate
+
+The adapter remains disabled until it passes the Mongo contract suite for
+concurrent nonce reuse, crash recovery, paging across buckets, permission
+revocation during replay, event deduplication and restore. A cutover requires
+dual-write validation, sampled dual reads, durable checkpoints and an explicit
+operator verification of IDs, counts, permissions and attachment references.

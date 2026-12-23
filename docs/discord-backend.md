@@ -1,5 +1,7 @@
 # External servers for Vencord
 
+For the current sourced storage, clone and Rust-client research, see [external-backend-research.md](external-backend-research.md). This document retains the earlier client-shell and first-release notes.
+
 ## What runs locally
 
 I inspected the installed Canary 1.0.1413 desktop core as a read-only ASAR. The running executable path matched this version. The REA static provider was unavailable, so I used a direct archive reader. These are local evidence labels, not REA IDs.
