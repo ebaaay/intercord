@@ -62,6 +62,14 @@ The selected deployment strategy is documented in [storage-decisions.md](storage
 
 ## Channels and posts
 
+The first durable channel slice stores a revisioned catalog separately from
+message rows. Categories, text channels and announcement channels have stable
+IDs, explicit positions, optional category parents, bounded topics and
+slowmode. Owner-only replacement uses the same Mongo transaction fence as
+other community settings. Permission-overwrite synchronization and routing
+message history to newly created channels remain follow-up work in this
+increment.
+
 | Type | Behavior |
 |---|---|
 | Category | Groups channels and supplies synced permission defaults |
