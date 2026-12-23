@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 
-pub(super) const CHANNEL: &str = "general";
 const PAGE: i64 = 50;
 
 pub(super) fn valid_content(s: &str) -> bool {
@@ -153,29 +152,29 @@ impl Store<'_> {
         self.advance(session, current, doc! {"departures":1_i64})
     }
 
-    fn channel_key(&self) -> Document {
+    fn channel_key(&self, channel: &str) -> Document {
         let mut key = rows::key(self.scope);
-        key.insert("channel", CHANNEL);
+        key.insert("channel", channel);
         key
     }
 
-    fn message_key(&self, seq: i64) -> Document {
-        let mut key = self.channel_key();
+    fn message_key(&self, channel: &str, seq: i64) -> Document {
+        let mut key = self.channel_key(channel);
         key.insert("seq", seq);
         key
     }
 
-    fn message_bounds(&self) -> Document {
-        doc! {"_id":{"$gte":self.message_key(1),"$lte":self.message_key(i64::MAX)}}
+    fn message_bounds(&self, channel: &str) -> Document {
+        doc! {"_id":{"$gte":self.message_key(channel, 1),"$lte":self.message_key(channel, i64::MAX)}}
     }
 
     /// The highest persisted sequence in this channel. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
-    fn channel_latest(&self, session: &mut ClientSession) -> MongoResult<i64> {
+    fn channel_latest(&self, session: &mut ClientSession, channel: &str) -> MongoResult<i64> {
         let mut cursor = self
             .db
             .collection::<Document>("messages")
-            .find(self.message_bounds())
+            .find(self.message_bounds(channel))
             .sort(doc! {"_id":-1})
             .limit(1)
             .session(&mut *session)
@@ -186,15 +185,15 @@ impl Store<'_> {
         let row = row?;
         let key = row.get_document("_id").map_err(|_| corrupt())?;
         let seq = key.get_i64("seq").map_err(|_| corrupt())?;
-        exact_key(&row, self.message_key(seq))?;
+        exact_key(&row, self.message_key(channel, seq))?;
         if seq <= 0 {
             return Err(corrupt());
         }
         Ok(seq)
     }
 
-    fn message(&self, row: &Document, seq: i64) -> MongoResult<Message> {
-        exact_key(row, self.message_key(seq))?;
+    fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
+        exact_key(row, self.message_key(channel, seq))?;
         let message_id = seq.to_string();
         let author = field(row, "author")?;
         let content = field(row, "content")?;
@@ -217,23 +216,23 @@ impl Store<'_> {
         })
     }
 
-    pub(super) fn history(&self, session: &mut ClientSession) -> MongoResult<Value> {
+    pub(super) fn history(&self, session: &mut ClientSession, channel: &str) -> MongoResult<Value> {
         let mut people = self.roster(session)?;
         // The shared counter remains the liveness/fence check even though a
         // channel's positions are derived from its own message keys.
         let _ = self.counter(session)?;
-        let latest = self.channel_latest(session)?;
+        let latest = self.channel_latest(session, channel)?;
         let mut messages = Vec::new();
         let mut cursor = self
             .db
             .collection::<Document>("messages")
-            .find(self.message_bounds())
+            .find(self.message_bounds(channel))
             .sort(doc! {"_id":-1})
             .limit(PAGE)
             .session(&mut *session)
             .run()?;
         for row in cursor.iter(session) {
-            let msg = self.message(&row?, latest - messages.len() as i64)?;
+            let msg = self.message(&row?, channel, latest - messages.len() as i64)?;
             // Keep departed authors identifiable in retained history without
             // turning the directory into a list of all prior memberships.
             *people.get_mut(&msg.author_id).ok_or_else(corrupt)? = true;
@@ -253,11 +252,12 @@ impl Store<'_> {
     pub(super) fn post(
         &self,
         session: &mut ClientSession,
+        channel: &str,
         author: &str,
         nonce: &str,
         content: &str,
     ) -> MongoResult<Reply> {
-        let mut key = self.channel_key();
+        let mut key = self.channel_key(channel);
         key.insert("author", author);
         key.insert("nonce", nonce);
         let hash = hex::encode(Sha256::digest(content.as_bytes()));
@@ -276,9 +276,9 @@ impl Store<'_> {
                 return Err(corrupt());
             }
             let row = self
-                .read(session, "messages", self.message_key(seq))?
+                .read(session, "messages", self.message_key(channel, seq))?
                 .ok_or_else(corrupt)?;
-            let msg = self.message(&row, seq)?;
+            let msg = self.message(&row, channel, seq)?;
             let stored = field(&receipt, "hash")?;
             if msg.author_id != author
                 || stored != hex::encode(Sha256::digest(msg.content.as_bytes()))
@@ -293,7 +293,7 @@ impl Store<'_> {
 
         let now = DateTime::now();
         let mut recent = self.scope_filter();
-        recent.insert("_id.channel", CHANNEL);
+        recent.insert("_id.channel", channel);
         recent.insert("author", author);
         recent.insert(
             "createdAt",
@@ -311,12 +311,12 @@ impl Store<'_> {
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
         let seq = self
-            .channel_latest(session)?
+            .channel_latest(session, channel)?
             .checked_add(1)
             .ok_or_else(corrupt)?;
-        let row = doc! {"_id":self.message_key(seq),"author":author,"content":content,
+        let row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
         "createdAt":now,"messageId":seq.to_string(),"bucket":bucket(now)};
-        let msg = self.message(&row, seq)?;
+        let msg = self.message(&row, channel, seq)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
         messages.insert_one(row).session(&mut *session).run()?;
         self.db

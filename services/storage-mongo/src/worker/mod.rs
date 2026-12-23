@@ -859,35 +859,51 @@ impl Worker<'_> {
                 nonce,
                 content,
             } => {
-                if channel != chat::CHANNEL || !valid_id(&nonce) || !chat::valid_content(&content) {
+                if !valid_id(&channel) || !valid_id(&nonce) || !chat::valid_content(&content) {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
+                    let entry = config
+                        .channels
+                        .iter()
+                        .find(|entry| entry.id == channel)
+                        .ok_or_else(denied)?;
+                    if entry.kind == "category" {
+                        return Ok(Err(Failure::Denied));
+                    }
                     let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::Send)
                         .map_err(|_| corrupt())?;
                     if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
                         != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES) {
                         return Ok(Err(Failure::Denied));
                     }
-                    self.store.post(s, &grant.member, &nonce, &content)
+                    self.store.post(s, &channel, &grant.member, &nonce, &content)
                 })
             }
             Command::History { session, channel } => {
-                if channel != chat::CHANNEL {
+                if !valid_id(&channel) {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
                     let config = self.store.roles(s)?;
                     let owner = self.store.ownership_state(s)?.owner;
+                    let entry = config
+                        .channels
+                        .iter()
+                        .find(|entry| entry.id == channel)
+                        .ok_or_else(denied)?;
+                    if entry.kind == "category" {
+                        return Ok(Err(Failure::Denied));
+                    }
                     let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::History)
                         .map_err(|_| corrupt())?;
                     if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
                         != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY) {
                         return Ok(Err(Failure::Denied));
                     }
-                    Ok(Ok(self.store.history(s)?))
+                    Ok(Ok(self.store.history(s, &channel)?))
                 })
             }
         }

@@ -601,6 +601,12 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
         ]
     });
     assert_eq!(port.send(replacement), json!({"ok":true,"revision":1}));
+    let mut chat_post = post("catalog-owner", "chat message");
+    chat_post["channel"] = json!("chat");
+    chat_post["nonce"] = json!("chat-message");
+    assert_eq!(port.send(chat_post)["ok"], true);
+    let chat_history = port.send(json!({"op":"history","session":hash("catalog-owner"),"channel":"chat"}));
+    assert_eq!(chat_history["messages"].as_array().unwrap().len(), 1);
     port.reject(
         json!({
             "op":"replace_channels","session":hash("catalog-member"),"revision":1,
