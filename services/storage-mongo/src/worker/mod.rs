@@ -873,13 +873,27 @@ impl Worker<'_> {
                     if entry.kind == "category" {
                         return Ok(Err(Failure::Denied));
                     }
-                    let permissions = roles::permissions(&config, Some((&grant.member, grant.revision)), Some(&owner), &channel, Action::Send)
-                        .map_err(|_| corrupt())?;
+                    let permissions = roles::permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(&owner),
+                        &channel,
+                        Action::Send,
+                    )
+                    .map_err(|_| corrupt())?;
                     if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
                         != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES) {
                         return Ok(Err(Failure::Denied));
                     }
-                    self.store.post(s, &channel, &grant.member, &nonce, &content)
+                    self.store.post(
+                        s,
+                        &channel,
+                        &grant.member,
+                        &nonce,
+                        &content,
+                        entry.slowmode_seconds,
+                        grant.member == owner || permissions & roles::ADMINISTRATOR != 0,
+                    )
                 })
             }
             Command::History { session, channel } => {

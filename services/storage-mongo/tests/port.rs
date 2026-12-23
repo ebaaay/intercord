@@ -595,7 +595,7 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
             {"id":"announcements","name":"announcements","type":"announcement","parentId":"news",
              "position":1,"topic":"Official updates","slowmode":30,"overwrites":[]},
             {"id":"chat","name":"chat","type":"text","parentId":null,
-             "position":2,"topic":"Open discussion","slowmode":0,"overwrites":[]},
+             "position":2,"topic":"Open discussion","slowmode":30,"overwrites":[]},
             {"id":"general","name":"general","type":"text","parentId":null,
              "position":3,"topic":"Community chat","slowmode":0,"overwrites":[]}
         ]
@@ -607,6 +607,14 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
     assert_eq!(port.send(chat_post)["ok"], true);
     let chat_history = port.send(json!({"op":"history","session":hash("catalog-owner"),"channel":"chat"}));
     assert_eq!(chat_history["messages"].as_array().unwrap().len(), 1);
+    let mut member_chat = post("catalog-member", "member chat");
+    member_chat["channel"] = json!("chat");
+    member_chat["nonce"] = json!("member-chat");
+    assert_eq!(port.send(member_chat)["ok"], true);
+    let mut member_retry = post("catalog-member", "member chat again");
+    member_retry["channel"] = json!("chat");
+    member_retry["nonce"] = json!("member-chat-second");
+    assert_eq!(port.send(member_retry), json!({"ok":false,"error":"rate_limited"}));
     port.reject(
         json!({
             "op":"replace_channels","session":hash("catalog-member"),"revision":1,

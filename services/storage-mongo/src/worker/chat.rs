@@ -256,6 +256,8 @@ impl Store<'_> {
         author: &str,
         nonce: &str,
         content: &str,
+        slowmode_seconds: u32,
+        bypass_slowmode: bool,
     ) -> MongoResult<Reply> {
         let mut key = self.channel_key(channel);
         key.insert("author", author);
@@ -308,6 +310,28 @@ impl Store<'_> {
             >= 10
         {
             return Ok(Err(Failure::RateLimited));
+        }
+        if slowmode_seconds > 0 && !bypass_slowmode {
+            let mut cursor = messages
+                .find(doc! {
+                    "_id.origin": self.scope.origin,
+                    "_id.community": self.scope.community_id,
+                    "_id.channel": channel,
+                    "author": author,
+                })
+                .sort(doc! {"createdAt": -1})
+                .limit(1)
+                .session(&mut *session)
+                .run()?;
+            if let Some(row) = cursor.next(session) {
+                let row = row?;
+                let at = row.get_datetime("createdAt").map_err(|_| corrupt())?;
+                if now.timestamp_millis() - at.timestamp_millis()
+                    < i64::from(slowmode_seconds) * 1_000
+                {
+                    return Ok(Err(Failure::RateLimited));
+                }
+            }
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
         let seq = self
