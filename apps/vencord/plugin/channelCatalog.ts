@@ -60,12 +60,15 @@ function parseRaw(value: unknown): RawChannel {
     }
     const id = identifier(value.id);
     const name = text(value.name, 100, false);
-    const topic = value.type === "category" ? null : text(value.topic, 1024, true);
+    const topic = text(value.topic, 1024, true);
     const parentId = value.parentId === null ? null : identifier(value.parentId);
     const permissionsMode = value.permissionsMode === "category" ? "category" : value.permissionsMode === "custom" ? "custom" : undefined;
     if (!permissionsMode || !Array.isArray(value.overwrites)) throw new Error("Invalid owner channel permissions");
     if (value.type === "category" && (parentId !== null || topic !== null || value.slowmode !== 0 || permissionsMode !== "custom")) {
         throw new Error("Invalid owner category");
+    }
+    if (permissionsMode === "category" && (parentId === null || value.overwrites.length !== 0)) {
+        throw new Error("Invalid synchronized channel");
     }
     return {
         id, name, type: value.type, parentId, position: integer(value.position, 199), topic,
@@ -77,7 +80,8 @@ export function parseOwnerChannels(doc: unknown): { raw: RawChannel[]; snapshot:
     if (!record(doc) || typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
         !Array.isArray(doc.channels) || doc.channels.length < 1 || doc.channels.length > 200) throw new Error("Invalid owner channel catalog");
     const raw = doc.channels.map(parseRaw);
-    if (new Set(raw.map(channel => channel.id)).size !== raw.length || new Set(raw.map(channel => channel.position)).size !== raw.length) {
+    if (new Set(raw.map(channel => channel.id)).size !== raw.length || new Set(raw.map(channel => channel.position)).size !== raw.length ||
+        raw.some(channel => channel.position >= raw.length) || !raw.every((channel, index) => raw.some(other => other.position === index))) {
         throw new Error("Invalid owner channel ordering");
     }
     const categories = new Set(raw.filter(channel => channel.type === "category").map(channel => channel.id));

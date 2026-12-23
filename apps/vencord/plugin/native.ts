@@ -4,7 +4,7 @@ import https from "node:https";
 import { BlockList, isIP, isIPv4, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
 import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
@@ -105,6 +105,7 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
             if (response.statusCode !== 200) {
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
+                        member && response.statusCode === 413 ? TooLargeResponse :
                         member && response.statusCode === 422 ? InvalidResponse :
                         member && response.statusCode === 409 ? NonceConflict : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));

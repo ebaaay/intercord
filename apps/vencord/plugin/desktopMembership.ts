@@ -1,4 +1,4 @@
-import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
@@ -16,7 +16,7 @@ export type OwnershipTransfer = { member: string; revision: number; retry: boole
 export type ChannelReplacementResult =
     | { state: "saved"; revision: number; }
     | { state: "conflict"; }
-    | { state: "denied" | "invalid" | "unauthorized" | "indeterminate"; };
+    | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -351,8 +351,18 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         if (channelMutation) return { state: "indeterminate" };
         const pending = (async (): Promise<ChannelReplacementResult> => {
             let catalog: { raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined;
+            let preflight = true;
             try {
-                catalog = await ownerCatalog(memberId);
+                try {
+                    catalog = await ownerCatalog(memberId);
+                } catch (error) {
+                    if (error instanceof UnauthorizedResponse) {
+                        stop("disconnected");
+                        return { state: "unauthorized" };
+                    }
+                    if (error instanceof ForbiddenResponse) return { state: "denied" };
+                    return { state: "unavailable" };
+                }
                 if (!catalog) return { state: "denied" };
                 if (catalog.snapshot.revision !== expectedRevision) return { state: "conflict" };
                 let channels: ReturnType<typeof serializeChannels>;
@@ -369,6 +379,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         limit: 1_048_576, body: { revision: expectedRevision, channels }
                     });
                 }) || !response) return { state: "unauthorized" };
+                preflight = false;
                 const result = await response;
                 if (!record(result) || Object.keys(result).length !== 1 || typeof result.revision !== "number" ||
                     !Number.isSafeInteger(result.revision) || result.revision !== expectedRevision + 1) {
@@ -382,7 +393,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 }
                 if (error instanceof NonceConflict) return { state: "conflict" };
                 if (error instanceof ForbiddenResponse) return { state: "denied" };
-                if (error instanceof InvalidResponse) return { state: "invalid" };
+                if (error instanceof InvalidResponse || error instanceof TooLargeResponse) return { state: "invalid" };
+                if (preflight) return { state: "unavailable" };
                 return { state: "indeterminate" };
             }
         })();

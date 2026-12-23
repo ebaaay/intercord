@@ -50,7 +50,7 @@ export interface MemberVisit {
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
-    replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "indeterminate"; revision?: number; }>;
+    replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
 
 interface Prompt {

@@ -77,3 +77,20 @@ test("metadata text rejects C1 controls and lone surrogates", () => {
         channels: catalog.channels.map(channel => channel.id === "general" ? { ...channel, topic: "bad\ud800" } : channel)
     }));
 });
+
+test("rejects sparse positions and invalid synchronized channel metadata", () => {
+    assert.throws(() => parseOwnerChannels({
+        ...catalog,
+        channels: catalog.channels.map(channel => ({ ...channel, position: channel.id === "general" ? 2 : 0 }))
+    }));
+    assert.throws(() => parseOwnerChannels({
+        ...catalog,
+        channels: catalog.channels.map(channel => channel.id === "general"
+            ? { ...channel, permissionsMode: "category", parentId: null, overwrites: [{ id: "x" }] }
+            : channel)
+    }));
+    assert.throws(() => parseOwnerChannels({
+        ...catalog,
+        channels: catalog.channels.map(channel => channel.id === "news" ? { ...channel, topic: "invalid" } : channel)
+    }));
+});

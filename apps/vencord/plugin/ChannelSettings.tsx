@@ -55,7 +55,9 @@ export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModa
         const result = await session.replaceChannels(revision, channels).catch(() => ({ state: "indeterminate" as const }));
         if (result.state === "saved") {
             setMessage("Saved. Refreshing the authoritative catalog.");
-            if (await load()) onSaved?.();
+            const reloaded = await load();
+            onSaved?.();
+            if (!reloaded) setMessage("Saved, but the updated catalog could not be reloaded.");
         } else if (result.state === "conflict") {
             setMessage(await load()
                 ? "The catalog changed elsewhere. The authoritative catalog was reloaded."
@@ -66,6 +68,8 @@ export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModa
             setMessage("Owner access is no longer available.");
         } else if (result.state === "invalid") {
             setMessage("The channel metadata is invalid. Correct the highlighted values and try again.");
+        } else if (result.state === "unavailable") {
+            setMessage("Could not load the authoritative channel catalog. Try again.");
         } else {
             setMessage("The save outcome is unknown. Reload before trying again.");
         }
