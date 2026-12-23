@@ -27,7 +27,8 @@ export interface Channel {
     category: string;
     categoryId?: string;
     topic: string;
-    type: "text" | "announcement";
+    type: "category" | "text" | "announcement";
+    canSend?: boolean;
     latestMessageId?: string;
     permissionOverwrites?: PermissionOverwrite[];
     guestPermissions?: string;
@@ -101,15 +102,19 @@ function parseOverwrite(doc: unknown, roles: Map<string, Role>, members: Set<str
 }
 
 function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Role>): Channel {
-    if (!record(doc) || (doc.type !== "text" && doc.type !== "announcement")) throw new Error("Invalid channel");
+    if (!record(doc) || (doc.type !== "category" && doc.type !== "text" && doc.type !== "announcement")) {
+        throw new Error("Invalid channel");
+    }
     if (!roles && ("permissionOverwrites" in doc || "guestPermissions" in doc || "publicPermissions" in doc)) {
         throw new Error("Missing roles");
     }
+    const category = doc.type === "category" ? label(doc.name) : label(doc.category);
     return {
-        id: identifier(doc.id), name: label(doc.name), category: label(doc.category),
+        id: identifier(doc.id), name: label(doc.name), category,
         ..."discordId" in doc && { discordId: snowflake(doc.discordId) },
         ..."categoryId" in doc && { categoryId: snowflake(doc.categoryId) },
         topic: label(doc.topic, 1024, true), type: doc.type,
+        ...typeof doc.canSend === "boolean" && { canSend: doc.canSend },
         ...roles && {
             permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
                 item => item.type + ":" + item.id),
@@ -176,7 +181,7 @@ export function canRead(channel: Channel) {
 }
 
 export function canPost(channel: Channel) {
-    return channel.type === "text" && canRead(channel) && (channel.guestPermissions === undefined ||
+    return channel.type === "text" && channel.canSend !== false && canRead(channel) && (channel.guestPermissions === undefined ||
         (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
 }
 
@@ -369,7 +374,7 @@ export function createChat(connect: (address: string) => Connection) {
         try {
             const info = await resolveCommunity(key, async (host, path) => {
                 received = false;
-                const result = await connection.request(host, path, 16 * 1024);
+                const result = await connection.request(host, path, 256 * 1024);
                 received = true;
                 return result;
             });
@@ -427,8 +432,8 @@ export function createChat(connect: (address: string) => Connection) {
             if (member && (!data.members.some(item => item.id === member.memberId) ||
                 data.members.some(item => item.discordId || !/^m_[A-Za-z0-9_-]{43}$/.test(item.id) ||
                     item.name !== "Member " + item.id.slice(2, 10) || item.role !== "Members") ||
-                data.channels.length !== 1 || data.channels[0].id !== "general" || data.channels[0].type !== "text" ||
-                data.channels[0].discordId || data.roles)) {
+                data.channels.length === 0 || !data.channels.some(channel => channel.type !== "category") ||
+                data.channels.some(channel => channel.discordId) || data.roles)) {
                 if (revision >= order.applied) member.invalidate();
                 throw new Error("Invalid member directory");
             }

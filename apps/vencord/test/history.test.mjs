@@ -111,6 +111,24 @@ test("rejects invalid or ambiguous directory identities", () => {
     assert.throws(() => parseChannels({ ...directory, members: [oldMember] }));
 });
 
+test("parses a multi-channel member directory and preserves per-channel send permissions", () => {
+    const members = [
+        { id: "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Member aaaaaaaa", role: "Members", color: "#C0C5CE" }
+    ];
+    const parsed = parseChannels({
+        members,
+        channels: [
+            { id: "general", name: "general", category: "Text channels", topic: "", type: "text", canSend: true },
+            { id: "announcements", name: "announcements", category: "News", topic: "", type: "announcement", canSend: false }
+        ]
+    });
+
+    assert.deepEqual(parsed.channels.map(channel => [channel.id, channel.type, channel.canSend]), [
+        ["general", "text", true],
+        ["announcements", "announcement", false]
+    ]);
+});
+
 test("denials and malformed v10 pages fail without a v1 retry", async () => {
     const invalid = [
         new Error("403"), [local], [message, message], [{ ...message, id: "0" }],
