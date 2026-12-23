@@ -11,12 +11,14 @@ import { ephemeralTls } from "./ephemeralTls.mjs";
 
 const host = "id.intercord.test";
 const issuer = "https://" + host;
+const aliceId = "810000000000000001";
+const bobId = "810000000000000002";
 const scope = { origin: "https://intercord.test", community_id: "0194ad36-298f-7b7a-aee5-a860e50fef23" };
 const random = () => randomBytes(32).toString("base64url");
 const keys = () => ({ signingSeed: randomBytes(32), memberKey: randomBytes(32) });
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url");
 
-function inspect(result, publicKey, intent) {
+function inspect(result, publicKey, intent, discordId) {
     assert.deepEqual(Object.keys(result).sort(), ["community_id", "member_id", "origin", "proof"]);
     assert.equal(result.origin, scope.origin);
     assert.equal(result.community_id, scope.community_id);
@@ -29,15 +31,16 @@ function inspect(result, publicKey, intent) {
     assert.ok(!valid("icp2." + payload));
     const wire = Buffer.from(payload, "base64url").toString();
     const claims = JSON.parse(wire);
-    assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "sub", "jti", "iat", "exp", "intent"]);
+    assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
     assert.equal(claims.iss, issuer);
     assert.equal(claims.aud, scope.origin);
     assert.equal(claims.community_id, scope.community_id);
     assert.ok(claims.sub === result.member_id && /^[\w-]{43}$/.test(claims.jti));
     assert.equal(claims.intent, intent);
+    assert.equal(claims.discord_id, discordId);
+    assert.ok(/^[1-9][0-9]{0,19}$/.test(claims.discord_id) && BigInt(claims.discord_id) < 1n << 64n);
     assert.ok(Number.isSafeInteger(claims.iat) && Number.isSafeInteger(claims.exp));
     assert.ok(claims.exp > claims.iat && claims.exp - claims.iat <= 60_000);
-    assert.ok(!wire.includes("81000000000000000"));
     return claims;
 }
 
@@ -91,10 +94,10 @@ test("issuer: two simulated people, stable IDs across signing-key rotation, fres
         first.obtain("alice", "join"), first.obtain("bob", "join"),
         rotated.obtain("alice", "resume"), other.obtain("alice", "join")
     ]);
-    const a = inspect(alice, first.publicKey, "join");
-    const b = inspect(bob, first.publicKey, "join");
-    const c = inspect(again, rotated.publicKey, "resume");
-    const d = inspect(distinct, other.publicKey, "join");
+    const a = inspect(alice, first.publicKey, "join", aliceId);
+    const b = inspect(bob, first.publicKey, "join", bobId);
+    const c = inspect(again, rotated.publicKey, "resume", aliceId);
+    const d = inspect(distinct, other.publicKey, "join", aliceId);
     assert.ok(a.sub !== b.sub && a.sub === c.sub && a.sub !== d.sub);
     assert.equal(new Set([a.jti, b.jti, c.jti, d.jti]).size, 4);
     await assert.rejects(first.obtain("mallory", "join"), /Test session unavailable/);
@@ -131,7 +134,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     assert.equal((await s.post("/consent", a + cookie, approval)).status, 403);
     const results = await Promise.all([s.redeem(fields), s.redeem(fields)]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
-    inspect(JSON.parse(results.find(r => r.status === 200).result), s.publicKey, "join");
+    inspect(JSON.parse(results.find(r => r.status === 200).result), s.publicKey, "join", aliceId);
     assert.equal((await s.redeem(fields)).status, 403);
 });
 
@@ -146,7 +149,7 @@ test("issuer: isolated owner, wrong verifier, cancellation and exact expiry with
     assert.equal((await s.redeem(one.fields)).status, 403);
     assert.equal((await s.send("/v1/native/cancel", { ...two.fields, verifier: random() })).status, 403);
     ms += 119_500;
-    const c = inspect(JSON.parse((await s.redeem(two.fields)).result), s.publicKey, "resume");
+    const c = inspect(JSON.parse((await s.redeem(two.fields)).result), s.publicKey, "resume", bobId);
     assert.equal(c.exp - c.iat, 500);
 
     const three = await s.begin();
@@ -248,17 +251,17 @@ test("issuer: native Join cancellation permits a fresh review without discarding
 
     const [aResult, bResult] = await Promise.all([s.redeem(retry.fields), s.redeem(other.fields)]);
     assert.deepEqual([aResult.status, bResult.status], [200, 200]);
-    const a = inspect(JSON.parse(aResult.result), s.publicKey, "join");
-    const b = inspect(JSON.parse(bResult.result), s.publicKey, "join");
-    const expectedA = inspect(await s.obtain("alice", "join"), s.publicKey, "join");
-    const expectedB = inspect(await s.obtain("bob", "join"), s.publicKey, "join");
+    const a = inspect(JSON.parse(aResult.result), s.publicKey, "join", aliceId);
+    const b = inspect(JSON.parse(bResult.result), s.publicKey, "join", bobId);
+    const expectedA = inspect(await s.obtain("alice", "join"), s.publicKey, "join", aliceId);
+    const expectedB = inspect(await s.obtain("bob", "join"), s.publicKey, "join", bobId);
     assert.ok(a.sub === expectedA.sub && b.sub === expectedB.sub && a.sub !== b.sub && a.jti !== b.jti);
 });
 test("issuer: the same principal gets a distinct member ID when the operator or community changes", async t => {
     const secrets = keys();
     const tls = ephemeralTls(host);
     const token = random();
-    const account = { subject: "810000000000000001", displayName: "A < B & C", signal: AbortSignal.timeout(120_000) };
+    const account = { subject: aliceId, displayName: "A < B & C", signal: AbortSignal.timeout(120_000) };
     const session = "__Host-IntercordIdentity=" + token;
     const running = [];
     const s = await setup(t, {}, async () => {
@@ -295,9 +298,62 @@ test("issuer: the same principal gets a distinct member ID when the operator or 
         assert.equal((await s.post("/consent", bound, { action: "approve", nonce })).status, 200);
         const result = await s.redeem(fields);
         assert.equal(result.status, 200);
-        ids.push(JSON.parse(result.result).member_id);
+        const redeemed = JSON.parse(result.result);
+        const claims = JSON.parse(Buffer.from(redeemed.proof.split(".")[1], "base64url"));
+        assert.equal(claims.discord_id, account.subject);
+        ids.push(redeemed.member_id);
     }
     assert.ok(ids[0] === ids[3] && new Set(ids).size === 3);
+});
+
+test("issuer: browser session subject is a canonical positive uint64 decimal string", async t => {
+    const secrets = keys();
+    const tls = ephemeralTls(host);
+    const token = random();
+    const session = "__Host-IntercordIdentity=" + token;
+    const signal = AbortSignal.timeout(120_000);
+    let subject = aliceId;
+    const running = [];
+    const s = await setup(t, {}, async () => {
+        const client = { ca: tls.ca, close: async () => Promise.all(running.map(stop => stop())) };
+        client.start = async () => {
+            const destination = {
+                name: "Retro Games", domain: "intercord.test", origin: scope.origin, communityId: scope.community_id
+            };
+            const app = createIntercordIssuer({
+                issuer, destination, ...secrets, now: Date.now,
+                verifySession: key => key === token ? { subject, displayName: "Alice", signal } : undefined
+            });
+            const server = createServer(tls, app.handler);
+            server.listen(0, "127.0.0.1");
+            await once(server, "listening");
+            client.port = server.address().port;
+            running.push(async () => {
+                app.dispose();
+                await server[Symbol.asyncDispose]();
+            });
+        };
+        return client;
+    });
+    await s.start();
+    const { handle, fields } = await s.begin("resume");
+    for (const invalid of [
+        "", "0", "01", "-1", "+1", " 1", "1 ", "1a", "100000000000000000000", "18446744073709551616"
+    ]) {
+        subject = invalid;
+        assert.equal((await s.post("/pair", session, { handle })).status, 403, invalid);
+    }
+    subject = "18446744073709551615";
+    const review = await s.post("/pair", session, { handle });
+    assert.equal(review.status, 200);
+    assert.ok(!review.result.includes(subject));
+    const nonce = review.result.match(/name="nonce" value="([\w-]{43})"/)?.[1];
+    assert.ok(nonce);
+    const reviewCookie = "; " + review.headers["set-cookie"][0].split(";")[0];
+    assert.equal((await s.post("/consent", session + reviewCookie, { nonce, action: "approve" })).status, 200);
+    const redeemed = JSON.parse((await s.redeem(fields)).result);
+    const claims = JSON.parse(Buffer.from(redeemed.proof.split(".")[1], "base64url"));
+    assert.equal(claims.discord_id, subject);
 });
 
 test("issuer: a frozen wall clock cannot extend the bounded owner pool", async t => {
@@ -313,7 +369,7 @@ test("issuer: a frozen wall clock cannot extend the bounded owner pool", async t
     const fresh = await s.begin();
     await s.pair(fresh.handle, "alice");
     monotonic += 119_500;
-    const c = inspect(JSON.parse((await s.redeem(fresh.fields)).result), s.publicKey, "join");
+    const c = inspect(JSON.parse((await s.redeem(fresh.fields)).result), s.publicKey, "join", aliceId);
     assert.equal(c.exp - c.iat, 500);
 });
 
