@@ -26,7 +26,7 @@ Example discovery response
 
 Only publish communities intended to be discoverable. For private groups, use an unlisted ID and an expiring invite secret in a link fragment. Redeem the secret through a POST body after consent. Keep it out of discovery, logs and referrers. Enforce use limits atomically. A leaked ID conveys no privileges.
 
-**Short names.** Offer an optional directory that maps a unique handle such as @retro to a verified domain and community ID. Verify control using a random DNS TXT challenge, renew periodically and protect handle transfers. Display names can collide. Direct domain joins must continue working during a directory outage. A directory is a naming service. A shared OAuth outage can still block new logins.
+**Short names.** Offer an optional naming directory that maps a unique handle such as @retro to a verified domain and community ID. Verify control using a random DNS TXT challenge, renew periodically and protect handle transfers. Display names can collide. Direct domain joins must continue working during a directory outage. This naming directory is separate from the account directory described in [account-directory.md](account-directory.md), which only remembers a person's community bookmarks. A shared OAuth outage can still block new logins.
 
 **Hosting.** A host can serve the tiny discovery file from a static website while another provider runs the application. A project-operated subdomain can serve people without domains. Moving providers requires restoring the community database, attachments and keys, updating the discovery file and reauthorizing the new origin. Domain ownership alone does not transfer data. This design borrows [Matrix discovery](https://spec.matrix.org/latest/server-server-api/#resolving-server-names). It does not require server-to-server federation.
 
@@ -34,6 +34,7 @@ Only publish communities intended to be discoverable. For private groups, use an
 
 - The TypeScript plugin renders the sidebar, channel browser and chat. It separates external content from Discord data and never loads code from a host.
 - Elixir/Phoenix handles REST, socket sessions, membership checks, moderation, rate limits and event delivery. Use supervised processes for active communities. Keep durable state out of process memory.
+- The next durable-roles slice will use one revisioned aggregate for the bounded `general` channel slice. Its Mongo worker will validate assignments and permission overwrites against active membership generations and resolve history and post permissions inside the same transaction as the operation.
 - Rust owns database access behind a private interface. Only the host selects STORAGE_BACKEND=mongodb or STORAGE_BACKEND=scylladb. Avoid browser access to database credentials. Use the official [MongoDB](https://www.mongodb.com/docs/drivers/rust/current/) and [ScyllaDB](https://rust-driver.docs.scylladb.com/stable/) Rust drivers.
 - Object storage holds attachments. Issue short-lived downloads after checking access. Search and thumbnails are derived data with separate access checks.
 
@@ -51,6 +52,13 @@ Use a server-assigned stable ordering key and opaque cursors. Reject nonce reuse
 MongoDB is the recommended small-host option with a replica set for [transactions](https://www.mongodb.com/docs/manual/core/transactions/). ScyllaDB suits operators prepared to manage partitioning and repair. Its [batch isolation](https://docs.scylladb.com/manual/stable/cql/dml/batch.html) is limited to one partition. Switching an existing host requires an explicit export, import and verification of IDs, counts, permissions and attachment references before cutover. Changing the setting alone does not migrate data.
 
 Run the same contract suite on both engines. Include concurrent nonce reuse, crash recovery between writes, paging across bucket boundaries, interrupted forum creation, deleted posts, revoked access during replay, and backup restore. Test capability parity before advertising both adapters as supported.
+
+The proposed ScyllaDB tables and migration gate are documented in
+[scylla-contract.md](scylla-contract.md). The repository currently verifies
+MongoDB only. ScyllaDB remains disabled until its adapter passes the shared
+contract suite.
+
+The selected deployment strategy is documented in [storage-decisions.md](storage-decisions.md). MongoDB is canonical now, while ScyllaDB is a later adapter with the same logical contract.
 
 ## Channels and posts
 
