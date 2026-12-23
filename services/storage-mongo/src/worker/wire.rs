@@ -26,9 +26,59 @@ fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RoleInput {
+    pub id: String,
+    pub name: String,
+    pub position: u16,
+    pub color: Option<String>,
+    pub hoist: bool,
+    pub permissions: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AssignmentInput {
+    pub member: String,
+    pub generation: i64,
+    #[serde(rename = "roleIds")]
+    pub role_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct OverwriteInput {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
+    pub generation: Option<i64>,
+    pub allow: String,
+    pub deny: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelInput {
+    pub id: String,
+    pub overwrites: Vec<OverwriteInput>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Command {
     Ping {},
+    Settings {},
+    Roles {
+        session: Digest,
+    },
+    #[serde(rename = "replace_roles")]
+    ReplaceRoles {
+        session: Digest,
+        revision: i64,
+        roles: Vec<RoleInput>,
+        assignments: Vec<AssignmentInput>,
+        channels: Vec<ChannelInput>,
+    },
     Resume {
         member: String,
         proof: Digest,
@@ -160,6 +210,22 @@ mod tests {
         assert!(matches!(
             serde_json::from_value::<Command>(ownership),
             Ok(Command::Ownership { .. })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Command>(json!({"op":"settings"})),
+            Ok(Command::Settings {})
+        ));
+        let roles = json!({"op":"roles","session":"b".repeat(64)});
+        assert!(matches!(
+            serde_json::from_value::<Command>(roles),
+            Ok(Command::Roles { .. })
+        ));
+        let replacement = json!({"op":"replace_roles","session":"b".repeat(64),"revision":0,
+            "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"}],
+            "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
+        assert!(matches!(
+            serde_json::from_value::<Command>(replacement),
+            Ok(Command::ReplaceRoles { .. })
         ));
         let consent = json!({"op":"consent_ownership","session":"b".repeat(64),"revision":0});
         assert!(matches!(

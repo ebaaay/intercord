@@ -74,8 +74,8 @@ treated as unavailable and never inferred from an arbitrary member. The
 `ownership_consents` collection must also exist, but starts empty; never
 backfill a consent because it records a recipient decision.
 
-The next settings increment will add a `community_settings` collection for
-read-only member metadata. Each scope has one exact row with `_id` containing
+The `community_settings` collection stores read-only member metadata. Each
+scope has one exact row with `_id` containing
 `origin` and `community`, a validated `name`, nullable `description` and
 nullable HTTPS `icon`, plus a nonnegative `revision`. The worker must reject a
 missing, cross-scoped, extra-field or malformed row instead of inventing
@@ -85,6 +85,13 @@ keys. Existing databases require an operator backfill after verifying the
 scope and chosen values in a backup. No consent, ownership, member or audit
 row is inferred during that backfill. Mutating settings will require a later
 owner-authorized compare-and-swap transaction.
+
+Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
+explicit operator backfill for existing databases. Derive `messageId` from the
+canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
+message and nonce reference before enabling a future ScyllaDB dual-write. The
+worker accepts legacy rows during the transition, but new writes include both
+fields and malformed parity fields fail closed.
 
 This increment supports one channel (`general`), up to 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
@@ -111,7 +118,7 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | audit | member (full member key), generation (int64), or scoped transfer revision | event: joined, left or ownership_transferred |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
-| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt |
-| nonces | origin, community, channel, author, nonce | seq (int64), hash (SHA-256 hex of UTF-8 content) |
+| messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
+| nonces | origin, community, channel, author, nonce | seq (int64), hash (SHA-256 hex of UTF-8 content), logical `messageId` and `bucket` for adapter parity |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.
