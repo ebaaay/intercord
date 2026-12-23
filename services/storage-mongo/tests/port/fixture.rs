@@ -206,6 +206,22 @@ impl Fixture {
             )
             .run()
             .checked();
+        db.collection::<Document>("members")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {"_id.origin":1,"_id.community":1,"discord_id":1})
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {
+                                "discord_id": {"$type": "string"}
+                            })
+                            .build(),
+                    )
+                    .build(),
+            )
+            .run()
+            .checked();
         db.collection::<Document>("messages")
             .create_index(
                 IndexModel::builder()

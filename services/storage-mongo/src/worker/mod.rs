@@ -1,11 +1,14 @@
 //! Private, single-owner JSON port. The trusted gateway verifies issuer,
 //! signature, audience, purpose, consent, and subject before invoking this
-//! process. Only digests and pairwise host-local IDs cross this boundary.
+//! process. Only digests, pairwise host-local IDs and the verified canonical
+//! Discord user ID cross this boundary.
 mod chat;
 mod config;
 mod wire;
 
-use super::{changed, rows, Admission, Snapshot, State, Store, StoreError, TransferOutcome};
+use super::{
+    changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError, TransferOutcome,
+};
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
 use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
 use mongodb::{
@@ -114,6 +117,37 @@ fn corrupt() -> Error {
     Error::custom(StoreError::Corrupt)
 }
 
+// Require the exact one-to-one scoped canonical identity index. Extra index
+// options can change uniqueness semantics, so anything beyond the unique
+// partial index over discord_id fails readiness closed.
+#[allow(deprecated)]
+fn canonical_member_index(index: &mongodb::IndexModel) -> bool {
+    let Some(options) = index.options.as_ref() else {
+        return false;
+    };
+    let partial = doc! { "discord_id": { "$type": "string" } };
+    index.keys == doc! { "_id.origin": 1, "_id.community": 1, "discord_id": 1 }
+        && options.unique == Some(true)
+        && options.partial_filter_expression.as_ref() == Some(&partial)
+        && options.background.is_none()
+        && options.expire_after.is_none()
+        && options.sparse.is_none()
+        && options.storage_engine.is_none()
+        && options.default_language.is_none()
+        && options.language_override.is_none()
+        && options.text_index_version.is_none()
+        && options.weights.is_none()
+        && options.sphere_2d_index_version.is_none()
+        && options.bits.is_none()
+        && options.max.is_none()
+        && options.min.is_none()
+        && options.bucket_size.is_none()
+        && options.collation.is_none()
+        && options.wildcard_projection.is_none()
+        && options.hidden.is_none()
+        && options.clustered().is_none()
+}
+
 struct Deadline {
     expires: i64,
     until: Instant,
@@ -139,6 +173,7 @@ impl Deadline {
 
 struct Grant {
     member: String,
+    discord_id: String,
     revision: i64,
     deadline: Deadline,
 }
@@ -333,6 +368,7 @@ impl Store<'_> {
             }
         }
         self.check_ledger()?;
+        self.check_member_identity()?;
         let mut session = self.client.start_session().run()?;
         let row = self
             .read(&mut session, "policies", rows::key(self.scope))?
@@ -363,6 +399,29 @@ impl Store<'_> {
             }
         }
         Err(corrupt())
+    }
+
+    fn check_member_identity(&self) -> MongoResult<()> {
+        let mut found = false;
+        for entry in self
+            .db
+            .collection::<Document>("members")
+            .list_indexes()
+            .run()?
+        {
+            let index = entry?;
+            if index.keys == doc! { "_id.origin": 1, "_id.community": 1, "discord_id": 1 } {
+                if !canonical_member_index(&index) || found {
+                    return Err(corrupt());
+                }
+                found = true;
+            }
+        }
+        if found {
+            Ok(())
+        } else {
+            Err(corrupt())
+        }
     }
 
     // Deliberately independent of the admission transaction. A valid proof
@@ -401,6 +460,11 @@ impl Store<'_> {
             return Err(Error::custom(StoreError::Denied));
         }
         let id = rows::member_key(member);
+        let member_row = self
+            .read(session, "members", id.clone())?
+            .ok_or_else(corrupt)?;
+        let _ = rows::membership(member, Some(&member_row)).map_err(Error::custom)?;
+        let discord_id = rows::discord_id(&member_row).map_err(Error::custom)?;
         let next = generation
             .checked_add(1)
             .filter(|v| *v <= MAX_GENERATION)
@@ -420,13 +484,23 @@ impl Store<'_> {
         // Every new post touches this same document. Without the shared
         // write, a concurrent post could commit using a pre-leave snapshot.
         self.departure_fence(session)?;
+        let inactive = match discord_id.as_deref() {
+            Some(discord_id) => rows::inactive_bound(member, next, discord_id),
+            None => rows::inactive(member, next),
+        };
+        let mut selector = doc! {"_id":&id, "active":true, "generation":generation};
+        match discord_id.as_deref() {
+            Some(discord_id) => {
+                selector.insert("discord_id", discord_id);
+            }
+            None => {
+                selector.insert("discord_id", doc! { "$exists": false });
+            }
+        }
         changed(
             self.db
                 .collection::<Document>("members")
-                .replace_one(
-                    doc! {"_id":&id, "active":true, "generation":generation},
-                    doc! {"_id":&id, "active":false, "generation":next},
-                )
+                .replace_one(selector, inactive)
                 .session(&mut *session)
                 .run()?,
         )?;
@@ -817,18 +891,27 @@ impl Worker<'_> {
             }
             Command::Resume {
                 member,
+                discord_id,
                 proof,
                 expires,
                 session,
-            } => self.establish(member, proof, expires, session, None),
+            } => self.establish(member, discord_id, proof, expires, session, None),
             Command::Join {
                 member,
+                discord_id,
                 proof,
                 expires,
                 session,
                 revision,
                 invite,
-            } => self.establish(member, proof, expires, session, Some((revision, invite))),
+            } => self.establish(
+                member,
+                discord_id,
+                proof,
+                expires,
+                session,
+                Some((revision, invite)),
+            ),
             Command::Revoke { session } => {
                 self.grants.remove(&session.0);
                 Ok(json!({"ok":true}))
@@ -1034,12 +1117,14 @@ impl Worker<'_> {
     fn establish(
         &mut self,
         id: String,
+        discord_id: String,
         proof: Digest,
         expires: i64,
         session: Digest,
         join: Option<(i64, Method)>,
     ) -> Reply {
         if !pairwise(&id)
+            || !valid_discord_id(&discord_id)
             || join.is_some_and(|(revision, _)| !(0..MAX_GENERATION - 1).contains(&revision))
         {
             return Err(Failure::Invalid);
@@ -1060,22 +1145,24 @@ impl Worker<'_> {
                 previous_generation,
                 method,
             };
-            let result = self.store.admit_checked(request, |s, first| {
-                if first && self.store.member_count(s)? > MAX_MEMBERS {
-                    return Err(denied());
-                }
-                if !deadline.live() {
-                    return Err(denied());
-                }
-                Ok(())
-            })?;
+            let result = self
+                .store
+                .admit_checked(request, Some(&discord_id), |s, first| {
+                    if first && self.store.member_count(s)? > MAX_MEMBERS {
+                        return Err(denied());
+                    }
+                    if !deadline.live() {
+                        return Err(denied());
+                    }
+                    Ok(())
+                })?;
             match result {
                 Admission::Committed(revision) | Admission::Retry(revision) => {
                     State::Active(revision)
                 }
             }
         } else {
-            self.store.recover(member)?
+            self.store.recover_bound(member, &discord_id)?
         };
         if !deadline.live() {
             return Err(Failure::Denied);
@@ -1089,6 +1176,7 @@ impl Worker<'_> {
         };
         let grant = Grant {
             member: id,
+            discord_id,
             revision,
             deadline: Deadline::new(now() + SESSION_MS, SESSION_MS)?,
         };
@@ -1110,11 +1198,14 @@ impl Worker<'_> {
         // A token alone is not authority. Reads and writes both check the
         // still-active revision in the same snapshot as the operation.
         self.store.transaction(member, |s, state| {
-            if !grant.deadline.live() ||
-                !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
+            if !grant.deadline.live()
+                || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
+                || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
             {
                 return Err(denied());
             }
+            self.store
+                .verify_discord_binding(s, member, &grant.discord_id)?;
             let result = operation(s, grant)?;
             if !grant.deadline.live() {
                 return Err(denied());
@@ -1143,9 +1234,12 @@ impl Worker<'_> {
                         state.membership,
                         Membership::Active { generation, .. } if generation == grant.revision
                     )
+                    || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
                 {
                     return Err(denied());
                 }
+                self.store
+                    .verify_discord_binding(s, member, &grant.discord_id)?;
                 let result = operation(s, state, grant)?;
                 if !grant.deadline.live() {
                     return Err(denied());
@@ -1162,6 +1256,70 @@ impl Worker<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_identity_index_requires_exact_unique_partial_definition() {
+        use mongodb::{options::IndexOptions, IndexModel};
+        let keys = doc! { "_id.origin": 1, "_id.community": 1, "discord_id": 1 };
+        let partial = doc! { "discord_id": { "$type": "string" } };
+        let valid = IndexModel::builder()
+            .keys(keys.clone())
+            .options(
+                IndexOptions::builder()
+                    .unique(true)
+                    .partial_filter_expression(partial.clone())
+                    .build(),
+            )
+            .build();
+        assert!(canonical_member_index(&valid));
+
+        let wrong_keys = IndexModel::builder()
+            .keys(doc! { "_id.origin": 1, "_id.community": 1 })
+            .options(
+                IndexOptions::builder()
+                    .unique(true)
+                    .partial_filter_expression(partial.clone())
+                    .build(),
+            )
+            .build();
+        assert!(!canonical_member_index(&wrong_keys));
+
+        let non_unique = IndexModel::builder()
+            .keys(keys.clone())
+            .options(
+                IndexOptions::builder()
+                    .partial_filter_expression(partial.clone())
+                    .build(),
+            )
+            .build();
+        assert!(!canonical_member_index(&non_unique));
+
+        let wrong_partial = IndexModel::builder()
+            .keys(keys.clone())
+            .options(
+                IndexOptions::builder()
+                    .unique(true)
+                    .partial_filter_expression(doc! { "discord_id": { "$type": "int" } })
+                    .build(),
+            )
+            .build();
+        assert!(!canonical_member_index(&wrong_partial));
+
+        let sparse = IndexModel::builder()
+            .keys(keys.clone())
+            .options(
+                IndexOptions::builder()
+                    .unique(true)
+                    .sparse(true)
+                    .partial_filter_expression(partial)
+                    .build(),
+            )
+            .build();
+        assert!(!canonical_member_index(&sparse));
+
+        let missing_options = IndexModel::builder().keys(keys).build();
+        assert!(!canonical_member_index(&missing_options));
+    }
 
     #[test]
     fn scoped_identity_and_proof_bounds() {

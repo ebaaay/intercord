@@ -1,7 +1,7 @@
 use super::*;
 use intercord_storage::admission::InviteDigest;
 use intercord_storage::ownership::Consent;
-use mongodb::bson::{spec::BinarySubtype, Binary};
+use mongodb::bson::{spec::BinarySubtype, Binary, Bson};
 
 const ALICE: Member = Member {
     scope: Scope {
@@ -34,6 +34,111 @@ fn receipt_round_trip_preserves_the_original_join_method_and_generation() {
                 }
         );
     }
+}
+
+#[test]
+fn canonical_discord_ids_are_positive_uint64_decimal_strings() {
+    for valid in [
+        "1",
+        "810000000000000001",
+        "18446744073709551615",
+        "10000000000000000000",
+    ] {
+        assert!(valid_discord_id(valid), "rejected {valid}");
+    }
+    for invalid in [
+        "",
+        "0",
+        "00",
+        "01",
+        "-1",
+        "+1",
+        " 1",
+        "1 ",
+        "1a",
+        "0x1",
+        "100000000000000000000",
+        "18446744073709551616",
+        "999999999999999999999",
+    ] {
+        assert!(!valid_discord_id(invalid), "accepted {invalid}");
+    }
+}
+
+#[test]
+fn canonical_member_rows_round_trip_and_reject_malformed_values() {
+    let receipt = Request {
+        member: ALICE,
+        previous_generation: 2,
+        method: Method::Direct,
+    };
+    for discord_id in ["1", "810000000000000001", "18446744073709551615"] {
+        let active = rows::active_bound(receipt, 3, discord_id);
+        assert_eq!(
+            rows::discord_id(&active).unwrap().as_deref(),
+            Some(discord_id)
+        );
+        assert!(
+            rows::membership(ALICE, Some(&active)).unwrap()
+                == Membership::Active {
+                    receipt,
+                    generation: 3,
+                }
+        );
+        let inactive = rows::inactive_bound(ALICE, 3, discord_id);
+        assert_eq!(
+            rows::discord_id(&inactive).unwrap().as_deref(),
+            Some(discord_id)
+        );
+        assert!(
+            rows::membership(ALICE, Some(&inactive)).unwrap()
+                == Membership::Inactive {
+                    member: ALICE,
+                    generation: 3
+                }
+        );
+    }
+
+    let legacy_active = rows::active(receipt, 3);
+    assert_eq!(rows::discord_id(&legacy_active).unwrap(), None);
+    let legacy_inactive = rows::inactive(ALICE, 3);
+    assert_eq!(rows::discord_id(&legacy_inactive).unwrap(), None);
+
+    for bad in [
+        Bson::Null,
+        Bson::Boolean(true),
+        Bson::Int32(1),
+        Bson::Int64(1),
+        Bson::Double(1.0),
+        Bson::String(String::new()),
+        Bson::String("0".into()),
+        Bson::String("01".into()),
+        Bson::String("-1".into()),
+        Bson::String("+1".into()),
+        Bson::String(" 1".into()),
+        Bson::String("1 ".into()),
+        Bson::String("1a".into()),
+        Bson::String("100000000000000000000".into()),
+        Bson::String("18446744073709551616".into()),
+        Bson::Document(doc! {}),
+        Bson::Array(vec![]),
+    ] {
+        for mut row in [legacy_active.clone(), legacy_inactive.clone()] {
+            row.insert("discord_id", bad.clone());
+            assert!(matches!(rows::discord_id(&row), Err(StoreError::Corrupt)));
+            assert!(matches!(
+                rows::membership(ALICE, Some(&row)),
+                Err(StoreError::Corrupt)
+            ));
+        }
+    }
+
+    let mut extra = rows::inactive_bound(ALICE, 3, "1");
+    extra.insert("extra", true);
+    assert!(matches!(
+        rows::membership(ALICE, Some(&extra)),
+        Err(StoreError::Corrupt)
+    ));
 }
 
 #[test]

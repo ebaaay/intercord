@@ -1,4 +1,4 @@
-use super::{digest, Failure};
+use super::{digest, valid_discord_id, Failure};
 use intercord_storage::admission::{InviteDigest, Method};
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
@@ -23,6 +23,15 @@ fn direct() -> Method {
 
 fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
     Ok(Method::Invite(InviteDigest(Digest::deserialize(input)?.0)))
+}
+
+fn canonical_discord_id<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(input)?;
+    if valid_discord_id(&raw) {
+        Ok(raw)
+    } else {
+        Err(D::Error::custom("invalid canonical discord id"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -111,12 +120,16 @@ pub(super) enum Command {
     },
     Resume {
         member: String,
+        #[serde(deserialize_with = "canonical_discord_id")]
+        discord_id: String,
         proof: Digest,
         expires: i64,
         session: Digest,
     },
     Join {
         member: String,
+        #[serde(deserialize_with = "canonical_discord_id")]
+        discord_id: String,
         proof: Digest,
         expires: i64,
         session: Digest,
@@ -198,18 +211,38 @@ mod tests {
 
     #[test]
     fn rejects_malformed_or_ambiguous_commands() {
-        let good = json!({"op":"join","member":"member","proof":"a".repeat(64),
+        let good = json!({"op":"join","member":"member","discord_id":"1","proof":"a".repeat(64),
             "expires":5,"session":"b".repeat(64),"revision":0});
         assert!(matches!(
             serde_json::from_value::<Command>(good.clone()),
             Ok(Command::Join {
                 invite: Method::Direct,
+                discord_id,
                 ..
-            })
+            }) if discord_id == "1"
+        ));
+        let mut maximum = good.clone();
+        maximum["discord_id"] = json!("18446744073709551615");
+        assert!(matches!(
+            serde_json::from_value::<Command>(maximum),
+            Ok(Command::Join { discord_id, .. }) if discord_id == "18446744073709551615"
         ));
         for (key, bad) in [
             ("invite", Value::Null),
             ("invite", json!("")),
+            ("discord_id", Value::Null),
+            ("discord_id", json!(1)),
+            ("discord_id", json!(true)),
+            ("discord_id", json!("")),
+            ("discord_id", json!("0")),
+            ("discord_id", json!("01")),
+            ("discord_id", json!("-1")),
+            ("discord_id", json!("+1")),
+            ("discord_id", json!(" 1")),
+            ("discord_id", json!("1 ")),
+            ("discord_id", json!("1a")),
+            ("discord_id", json!("100000000000000000000")),
+            ("discord_id", json!("18446744073709551616")),
             ("proof", json!("A".repeat(64))),
             ("revision", json!(true)),
             ("op", json!("resume")),
@@ -217,8 +250,17 @@ mod tests {
         ] {
             let mut cmd = good.clone();
             cmd[key] = bad;
-            assert!(serde_json::from_value::<Command>(cmd).is_err());
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted invalid field {key}"
+            );
         }
+        let mut missing = good.clone();
+        missing.as_object_mut().unwrap().remove("discord_id");
+        assert!(serde_json::from_value::<Command>(missing).is_err());
+        let mut unknown = good;
+        unknown["extra"] = json!(true);
+        assert!(serde_json::from_value::<Command>(unknown).is_err());
         for input in [r#"{"op":"ping","extra":0}"#, r#"{"op":"ping","op":"ping"}"#] {
             assert!(serde_json::from_str::<Command>(input).is_err());
         }
@@ -277,6 +319,27 @@ mod tests {
         let mut duplicate = consent;
         duplicate["unknown"] = json!(true);
         assert!(serde_json::from_value::<Command>(duplicate).is_err());
+    }
+
+    #[test]
+    fn malformed_discord_id_is_rejected_before_dispatch() {
+        let payload =
+            json!({"op":"resume","member":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "discord_id":"01","proof":"a".repeat(64),"expires":5,"session":"b".repeat(64)})
+            .to_string();
+        let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+        bytes.extend(payload.as_bytes());
+        let mut replies = vec![];
+        serve(bytes.as_slice(), &mut replies, |_| unreachable!()).unwrap();
+        let mut input = replies.as_slice();
+        let mut header = [0; 4];
+        input.read_exact(&mut header).unwrap();
+        let (frame, tail) = input.split_at(u32::from_be_bytes(header) as usize);
+        assert_eq!(
+            serde_json::from_slice::<Value>(frame).unwrap(),
+            json!({"ok": false, "error": "invalid"})
+        );
+        assert!(tail.is_empty());
     }
 
     #[test]

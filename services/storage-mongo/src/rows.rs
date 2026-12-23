@@ -1,7 +1,10 @@
 //! Private BSON layout. Read selectors are scoped and typed. Never interpret
 //! a malformed document as an absent one or default an unknown method to direct.
 
-use super::StoreError::{self, Corrupt};
+use super::{
+    valid_discord_id,
+    StoreError::{self, Corrupt},
+};
 use intercord_storage::admission::{
     Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
 };
@@ -390,6 +393,14 @@ pub(super) fn policy<'a>(
     ))
 }
 
+pub(super) fn discord_id(row: &Document) -> Result<Option<String>, StoreError> {
+    match row.get("discord_id") {
+        None => Ok(None),
+        Some(Bson::String(value)) if valid_discord_id(value) => Ok(Some(value.clone())),
+        _ => Err(Corrupt),
+    }
+}
+
 pub(super) fn membership<'a>(
     member: Member<'a>,
     row: Option<&Document>,
@@ -400,9 +411,10 @@ pub(super) fn membership<'a>(
             generation: 0,
         });
     };
+    let discord_id = discord_id(row)?;
     let generation = row.get_i64("generation").map_err(|_| Corrupt)?;
     if !row.get_bool("active").map_err(|_| Corrupt)? {
-        if row.len() != 3 || generation < 0 {
+        if row.len() != 3 + usize::from(discord_id.is_some()) || generation < 0 {
             return Err(Corrupt);
         }
         return Ok(Membership::Inactive { member, generation });
@@ -412,7 +424,7 @@ pub(super) fn membership<'a>(
     // request come exclusively from the persisted receipt, never the retry.
     let receipt = row.get_document("receipt").map_err(|_| Corrupt)?;
     let previous_generation = receipt.get_i64("previous").map_err(|_| Corrupt)?;
-    if row.len() != 4
+    if row.len() != 4 + usize::from(discord_id.is_some())
         || receipt.len() != 2
         || !(1..i64::MAX).contains(&generation)
         || previous_generation != generation - 1
@@ -437,6 +449,19 @@ pub(super) fn membership<'a>(
     })
 }
 
+pub(super) fn inactive(member: Member, generation: i64) -> Document {
+    doc! {
+        "_id": member_key(member), "active": false, "generation": generation
+    }
+}
+
+pub(super) fn inactive_bound(member: Member, generation: i64, discord_id: &str) -> Document {
+    doc! {
+        "_id": member_key(member), "active": false, "generation": generation,
+        "discord_id": discord_id
+    }
+}
+
 pub(super) fn active(receipt: Request, generation: i64) -> Document {
     let mut saved = doc! { "previous": receipt.previous_generation };
     match receipt.method {
@@ -446,6 +471,18 @@ pub(super) fn active(receipt: Request, generation: i64) -> Document {
     doc! {
         "_id": member_key(receipt.member), "active": true, "generation": generation,
         "receipt": saved
+    }
+}
+
+pub(super) fn active_bound(receipt: Request, generation: i64, discord_id: &str) -> Document {
+    let mut saved = doc! { "previous": receipt.previous_generation };
+    match receipt.method {
+        Method::Direct => saved.insert("direct", true),
+        Method::Invite(digest) => saved.insert("digest", binary(digest)),
+    };
+    doc! {
+        "_id": member_key(receipt.member), "active": true, "generation": generation,
+        "receipt": saved, "discord_id": discord_id
     }
 }
 
