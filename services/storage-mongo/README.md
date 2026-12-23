@@ -93,7 +93,7 @@ message and nonce reference before enabling a future ScyllaDB dual-write. The
 worker accepts legacy rows during the transition, but new writes include both
 fields and malformed parity fields fail closed.
 
-This increment supports a bounded channel catalog with categories, text and announcement records, while the message port still serves one message channel (`general`). It supports up to 200 catalog records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Catalog replacement is owner-only and revisioned. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
+This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. The message port still serves one message channel (`general`). It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
 ## Calling the store
 
@@ -113,7 +113,6 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
-| channel_catalog | origin, community | Nonnegative revision; bounded ordered category, text and announcement records with optional parent, topic and slowmode |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
 | audit | member (full member key), generation (int64), or scoped transfer revision | event: joined, left or ownership_transferred |
