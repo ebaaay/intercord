@@ -186,6 +186,7 @@ impl Fixture {
             "ownership_consents",
             "community_settings",
             "role_config",
+            "channel_tombstones",
             "members",
             "audit",
             "invites",

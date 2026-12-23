@@ -36,6 +36,7 @@ pub enum Admission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Denied,
+    Conflict,
     Invalid,
     Corrupt,
     Unavailable,

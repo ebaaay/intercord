@@ -47,6 +47,7 @@ pub(super) fn capture(client: &Client, path: &Path, expires: i64, winner: &str) 
                 "proofs",
                 "community_settings",
                 "role_config",
+                "channel_tombstones",
             ] {
                 let mut cursor = rows(client, name)
                     .find(doc! {})

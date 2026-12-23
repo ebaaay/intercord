@@ -263,6 +263,12 @@ pub(super) fn role_config_row(scope: Scope, config: &Config) -> Document {
     "channels": config.channels.iter().map(channel_doc).collect::<Vec<_>>() }
 }
 
+pub(super) fn channel_tombstone_key(scope: Scope, channel: &str) -> Document {
+    let mut id = key(scope);
+    id.insert("channel", channel);
+    id
+}
+
 fn binary(digest: InviteDigest) -> Binary {
     Binary {
         subtype: BinarySubtype::Generic,

@@ -47,6 +47,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Conflict => Self::Conflict,
             StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
             StoreError::Corrupt | StoreError::Unavailable => Self::Unavailable,
@@ -262,6 +263,49 @@ impl Store<'_> {
         Ok(())
     }
 
+    fn replace_channels(
+        &self,
+        session: &mut ClientSession,
+        current: &Config,
+        next: &Config,
+    ) -> MongoResult<()> {
+        for channel in &next.channels {
+            if self
+                .read(
+                    session,
+                    "channel_tombstones",
+                    rows::channel_tombstone_key(self.scope, &channel.id),
+                )?
+                .is_some()
+            {
+                return Err(Error::custom(StoreError::Conflict));
+            }
+        }
+        let revision = current
+            .revision
+            .checked_add(1)
+            .filter(|revision| *revision <= roles::MAX_REVISION)
+            .ok_or_else(corrupt)?;
+        let removed = current
+            .channels
+            .iter()
+            .filter(|old| !next.channels.iter().any(|new| new.id == old.id))
+            .map(|channel| channel.id.as_str())
+            .collect::<Vec<_>>();
+        self.replace_roles(session, current, next)?;
+        for channel in removed {
+            self.db
+                .collection::<Document>("channel_tombstones")
+                .insert_one(doc! {
+                    "_id": rows::channel_tombstone_key(self.scope, channel),
+                    "revision": revision,
+                })
+                .session(&mut *session)
+                .run()?;
+        }
+        Ok(())
+    }
+
     fn ready(&self) -> MongoResult<bool> {
         let hello = self.db.run_command(doc! {"hello": 1}).run()?;
         if hello.get_bool("isWritablePrimary") != Ok(true)
@@ -275,6 +319,7 @@ impl Store<'_> {
             "ownership_consents",
             "community_settings",
             "role_config",
+            "channel_tombstones",
             "members",
             "audit",
             "invites",
@@ -744,7 +789,7 @@ impl Worker<'_> {
                         assignments: current.assignments.clone(),
                         channels,
                     };
-                    self.store.replace_roles(s, &current, &next)?;
+                    self.store.replace_channels(s, &current, &next)?;
                     Ok(Ok(json!({"ok": true, "revision": revision + 1})))
                 })
             }
