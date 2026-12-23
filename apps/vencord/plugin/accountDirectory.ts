@@ -1,4 +1,4 @@
-import { parseAddress } from "./protocol.ts";
+import { domainName, parseAddress } from "./protocol.ts";
 import { snowflake } from "./validation.ts";
 
 export type JoinedCommunity = {
@@ -42,8 +42,8 @@ function validOrigin(value: unknown): value is string {
     if (typeof value !== "string") return false;
     try {
         const url = new URL(value);
-        return url.protocol === "https:" && value === url.origin && !url.username && !url.password &&
-            !!url.hostname;
+        return url.protocol === "https:" && !url.port && value === url.origin && !url.username && !url.password &&
+            url.hostname === domainName(url.hostname);
     } catch {
         return false;
     }
@@ -64,8 +64,7 @@ function validBookmark(value: unknown): value is JoinedCommunity {
         const address = row.domain + ("slug" in row ? "/" + row.slug : "");
         const parsed = parseAddress(address);
         if (parsed.domain !== row.domain || !timestampPattern.test(row.lastSeen) || new Date(row.lastSeen).toISOString() !== row.lastSeen) return false;
-        const origin = new URL(row.origin);
-        if (origin.hostname !== row.domain) return false;
+        domainName(row.domain);
     } catch {
         return false;
     }

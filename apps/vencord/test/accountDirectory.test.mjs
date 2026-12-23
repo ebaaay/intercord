@@ -46,6 +46,13 @@ test("bookmark address parsing keeps slug separate from immutable community iden
     assert.throws(() => bookmarkFromAddress("https://other.example/retro", origin, id, "Retro Games", "joined", now));
 });
 
+test("bookmarks allow a discovery domain and operator origin to differ", () => {
+    const row = bookmarkFromAddress("games.example/retro", "https://chat.host.example", id, "Retro Games", "joined", now);
+    assert.equal(row.domain, "games.example");
+    assert.throws(() => bookmarkFromAddress("games.example/retro", "https://chat.host.example:8443", id, "Retro Games", "joined", now));
+    assert.throws(() => bookmarkFromAddress("games.example/retro", "https://localhost", id, "Retro Games", "joined", now));
+});
+
 test("directory merge keeps the newest bookmark and tombstones win ties", () => {
     const older = bookmark({ lastSeen: "2026-12-22T00:00:00.000Z" });
     const newer = bookmark({ state: "left", lastSeen: now });
