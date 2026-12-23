@@ -1,4 +1,4 @@
-import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
@@ -355,7 +355,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 catalog = await ownerCatalog(memberId);
                 if (!catalog) return { state: "denied" };
                 if (catalog.snapshot.revision !== expectedRevision) return { state: "conflict" };
-                const channels = serializeChannels(catalog.raw, edits);
+                let channels: RawChannel[];
+                try {
+                    channels = serializeChannels(catalog.raw, edits);
+                } catch {
+                    return { state: "invalid" };
+                }
                 const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
                 let response: Promise<unknown> | undefined;
                 if (!active!.use(credential => {
@@ -377,6 +382,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 }
                 if (error instanceof NonceConflict) return { state: "conflict" };
                 if (error instanceof ForbiddenResponse) return { state: "denied" };
+                if (error instanceof InvalidResponse) return { state: "invalid" };
                 return { state: "indeterminate" };
             }
         })();

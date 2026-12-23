@@ -15,7 +15,7 @@ function draft(channel: OwnerChannel): Draft {
     };
 }
 
-export function ChannelSettings({ modal, session }: { modal: RenderModalProps; session: MemberVisit; }) {
+export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModalProps; session: MemberVisit; onSaved?: () => void; }) {
     const [revision, setRevision] = useState<number>();
     const [channels, setChannels] = useState<Draft[]>([]);
     const [loading, setLoading] = useState(true);
@@ -50,8 +50,10 @@ export function ChannelSettings({ modal, session }: { modal: RenderModalProps; s
         if (result.state === "saved") {
             setMessage("Saved. Refreshing the authoritative catalog.");
             await load();
+            onSaved?.();
         } else if (result.state === "conflict") {
-            setMessage("The catalog changed elsewhere. Reload it before saving again.");
+            await load();
+            setMessage("The catalog changed elsewhere. The authoritative catalog was reloaded.");
         } else if (result.state === "denied" || result.state === "unauthorized") {
             setMessage("Owner access is no longer available.");
         } else {
@@ -66,11 +68,11 @@ export function ChannelSettings({ modal, session }: { modal: RenderModalProps; s
             <div className="ic-channel-settings" aria-label="Editable channels">
                 {channels.map((channel, index) => <section key={channel.id}>
                     <Paragraph weight="medium">{channel.type} · {channel.id}</Paragraph>
-                    <TextInput aria-label={`Channel ${channel.id} name`} value={channel.name}
+                    <TextInput disabled={saving} aria-label={`Channel ${channel.id} name`} value={channel.name}
                         onChange={name => setChannels(current => current.map((item, i) => i === index ? { ...item, name } : item))} />
-                    {channel.type !== "category" && <TextInput aria-label={`Channel ${channel.id} topic`} value={channel.topic ?? ""}
+                    {channel.type !== "category" && <TextInput disabled={saving} aria-label={`Channel ${channel.id} topic`} value={channel.topic ?? ""}
                         onChange={topic => setChannels(current => current.map((item, i) => i === index ? { ...item, topic: topic || null } : item))} />}
-                    {channel.type === "text" && <TextInput aria-label={`Channel ${channel.id} slowmode`} value={String(channel.slowmode)}
+                    {channel.type === "text" && <TextInput disabled={saving} aria-label={`Channel ${channel.id} slowmode`} value={String(channel.slowmode)}
                         onChange={value => setChannels(current => current.map((item, i) => i === index ? { ...item, slowmode: Number(value) } : item))} />}
                 </section>)}
             </div>

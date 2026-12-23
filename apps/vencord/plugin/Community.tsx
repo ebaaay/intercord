@@ -905,7 +905,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
                 onMenu={onMenu} onInvite={onInvite}
                 onManageChannels={session && ownership?.owner === sessionMember
-                    ? () => openModal(props => <ChannelSettings modal={props} session={session} />)
+                    ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
                     : undefined} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
                 channels={server.channels} selected={channel.id} select={next => {
