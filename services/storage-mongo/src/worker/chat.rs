@@ -30,6 +30,16 @@ struct Message {
     created_at: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PostRequest<'a> {
+    pub(super) channel: &'a str,
+    pub(super) author: &'a str,
+    pub(super) nonce: &'a str,
+    pub(super) content: &'a str,
+    pub(super) slowmode_seconds: u32,
+    pub(super) bypass_slowmode: bool,
+}
+
 fn timestamp(value: DateTime) -> MongoResult<String> {
     let millis = value.timestamp_millis();
     let utc = OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
@@ -269,13 +279,16 @@ impl Store<'_> {
     pub(super) fn post(
         &self,
         session: &mut ClientSession,
-        channel: &str,
-        author: &str,
-        nonce: &str,
-        content: &str,
-        slowmode_seconds: u32,
-        bypass_slowmode: bool,
+        request: PostRequest<'_>,
     ) -> MongoResult<Reply> {
+        let PostRequest {
+            channel,
+            author,
+            nonce,
+            content,
+            slowmode_seconds,
+            bypass_slowmode,
+        } = request;
         let mut key = self.channel_key(channel);
         key.insert("author", author);
         key.insert("nonce", nonce);

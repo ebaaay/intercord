@@ -928,13 +928,15 @@ impl Worker<'_> {
                     }
                     self.store.post(
                         s,
-                        &channel,
-                        &grant.member,
-                        &nonce,
-                        &content,
-                        entry.slowmode_seconds,
-                        grant.member == owner
-                            || roles::administrator(&config, Some((&grant.member, grant.revision))),
+                        chat::PostRequest {
+                            channel: &channel,
+                            author: &grant.member,
+                            nonce: &nonce,
+                            content: &content,
+                            slowmode_seconds: entry.slowmode_seconds,
+                            bypass_slowmode: grant.member == owner
+                                || roles::administrator(&config, Some((&grant.member, grant.revision))),
+                        },
                     )
                 })
             }
