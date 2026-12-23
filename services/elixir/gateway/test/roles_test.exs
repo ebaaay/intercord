@@ -144,6 +144,11 @@ defmodule Intercord.Gateway.RolesTest do
         load!(path, %{permissionOverwrites: %{general: [grant]}})
       end
     end
+
+    for bit <- ["16", "32", "64", "128", "256", "512", "4096", "16384", "32768", "131072", "262144", "524288", "1048576", "2097152", "4194304", "8388608", "16777216", "33554432", "67108864", "134217728", "268435456", "536870912", "1073741824"] do
+      refute Roles.guest_safe?(bit)
+    end
+    assert Roles.guest_safe?("3072")
   end
 
   test "rejects unknown or ambiguous configuration and unbounded input", %{path: path} do

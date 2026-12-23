@@ -6,17 +6,16 @@ defmodule Intercord.Gateway.Roles do
   @admin 1 <<< 3
   @view 1 <<< 10
   @send 1 <<< 11
-  @manage_messages 1 <<< 13
   @history 1 <<< 16
-  @manage_roles 1 <<< 28
   @all (1 <<< 64) - 1
+  @guest_allowed @view ||| @history ||| @send
 
   def allowed?(bits, :history), do: includes?(bits, @view ||| @history)
   def allowed?(bits, :send), do: includes?(bits, @view ||| @history ||| @send)
   def allowed?(bits, :admin), do: includes?(bits, @admin)
 
   def guest_safe?(bits) do
-    (String.to_integer(bits) &&& (@admin ||| @manage_messages ||| @manage_roles)) == 0
+    (String.to_integer(bits) &&& bnot(@guest_allowed)) == 0
   end
 
   defp includes?(bits, required), do: (String.to_integer(bits) &&& required) == required
