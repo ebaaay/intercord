@@ -4,7 +4,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   import Phoenix.ConnTest
   import Plug.Conn
 
-  alias Intercord.Gateway.{MemberConfig, MemberStore}
+  alias Intercord.Gateway.{MemberConfig, MemberProof, MemberStore}
   @endpoint Intercord.Gateway.Endpoint
   @id Intercord.Gateway.Retro.id()
   @origin "https://intercord.test"
@@ -27,7 +27,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
     on_exit(fn -> Application.delete_env(:gateway, :membership) end)
-    %{private: private}
+    %{private: private, config: config}
   end
 
   defp request do
@@ -204,7 +204,16 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     proof = issue(key, member)
     offer_task = Task.async(fn -> resume(proof.token) end)
     {offer_from, resume_command} = command()
-    assert %{"op" => "resume", "member" => ^member} = resume_command
+
+    assert resume_command == %{
+             "op" => "resume",
+             "member" => member,
+             "discord_id" => proof.discord_id,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => resume_command["session"]
+           }
+
     respond(offer_from, %{member: member, active: false, revision: 0})
 
     offered = json_response(Task.await(offer_task), 200)
@@ -226,6 +235,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert join_command == %{
              "op" => "join",
              "member" => member,
+             "discord_id" => proof.discord_id,
              "invite" => sha(invite),
              "revision" => 0,
              "expires" => proof.expires,
@@ -235,6 +245,114 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     respond(join_from, active(member))
     grant(Task.await(join_task), member, session)
+  end
+
+  test "canonical Discord ID stays bound from resume through the signed offer into join",
+       %{private: key} do
+    member = "m_" <> random()
+    canonical = "18446744073709551615"
+    proof = issue(key, member, discord_id: canonical)
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, command} = command()
+
+    assert command == %{
+             "op" => "resume",
+             "member" => member,
+             "discord_id" => canonical,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => command["session"]
+           }
+
+    respond(from, %{member: member, active: false, revision: 0})
+    offer = json_response(Task.await(task), 200)["admission"]
+
+    # The signed offer carries the same canonical ID. Changing it invalidates
+    # the offer, and a client supplied ID cannot override the verified value.
+    ["ica1", payload, signature] = String.split(offer, ".")
+
+    [member_claim, _old_id | rest] =
+      payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+    tampered_payload = Jason.encode!([member_claim, "18446744073709551614" | rest]) |> encode()
+    tampered = Enum.join(["ica1", tampered_payload, signature], ".")
+
+    assert post(
+             request(),
+             @community <> "/membership/join",
+             Jason.encode!(%{admission: tampered, revision: 0})
+           ).status == 401
+
+    assert post(
+             request(),
+             @community <> "/membership/join",
+             Jason.encode!(%{admission: offer, revision: 0, discord_id: "1"})
+           ).status == 422
+
+    refute_received {:"$gen_call", _, _}
+
+    task = Task.async(fn -> accept(offer, 0) end)
+    {from, join_command} = command()
+    session = join_command["session"]
+
+    assert join_command == %{
+             "op" => "join",
+             "member" => member,
+             "discord_id" => canonical,
+             "revision" => 0,
+             "expires" => proof.expires,
+             "proof" => sha(["join", 0, proof.jti]),
+             "session" => session
+           }
+
+    respond(from, active(member))
+    grant(Task.await(task), member, session)
+  end
+
+  test "canonical Discord ID validator accepts positive uint64 decimal strings only", %{
+    config: config
+  } do
+    assert MemberProof.snowflake?("1")
+    assert MemberProof.snowflake?("18446744073709551615")
+
+    now = System.system_time(:millisecond)
+
+    for bad <- [
+          nil,
+          true,
+          1,
+          [],
+          %{},
+          "",
+          "0",
+          "0810000000000000001",
+          "-1",
+          "+1",
+          " 1",
+          "1 ",
+          "1a",
+          "100000000000000000000",
+          "18446744073709551616"
+        ] do
+      refute MemberProof.snowflake?(bad), "accepted invalid canonical Discord ID #{inspect(bad)}"
+
+      offer =
+        MemberProof.offer(
+          config,
+          %{
+            intent: "join",
+            member: "m_" <> random(),
+            discord_id: bad,
+            jti: random(),
+            issued: now - 20,
+            expires: now + 60_000
+          },
+          0
+        )
+
+      assert MemberProof.accept(config, offer, 0) == {:error, 401},
+             "accepted signed offer with invalid Discord ID #{inspect(bad)}"
+    end
   end
 
   test "ownership transfer forwards only the scoped owner command and validates fields" do
@@ -556,7 +674,16 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     proof = issue(key, member, intent: "resume")
     task = Task.async(fn -> resume(proof.token) end)
     {from, params} = command()
-    assert params["op"] == "resume"
+
+    assert params == %{
+             "op" => "resume",
+             "member" => member,
+             "discord_id" => proof.discord_id,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => params["session"]
+           }
+
     respond(from, %{member: member, active: false, revision: 0})
     assert Task.await(task) |> json_response(403) == %{"error" => "Forbidden"}
 
@@ -585,12 +712,31 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     {_, other} = :crypto.generate_key(:eddsa, :ed25519)
     member = "m_" <> random()
     now = System.system_time(:millisecond)
+    claims = proof_claims(member)
+    {{:discord_id, canonical}, rest} = List.keytake(claims, :discord_id, 0)
+    wrong_order = List.insert_at(rest, 4, {:discord_id, canonical})
+    missing_discord_id = Keyword.delete(claims, :discord_id)
 
     for proof <- [
           issue(other, member),
           issue(key, member, iss: "https://other.test"),
           issue(key, member, aud: "https://other.test"),
           issue(key, member, community_id: "other"),
+          issue(key, member, discord_id: "0"),
+          issue(key, member, discord_id: "0810000000000000001"),
+          issue(key, member, discord_id: "-810000000000000001"),
+          issue(key, member, discord_id: "+810000000000000001"),
+          issue(key, member, discord_id: " 810000000000000001"),
+          issue(key, member, discord_id: "810000000000000001 "),
+          issue(key, member, discord_id: "81000000000000000a"),
+          issue(key, member, discord_id: "100000000000000000000"),
+          issue(key, member, discord_id: "18446744073709551616"),
+          issue(key, member, discord_id: 810_000_000_000_000_001),
+          issue(key, member, discord_id: nil),
+          issue(key, member, discord_id: true),
+          issue(key, member, discord_id: []),
+          sign(key, missing_discord_id),
+          sign(key, wrong_order),
           issue(key, "guest"),
           issue(key, member, exp: now - 10),
           issue(key, member, iat: now + 20_000),
@@ -625,12 +771,14 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     task = Task.async(fn -> resume(proof.token) end)
     {from, params} = command()
     assert params["member"] == member
+    assert params["discord_id"] == proof.discord_id
     respond(from, active(member))
     token = grant(Task.await(task), member, params["session"])
 
     task = Task.async(fn -> resume(proof.token) end)
     {from, retry} = command()
     assert retry["proof"] == params["proof"]
+    assert retry["discord_id"] == params["discord_id"]
     refute retry["session"] == params["session"]
     respond(from, %{ok: false, error: "denied"})
     assert Task.await(task).status == 403
@@ -694,12 +842,18 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   end
 
   defp issue(key, member, overrides \\ []) do
+    claims = proof_claims(member, overrides)
+    sign(key, claims)
+  end
+
+  defp proof_claims(member, overrides \\ []) do
     now = System.system_time(:millisecond)
 
     claims = [
       iss: @issuer,
       aud: @origin,
       community_id: @id,
+      discord_id: discord_id(member),
       sub: member,
       jti: random(),
       iat: now - 20,
@@ -707,13 +861,28 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       intent: "join"
     ]
 
-    claims =
-      Enum.reduce(overrides, claims, fn {k, v}, acc -> List.keystore(acc, k, 0, {k, v}) end)
+    Enum.reduce(overrides, claims, fn
+      {:omit, key}, acc -> Keyword.delete(acc, key)
+      {key, value}, acc -> List.keystore(acc, key, 0, {key, value})
+    end)
+  end
 
+  defp sign(key, claims) do
     payload = claims |> Jason.OrderedObject.new() |> Jason.encode!() |> encode()
     signed = "icp1." <> payload
     signature = :crypto.sign(:eddsa, :none, signed, [key, :ed25519])
-    %{token: signed <> "." <> encode(signature), jti: claims[:jti], expires: claims[:exp]}
+
+    %{
+      token: signed <> "." <> encode(signature),
+      jti: claims[:jti],
+      expires: claims[:exp],
+      discord_id: claims[:discord_id]
+    }
+  end
+
+  defp discord_id(member) do
+    <<value::unsigned-big-integer-size(64), _::binary>> = :crypto.hash(:sha256, member)
+    if value == 0, do: "1", else: Integer.to_string(value)
   end
 
   defp join(key, member) do
@@ -725,6 +894,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "op" => "resume",
              "expires" => proof.expires,
              "member" => member,
+             "discord_id" => proof.discord_id,
              "proof" => sha(["resume", 0, proof.jti]),
              "session" => params["session"]
            }
@@ -753,6 +923,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "op" => "join",
              "expires" => proof.expires,
              "member" => member,
+             "discord_id" => proof.discord_id,
              "proof" => sha(["join", 0, proof.jti]),
              "session" => params["session"],
              "revision" => 0
