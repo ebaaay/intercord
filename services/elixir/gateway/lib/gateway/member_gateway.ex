@@ -13,6 +13,7 @@ defmodule Intercord.Gateway.MemberGateway do
     ChannelLiveSocket,
     LiveFeed,
     LiveSocket,
+    MemberHistory,
     MemberProof,
     MemberStore,
     Retro
@@ -21,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
   @max_revision 9_007_199_254_740_991
+  @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
 
   @impl true
@@ -62,10 +64,15 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
-    if method == "GET" and path == @community <> "/channels/live" do
-      route(conn, config, method, path, :cursor)
-    else
-      {:error, 400}
+    cond do
+      method == "GET" and path == @community <> "/channels/live" ->
+        route(conn, config, method, path, :cursor)
+
+      method == "GET" and (path == @messages or channel_path?(path)) ->
+        route(conn, config, method, path, :history)
+
+      true ->
+        {:error, 400}
     end
   end
 
@@ -104,6 +111,20 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(conn, config, "GET", @community <> "/channels/live", :plain),
     do: dispatch(conn, config, "GET", @community <> "/channels/live", :cursor)
 
+  defp dispatch(conn, config, "GET", @messages, :history),
+    do: member_history(conn, config, "general")
+
+  defp dispatch(conn, config, "GET", path, :history) do
+    with [channel] <-
+           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+             capture: :all_but_first
+           ) do
+      member_history(conn, config, channel)
+    else
+      _ -> {:error, 404}
+    end
+  end
+
   defp dispatch(conn, config, method, path, :plain),
     do: dispatch(conn, config, method, path)
 
@@ -111,15 +132,21 @@ defmodule Intercord.Gateway.MemberGateway do
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
 
   defp dispatch(_, config, "GET", @community) do
-    with {:ok, direct} <- policy(config),
+    with {:ok, %{direct: direct, history_pagination: pagination}} <- policy_state(config),
          {:ok, settings} <- settings(config) do
-      {:ok,
-       %{
-         id: config.community,
-         name: settings["name"],
-         branding: settings["branding"],
-         membership: %{version: 1, direct: direct}
-       }}
+      metadata = %{
+        id: config.community,
+        name: settings["name"],
+        branding: settings["branding"],
+        membership: %{version: 1, direct: direct}
+      }
+
+      metadata =
+        if pagination,
+          do: Map.put(metadata, :historyPagination, %{version: 1}),
+          else: metadata
+
+      {:ok, metadata}
     end
   end
 
@@ -334,6 +361,34 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(_, _, _, _), do: {:error, 404}
 
+  defp member_history(conn, config, channel) do
+    with {:ok, session} <- bearer(conn),
+         {:ok, before} <- MemberHistory.query(conn.query_string, config, channel),
+         {:ok, response} <- MemberStore.request(history_page_command(session, channel, before)),
+         true <- valid_history_page?(response, before),
+         {:ok, next_cursor} <- next_cursor(response["nextBefore"], config, channel) do
+      {:ok,
+       %{messages: response["messages"], authors: response["authors"], nextCursor: next_cursor}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp history_page_command(session, channel, nil),
+    do: %{op: "history_page", session: session, channel: channel}
+
+  defp history_page_command(session, channel, before),
+    do: %{op: "history_page", session: session, channel: channel, before: before}
+
+  defp next_cursor(nil, _config, _channel), do: {:ok, nil}
+
+  defp next_cursor(before, config, channel)
+       when is_integer(before) and before in 1..@max_sequence,
+       do: {:ok, MemberHistory.encode(before, config, channel)}
+
+  defp next_cursor(_, _, _), do: {:error, 503}
+
   defp channel_path?(path),
     do: Regex.match?(~r/\A\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages\z/, path)
 
@@ -355,10 +410,18 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp policy(config) do
+    with {:ok, %{direct: direct}} <- policy_state(config), do: {:ok, direct}
+  end
+
+  defp policy_state(config) do
     case MemberStore.request(%{op: "ping"}) do
-      {:ok, %{"origin" => origin, "communityId" => id, "direct" => direct}}
+      {:ok, %{"origin" => origin, "communityId" => id, "direct" => direct} = reply}
       when origin == config.origin and id == config.community and is_boolean(direct) ->
-        {:ok, direct}
+        case Map.fetch(reply, "historyPagination") do
+          :error -> {:ok, %{direct: direct, history_pagination: false}}
+          {:ok, 1} -> {:ok, %{direct: direct, history_pagination: true}}
+          _ -> {:error, 503}
+        end
 
       _ ->
         {:error, 503}
@@ -695,6 +758,83 @@ defmodule Intercord.Gateway.MemberGateway do
     is_list(members) and length(members) <= 256 and Enum.all?(members, &MemberProof.member?/1) and
       is_list(messages) and length(messages) <= 50 and
       Enum.all?(messages, &(valid_message?(&1) and &1["authorId"] in members))
+  end
+
+  defp valid_history_page?(
+         %{
+           "members" => members,
+           "authors" => authors,
+           "messages" => messages,
+           "nextBefore" => next_before
+         } = response,
+         before
+       )
+       when map_size(response) == 4 and is_list(members) and is_list(authors) and
+              is_list(messages) do
+    sequences = Enum.map(messages, &message_sequence/1)
+
+    valid_ids?(members, 256) and valid_ids?(authors, 50) and length(messages) <= 50 and
+      Enum.all?(messages, &valid_message?/1) and
+      page_authors_match?(authors, messages) and
+      ordered_sequences?(sequences) and
+      valid_next_before?(next_before, sequences, before)
+  end
+
+  defp valid_history_page?(_, _), do: false
+
+  defp valid_ids?(ids, max) do
+    is_list(ids) and length(ids) <= max and Enum.all?(ids, &is_binary/1) and
+      Enum.all?(ids, &MemberProof.member?/1) and length(Enum.uniq(ids)) == length(ids)
+  end
+
+  defp page_authors_match?(authors, messages) do
+    message_authors = MapSet.new(messages, & &1["authorId"])
+    message_authors == MapSet.new(authors) and MapSet.size(message_authors) == length(authors)
+  end
+
+  defp message_sequence(%{"id" => "msg-" <> digits}) do
+    case Integer.parse(digits) do
+      {sequence, ""} when sequence in 1..@max_sequence -> {:ok, sequence}
+      _ -> :error
+    end
+  end
+
+  defp message_sequence(_), do: :error
+
+  defp ordered_sequences?(sequences) do
+    if Enum.all?(sequences, &match?({:ok, _}, &1)) do
+      sequences
+      |> Enum.map(fn {:ok, sequence} -> sequence end)
+      |> strictly_increasing?()
+    else
+      false
+    end
+  end
+
+  defp strictly_increasing?([]), do: true
+  defp strictly_increasing?([_]), do: true
+
+  defp strictly_increasing?([left, right | rest]),
+    do: left < right and strictly_increasing?([right | rest])
+
+  defp valid_next_before?(next_before, sequences, before) do
+    values = for {:ok, sequence} <- sequences, do: sequence
+
+    inside_before = is_nil(before) or Enum.all?(values, &(&1 < before))
+
+    next_valid =
+      cond do
+        is_nil(next_before) ->
+          true
+
+        is_integer(next_before) and next_before in 1..@max_sequence and length(values) == 50 ->
+          next_before == hd(values)
+
+        true ->
+          false
+      end
+
+    inside_before and next_valid
   end
 
   defp valid_message?(

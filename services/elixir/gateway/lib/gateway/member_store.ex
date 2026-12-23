@@ -53,9 +53,13 @@ defmodule Intercord.Gateway.MemberStore do
     reply = if port, do: exchange(port, ~s({"op":"ping"}), @timeout)
 
     case reply do
-      %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct}
+      %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct} = ping
       when origin == state.origin and id == state.community and is_boolean(direct) ->
-        {:noreply, %{state | port: port}}
+        case Map.fetch(ping, "historyPagination") do
+          :error -> {:noreply, %{state | port: port}}
+          {:ok, 1} -> {:noreply, %{state | port: port}}
+          _ -> {:noreply, disconnect(%{state | port: port})}
+        end
 
       _ ->
         {:noreply, disconnect(%{state | port: port})}
