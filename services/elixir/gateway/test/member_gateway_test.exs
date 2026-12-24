@@ -91,6 +91,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         )
       end)
 
+    answer(%{"op" => "auth", "session" => sha(token)}, active(member))
+
     answer(
       %{
         "op" => "forum_post",
@@ -145,6 +147,938 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     )
 
     assert Task.await(task).status == 503
+
+    for body <- [
+          %{nonce: "n", pinned: true, bogus: true},
+          %{nonce: "n", locked: "yes"},
+          %{nonce: "n"}
+        ] do
+      assert patch(auth(token), @community <> "/threads/thread-1", Jason.encode!(body)).status ==
+               422
+    end
+
+    for path <- [
+          @community <> "/threads/thread-0",
+          @community <> "/threads/thread-9223372036854775808"
+        ] do
+      assert patch(auth(token), path, Jason.encode!(%{nonce: "n", locked: true})).status == 404
+      assert get(auth(token), path).status == 404
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "forum list and detail responses bind channel, starter, order and canonical data" do
+    member = "m_" <> random()
+    other = "m_" <> random()
+    token = random()
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    reply = %{
+      "id" => "fmsg-3",
+      "authorId" => member,
+      "content" => "A reply",
+      "createdAt" => "2026-01-02T03:05:00.000Z"
+    }
+
+    list_command = %{"op" => "forum_list", "session" => sha(token), "channel" => "help"}
+
+    bad_list = fn entries, cursor ->
+      task =
+        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads") end)
+
+      answer(list_command, %{threads: entries, nextCursor: cursor, replay: false})
+      assert Task.await(task).status == 503
+    end
+
+    good_entry = %{thread: thread, starter: starter}
+    bad_list.([%{thread: %{thread | "channelId" => "other"}, starter: starter}], nil)
+    bad_list.([%{thread: %{thread | "archived" => true}, starter: starter}], nil)
+    bad_list.([%{thread: thread, starter: %{starter | "id" => "fmsg-9"}}], nil)
+    bad_list.([%{thread: thread, starter: %{starter | "authorId" => other}}], nil)
+    bad_list.([%{thread: thread, starter: %{starter | "createdAt" => "2026-01-02T03:04:06.000Z"}}], nil)
+    bad_list.([good_entry, good_entry], nil)
+    bad_list.([%{thread: %{thread | "tags" => ["bug", "bug"]}, starter: starter}], nil)
+    bad_list.([%{thread: %{thread | "activityAt" => "2026-01-02T03:04:04.000Z"}, starter: starter}], nil)
+    bad_list.([%{thread: %{thread | "activityAt" => "2026-13-40T99:99:99.000Z"}, starter: starter}], nil)
+    bad_list.([good_entry], "not-a-cursor")
+    bad_list.([good_entry], "VFC1.abcd")
+    bad_list.([good_entry], "vfc1." <> String.duplicate("a", 1024))
+    bad_list.([good_entry], "vfc1.0000")
+    bad_list.([], "vfc1.0000")
+
+    task = Task.async(fn -> get(auth(token), @community <> "/forums/help/threads") end)
+    answer(list_command, %{threads: [good_entry], nextCursor: nil, replay: false})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "threads" => [%{"thread" => thread, "starter" => starter}],
+             "nextCursor" => nil
+           }
+
+    detail_command = %{"op" => "forum_thread", "session" => sha(token), "thread" => "thread-1"}
+
+    bad_detail = fn detail ->
+      task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+      answer(detail_command, detail)
+      assert Task.await(task).status == 503
+    end
+
+    bad_detail.(%{thread: %{thread | "id" => "thread-2"}, messages: [starter, reply]})
+    bad_detail.(%{thread: thread, messages: [reply]})
+    bad_detail.(%{thread: thread, messages: [%{starter | "authorId" => other}, reply]})
+    bad_detail.(%{thread: thread, messages: [%{starter | "createdAt" => "2026-01-02T03:04:06.000Z"}, reply]})
+    bad_detail.(%{thread: thread, messages: [starter, %{reply | "id" => "fmsg-2"}]})
+    bad_detail.(%{thread: thread, messages: [starter, %{reply | "id" => "fmsg-1"}, reply]})
+    bad_detail.(%{thread: thread, messages: [starter, reply, %{reply | "id" => "fmsg-3"}]})
+    bad_detail.(%{thread: %{thread | "createdAt" => "2026-13-40T99:99:99.000Z"}, messages: [starter, reply]})
+
+    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+    answer(detail_command, %{thread: thread, messages: [starter, reply]})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "thread" => thread,
+             "messages" => [starter, reply]
+           }
+  end
+
+  test "forum list pages stay within the requested limit and cursor bounds" do
+    member = "m_" <> random()
+    token = random()
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    first = %{thread: thread, starter: starter}
+
+    second = %{
+      thread: %{thread | "id" => "thread-2", "starterId" => "fmsg-4"},
+      starter: %{starter | "id" => "fmsg-4"}
+    }
+
+    command = %{
+      "op" => "forum_list",
+      "session" => sha(token),
+      "channel" => "help",
+      "limit" => 1
+    }
+
+    bad = fn entries, cursor ->
+      task =
+        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
+
+      answer(command, %{threads: entries, nextCursor: cursor, replay: false})
+      assert Task.await(task).status == 503
+    end
+
+    # A cursor-free page may not exceed the requested limit.
+    bad.([first, second], nil)
+
+    # A non-nil cursor requires a full page of `limit` entries.
+    bad.([], "vfc1." <> String.duplicate("0", 46))
+
+    # Worker cursors are canonical vfc1 tokens: even-length lowercase hex over
+    # a 23..296 byte payload, i.e. 46..592 hex characters.
+    for cursor <- [
+          "not-a-cursor",
+          "VFC1." <> String.duplicate("0", 46),
+          "vfc1.0000",
+          "vfc1." <> String.duplicate("0", 45),
+          "vfc1." <> String.duplicate("0", 47),
+          "vfc1." <> String.duplicate("g", 46),
+          "vfc1." <> String.duplicate("0", 594)
+        ] do
+      bad.([first], cursor)
+    end
+
+    minimum = forum_cursor("a", "thread-1")
+    valid = forum_cursor("help", "thread-1")
+
+    maximum =
+      forum_cursor(String.duplicate("c", 128), "thread-9223372036854775807",
+        tag: String.duplicate("t", 128)
+      )
+
+    assert byte_size(minimum) == 51
+    assert byte_size(valid) == 57
+    assert byte_size(maximum) == 597
+
+    for cursor <- [minimum, valid, maximum] do
+      task =
+        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
+
+      answer(command, %{threads: [first], nextCursor: cursor, replay: false})
+
+      assert Task.await(task) |> json_response(200) == %{
+               "threads" => [%{"thread" => thread, "starter" => starter}],
+               "nextCursor" => cursor
+             }
+    end
+  end
+
+  test "forum list forwards the archived filter and binds archived state" do
+    member = "m_" <> random()
+    token = random()
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    archived_thread = %{thread | "archived" => true}
+
+    for value <- ["yes", "1", "TRUE", ""] do
+      assert get(auth(token), @community <> "/forums/help/threads?archived=" <> value).status ==
+               400
+    end
+
+    assert get(auth(token), @community <> "/forums/help/threads?archived=true&archived=false").status ==
+             400
+
+    refute_received {:"$gen_call", _, _}
+
+    task =
+      Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?archived=true") end)
+
+    answer(
+      %{
+        "op" => "forum_list",
+        "session" => sha(token),
+        "channel" => "help",
+        "archived" => true
+      },
+      %{threads: [%{thread: archived_thread, starter: starter}], nextCursor: nil, replay: false}
+    )
+
+    assert Task.await(task) |> json_response(200) == %{
+             "threads" => [%{"thread" => archived_thread, "starter" => starter}],
+             "nextCursor" => nil
+           }
+
+    # Open lists never accept archived entries; archived lists never accept open ones.
+    for {path, command, reply} <- [
+          {
+            "/forums/help/threads",
+            %{"op" => "forum_list", "session" => sha(token), "channel" => "help"},
+            %{
+              threads: [%{thread: archived_thread, starter: starter}],
+              nextCursor: nil,
+              replay: false
+            }
+          },
+          {
+            "/forums/help/threads?archived=true",
+            %{
+              "op" => "forum_list",
+              "session" => sha(token),
+              "channel" => "help",
+              "archived" => true
+            },
+            %{threads: [%{thread: thread, starter: starter}], nextCursor: nil, replay: false}
+          }
+        ] do
+      task = Task.async(fn -> get(auth(token), @community <> path) end)
+      answer(command, reply)
+      assert Task.await(task).status == 503
+    end
+
+    task =
+      Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?archived=false") end)
+
+    answer(
+      %{
+        "op" => "forum_list",
+        "session" => sha(token),
+        "channel" => "help",
+        "archived" => false
+      },
+      %{threads: [%{thread: thread, starter: starter}], nextCursor: nil, replay: false}
+    )
+
+    assert Task.await(task) |> json_response(200) == %{
+             "threads" => [%{"thread" => thread, "starter" => starter}],
+             "nextCursor" => nil
+           }
+  end
+
+  test "forum mutation acknowledgements must match the authenticated command" do
+    member = "m_" <> random()
+    other = "m_" <> random()
+    token = random()
+    session = sha(token)
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    reply = %{
+      "id" => "fmsg-3",
+      "authorId" => member,
+      "content" => "A reply",
+      "createdAt" => "2026-01-02T03:05:00.000Z"
+    }
+
+    post_body = %{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"}
+
+    post_command = %{
+      "op" => "forum_post",
+      "session" => session,
+      "channel" => "help",
+      "nonce" => "post-1",
+      "title" => "A bug",
+      "tags" => ["bug"],
+      "content" => "Details"
+    }
+
+    bad_post = fn response ->
+      task =
+        Task.async(fn ->
+          post(auth(token), @community <> "/forums/help/threads", Jason.encode!(post_body))
+        end)
+
+      answer(%{"op" => "auth", "session" => session}, active(member))
+      answer(post_command, response)
+      assert Task.await(task).status == 503
+    end
+
+    bad_post.(%{thread: %{thread | "channelId" => "other"}, starter: starter, replay: false})
+    bad_post.(%{thread: %{thread | "title" => "Changed"}, starter: starter, replay: false})
+    bad_post.(%{thread: %{thread | "tags" => ["question"]}, starter: starter, replay: false})
+    bad_post.(%{thread: thread, starter: %{starter | "content" => "Changed"}, replay: false})
+    bad_post.(%{thread: %{thread | "authorId" => other}, starter: %{starter | "authorId" => other}, replay: false})
+    bad_post.(%{thread: thread, starter: %{starter | "createdAt" => "2026-01-02T03:04:06.000Z"}, replay: false})
+
+    task =
+      Task.async(fn ->
+        post(auth(token), @community <> "/forums/help/threads", Jason.encode!(post_body))
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(post_command, %{thread: thread, starter: starter, replay: false})
+
+    assert Task.await(task) |> json_response(200) == %{"thread" => thread, "starter" => starter}
+
+    reply_body = %{nonce: "reply-1", content: "A reply"}
+
+    reply_command = %{
+      "op" => "forum_reply",
+      "session" => session,
+      "thread" => "thread-1",
+      "nonce" => "reply-1",
+      "content" => "A reply"
+    }
+
+    bad_reply = fn response ->
+      task =
+        Task.async(fn ->
+          post(
+            auth(token),
+            @community <> "/threads/thread-1/messages",
+            Jason.encode!(reply_body)
+          )
+        end)
+
+      answer(%{"op" => "auth", "session" => session}, active(member))
+      answer(reply_command, response)
+      assert Task.await(task).status == 503
+    end
+
+    bad_reply.(%{thread: %{thread | "id" => "thread-2"}, message: reply, replay: false})
+    bad_reply.(%{thread: thread, message: %{reply | "authorId" => other}, replay: false})
+    bad_reply.(%{thread: thread, message: %{reply | "content" => "Changed"}, replay: false})
+    bad_reply.(%{thread: thread, message: %{reply | "id" => "fmsg-2"}, replay: false})
+    bad_reply.(%{thread: thread, message: %{reply | "id" => "fmsg-1"}, replay: false})
+
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          @community <> "/threads/thread-1/messages",
+          Jason.encode!(reply_body)
+        )
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(reply_command, %{thread: thread, message: reply, replay: false})
+
+    assert Task.await(task) |> json_response(200) == %{"thread" => thread, "message" => reply}
+
+    update_command = %{
+      "op" => "forum_update",
+      "session" => session,
+      "thread" => "thread-1",
+      "nonce" => "update-1",
+      "locked" => true
+    }
+
+    bad_update = fn response ->
+      task =
+        Task.async(fn ->
+          patch(
+            auth(token),
+            @community <> "/threads/thread-1",
+            Jason.encode!(%{nonce: "update-1", locked: true})
+          )
+        end)
+
+      answer(update_command, response)
+      assert Task.await(task).status == 503
+    end
+
+    bad_update.(%{thread: thread, replay: false})
+    bad_update.(%{thread: %{thread | "id" => "thread-2", "locked" => true}, replay: false})
+    bad_update.(%{thread: %{thread | "locked" => true, "activityAt" => "2026-01-02T03:04:04.000Z"}, replay: false})
+    bad_update.(%{thread: %{thread | "locked" => true}, replay: false, extra: true})
+
+    updated = %{thread | "locked" => true}
+
+    task =
+      Task.async(fn ->
+        patch(
+          auth(token),
+          @community <> "/threads/thread-1",
+          Jason.encode!(%{nonce: "update-1", locked: true})
+        )
+      end)
+
+    answer(update_command, %{thread: updated, replay: false})
+    assert Task.await(task) |> json_response(200) == %{"thread" => updated}
+  end
+
+  test "channel directory projects forum metadata without inventing a latest message" do
+    member = "m_" <> random()
+    token = random()
+
+    help = %{
+      id: "help",
+      name: "Help",
+      type: "forum",
+      parentId: nil,
+      position: 1,
+      topic: "Questions",
+      slowmode: 0,
+      canSend: false,
+      canPost: true,
+      canModerate: false,
+      forum: %{
+        guidelines: "Read the guidelines before posting.",
+        tags: [
+          %{id: "bug", name: "Bug", required: true, restricted: false},
+          %{id: "verified", name: "Verified", required: false, restricted: true}
+        ]
+      }
+    }
+
+    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    {from, params} = command()
+    assert params == %{"op" => "channels", "session" => sha(token)}
+
+    respond(from, %{
+      revision: 4,
+      channels: [
+        %{
+          id: "general",
+          name: "general",
+          type: "text",
+          parentId: nil,
+          position: 0,
+          topic: nil,
+          slowmode: 0,
+          canSend: true
+        },
+        help
+      ]
+    })
+
+    {history_from, history_params} = command()
+
+    assert history_params == %{
+             "op" => "history",
+             "channel" => "general",
+             "session" => sha(token)
+           }
+
+    message = %{
+      "id" => "msg-2",
+      "authorId" => member,
+      "content" => "Recent message",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    respond(history_from, %{members: [member], messages: [message]})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "catalogRevision" => 4,
+             "channels" => [
+               %{
+                 "id" => "general",
+                 "name" => "general",
+                 "category" => "Text channels",
+                 "topic" => "",
+                 "type" => "text",
+                 "slowmode" => 0,
+                 "canSend" => true,
+                 "latestMessageId" => "msg-2"
+               },
+               %{
+                 "id" => "help",
+                 "name" => "Help",
+                 "category" => "Text channels",
+                 "topic" => "Questions",
+                 "type" => "forum",
+                 "slowmode" => 0,
+                 "canSend" => false,
+                 "canPost" => true,
+                 "canModerate" => false,
+                 "forum" => %{
+                   "guidelines" => "Read the guidelines before posting.",
+                   "tags" => [
+                     %{"id" => "bug", "name" => "Bug", "required" => true, "restricted" => false},
+                     %{"id" => "verified", "name" => "Verified", "required" => false, "restricted" => true}
+                   ]
+                 }
+               }
+             ],
+             "members" => [
+               %{
+                 "id" => member,
+                 "name" => "Member " <> binary_part(member, 2, 8),
+                 "role" => "Members",
+                 "color" => "#C0C5CE"
+               }
+             ]
+           }
+  end
+
+  test "forum channel directory rejects malformed worker metadata" do
+    token = random()
+    tag = %{"id" => "bug", "name" => "Bug", "required" => false, "restricted" => false}
+    forum = %{"guidelines" => "Read before posting.", "tags" => [tag]}
+
+    text = %{
+      "id" => "general",
+      "name" => "general",
+      "type" => "text",
+      "parentId" => nil,
+      "position" => 0,
+      "topic" => nil,
+      "slowmode" => 0,
+      "canSend" => true
+    }
+
+    help = %{
+      "id" => "help",
+      "name" => "Help",
+      "type" => "forum",
+      "parentId" => nil,
+      "position" => 1,
+      "topic" => nil,
+      "slowmode" => 0,
+      "canSend" => false,
+      "canPost" => true,
+      "canModerate" => false,
+      "forum" => forum
+    }
+
+    invalid = [
+      [text, Map.delete(help, "canPost")],
+      [text, Map.delete(help, "canModerate")],
+      [text, Map.put(help, "canPost", "yes")],
+      [text, Map.put(help, "canModerate", nil)],
+      [text, Map.put(help, "canSend", true)],
+      [text, Map.put(help, "latestMessageId", "msg-1")],
+      [text, Map.delete(help, "forum")],
+      [text, Map.put(help, "forum", Map.delete(forum, "guidelines"))],
+      [text, Map.put(help, "forum", Map.put(forum, "extra", true))],
+      [
+        text,
+        Map.put(help, "forum", %{forum | "tags" => [%{"id" => "bug", "name" => "Bug", "required" => false}]})
+      ],
+      [
+        text,
+        Map.put(help, "forum", %{forum | "tags" => [%{tag | "required" => true, "restricted" => true}]})
+      ],
+      [
+        text,
+        Map.put(help, "forum", %{forum | "tags" => [tag, %{tag | "name" => "Other"}]})
+      ],
+      [
+        text,
+        Map.put(help, "forum", %{forum | "tags" => [tag, %{tag | "id" => "other", "name" => "  bUg "}]})
+      ],
+      [
+        text,
+        Map.put(help, "forum", %{forum | "tags" => [tag, %{tag | "id" => "other", "name" => String.duplicate("x", 41)}]})
+      ],
+      [text, Map.put(help, "forum", %{forum | "tags" => []})],
+      [text, Map.put(help, "forum", %{forum | "guidelines" => "   "})],
+      [text, Map.put(help, "forum", %{forum | "guidelines" => "bad" <> <<0x202E::utf8>> <> "text"})],
+      [Map.put(text, "forum", forum), help]
+    ]
+
+    for channels <- invalid do
+      task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+      {from, params} = command()
+      assert params == %{"op" => "channels", "session" => sha(token)}
+      respond(from, %{revision: 4, channels: channels})
+      assert Task.await(task).status == 503
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "owner channel replacement validates forum metadata and nested duplicate keys" do
+    token = random()
+    path = @community <> "/channels"
+
+    forum = %{
+      "guidelines" => "Read the guidelines before posting.",
+      "tags" => [%{"id" => "bug", "name" => "Bug", "required" => false, "restricted" => false}]
+    }
+
+    channel = %{
+      "id" => "help",
+      "name" => "Help",
+      "type" => "forum",
+      "parentId" => nil,
+      "position" => 0,
+      "topic" => nil,
+      "slowmode" => 0,
+      "permissionsMode" => "custom",
+      "overwrites" => [],
+      "forum" => forum
+    }
+
+    task =
+      Task.async(fn ->
+        put(auth(token), path, Jason.encode!(%{revision: 4, channels: [channel]}))
+      end)
+
+    {from, params} = command()
+
+    assert params == %{
+             "op" => "replace_channels",
+             "revision" => 4,
+             "session" => sha(token),
+             "channels" => [channel]
+           }
+
+    respond(from, %{revision: 5})
+    assert Task.await(task) |> json_response(200) == %{"revision" => 5}
+
+    for invalid <- [
+          %{channel | "type" => "text"},
+          %{channel | "forum" => %{forum | "guidelines" => "  "}},
+          %{channel | "forum" => %{forum | "tags" => []}},
+          %{
+            channel
+            | "forum" => %{
+                forum
+                | "tags" => [
+                    %{"id" => "bug", "name" => "Bug", "required" => true, "restricted" => true}
+                  ]
+              }
+          }
+        ] do
+      assert put(auth(token), path, Jason.encode!(%{revision: 4, channels: [invalid]})).status ==
+               422
+    end
+
+    duplicate_forum =
+      ~s({"revision":4,"channels":[{"id":"help","name":"Help","type":"forum","parentId":null,"position":0,"topic":null,"slowmode":0,"forum":{"guidelines":"First","guidelines":"Second","tags":[{"id":"bug","name":"Bug","required":false,"restricted":false}]}}]})
+
+    duplicate_tag =
+      ~s({"revision":4,"channels":[{"id":"help","name":"Help","type":"forum","parentId":null,"position":0,"topic":null,"slowmode":0,"forum":{"guidelines":"First","tags":[{"id":"bug","name":"Bug","required":false,"required":true,"restricted":false}]}}]})
+
+    for body <- [duplicate_forum, duplicate_tag] do
+      assert put(auth(token), path, body).status == 400
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "forum mutations publish catalog invalidation only after validated worker responses" do
+    member = "m_" <> random()
+    token = random()
+    session = sha(token)
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    reply = %{
+      "id" => "fmsg-3",
+      "authorId" => member,
+      "content" => "A reply",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+
+    invalid_post = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/forums/help/threads",
+        Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_post",
+        "session" => session,
+        "channel" => "help",
+        "nonce" => "post-1",
+        "title" => "A bug",
+        "tags" => ["bug"],
+        "content" => "Details"
+      },
+      %{thread: thread, starter: starter, replay: "no"}
+    )
+
+    assert Task.await(invalid_post).status == 503
+
+    invalid_reply = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/threads/thread-1/messages",
+        Jason.encode!(%{nonce: "reply-1", content: "A reply"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_reply",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "reply-1",
+        "content" => "A reply"
+      },
+      %{thread: thread, message: %{reply | "id" => "msg-3"}, replay: false}
+    )
+
+    assert Task.await(invalid_reply).status == 503
+
+    invalid_update = Task.async(fn ->
+      patch(
+        auth(token),
+        @community <> "/threads/thread-1",
+        Jason.encode!(%{nonce: "update-1", locked: true})
+      )
+    end)
+
+    answer(
+      %{
+        "op" => "forum_update",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "update-1",
+        "locked" => true
+      },
+      %{thread: %{thread | "locked" => "yes"}, replay: false}
+    )
+
+    assert Task.await(invalid_update).status == 503
+    refute_receive {:live, _}
+
+    post_task = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/forums/help/threads",
+        Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_post",
+        "session" => session,
+        "channel" => "help",
+        "nonce" => "post-1",
+        "title" => "A bug",
+        "tags" => ["bug"],
+        "content" => "Details"
+      },
+      %{thread: thread, starter: starter, replay: false}
+    )
+
+    assert Task.await(post_task) |> json_response(200) == %{"thread" => thread, "starter" => starter}
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next}}
+    assert next == seq + 1
+
+    replay_task = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/forums/help/threads",
+        Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_post",
+        "session" => session,
+        "channel" => "help",
+        "nonce" => "post-1",
+        "title" => "A bug",
+        "tags" => ["bug"],
+        "content" => "Details"
+      },
+      %{thread: thread, starter: starter, replay: true}
+    )
+
+    assert Task.await(replay_task) |> json_response(200) ==
+             %{"thread" => thread, "starter" => starter}
+
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next2}}
+    assert next2 == next + 1
+
+    reply_task = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/threads/thread-1/messages",
+        Jason.encode!(%{nonce: "reply-1", content: "A reply"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_reply",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "reply-1",
+        "content" => "A reply"
+      },
+      %{thread: thread, message: reply, replay: false}
+    )
+
+    assert Task.await(reply_task) |> json_response(200) ==
+             %{"thread" => thread, "message" => reply}
+
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next3}}
+    assert next3 == next2 + 1
+
+    updated = %{thread | "locked" => true}
+
+    update_task = Task.async(fn ->
+      patch(
+        auth(token),
+        @community <> "/threads/thread-1",
+        Jason.encode!(%{nonce: "update-1", locked: true})
+      )
+    end)
+
+    answer(
+      %{
+        "op" => "forum_update",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "update-1",
+        "locked" => true
+      },
+      %{thread: updated, replay: false}
+    )
+
+    assert Task.await(update_task) |> json_response(200) == %{"thread" => updated}
+    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next4}}
+    assert next4 == next3 + 1
   end
 
   test "the configured operator must match; a scope mismatch is not a healthy member service" do
@@ -2297,6 +3231,19 @@ test "moderation timeout routes forward exact commands, validate state and publi
 
     assert Task.await(task) |> json_response(200) == message
     message
+  end
+
+  # Mirrors the worker's vfc1 cursor layout: pinned, archived, big-endian order,
+  # channel, sort code and optional tag/thread bindings.
+  defp forum_cursor(channel, thread, options \\ []) do
+    tag = Keyword.get(options, :tag, "")
+    order = Keyword.get(options, :order, 1)
+
+    payload =
+      <<0::8, 0::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
+        byte_size(tag)::8, tag::binary, byte_size(thread)::8, thread::binary>>
+
+    "vfc1." <> Base.encode16(payload, case: :lower)
   end
 
   # Script the private worker boundary, not the verifier, HTTP calls or claims.
