@@ -155,7 +155,7 @@ export function createIntercordIssuer(options) {
             iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
             sub, jti: token(), iat, exp, intent: a.intent
         };
-        const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const input = "icp2." + Buffer.from(JSON.stringify(claims)).toString("base64url");
         const proof = input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
         return { member_id: sub, origin, community_id: communityId, proof };
     }

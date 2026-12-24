@@ -9,7 +9,7 @@ const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
 const aliceId = "810000000000000001";
 const bobId = "810000000000000002";
-const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\./.test(source));
+const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\.|icp2\./.test(source));
 
 function canonicalBytes(value, size) {
     assert.equal(typeof value, "string");
@@ -29,8 +29,9 @@ function checkRedemption(body, publicKey, intent, expectedDiscordId) {
     assert.equal(typeof proof, "string");
     const parts = proof.split(".");
     const [version, payload, signature] = parts;
-    assert.ok(parts.length === 3 && version === "icp1");
+    assert.ok(parts.length === 3 && version === "icp2");
     assert.ok(verify(null, Buffer.from(version + "." + payload), publicKey, canonicalBytes(signature, 64)));
+    assert.ok(!verify(null, Buffer.from("icp1." + payload), publicKey, canonicalBytes(signature, 64)));
 
     const claims = JSON.parse(Buffer.from(payload, "base64url"));
     assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
@@ -60,7 +61,7 @@ test("redemption allows incidental names in opaque IDs but accepts only the cano
             discord_id: aliceId, sub: member_id,
             jti: opaque("bob"), iat: 1700000000000, exp: 1700000060000, intent: "join", ...overrides
         };
-        const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const input = "icp2." + Buffer.from(JSON.stringify(claims)).toString("base64url");
         const proof = input + "." + sign(null, Buffer.from(input), privateKey).toString("base64url");
         checkRedemption(JSON.stringify({ ...scope, member_id, proof, ...extra }), publicKey, "join");
     }

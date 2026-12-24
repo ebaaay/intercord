@@ -23,12 +23,12 @@ function inspect(result, publicKey, intent, discordId) {
     assert.equal(result.origin, scope.origin);
     assert.equal(result.community_id, scope.community_id);
     assert.ok(/^m_[\w-]{43}$/.test(result.member_id));
-    assert.ok(/^icp1\.[\w-]+\.[\w-]{86}$/.test(result.proof) && result.proof.length <= 2048);
+    assert.ok(/^icp2\.[\w-]+\.[\w-]{86}$/.test(result.proof) && result.proof.length <= 2048);
     const [version, payload, signature] = result.proof.split(".");
     const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: publicKey.toString("base64url") } });
     const valid = input => verify(null, Buffer.from(input), key, Buffer.from(signature, "base64url"));
     assert.ok(valid(version + "." + payload));
-    assert.ok(!valid("icp2." + payload));
+    assert.ok(!valid("icp1." + payload));
     const wire = Buffer.from(payload, "base64url").toString();
     const claims = JSON.parse(wire);
     assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
@@ -116,7 +116,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     assert.equal(review.status, 200);
     assert.ok(review.result.includes(scope.origin) && review.result.includes(scope.community_id));
     assert.ok(review.result.includes("Retro Games") && review.result.includes("Alice") && review.result.includes("separate confirmation"));
-    assert.ok(![handle, fields.request_id, fields.verifier, "810000000000000001", "icp1."].some(v => review.result.includes(v)));
+    assert.ok(![handle, fields.request_id, fields.verifier, "810000000000000001", "icp1.", "icp2."].some(v => review.result.includes(v)));
     const entry = review.headers["set-cookie"][0];
     assert.ok(entry.includes("Secure; HttpOnly; SameSite=Strict"));
     const cookie = "; " + entry.split(";")[0];
@@ -130,7 +130,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     assert.ok((await s.redeem(fields)).result === '{"state":"pending"}');
     const approved = await s.post("/consent", a + cookie, approval);
     assert.equal(approved.status, 200);
-    assert.ok(!approved.result.includes("icp1.") && !approved.result.includes(fields.request_id));
+    assert.ok(!approved.result.includes("icp1.") && !approved.result.includes("icp2.") && !approved.result.includes(fields.request_id));
     assert.equal((await s.post("/consent", a + cookie, approval)).status, 403);
     const results = await Promise.all([s.redeem(fields), s.redeem(fields)]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);

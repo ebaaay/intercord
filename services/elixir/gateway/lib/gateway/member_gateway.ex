@@ -646,14 +646,16 @@ defmodule Intercord.Gateway.MemberGateway do
     member = proof.member
 
     # Identity-proof and offer redemption use distinct one-use namespaces.
+    # The selected wire version stays fixed across retries: legacy proofs omit
+    # the canonical ID and keep the original digest; canonical proofs include
+    # both the verified ID and a version-separated digest.
     request =
       Map.merge(command, %{
         member: member,
-        discord_id: proof.discord_id,
-        proof: MemberProof.digest([command.op, 0, proof.jti]),
         expires: proof.expires,
         session: MemberProof.digest(credential)
       })
+      |> Map.merge(proof_fields(proof, command.op))
 
     case MemberStore.request(request) do
       {:ok, %{"member" => ^member, "active" => true, "revision" => rev, "expires" => expires}}
@@ -698,6 +700,17 @@ defmodule Intercord.Gateway.MemberGateway do
       _ ->
         {:error, 503}
     end
+  end
+
+  defp proof_fields(%{version: 1, jti: jti}, op) do
+    %{proof: MemberProof.digest([op, 0, jti])}
+  end
+
+  defp proof_fields(%{version: 2, discord_id: discord_id, jti: jti}, op) do
+    %{
+      discord_id: discord_id,
+      proof: MemberProof.digest([op, 0, "icp2", 0, jti])
+    }
   end
 
   defp normalize_error_code(code) when is_integer(code), do: code
