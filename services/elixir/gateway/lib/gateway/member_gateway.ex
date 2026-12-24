@@ -333,20 +333,17 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", path) do
-    with [attachment] <-
-           Regex.run(~r/\A#{Regex.escape(@community)}\/attachments\/(att-[0-9a-f]{64})\z/, path,
-             capture: :all_but_first),
+  defp dispatch(conn, _, "GET", @community <> "/attachments/" <> attachment) do
+    with true <- Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment),
          {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "attachment_get", session: session, attachment: attachment}),
          true <- valid_attachment_response?(response) do
       {:ok, Map.drop(response, ["ok"])}
     else
       {:error, _} = error -> error
-      _ -> {:error, 503}
+      _ -> {:error, 404}
     end
   end
-
 
   defp dispatch(conn, _, "GET", path) do
     with [channel] <-

@@ -11,13 +11,17 @@ const MAX_CONTENT_TYPE: usize = 128;
 fn valid_text(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
-        && !value.chars().any(|c| c.is_control() || c == '\u{202e}' || c == '\u{202d}')
+        && !value
+            .chars()
+            .any(|c| c.is_control() || c == '\u{202e}' || c == '\u{202d}')
 }
 
 fn attachment_id(value: &str) -> bool {
     value.len() == 68
         && value.starts_with("att-")
-        && value[4..].bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        && value[4..]
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
 fn key(worker: &Worker<'_>, id: &str) -> Document {
@@ -55,7 +59,9 @@ fn channel_access(
                 | intercord_storage::roles::READ_MESSAGE_HISTORY
                 | intercord_storage::roles::SEND_MESSAGES
         }
-        _ => intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY,
+        _ => {
+            intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY
+        }
     };
     if permissions & required != required {
         return Err(super::denied());
@@ -80,21 +86,35 @@ pub(super) fn upload(
     {
         return Err(Failure::Invalid);
     }
-    let bytes = STANDARD.decode(encoded.as_bytes()).map_err(|_| Failure::Invalid)?;
+    let bytes = STANDARD
+        .decode(encoded.as_bytes())
+        .map_err(|_| Failure::Invalid)?;
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err(Failure::Invalid);
     }
     let digest = hex::encode(Sha256::digest(&bytes));
     let id = format!("att-{digest}");
     worker.authorized(session, |s, grant| {
-        channel_access(worker, s, grant, &channel, intercord_storage::roles::Action::Send)?;
+        channel_access(
+            worker,
+            s,
+            grant,
+            &channel,
+            intercord_storage::roles::Action::Send,
+        )?;
         let collection = worker.store.db.collection::<Document>("attachments");
-        if let Some(row) = collection.find_one(key(worker, &id)).session(&mut *s).run()? {
+        if let Some(row) = collection
+            .find_one(key(worker, &id))
+            .session(&mut *s)
+            .run()?
+        {
             if row.get_str("nonce").ok() == Some(nonce.as_str())
                 && row.get_str("channel").ok() == Some(channel.as_str())
                 && row.get_str("author").ok() == Some(grant.member.as_str())
             {
-                return Ok(Ok(json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true})));
+                return Ok(Ok(
+                    json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true}),
+                ));
             }
             return Ok(Err(Failure::Conflict));
         }
@@ -113,7 +133,9 @@ pub(super) fn upload(
             "revoked": false
         };
         collection.insert_one(row.clone()).session(&mut *s).run()?;
-        Ok(Ok(json!({"ok":true,"attachment":attachment_value(&row)?,"replay":false})))
+        Ok(Ok(
+            json!({"ok":true,"attachment":attachment_value(&row)?,"replay":false}),
+        ))
     })
 }
 
@@ -123,14 +145,24 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
     }
     worker.authorized(session, |s, grant| {
         let collection = worker.store.db.collection::<Document>("attachments");
-        let Some(row) = collection.find_one(key(worker, &id)).session(&mut *s).run()? else {
+        let Some(row) = collection
+            .find_one(key(worker, &id))
+            .session(&mut *s)
+            .run()?
+        else {
             return Ok(Err(Failure::Denied));
         };
         if row.get_bool("revoked").map_err(|_| super::corrupt())? {
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| super::corrupt())?;
-        channel_access(worker, s, grant, channel, intercord_storage::roles::Action::History)?;
+        channel_access(
+            worker,
+            s,
+            grant,
+            channel,
+            intercord_storage::roles::Action::History,
+        )?;
         Ok(Ok(json!({"ok":true,"attachment":attachment_value(&row)?})))
     })
 }

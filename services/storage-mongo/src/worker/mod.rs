@@ -2,9 +2,9 @@
 //! signature, audience, purpose, consent, and subject before invoking this
 //! process. Only digests, pairwise host-local IDs and the verified canonical
 //! Discord user ID cross this boundary.
+mod attachment;
 mod chat;
 mod config;
-mod attachment;
 mod moderation;
 mod wire;
 
