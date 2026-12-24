@@ -1581,9 +1581,10 @@ impl Worker<'_> {
                         state.membership,
                         Membership::Active { generation, .. } if generation == grant.revision
                     )
-                    || grant.discord_id.as_deref().is_some_and(|discord_id| {
-                        state.discord_id.as_deref() != Some(discord_id)
-                    })
+                    || grant
+                        .discord_id
+                        .as_deref()
+                        .is_some_and(|discord_id| state.discord_id.as_deref() != Some(discord_id))
                     || state.timeout.as_ref().is_some_and(|timeout| {
                         timeout.generation == grant.revision && now() < timeout.until
                     })
