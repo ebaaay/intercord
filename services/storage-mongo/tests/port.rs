@@ -241,6 +241,18 @@ fn forum_list_page(
     body
 }
 
+fn forum_list_archived(
+    seed: &str,
+    channel: &str,
+    archived: bool,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = forum_list_page(seed, channel, None, None, limit, cursor);
+    body["archived"] = json!(archived);
+    body
+}
+
 fn forum_thread(seed: &str, thread: &str) -> Value {
     json!({"op":"forum_thread","session":hash(seed),"thread":thread})
 }
@@ -302,7 +314,7 @@ fn thread_ids(list: &Value) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|thread| thread["id"].as_str().unwrap().to_owned())
+        .map(|thread| thread["thread"]["id"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -2112,6 +2124,8 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .unwrap();
     assert_eq!(help["type"], "forum");
     assert_eq!(help["canSend"], false);
+    assert_eq!(help["canPost"], true);
+    assert_eq!(help["canModerate"], false);
     assert!(help.get("latestMessageId").is_none());
     assert_eq!(
         help["forum"],
@@ -2490,6 +2504,139 @@ fn durable_forum_posts_replies_and_lifecycle() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let moderator = format!("m_{}", "d".repeat(43));
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (&owner, "mod-owner"),
+        (&member, "mod-member"),
+        (&moderator, "mod-moderator"),
+    ] {
+        let joined = port.send(proof(id, seed, Some(0)));
+        assert_eq!(joined["active"], true, "join {seed}: {joined}");
+        assert_eq!(joined["revision"], 1);
+    }
+
+    // Discord MODERATE_MEMBERS is bit 40. A role name alone grants nothing,
+    // and this role does not carry ADMINISTRATOR or owner authority.
+    let roles = json!({
+        "op":"replace_roles","session":hash("mod-owner"),"revision":0,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"mod","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"1099511627776"}
+        ],
+        "assignments":[{"member":moderator,"generation":1,"roleIds":["mod"]}],
+        "channels":[{"id":"general","overwrites":[]}]
+    });
+    assert_eq!(port.send(roles), json!({"ok":true,"revision":1}));
+
+    let tags = forum_tags(&[
+        ("bug", "Bug", true, false),
+        ("verified", "Verified", false, true),
+    ]);
+    assert_eq!(
+        port.send(replace_channels(
+            "mod-owner",
+            1,
+            forum_channels("Read before posting.", tags),
+        )),
+        json!({"ok":true,"revision":2})
+    );
+
+    let moderator_directory = port.send(json!({
+        "op":"channels","session":hash("mod-moderator")
+    }));
+    let moderator_help = moderator_directory["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "help")
+        .unwrap();
+    assert_eq!(moderator_help["canPost"], true);
+    assert_eq!(moderator_help["canModerate"], true);
+
+    let member_directory = port.send(json!({
+        "op":"channels","session":hash("mod-member")
+    }));
+    let member_help = member_directory["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "help")
+        .unwrap();
+    assert_eq!(member_help["canModerate"], false);
+
+    // An ordinary member still cannot select a restricted tag.
+    port.reject(
+        forum_post(
+            "mod-member",
+            "help",
+            "member-restricted",
+            "Member post",
+            &["bug", "verified"],
+            "Body.",
+        ),
+        "denied",
+    );
+
+    // The MODERATE_MEMBERS role is sufficient for restricted tags and every
+    // lifecycle flag the directory advertises as moderatable.
+    let created = port.send(forum_post(
+        "mod-moderator",
+        "help",
+        "moderator-post",
+        "Moderator post",
+        &["bug", "verified"],
+        "Moderator body.",
+    ));
+    assert_eq!(created["ok"], true);
+    assert_eq!(created["thread"]["tags"], json!(["bug", "verified"]));
+    let thread = created["thread"]["id"].as_str().unwrap().to_owned();
+    let updated = port.send(forum_update(
+        "mod-moderator",
+        &thread,
+        "moderator-lifecycle",
+        Some(true),
+        Some(true),
+        Some(true),
+    ));
+    assert_eq!(updated["ok"], true);
+    assert_eq!(updated["thread"]["pinned"], true);
+    assert_eq!(updated["thread"]["locked"], true);
+    assert_eq!(updated["thread"]["archived"], true);
+    let archived_list = port.send(forum_list_archived(
+        "mod-moderator",
+        "help",
+        true,
+        None,
+        None,
+    ));
+    assert_eq!(archived_list["threads"][0]["thread"]["id"], thread);
+    assert_eq!(archived_list["threads"][0]["thread"]["archived"], true);
+    port.reject(
+        forum_list_archived("mod-member", "help", true, None, None),
+        "denied",
+    );
+
+    // The same non-moderator is still denied lifecycle changes.
+    port.reject(
+        forum_update(
+            "mod-member",
+            &thread,
+            "member-lifecycle",
+            Some(false),
+            None,
+            None,
+        ),
+        "denied",
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn forum_listing_filters_sorts_and_binds_cursors() {
     let fixture = Fixture::create();
     let owner = format!("m_{}", "a".repeat(43));
@@ -2607,7 +2754,17 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         .as_array()
         .unwrap()
         .iter()
-        .all(|thread| thread["id"] != t3));
+        .all(|thread| thread["thread"]["id"] != t3));
+    assert_eq!(default["replay"], false);
+    let explicit_open = port.send(forum_list_archived(
+        "forum-member",
+        "help",
+        false,
+        None,
+        None,
+    ));
+    assert_eq!(thread_ids(&explicit_open), thread_ids(&default));
+    assert_eq!(explicit_open["threads"][0]["starter"]["id"], "fmsg-4");
 
     // Explicit created order keeps pinned first and sorts the rest by created.
     let created = port.send(forum_list_page(
@@ -2785,11 +2942,32 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         "invalid",
     );
 
-    // Archived threads stay readable by exact detail but never reappear in a
-    // list, and non-forum channels reject forum listing.
-    let archived = port.send(forum_thread("forum-member", &t3));
-    assert_eq!(archived["thread"]["id"], t3);
-    assert_eq!(archived["thread"]["archived"], true);
+    // Archived threads stay readable by exact detail. Only moderators can
+    // discover them with the archived list filter; ordinary members remain
+    // denied, and cursors cannot cross the open/archive boundary.
+    let archived_detail = port.send(forum_thread("forum-member", &t3));
+    assert_eq!(archived_detail["thread"]["id"], t3);
+    assert_eq!(archived_detail["thread"]["archived"], true);
+    let archived_list = port.send(forum_list_archived("forum-owner", "help", true, None, None));
+    assert_eq!(thread_ids(&archived_list), vec![t3.clone()]);
+    assert_eq!(archived_list["threads"][0]["thread"]["archived"], true);
+    port.reject(
+        forum_list_archived("forum-member", "help", true, None, None),
+        "denied",
+    );
+    let open_cursor = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        None,
+        None,
+        Some(1),
+        None,
+    ));
+    let open_cursor = open_cursor["nextCursor"].as_str().unwrap();
+    port.reject(
+        forum_list_archived("forum-owner", "help", true, Some(1), Some(open_cursor)),
+        "invalid",
+    );
     port.reject(forum_list("forum-member", "general"), "denied");
     port.reject(forum_thread("forum-member", "thread-0"), "invalid");
     port.reject(forum_thread("forum-member", "thread-999"), "denied");
@@ -2963,6 +3141,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         .unwrap();
     assert_eq!(help["forum"]["guidelines"], "Persistence guidelines.");
     assert_eq!(help["canSend"], false);
+    assert_eq!(help["canPost"], true);
     assert!(help.get("latestMessageId").is_none());
     assert_eq!(counter_next(&fixture.database()), 5);
 

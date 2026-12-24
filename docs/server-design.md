@@ -98,10 +98,11 @@ The authenticated member API exposes the first forum slice through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or
 moderator update, and `/v1/communities/{community}/threads/{thread}/messages`
-for replies. Every route requires the current host session. List cursors are
-opaque and bound to channel, tag and sort. Mutation responses carry the
-durable thread or message and the replay marker is consumed inside the gateway
-contract. Malformed query, request or worker data fails closed before any
-response is returned.
+for replies. Every route requires the current host session. Lists exclude
+archived threads by default; the explicit archived filter is moderator-only and
+cursors are opaque and bound to channel, tag, sort and archived state. Mutation
+responses carry the durable thread or message and the replay marker is consumed
+inside the gateway contract. Malformed query, request or worker data fails
+closed before any response is returned.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

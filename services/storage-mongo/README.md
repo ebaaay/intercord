@@ -103,6 +103,14 @@ The `apply_timeout` command validates those bounds and authorization in one tran
 
 An active exact-generation timeout immediately retires matching local worker grants, denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Timeout rows are not deleted on expiry or generation replacement, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent.
 
+## Public forum projection
+
+The forum slice is community-public only. It projects configured forum channels, public threads, starter posts, replies, pagination and moderator lifecycle controls; it does not implement private threads, direct messages, message editing, deletion, attachments or automatic pruning. A forum channel must have validated guidelines and one to twenty uniquely named tags; pinned, locked and archived are moderator-controlled booleans. The directory reports `canPost` and `canModerate` explicitly, with moderation matching owner, `ADMINISTRATOR` and `MODERATE_MEMBERS` authority.
+
+Lists exclude archived threads by default. An explicit `archived=true` list filter is moderator-only, and pagination cursors bind the channel, tag, sort and archived filter so a cursor cannot cross into another view. Posting, replying and updates validate nonce, title, tags, content, thread state and moderator authority. Each mutation writes its forum row, nonce receipt, audit event and outbox event in one transaction; exact retries return the original receipt without advancing the scope counter, while changed reuse of a nonce conflicts. Stored threads, messages and receipts are parsed strictly, including starter linkage, message ordering and millisecond timestamps, and malformed state fails closed.
+
+Existing deployments must create the empty `forum_threads`, `forum_messages`, `forum_nonces` and `outbox` collections before readiness succeeds and before upgrading to a worker that serves forum commands. `intercord-mongo --check` fails closed when any required collection is absent; it never provisions, migrates or repairs collections. Create them in the scoped database with the schema below, leave them empty, and verify with `--check`. There is no automatic forum backfill or repair.
+
 ## Calling the store
 
 A trusted host selects the sync client, database and fixed operator origin and community ID. Verify identity, eligibility and consent before calling the store. Use a host-local member ID and hash the encoded invite upstream. Never log invite digests, receipts or database commands.
@@ -135,11 +143,15 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, or scoped timeout request | event: joined, left, ownership_transferred or timeout_applied; timeout_applied has actor, actorGeneration, target, targetGeneration, durationSeconds, until and revision |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout request, or scoped forum event key | event: joined, left, ownership_transferred, timeout_applied, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
 | nonces | origin, community, channel, author, nonce | seq (int64), hash (SHA-256 hex of UTF-8 content), logical `messageId` and `bucket` for adapter parity |
+| forum_threads | origin, community, thread | channel, validated title, author, unique tags (at most 20), starterSeq, pinned/locked/archived booleans, createdOrder/activityOrder, BSON datetime createdAt/activityAt, nonnegative revision |
+| forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
+| forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |
+| outbox | origin, community, event, thread, plus message or revision where applicable | type, ordering, actor/actorGeneration, channel/thread, BSON datetime createdAt and event details; written in the same transaction as the matching audit row |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure so the canonical mapping remains reserved. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.
 

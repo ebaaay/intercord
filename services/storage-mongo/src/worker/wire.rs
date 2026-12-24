@@ -281,6 +281,8 @@ pub(super) enum Command {
         limit: Option<u32>,
         #[serde(default, deserialize_with = "optional_non_null")]
         cursor: Option<String>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        archived: Option<bool>,
     },
     #[serde(rename = "forum_thread")]
     ForumThread {
@@ -632,6 +634,7 @@ mod tests {
                 sort: None,
                 limit: None,
                 cursor: None,
+                archived: None,
                 ..
             })
         ));
@@ -640,6 +643,7 @@ mod tests {
         full["sort"] = json!("created");
         full["limit"] = json!(50);
         full["cursor"] = json!("vfc1.00");
+        full["archived"] = json!(true);
         assert!(matches!(
             serde_json::from_value::<Command>(full),
             Ok(Command::ForumList {
@@ -647,6 +651,7 @@ mod tests {
                 sort: Some(_),
                 limit: Some(50),
                 cursor: Some(_),
+                archived: Some(true),
                 ..
             })
         ));
@@ -658,6 +663,8 @@ mod tests {
             ("limit", json!(51)),
             ("limit", json!(-1)),
             ("cursor", Value::Null),
+            ("archived", Value::Null),
+            ("archived", json!("true")),
             ("extra", json!(true)),
         ] {
             let mut command = list.clone();

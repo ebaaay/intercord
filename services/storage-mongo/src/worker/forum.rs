@@ -65,16 +65,12 @@ pub(super) struct Access<'a> {
 }
 
 impl Access<'_> {
-    fn is_owner(&self) -> bool {
-        self.owner == self.member && self.owner_generation == self.generation
-    }
-
-    fn is_admin(&self) -> bool {
-        roles::administrator(self.config, Some((self.member, self.generation)))
-    }
-
     fn is_moderator(&self) -> bool {
-        self.is_owner() || self.is_admin()
+        roles::can_moderate(
+            self.config,
+            Some((self.member, self.generation)),
+            Some((self.owner, self.owner_generation)),
+        )
     }
 }
 
@@ -92,6 +88,7 @@ pub(super) struct ListRequest<'a> {
     pub(super) sort: Sort,
     pub(super) limit: usize,
     pub(super) cursor: Option<&'a str>,
+    pub(super) archived: bool,
 }
 
 pub(super) struct ReplyRequest<'a> {
@@ -217,6 +214,7 @@ struct MessageRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Cursor {
     pinned: bool,
+    archived: bool,
     order: i64,
     channel: String,
     sort: Sort,
@@ -285,8 +283,9 @@ fn encode_cursor(cursor: &Cursor) -> Option<String> {
     let tag = cursor.tag.as_deref().map(str::as_bytes);
     let thread = cursor.thread.as_bytes();
     let mut payload =
-        Vec::with_capacity(12 + channel.len() + tag.map_or(0, <[u8]>::len) + thread.len());
+        Vec::with_capacity(13 + channel.len() + tag.map_or(0, <[u8]>::len) + thread.len());
     payload.push(u8::from(cursor.pinned));
+    payload.push(u8::from(cursor.archived));
     payload.extend_from_slice(&order.to_be_bytes());
     payload.push(u8::try_from(channel.len()).ok()?);
     payload.extend_from_slice(channel);
@@ -323,6 +322,11 @@ fn decode_cursor(token: &str) -> Option<Cursor> {
     let bytes = hex::decode(encoded).ok()?;
     let mut position = 0;
     let pinned = match read_u8(&bytes, &mut position)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let archived = match read_u8(&bytes, &mut position)? {
         0 => false,
         1 => true,
         _ => return None,
@@ -364,6 +368,7 @@ fn decode_cursor(token: &str) -> Option<Cursor> {
     }
     let cursor = Cursor {
         pinned,
+        archived,
         order,
         channel: channel.to_owned(),
         sort,
@@ -373,9 +378,18 @@ fn decode_cursor(token: &str) -> Option<Cursor> {
     (encode_cursor(&cursor).as_deref() == Some(token)).then_some(cursor)
 }
 
-fn decode_cursor_for(token: &str, channel: &str, sort: Sort, tag: Option<&str>) -> Option<Cursor> {
+fn decode_cursor_for(
+    token: &str,
+    channel: &str,
+    sort: Sort,
+    tag: Option<&str>,
+    archived: bool,
+) -> Option<Cursor> {
     let cursor = decode_cursor(token)?;
-    (cursor.channel == channel && cursor.sort == sort && cursor.tag.as_deref() == tag)
+    (cursor.channel == channel
+        && cursor.sort == sort
+        && cursor.tag.as_deref() == tag
+        && cursor.archived == archived)
         .then_some(cursor)
 }
 
@@ -935,6 +949,9 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
+        if request.archived && !access.is_moderator() {
+            return Ok(Err(Failure::Denied));
+        }
         if let Some(tag) = request.tag {
             if !entry
                 .forum
@@ -946,7 +963,13 @@ impl Store<'_> {
         }
         let cursor = match request.cursor {
             Some(token) => {
-                match decode_cursor_for(token, request.channel, request.sort, request.tag) {
+                match decode_cursor_for(
+                    token,
+                    request.channel,
+                    request.sort,
+                    request.tag,
+                    request.archived,
+                ) {
                     Some(cursor) => Some(cursor),
                     None => return Ok(Err(Failure::Invalid)),
                 }
@@ -958,7 +981,7 @@ impl Store<'_> {
             "_id.origin": self.scope.origin,
             "_id.community": self.scope.community_id,
             "channel": request.channel,
-            "archived": false
+            "archived": request.archived
         }];
         if let Some(tag) = request.tag {
             conditions.push(doc! {"tags": tag});
@@ -994,14 +1017,11 @@ impl Store<'_> {
                 .map_err(|_| corrupt())?
                 .to_owned();
             let thread = self.load_thread(session, &key)?.ok_or_else(corrupt)?;
-            if thread.archived || thread.channel != request.channel {
+            if thread.archived != request.archived || thread.channel != request.channel {
                 return Err(corrupt());
             }
             let starter = self.list_starter(session, &thread)?;
-            let mut item = self.thread_value(&thread)?;
-            item.as_object_mut()
-                .ok_or_else(corrupt)?
-                .insert("starter".to_owned(), starter);
+            let item = json!({"thread": self.thread_value(&thread)?, "starter": starter});
             thread_rows.push(thread);
             threads.push(item);
         }
@@ -1012,6 +1032,7 @@ impl Store<'_> {
             let last = thread_rows.pop().ok_or_else(corrupt)?;
             let value = Cursor {
                 pinned: last.pinned,
+                archived: request.archived,
                 order: match request.sort {
                     Sort::Latest => last.activity_order,
                     Sort::Created => last.created_order,
@@ -1025,11 +1046,14 @@ impl Store<'_> {
         } else {
             None
         };
-        Ok(Ok(json!({
-            "ok": true,
-            "threads": threads,
-            "nextCursor": next_cursor
-        })))
+        Ok(Ok(with_replay(
+            json!({
+                "ok": true,
+                "threads": threads,
+                "nextCursor": next_cursor
+            }),
+            false,
+        )?))
     }
 
     pub(super) fn forum_thread(
@@ -1383,6 +1407,7 @@ mod tests {
     fn cursors_round_trip_and_bind_the_query() {
         let cursor = Cursor {
             pinned: true,
+            archived: true,
             order: 42,
             channel: "help".into(),
             sort: Sort::Latest,
@@ -1393,12 +1418,13 @@ mod tests {
         assert!(encoded.starts_with("vfc1."));
         assert_eq!(decode_cursor(&encoded), Some(cursor.clone()));
         assert_eq!(
-            decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug")),
+            decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug"), true),
             Some(cursor.clone())
         );
-        assert!(decode_cursor_for(&encoded, "other", Sort::Latest, Some("bug")).is_none());
-        assert!(decode_cursor_for(&encoded, "help", Sort::Created, Some("bug")).is_none());
-        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, None).is_none());
+        assert!(decode_cursor_for(&encoded, "other", Sort::Latest, Some("bug"), true).is_none());
+        assert!(decode_cursor_for(&encoded, "help", Sort::Created, Some("bug"), true).is_none());
+        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, None, true).is_none());
+        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug"), false).is_none());
         assert!(decode_cursor(&encoded.replace("vfc1.", "VFC1.")).is_none());
         assert!(decode_cursor(&encoded.to_uppercase()).is_none());
         assert!(decode_cursor("vfc1.").is_none());
@@ -1414,6 +1440,7 @@ mod tests {
     fn keyset_moves_strictly_after_pinned_and_unpinned_rows() {
         let pinned = Cursor {
             pinned: true,
+            archived: false,
             order: 7,
             channel: "help".into(),
             sort: Sort::Latest,

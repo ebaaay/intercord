@@ -714,18 +714,24 @@ impl Worker<'_> {
 
     fn channels_response(&self, session: &mut ClientSession, grant: &Grant) -> MongoResult<Value> {
         let config = self.store.roles(session)?;
-        let owner = self.store.ownership_state(session)?.owner;
+        let ownership = self.store.ownership_state(session)?;
+        let owner = ownership.owner.as_str();
+        let can_moderate = roles::can_moderate(
+            &config,
+            Some((&grant.member, grant.revision)),
+            Some((&ownership.owner, ownership.owner_generation)),
+        );
         let visible = config
             .channels
             .iter()
             .filter(|channel| {
-                channel.kind == "category" || visible_id(&config, grant, &owner, &channel.id)
+                channel.kind == "category" || visible_id(&config, grant, owner, &channel.id)
             })
             .filter(|channel| {
                 channel.kind != "category"
                     || config.channels.iter().any(|child| {
                         child.parent_id.as_deref() == Some(channel.id.as_str())
-                            && visible_id(&config, grant, &owner, &child.id)
+                            && visible_id(&config, grant, owner, &child.id)
                     })
             })
             .collect::<Vec<_>>();
@@ -740,11 +746,14 @@ impl Worker<'_> {
                     "position": channel.position,
                     "topic": channel.topic,
                     "slowmode": channel.slowmode_seconds,
-                    "canSend": channel.kind == "text" && can_send(&config, grant, &owner, &channel.id)
+                    "canSend": channel.kind == "text" && can_send(&config, grant, owner, &channel.id)
                 });
                 if channel.kind != "forum" {
                     value["latestMessageId"] =
                         json!(self.store.latest_message_id(session, &channel.id)?);
+                } else {
+                    value["canPost"] = json!(can_send(&config, grant, owner, &channel.id));
+                    value["canModerate"] = json!(can_moderate);
                 }
                 if let Some(forum) = &channel.forum {
                     value["forum"] = forum_value(forum);
@@ -1275,6 +1284,7 @@ impl Worker<'_> {
                 sort,
                 limit,
                 cursor,
+                archived,
             } => {
                 let Some(sort) = forum::Sort::parse(sort.as_deref()) else {
                     return Err(Failure::Invalid);
@@ -1307,6 +1317,7 @@ impl Worker<'_> {
                             sort,
                             limit,
                             cursor: cursor.as_deref(),
+                            archived: archived.unwrap_or(false),
                         },
                     )
                 })
