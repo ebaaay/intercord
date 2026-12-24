@@ -89,4 +89,9 @@ Following [Discord threads](https://docs.discord.com/developers/topics/threads) 
 - PATCH /v1/threads/{id} checks each requested action separately. Only authorized moderators can pin, lock or apply restricted tags.
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
 
+Private attachments use the same host session and channel permission checks as
+messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
+content-addressed `att-` identifier, and returned only through an authenticated
+retrieval route. The wire contract does not expose object-store credentials.
+
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

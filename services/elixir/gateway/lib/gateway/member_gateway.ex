@@ -334,6 +334,21 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, _, "GET", path) do
+    with [attachment] <-
+           Regex.run(~r/\A#{Regex.escape(@community)}\/attachments\/(att-[0-9a-f]{64})\z/, path,
+             capture: :all_but_first),
+         {:ok, session} <- bearer(conn),
+         {:ok, response} <- MemberStore.request(%{op: "attachment_get", session: session, attachment: attachment}),
+         true <- valid_attachment_response?(response) do
+      {:ok, Map.drop(response, ["ok"])}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+
+  defp dispatch(conn, _, "GET", path) do
     with [channel] <-
            Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
              capture: :all_but_first
@@ -346,6 +361,19 @@ defmodule Intercord.Gateway.MemberGateway do
     else
       {:error, _} = error -> error
       _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
+    end
+  end
+
+  defp dispatch(conn, _, "POST", @community <> "/attachments") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- attachment_upload_command(fields, session),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_attachment_response?(response) do
+      {:ok, Map.drop(response, ["ok", "replay"])}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
     end
   end
 
@@ -624,6 +652,35 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp attachment_upload_command(fields, session) when is_map(fields) and map_size(fields) == 5 do
+    with %{"channel" => channel, "nonce" => nonce, "filename" => filename,
+           "contentType" => content_type, "data" => data} <- fields,
+         true <- valid_id?(channel) and valid_id?(nonce),
+         true <- is_binary(filename) and String.length(filename) in 1..255,
+         true <- is_binary(content_type) and String.length(content_type) in 1..128,
+         true <- is_binary(data) and byte_size(data) in 4..11_184_812 and
+                   Regex.match?(~r/\A[A-Za-z0-9+\/]*={0,2}\z/, data) do
+      {:ok, %{op: "attachment_upload", session: session, channel: channel, nonce: nonce,
+              filename: filename, contentType: content_type, data: data}}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
+  defp attachment_upload_command(_, _), do: {:error, 422}
+
+  defp valid_attachment_response?(%{"attachment" => attachment} = response) do
+    map_size(response) in [1, 2] and is_map(attachment) and
+      is_binary(attachment["id"]) and Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment["id"]) and
+      valid_id?(attachment["channelId"]) and is_binary(attachment["filename"]) and
+      is_binary(attachment["contentType"]) and is_integer(attachment["size"]) and
+      attachment["size"] in 1..8_388_608 and is_binary(attachment["sha256"]) and
+      Regex.match?(~r/\A[0-9a-f]{64}\z/, attachment["sha256"]) and
+      is_binary(attachment["data"]) and byte_size(attachment["data"]) <= 11_184_812
+  end
+
+  defp valid_attachment_response?(_), do: false
+
   defp post_command(%{"content" => content, "nonce" => nonce} = fields, session)
        when map_size(fields) == 2 and is_binary(nonce) do
     if Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, nonce) and valid_content?(content),
@@ -885,6 +942,9 @@ defmodule Intercord.Gateway.MemberGateway do
       length(String.to_charlist(content)) <= 2000 and
       not Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content)
   end
+
+  defp valid_id?(value),
+    do: is_binary(value) and byte_size(value) in 1..128 and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
 
   defp valid_history?(members, messages) do
     is_list(members) and length(members) <= 256 and Enum.all?(members, &MemberProof.member?/1) and
