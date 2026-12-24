@@ -715,7 +715,9 @@ defmodule Intercord.Gateway.MemberGateway do
     entries = Enum.map(timeouts, &timeout_entry/1)
 
     with true <- Enum.all?(pairs, &is_tuple/1),
-         true <- length(Enum.uniq(pairs)) == length(members),
+         true <-
+           length(Enum.uniq(Enum.map(pairs, fn {member, _generation} -> member end))) ==
+             length(members),
          true <- Enum.all?(entries, &is_tuple/1),
          true <-
            length(Enum.uniq(Enum.map(entries, fn {member, _, _, _} -> member end))) ==

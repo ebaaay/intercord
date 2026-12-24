@@ -1433,7 +1433,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
       retry: false
     }
 
-    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    {:ok, [%{epoch: _epoch, seq: _seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
 
     for response <- [
           %{valid_apply | member: other},
@@ -1458,6 +1458,10 @@ test "moderation timeout routes forward exact commands, validate state and publi
           %{members: [%{member: target, generation: 1, extra: true}], timeouts: []},
           %{
             members: [%{member: target, generation: 1}, %{member: target, generation: 1}],
+            timeouts: []
+          },
+          %{
+            members: [%{member: target, generation: 1}, %{member: target, generation: 2}],
             timeouts: []
           },
           %{
