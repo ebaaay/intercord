@@ -53,10 +53,14 @@ fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
     Ok(Method::Invite(InviteDigest(Digest::deserialize(input)?.0)))
 }
 
-fn canonical_discord_id<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+// Missing means a legacy v1 command and retains legacy admission semantics.
+// A present value (including explicit null) must be a canonical Discord ID.
+fn optional_canonical_discord_id<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
     let raw = String::deserialize(input)?;
     if valid_discord_id(&raw) {
-        Ok(raw)
+        Ok(Some(raw))
     } else {
         Err(D::Error::custom("invalid canonical discord id"))
     }
@@ -172,16 +176,16 @@ pub(super) enum Command {
     },
     Resume {
         member: String,
-        #[serde(deserialize_with = "canonical_discord_id")]
-        discord_id: String,
+        #[serde(default, deserialize_with = "optional_canonical_discord_id")]
+        discord_id: Option<String>,
         proof: Digest,
         expires: i64,
         session: Digest,
     },
     Join {
         member: String,
-        #[serde(deserialize_with = "canonical_discord_id")]
-        discord_id: String,
+        #[serde(default, deserialize_with = "optional_canonical_discord_id")]
+        discord_id: Option<String>,
         proof: Digest,
         expires: i64,
         session: Digest,
@@ -348,7 +352,7 @@ mod tests {
             serde_json::from_value::<Command>(good.clone()),
             Ok(Command::Join {
                 invite: Method::Direct,
-                discord_id,
+                discord_id: Some(discord_id),
                 ..
             }) if discord_id == "1"
         ));
@@ -356,7 +360,10 @@ mod tests {
         maximum["discord_id"] = json!("18446744073709551615");
         assert!(matches!(
             serde_json::from_value::<Command>(maximum),
-            Ok(Command::Join { discord_id, .. }) if discord_id == "18446744073709551615"
+            Ok(Command::Join {
+                discord_id: Some(discord_id),
+                ..
+            }) if discord_id == "18446744073709551615"
         ));
         for (key, bad) in [
             ("invite", Value::Null),
@@ -388,11 +395,39 @@ mod tests {
         }
         let mut missing = good.clone();
         missing.as_object_mut().unwrap().remove("discord_id");
-        assert!(serde_json::from_value::<Command>(missing).is_err());
+        assert!(matches!(
+            serde_json::from_value::<Command>(missing),
+            Ok(Command::Join {
+                discord_id: None,
+                ..
+            })
+        ));
+        let resume = json!({"op":"resume","member":"member","proof":"a".repeat(64),
+            "expires":5,"session":"b".repeat(64)});
+        assert!(matches!(
+            serde_json::from_value::<Command>(resume.clone()),
+            Ok(Command::Resume {
+                discord_id: None,
+                ..
+            })
+        ));
+        let mut resume_with_id = resume;
+        resume_with_id["discord_id"] = json!("1");
+        assert!(matches!(
+            serde_json::from_value::<Command>(resume_with_id),
+            Ok(Command::Resume {
+                discord_id: Some(discord_id),
+                ..
+            }) if discord_id == "1"
+        ));
         let mut unknown = good;
         unknown["extra"] = json!(true);
         assert!(serde_json::from_value::<Command>(unknown).is_err());
-        for input in [r#"{"op":"ping","extra":0}"#, r#"{"op":"ping","op":"ping"}"#] {
+        for input in [
+            r#"{"op":"ping","extra":0}"#,
+            r#"{"op":"ping","op":"ping"}"#,
+            r#"{"op":"resume","member":"member","discord_id":"1","discord_id":"2","proof":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires":5,"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+        ] {
             assert!(serde_json::from_str::<Command>(input).is_err());
         }
         let transfer = json!({"op":"transfer_ownership","session":"b".repeat(64),
@@ -684,6 +719,36 @@ mod tests {
         assert!(serde_json::from_value::<Command>(extra.clone()).is_err());
         extra["channels"][0]["forum"] = json!("forums");
         assert!(serde_json::from_value::<Command>(extra).is_err());
+    }
+
+    #[test]
+    fn missing_discord_id_reaches_dispatch_as_none() {
+        let payload =
+            json!({"op":"resume","member":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "proof":"a".repeat(64),"expires":5,"session":"b".repeat(64)})
+            .to_string();
+        let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
+        bytes.extend(payload.as_bytes());
+        let mut replies = vec![];
+        let mut dispatched = None;
+        serve(bytes.as_slice(), &mut replies, |command| {
+            let Command::Resume { discord_id, .. } = command else {
+                unreachable!()
+            };
+            dispatched = Some(discord_id);
+            Ok(json!({"ok":true}))
+        })
+        .unwrap();
+        assert_eq!(dispatched, Some(None));
+        let mut input = replies.as_slice();
+        let mut header = [0; 4];
+        input.read_exact(&mut header).unwrap();
+        let (frame, tail) = input.split_at(u32::from_be_bytes(header) as usize);
+        assert_eq!(
+            serde_json::from_slice::<Value>(frame).unwrap(),
+            json!({"ok": true})
+        );
+        assert!(tail.is_empty());
     }
 
     #[test]

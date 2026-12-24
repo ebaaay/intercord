@@ -131,6 +131,17 @@ fn proof_with_discord(member: &str, seed: &str, revision: Option<i64>, discord_i
     body
 }
 
+fn legacy_proof(member: &str, seed: &str, revision: Option<i64>) -> Value {
+    let mut body = json!({"op":"resume","member":member,
+        "proof":hash(&format!("proof.{seed}")),
+        "expires":DateTime::now().timestamp_millis()+115_000,"session":hash(seed)});
+    if let Some(generation) = revision {
+        body["op"] = json!("join");
+        body["revision"] = json!(generation);
+    }
+    body
+}
+
 fn member_key(member: &str) -> Document {
     let mut id = key();
     id.insert("member", member);
@@ -368,6 +379,7 @@ fn canonical_discord_identity_binding() {
     let b = format!("m_{}", "b".repeat(43));
     let c = format!("m_{}", "c".repeat(43));
     let d = format!("m_{}", "d".repeat(43));
+    let f = format!("m_{}", "f".repeat(43));
     let a_id = canonical(&a);
     let b_id = canonical(&b);
     let db = fixture.database();
@@ -385,21 +397,75 @@ fn canonical_discord_identity_binding() {
         .checked();
     let mut port = Port::start(&fixture);
 
-    // Malformed canonical IDs are rejected by the wire before any dispatch.
+    // Malformed or explicitly null canonical IDs are rejected by the wire
+    // before any dispatch. Only an absent field selects the legacy command.
     let mut malformed = proof(&a, "malformed", None);
     malformed["discord_id"] = json!("01");
     port.reject(malformed, "invalid");
-    let mut missing = proof(&a, "missing", None);
-    missing.as_object_mut().unwrap().remove("discord_id");
-    port.reject(missing, "invalid");
+    let mut explicit_null = proof(&a, "null", None);
+    explicit_null["discord_id"] = Value::Null;
+    port.reject(explicit_null, "invalid");
     assert_eq!(members.count_documents(doc! {}).run().checked(), 0);
+
+    // Legacy commands retain their original semantics: resume never inserts
+    // a row, admission never invents a canonical ID and grants never require
+    // a persisted canonical mapping.
+    assert_eq!(
+        port.send(legacy_proof(&f, "f-legacy-resume", None)),
+        json!({"ok":true,"active":false,"member":f,"revision":0})
+    );
+    assert_eq!(members.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(
+        port.send(legacy_proof(&f, "f-legacy-join", Some(0)))["revision"],
+        1
+    );
+    let legacy_row = members
+        .find_one(doc! {"_id": member_key(&f)})
+        .run()
+        .checked()
+        .unwrap();
+    assert!(legacy_row.get("discord_id").is_none());
+    assert_eq!(legacy_row.get_bool("active"), Ok(true));
+    assert_eq!(legacy_row.get_i64("generation"), Ok(1));
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("f-legacy-join")}))["ok"],
+        true
+    );
+    let mut legacy_post = post("f-legacy-join", "legacy post");
+    legacy_post["nonce"] = json!("legacy-nonce");
+    assert_eq!(port.send(legacy_post)["ok"], true);
+
+    // A later canonical resume atomically binds the legacy row while keeping
+    // its active generation.
+    let bound_resume = port.send(proof(&f, "f-bound-resume", None));
+    assert_eq!(bound_resume["ok"], true);
+    assert_eq!(bound_resume["active"], true);
+    assert_eq!(bound_resume["member"], f);
+    assert_eq!(bound_resume["revision"], 1);
+    assert!(bound_resume["expires"].is_i64());
+    let upgraded_legacy = members
+        .find_one(doc! {"_id": member_key(&f)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(
+        upgraded_legacy.get_str("discord_id"),
+        Ok(canonical(&f).as_str())
+    );
+    assert_eq!(upgraded_legacy.get_i64("generation"), Ok(1));
 
     // Confirmed absence resumes without inserting a row.
     assert_eq!(
         port.send(proof(&a, "a-first", None)),
         json!({"ok":true,"active":false,"member":a,"revision":0})
     );
-    assert_eq!(members.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(
+        members
+            .count_documents(doc! {"_id": member_key(&a)})
+            .run()
+            .checked(),
+        0
+    );
 
     // First admission binds the canonical ID to the host-local member key.
     assert_eq!(port.send(proof(&a, "a-join", Some(0)))["revision"], 1);
@@ -411,11 +477,23 @@ fn canonical_discord_identity_binding() {
     assert_eq!(row.get_str("discord_id"), Ok(a_id.as_str()));
     assert_eq!(row.get_bool("active"), Ok(true));
     assert_eq!(row.get_i64("generation"), Ok(1));
-    assert_eq!(audit.count_documents(doc! {}).run().checked(), 1);
+    assert_eq!(
+        audit
+            .count_documents(doc! {"_id.member": member_key(&a)})
+            .run()
+            .checked(),
+        1
+    );
 
     // Exact retry verifies the same binding and writes no second audit row.
     assert_eq!(port.send(proof(&a, "a-retry", Some(0)))["revision"], 1);
-    assert_eq!(audit.count_documents(doc! {}).run().checked(), 1);
+    assert_eq!(
+        audit
+            .count_documents(doc! {"_id.member": member_key(&a)})
+            .run()
+            .checked(),
+        1
+    );
 
     // A different canonical ID for the same member is a conflict.
     port.reject(
@@ -496,6 +574,55 @@ fn canonical_discord_identity_binding() {
             .get_str("discord_id"),
         Ok(a_id.as_str())
     );
+
+    // A legacy command targeting an already-bound row keeps the mapping: a
+    // legacy resume still returns the active revision and an exact legacy
+    // join retry is idempotent without clearing discord_id.
+    let legacy_resume = port.send(legacy_proof(&a, "a-legacy-resume", None));
+    assert_eq!(legacy_resume["ok"], true);
+    assert_eq!(legacy_resume["active"], true);
+    assert_eq!(legacy_resume["member"], a);
+    assert_eq!(legacy_resume["revision"], 3);
+    assert!(legacy_resume["expires"].is_i64());
+    assert_eq!(
+        port.send(legacy_proof(&a, "a-legacy-retry", Some(2)))["revision"],
+        3
+    );
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(&a)})
+            .run()
+            .checked()
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(a_id.as_str())
+    );
+
+    // A legacy rejoin of an already-bound inactive row also preserves the
+    // mapping through the commit path rather than clearing or inventing one.
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("a-restore")}))["ok"],
+        true
+    );
+    let bound_departed = members
+        .find_one(doc! {"_id": member_key(&a)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(bound_departed.get_bool("active"), Ok(false));
+    assert_eq!(bound_departed.get_i64("generation"), Ok(4));
+    assert_eq!(bound_departed.get_str("discord_id"), Ok(a_id.as_str()));
+    assert_eq!(
+        port.send(legacy_proof(&a, "a-legacy-rejoin", Some(4)))["revision"],
+        5
+    );
+    let legacy_rejoined = members
+        .find_one(doc! {"_id": member_key(&a)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(legacy_rejoined.get_bool("active"), Ok(true));
+    assert_eq!(legacy_rejoined.get_str("discord_id"), Ok(a_id.as_str()));
 
     // Legacy inactive rows are upgraded atomically on resume, then retain the
     // mapping through the first bound admission.

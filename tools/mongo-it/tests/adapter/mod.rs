@@ -237,12 +237,56 @@ fn canonical_discord_binding() -> MongoResult<()> {
     };
     let alice_id = "810000000000000001";
     let bob_id = "810000000000000002";
+    let legacy = Request {
+        method: Method::Direct,
+        ..request(HOST, "legacy")
+    };
+    let legacy_id = "810000000000000000";
+
+    // Legacy recover/admit retain the pre-canonical unbound semantics and
+    // never invent a canonical Discord ID.
+    assert_eq!(store.recover(legacy.member), Ok(Inactive(0)));
+    assert_eq!(store.admit(legacy), Ok(Committed(1)));
+    let legacy_row = members
+        .find_one(doc! {"_id": member_key(legacy.member)})
+        .run()?
+        .unwrap();
+    assert!(legacy_row.get("discord_id").is_none());
+    assert_eq!(legacy_row.get_bool("active"), Ok(true));
+    assert_eq!(legacy_row.get_i64("generation"), Ok(1));
+    assert_eq!(store.recover(legacy.member), Ok(Active(1)));
+    assert_eq!(store.admit(legacy), Ok(Retry(1)));
+
+    // A later canonical resume upgrades the legacy row once. Legacy commands
+    // continue to work and preserve that mapping rather than clearing it.
+    assert_eq!(store.recover_bound(legacy.member, legacy_id), Ok(Active(1)));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(legacy.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(legacy_id)
+    );
+    assert_eq!(store.recover(legacy.member), Ok(Active(1)));
+    assert_eq!(store.admit(legacy), Ok(Retry(1)));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(legacy.member)})
+            .run()?
+            .unwrap()
+            .get_str("discord_id"),
+        Ok(legacy_id)
+    );
 
     // Confirmed absence is not a write; the first join binds the mapping.
+    *writes.lock().unwrap() = 0;
     assert_eq!(store.recover_bound(alice.member, alice_id), Ok(Inactive(0)));
     assert_eq!(*writes.lock().unwrap(), 0, "absent resume wrote");
     assert_eq!(
-        members.count_documents(doc! {}).run()?,
+        members
+            .count_documents(doc! {"_id": member_key(alice.member)})
+            .run()?,
         0,
         "resume must not insert a member"
     );
