@@ -9,7 +9,9 @@ use intercord_storage::admission::{
     Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
 };
 use intercord_storage::ownership::{Consent, Owner};
-use intercord_storage::roles::{Assignment, Channel, Config, Overwrite, Role};
+use intercord_storage::roles::{
+    Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
+};
 use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
 
 pub(super) struct CommunitySettings {
@@ -137,8 +139,57 @@ fn overwrite_doc(overwrite: &Overwrite) -> Document {
     "allow": overwrite.allow.to_string(), "deny": overwrite.deny.to_string() }
 }
 
-fn channel_doc(channel: &Channel) -> Document {
+fn forum_tag_doc(tag: &ForumTag) -> Document {
     doc! {
+        "id": &tag.id,
+        "name": &tag.name,
+        "required": tag.required,
+        "restricted": tag.restricted
+    }
+}
+
+fn forum_doc(forum: &ForumConfig) -> Document {
+    doc! {
+        "guidelines": &forum.guidelines,
+        "tags": forum.tags.iter().map(forum_tag_doc).collect::<Vec<_>>()
+    }
+}
+
+fn forum_from_row(value: &Bson) -> Result<ForumConfig, StoreError> {
+    let forum = value.as_document().ok_or(Corrupt)?;
+    if forum.len() != 2 {
+        return Err(Corrupt);
+    }
+    let guidelines = forum.get_str("guidelines").map_err(|_| Corrupt)?;
+    let tags = forum
+        .get_array("tags")
+        .map_err(|_| Corrupt)?
+        .iter()
+        .map(|value| {
+            let tag = value.as_document().ok_or(Corrupt)?;
+            if tag.len() != 4 {
+                return Err(Corrupt);
+            }
+            Ok(ForumTag {
+                id: tag.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                name: tag.get_str("name").map_err(|_| Corrupt)?.to_owned(),
+                required: tag.get_bool("required").map_err(|_| Corrupt)?,
+                restricted: tag.get_bool("restricted").map_err(|_| Corrupt)?,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let config = ForumConfig {
+        guidelines: guidelines.to_owned(),
+        tags,
+    };
+    if !intercord_storage::channels::valid_forum(&config) {
+        return Err(Corrupt);
+    }
+    Ok(config)
+}
+
+fn channel_doc(channel: &Channel) -> Document {
+    let mut row = doc! {
         "id": &channel.id,
         "name": &channel.name,
         "type": &channel.kind,
@@ -148,7 +199,11 @@ fn channel_doc(channel: &Channel) -> Document {
         "slowmode": i64::from(channel.slowmode_seconds),
         "permissionsMode": &channel.permissions_mode,
         "overwrites": channel.overwrites.iter().map(overwrite_doc).collect::<Vec<_>>()
+    };
+    if let Some(forum) = &channel.forum {
+        row.insert("forum", forum_doc(forum));
     }
+    row
 }
 
 pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreError> {
@@ -206,18 +261,29 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
             })
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
-    let channels = row
-        .get_array("channels")
-        .map_err(|_| Corrupt)?
-        .iter()
-        .map(|value| {
-            let channel = value.as_document().ok_or(Corrupt)?;
-            if channel.len() != 2 && channel.len() != 9 {
-                return Err(Corrupt);
-            }
-            let id = channel.get_str("id").map_err(|_| Corrupt)?.to_owned();
-            let (name, kind, parent_id, position, topic, slowmode_seconds, permissions_mode) =
-                if channel.len() == 2 {
+    let channels =
+        row.get_array("channels")
+            .map_err(|_| Corrupt)?
+            .iter()
+            .map(|value| {
+                let channel = value.as_document().ok_or(Corrupt)?;
+                if channel.len() != 2 && channel.len() != 9 && channel.len() != 10 {
+                    return Err(Corrupt);
+                }
+                if channel.len() == 10 && !channel.contains_key("forum") {
+                    return Err(Corrupt);
+                }
+                let id = channel.get_str("id").map_err(|_| Corrupt)?.to_owned();
+                let (
+                    name,
+                    kind,
+                    parent_id,
+                    position,
+                    topic,
+                    slowmode_seconds,
+                    permissions_mode,
+                    forum,
+                ) = if channel.len() == 2 {
                     if id != "general" {
                         return Err(Corrupt);
                     }
@@ -229,6 +295,7 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
                         None,
                         0,
                         "custom".to_owned(),
+                        None,
                     )
                 } else {
                     let parent_id = match channel.get("parentId") {
@@ -242,6 +309,10 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
                         _ => return Err(Corrupt),
                     };
                     let slowmode = channel.get_i64("slowmode").map_err(|_| Corrupt)?;
+                    let forum = match channel.get("forum") {
+                        Some(value) => Some(forum_from_row(value)?),
+                        None => None,
+                    };
                     (
                         channel.get_str("name").map_err(|_| Corrupt)?.to_owned(),
                         channel.get_str("type").map_err(|_| Corrupt)?.to_owned(),
@@ -254,43 +325,45 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
                             .get_str("permissionsMode")
                             .map_err(|_| Corrupt)?
                             .to_owned(),
+                        forum,
                     )
                 };
-            let overwrites = channel
-                .get_array("overwrites")
-                .map_err(|_| Corrupt)?
-                .iter()
-                .map(|value| {
-                    let overwrite = value.as_document().ok_or(Corrupt)?;
-                    if overwrite.len() != 5 {
-                        return Err(Corrupt);
-                    }
-                    Ok(Overwrite {
-                        kind: overwrite.get_str("type").map_err(|_| Corrupt)?.to_owned(),
-                        id: overwrite.get_str("id").map_err(|_| Corrupt)?.to_owned(),
-                        generation: match overwrite.get("generation") {
-                            Some(Bson::Null) => None,
-                            Some(Bson::Int64(value)) => Some(*value),
-                            _ => return Err(Corrupt),
-                        },
-                        allow: decimal(overwrite.get("allow").ok_or(Corrupt)?)?,
-                        deny: decimal(overwrite.get("deny").ok_or(Corrupt)?)?,
+                let overwrites = channel
+                    .get_array("overwrites")
+                    .map_err(|_| Corrupt)?
+                    .iter()
+                    .map(|value| {
+                        let overwrite = value.as_document().ok_or(Corrupt)?;
+                        if overwrite.len() != 5 {
+                            return Err(Corrupt);
+                        }
+                        Ok(Overwrite {
+                            kind: overwrite.get_str("type").map_err(|_| Corrupt)?.to_owned(),
+                            id: overwrite.get_str("id").map_err(|_| Corrupt)?.to_owned(),
+                            generation: match overwrite.get("generation") {
+                                Some(Bson::Null) => None,
+                                Some(Bson::Int64(value)) => Some(*value),
+                                _ => return Err(Corrupt),
+                            },
+                            allow: decimal(overwrite.get("allow").ok_or(Corrupt)?)?,
+                            deny: decimal(overwrite.get("deny").ok_or(Corrupt)?)?,
+                        })
                     })
+                    .collect::<Result<Vec<_>, StoreError>>()?;
+                Ok(Channel {
+                    id,
+                    name,
+                    kind,
+                    parent_id,
+                    position,
+                    topic,
+                    slowmode_seconds,
+                    permissions_mode,
+                    overwrites,
+                    forum,
                 })
-                .collect::<Result<Vec<_>, StoreError>>()?;
-            Ok(Channel {
-                id,
-                name,
-                kind,
-                parent_id,
-                position,
-                topic,
-                slowmode_seconds,
-                permissions_mode,
-                overwrites,
             })
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+            .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(Config {
         revision,
         roles,

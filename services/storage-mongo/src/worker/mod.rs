@@ -5,6 +5,7 @@
 mod attachment;
 mod chat;
 mod config;
+mod forum;
 mod moderation;
 mod wire;
 
@@ -12,7 +13,9 @@ use super::{
     changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError, TransferOutcome,
 };
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
-use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
+use intercord_storage::roles::{
+    self, Action, Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
+};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},
@@ -100,6 +103,34 @@ fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool 
     .is_ok_and(|bits| {
         bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
             == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+    })
+}
+
+fn forum_from_wire(input: wire::ForumInput) -> ForumConfig {
+    ForumConfig {
+        guidelines: input.guidelines,
+        tags: input
+            .tags
+            .into_iter()
+            .map(|tag| ForumTag {
+                id: tag.id,
+                name: tag.name,
+                required: tag.required,
+                restricted: tag.restricted,
+            })
+            .collect(),
+    }
+}
+
+fn forum_value(forum: &ForumConfig) -> Value {
+    json!({
+        "guidelines": forum.guidelines,
+        "tags": forum.tags.iter().map(|tag| json!({
+            "id": tag.id,
+            "name": tag.name,
+            "required": tag.required,
+            "restricted": tag.restricted
+        })).collect::<Vec<_>>()
     })
 }
 
@@ -365,6 +396,10 @@ impl Store<'_> {
             "messages",
             "nonces",
             "chat_counters",
+            "forum_threads",
+            "forum_messages",
+            "forum_nonces",
+            "outbox",
         ] {
             if !names.iter().any(|n| n == name) {
                 return Err(corrupt());
@@ -587,6 +622,7 @@ impl Worker<'_> {
             .enumerate()
             .map(|(index, channel)| {
                 let id = channel.id;
+                let forum = channel.forum.flatten().map(forum_from_wire);
                 let overwrites = channel
                     .overwrites
                     .unwrap_or_default()
@@ -611,6 +647,7 @@ impl Worker<'_> {
                     slowmode_seconds: channel.slowmode.unwrap_or(0),
                     permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
                     overwrites,
+                    forum,
                 })
             })
             .collect::<Result<Vec<_>, Failure>>()?;
@@ -658,12 +695,18 @@ impl Worker<'_> {
             "revision": config.revision,
             "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
             "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
-            "channels": config.channels.iter().map(|channel| json!({
-                "id":channel.id,"name":channel.name,"type":channel.kind,
-                "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
-                "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
-                "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
-            })).collect::<Vec<_>>(),
+            "channels": config.channels.iter().map(|channel| {
+                let mut value = json!({
+                    "id":channel.id,"name":channel.name,"type":channel.kind,
+                    "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
+                    "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
+                    "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
+                });
+                if let Some(forum) = &channel.forum {
+                    value["forum"] = forum_value(forum);
+                }
+                value
+            }).collect::<Vec<_>>(),
             "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)}]
         }))
     }
@@ -688,7 +731,7 @@ impl Worker<'_> {
         let channel_values = visible
             .iter()
             .map(|channel| {
-                Ok(json!({
+                let mut value = json!({
                     "id": channel.id,
                     "name": channel.name,
                     "type": channel.kind,
@@ -696,9 +739,16 @@ impl Worker<'_> {
                     "position": channel.position,
                     "topic": channel.topic,
                     "slowmode": channel.slowmode_seconds,
-                    "latestMessageId": self.store.latest_message_id(session, &channel.id)?,
                     "canSend": channel.kind == "text" && can_send(&config, grant, &owner, &channel.id)
-                }))
+                });
+                if channel.kind != "forum" {
+                    value["latestMessageId"] =
+                        json!(self.store.latest_message_id(session, &channel.id)?);
+                }
+                if let Some(forum) = &channel.forum {
+                    value["forum"] = forum_value(forum);
+                }
+                Ok(value)
             })
             .collect::<MongoResult<Vec<_>>>()?;
         Ok(json!({
@@ -768,6 +818,10 @@ impl Worker<'_> {
                         })
                         .collect::<Result<Vec<_>, Failure>>()?
                 };
+                let forum = match channel.forum {
+                    Some(forum) => forum.map(forum_from_wire),
+                    None => existing.and_then(|entry| entry.forum.clone()),
+                };
                 Ok(Channel {
                     id,
                     name,
@@ -778,6 +832,7 @@ impl Worker<'_> {
                     slowmode_seconds,
                     permissions_mode,
                     overwrites,
+                    forum,
                 })
             })
             .collect()
@@ -1173,6 +1228,175 @@ impl Worker<'_> {
                 channel,
                 before,
             } => self.history_response(session, channel, before, true),
+            Command::ForumPost {
+                session,
+                channel,
+                title,
+                tags,
+                content,
+                nonce,
+            } => {
+                if !valid_id(&channel)
+                    || !valid_id(&nonce)
+                    || !forum::valid_title(&title)
+                    || !chat::valid_content(&content)
+                    || tags.len() > 20
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    let access = forum::Access {
+                        config: &config,
+                        owner: &owner,
+                        owner_generation,
+                        member: &grant.member,
+                        generation: grant.revision,
+                    };
+                    self.store.forum_post(
+                        s,
+                        &access,
+                        forum::PostRequest {
+                            channel: &channel,
+                            nonce: &nonce,
+                            title: &title,
+                            tags: &tags,
+                            content: &content,
+                        },
+                    )
+                })
+            }
+            Command::ForumList {
+                session,
+                channel,
+                tag,
+                sort,
+                limit,
+                cursor,
+            } => {
+                let Some(sort) = forum::Sort::parse(sort.as_deref()) else {
+                    return Err(Failure::Invalid);
+                };
+                let limit = limit
+                    .map(|value| value as usize)
+                    .unwrap_or(forum::DEFAULT_LIMIT);
+                if !valid_id(&channel)
+                    || !(1..=forum::MAX_LIMIT).contains(&limit)
+                    || tag.as_deref().is_some_and(|tag| !valid_id(tag))
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    let access = forum::Access {
+                        config: &config,
+                        owner: &owner,
+                        owner_generation,
+                        member: &grant.member,
+                        generation: grant.revision,
+                    };
+                    self.store.forum_list(
+                        s,
+                        &access,
+                        forum::ListRequest {
+                            channel: &channel,
+                            tag: tag.as_deref(),
+                            sort,
+                            limit,
+                            cursor: cursor.as_deref(),
+                        },
+                    )
+                })
+            }
+            Command::ForumThread { session, thread } => {
+                if !forum::valid_thread_id(&thread) {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    let access = forum::Access {
+                        config: &config,
+                        owner: &owner,
+                        owner_generation,
+                        member: &grant.member,
+                        generation: grant.revision,
+                    };
+                    self.store.forum_thread(s, &access, &thread)
+                })
+            }
+            Command::ForumReply {
+                session,
+                thread,
+                content,
+                nonce,
+            } => {
+                if !forum::valid_thread_id(&thread)
+                    || !valid_id(&nonce)
+                    || !chat::valid_content(&content)
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    let access = forum::Access {
+                        config: &config,
+                        owner: &owner,
+                        owner_generation,
+                        member: &grant.member,
+                        generation: grant.revision,
+                    };
+                    self.store.forum_reply(
+                        s,
+                        &access,
+                        forum::ReplyRequest {
+                            thread: &thread,
+                            nonce: &nonce,
+                            content: &content,
+                        },
+                    )
+                })
+            }
+            Command::ForumUpdate {
+                session,
+                thread,
+                pinned,
+                locked,
+                archived,
+                nonce,
+            } => {
+                if !forum::valid_thread_id(&thread)
+                    || !valid_id(&nonce)
+                    || (pinned.is_none() && locked.is_none() && archived.is_none())
+                {
+                    return Err(Failure::Invalid);
+                }
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    let access = forum::Access {
+                        config: &config,
+                        owner: &owner,
+                        owner_generation,
+                        member: &grant.member,
+                        generation: grant.revision,
+                    };
+                    self.store.forum_update(
+                        s,
+                        &access,
+                        forum::UpdateRequest {
+                            thread: &thread,
+                            nonce: &nonce,
+                            pinned,
+                            locked,
+                            archived,
+                        },
+                    )
+                })
+            }
             Command::AttachmentUpload { session, channel, nonce, filename, content_type, data } =>
                 attachment::upload(self, session, channel, nonce, filename, content_type, data),
             Command::AttachmentGet { session, attachment } =>
@@ -1196,7 +1420,7 @@ impl Worker<'_> {
             let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
                 return Ok(Err(Failure::Denied));
             };
-            if entry.kind == "category" {
+            if matches!(entry.kind.as_str(), "category" | "forum") {
                 return Ok(Err(Failure::Denied));
             }
             let permissions = roles::permissions(

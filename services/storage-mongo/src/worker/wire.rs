@@ -30,6 +30,25 @@ fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D:
     }
 }
 
+// A present JSON null is not the same as an omitted field. Optional command
+// arguments must have the exact documented scalar type when they are supplied.
+fn optional_non_null<'de, D, T>(input: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(input).map(Some)
+}
+
+fn forum_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    let limit = u32::deserialize(input)?;
+    if (1..=50).contains(&limit) {
+        Ok(Some(limit))
+    } else {
+        Err(D::Error::custom("invalid forum page limit"))
+    }
+}
+
 fn invite<'de, D: Deserializer<'de>>(input: D) -> Result<Method, D::Error> {
     Ok(Method::Invite(InviteDigest(Digest::deserialize(input)?.0)))
 }
@@ -76,6 +95,22 @@ pub(super) struct OverwriteInput {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ForumTagInput {
+    pub id: String,
+    pub name: String,
+    pub required: bool,
+    pub restricted: bool,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForumInput {
+    pub guidelines: String,
+    pub tags: Vec<ForumTagInput>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ChannelInput {
     pub id: String,
     #[serde(default)]
@@ -94,12 +129,20 @@ pub(super) struct ChannelInput {
     pub permissions_mode: Option<String>,
     #[serde(default)]
     pub overwrites: Option<Vec<OverwriteInput>>,
+    #[serde(default, deserialize_with = "nullable_forum")]
+    pub forum: Option<Option<ForumInput>>,
 }
 
 fn nullable_string<'de, D: Deserializer<'de>>(
     input: D,
 ) -> Result<Option<Option<String>>, D::Error> {
     Ok(Some(Option::<String>::deserialize(input)?))
+}
+
+fn nullable_forum<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Option<ForumInput>>, D::Error> {
+    Ok(Some(Option::<ForumInput>::deserialize(input)?))
 }
 
 #[derive(Deserialize)]
@@ -212,6 +255,52 @@ pub(super) enum Command {
     AttachmentGet {
         session: Digest,
         attachment: String,
+    },
+    #[serde(rename = "forum_post")]
+    ForumPost {
+        session: Digest,
+        channel: String,
+        title: String,
+        tags: Vec<String>,
+        content: String,
+        nonce: String,
+    },
+    #[serde(rename = "forum_list")]
+    ForumList {
+        session: Digest,
+        channel: String,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        tag: Option<String>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        sort: Option<String>,
+        #[serde(default, deserialize_with = "forum_limit")]
+        limit: Option<u32>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        cursor: Option<String>,
+    },
+    #[serde(rename = "forum_thread")]
+    ForumThread {
+        session: Digest,
+        thread: String,
+    },
+    #[serde(rename = "forum_reply")]
+    ForumReply {
+        session: Digest,
+        thread: String,
+        content: String,
+        nonce: String,
+    },
+    #[serde(rename = "forum_update")]
+    ForumUpdate {
+        session: Digest,
+        thread: String,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        pinned: Option<bool>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        locked: Option<bool>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        archived: Option<bool>,
+        nonce: String,
     },
 }
 
@@ -476,6 +565,125 @@ mod tests {
             );
             assert!(tail.is_empty());
         }
+    }
+
+    #[test]
+    fn forum_commands_and_channel_metadata_are_strict() {
+        let session = "b".repeat(64);
+        let post = json!({"op":"forum_post","session":session,"channel":"help",
+            "title":"Need help","tags":["bug"],"content":"Details","nonce":"n1"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(post.clone()),
+            Ok(Command::ForumPost { tags, .. }) if tags == vec!["bug".to_owned()]
+        ));
+        for (key, bad) in [
+            ("tags", json!("bug")),
+            ("tags", json!([1])),
+            ("tags", Value::Null),
+            ("title", json!(1)),
+            ("nonce", Value::Null),
+            ("extra", json!(true)),
+        ] {
+            let mut command = post.clone();
+            command[key] = bad;
+            assert!(serde_json::from_value::<Command>(command).is_err());
+        }
+
+        let list = json!({"op":"forum_list","session":session,"channel":"help"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(list.clone()),
+            Ok(Command::ForumList {
+                tag: None,
+                sort: None,
+                limit: None,
+                cursor: None,
+                ..
+            })
+        ));
+        let mut full = list.clone();
+        full["tag"] = json!("bug");
+        full["sort"] = json!("created");
+        full["limit"] = json!(50);
+        full["cursor"] = json!("vfc1.00");
+        assert!(matches!(
+            serde_json::from_value::<Command>(full),
+            Ok(Command::ForumList {
+                tag: Some(_),
+                sort: Some(_),
+                limit: Some(50),
+                cursor: Some(_),
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("tag", Value::Null),
+            ("sort", Value::Null),
+            ("limit", Value::Null),
+            ("limit", json!(0)),
+            ("limit", json!(51)),
+            ("limit", json!(-1)),
+            ("cursor", Value::Null),
+            ("extra", json!(true)),
+        ] {
+            let mut command = list.clone();
+            command[key] = bad;
+            assert!(serde_json::from_value::<Command>(command).is_err());
+        }
+
+        let update = json!({"op":"forum_update","session":session,"thread":"thread-1",
+            "pinned":true,"nonce":"n1"});
+        assert!(matches!(
+            serde_json::from_value::<Command>(update.clone()),
+            Ok(Command::ForumUpdate {
+                pinned: Some(true),
+                locked: None,
+                archived: None,
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("pinned", Value::Null),
+            ("pinned", json!("true")),
+            ("locked", json!(1)),
+            ("archived", Value::Null),
+            ("nonce", Value::Null),
+            ("extra", json!(true)),
+        ] {
+            let mut command = update.clone();
+            command[key] = bad;
+            assert!(serde_json::from_value::<Command>(command).is_err());
+        }
+
+        let catalog = json!({"op":"replace_channels","session":session,"revision":0,
+        "channels":[
+            {"id":"general","overwrites":[]},
+            {"id":"help","overwrites":[],
+             "forum":{"guidelines":"Read first.","tags":[
+                {"id":"bug","name":"Bug","required":true,"restricted":false}
+             ]}}
+        ]});
+        let Ok(Command::ReplaceChannels { channels, .. }) =
+            serde_json::from_value::<Command>(catalog.clone())
+        else {
+            panic!("valid forum catalog was rejected");
+        };
+        assert!(channels[0].forum.is_none());
+        assert!(channels[1].forum.as_ref().is_some_and(Option::is_some));
+
+        let mut nulled = catalog;
+        nulled["channels"][1]["forum"] = Value::Null;
+        let Ok(Command::ReplaceChannels { channels, .. }) =
+            serde_json::from_value::<Command>(nulled)
+        else {
+            panic!("explicit null forum must parse for validation");
+        };
+        assert!(matches!(channels[1].forum, Some(None)));
+
+        let mut extra = json!({"op":"replace_channels","session":session,"revision":0,
+            "channels":[{"id":"general","forum":{"guidelines":"x","tags":[] ,"extra":1}}]});
+        assert!(serde_json::from_value::<Command>(extra.clone()).is_err());
+        extra["channels"][0]["forum"] = json!("forums");
+        assert!(serde_json::from_value::<Command>(extra).is_err());
     }
 
     #[test]

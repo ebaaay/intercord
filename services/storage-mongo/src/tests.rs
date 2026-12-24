@@ -339,6 +339,7 @@ fn role_config_rows_round_trip_and_reject_extra_fields() {
             slowmode_seconds: 0,
             permissions_mode: "custom".into(),
             overwrites: vec![],
+            forum: None,
         }],
     };
     let row = rows::role_config_row(scope, &config);
@@ -347,6 +348,88 @@ fn role_config_rows_round_trip_and_reject_extra_fields() {
     malformed.insert("extra", true);
     assert!(matches!(
         rows::role_config(scope, &malformed),
+        Err(StoreError::Corrupt)
+    ));
+}
+
+#[test]
+fn forum_channel_rows_round_trip_and_reject_malformed_metadata() {
+    use intercord_storage::roles::{Channel, Config, ForumConfig, ForumTag, Role};
+    let scope = ALICE.scope;
+    let forum = ForumConfig {
+        guidelines: "Read the rules before posting.".into(),
+        tags: vec![ForumTag {
+            id: "bug".into(),
+            name: "Bug".into(),
+            required: true,
+            restricted: false,
+        }],
+    };
+    let config = Config {
+        revision: 3,
+        roles: vec![Role {
+            id: "everyone".into(),
+            name: "@everyone".into(),
+            position: 0,
+            color: None,
+            hoist: false,
+            permissions: 66560,
+        }],
+        assignments: vec![],
+        channels: vec![
+            Channel {
+                id: "general".into(),
+                name: "general".into(),
+                kind: "text".into(),
+                parent_id: None,
+                position: 0,
+                topic: None,
+                slowmode_seconds: 0,
+                permissions_mode: "custom".into(),
+                overwrites: vec![],
+                forum: None,
+            },
+            Channel {
+                id: "help".into(),
+                name: "Help".into(),
+                kind: "forum".into(),
+                parent_id: None,
+                position: 1,
+                topic: Some("Questions".into()),
+                slowmode_seconds: 0,
+                permissions_mode: "custom".into(),
+                overwrites: vec![],
+                forum: Some(forum),
+            },
+        ],
+    };
+    let row = rows::role_config_row(scope, &config);
+    assert_eq!(rows::role_config(scope, &row).unwrap(), config);
+
+    let mut wrong_type = row.clone();
+    let channels = wrong_type.get_array_mut("channels").unwrap();
+    let forum = channels[1].as_document_mut().unwrap();
+    forum.insert("forum", 1);
+    assert!(matches!(
+        rows::role_config(scope, &wrong_type),
+        Err(StoreError::Corrupt)
+    ));
+
+    let mut invalid_shape = row.clone();
+    let channels = invalid_shape.get_array_mut("channels").unwrap();
+    let forum = channels[1]
+        .as_document_mut()
+        .unwrap()
+        .get_document_mut("forum")
+        .unwrap();
+    forum
+        .get_array_mut("tags")
+        .unwrap()
+        .push(Bson::Document(doc! {
+            "id": "bug", "name": "Duplicate", "required": false, "restricted": false
+        }));
+    assert!(matches!(
+        rows::role_config(scope, &invalid_shape),
         Err(StoreError::Corrupt)
     ));
 }

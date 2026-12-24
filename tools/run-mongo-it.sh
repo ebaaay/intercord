@@ -103,7 +103,10 @@ for test_name in \
     history_and_post_use_channel_local_sequences \
     paginated_member_history_uses_sequences_and_keeps_departed_authors \
     owner_can_replace_channel_catalog_and_restart_preserves_it \
-    durable_member_timeouts; do
+    durable_member_timeouts \
+    durable_forum_posts_replies_and_lifecycle \
+    forum_listing_filters_sorts_and_binds_cursors \
+    forum_restart_generation_and_binding_enforcement; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \

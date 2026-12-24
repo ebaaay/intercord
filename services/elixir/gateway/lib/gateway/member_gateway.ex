@@ -68,6 +68,9 @@ defmodule Intercord.Gateway.MemberGateway do
       method == "GET" and path == @community <> "/channels/live" ->
         route(conn, config, method, path, :cursor)
 
+      method == "GET" and forum_list_path?(path) ->
+        route(conn, config, method, path, :forum_list)
+
       method == "GET" and (path == @messages or channel_path?(path)) ->
         route(conn, config, method, path, :history)
 
@@ -76,7 +79,11 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp route(conn, config, method, path), do: route(conn, config, method, path, :plain)
+  defp route(conn, config, method, path) do
+    if method == "GET" and forum_list_path?(path),
+      do: route(conn, config, method, path, :forum_list),
+      else: route(conn, config, method, path, :plain)
+  end
 
   defp route(_, config, "GET", "/health", _) do
     with {:ok, _} <- policy(config) do
@@ -122,6 +129,21 @@ defmodule Intercord.Gateway.MemberGateway do
       member_history(conn, config, channel)
     else
       _ -> {:error, 404}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", path, :forum_list) do
+    with [channel] <-
+           Regex.run(~r/\A#{Regex.escape(@community)}\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/, path,
+             capture: :all_but_first),
+         {:ok, session} <- bearer(conn),
+         {:ok, fields} <- forum_list_query(conn.query_string, channel),
+         {:ok, response} <- MemberStore.request(Map.merge(fields, %{op: "forum_list", session: session})),
+         true <- valid_forum_list_response?(response) do
+      {:ok, Map.drop(response, ["ok", "replay"])}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
     end
   end
 
@@ -346,31 +368,35 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, _, "GET", path) do
-    with [channel] <-
-           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first
-           ),
-         {:ok, session} <- bearer(conn),
-         {:ok, %{"members" => members, "messages" => messages}} <-
-           MemberStore.request(%{op: "history", channel: channel, session: session}),
-         true <- valid_history?(members, messages) do
-      {:ok, messages}
-    else
-      {:error, _} = error -> error
-      _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
-    end
-  end
+    case Regex.run(
+           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/,
+           path,
+           capture: :all_but_first
+         ) do
+      [thread] ->
+        with {:ok, session} <- bearer(conn),
+             {:ok, response} <-
+               MemberStore.request(%{op: "forum_thread", session: session, thread: thread}),
+             true <- valid_forum_thread_response?(response) do
+          {:ok, Map.drop(response, ["ok"])}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, 503}
+        end
 
-  defp dispatch(conn, _, "POST", @community <> "/attachments") do
-    with {:ok, session} <- bearer(conn),
-         {:ok, fields} <- body(conn),
-         {:ok, command} <- attachment_upload_command(fields, session),
-         {:ok, response} <- MemberStore.request(command),
-         true <- valid_attachment_response?(response) do
-      {:ok, Map.drop(response, ["ok", "replay"])}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
+      nil ->
+        with [channel] <-
+               Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+                 capture: :all_but_first),
+             {:ok, session} <- bearer(conn),
+             {:ok, %{"members" => members, "messages" => messages}} <-
+               MemberStore.request(%{op: "history", channel: channel, session: session}),
+             true <- valid_history?(members, messages) do
+          {:ok, messages}
+        else
+          {:error, _} = error -> error
+          _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
+        end
     end
   end
 
@@ -394,26 +420,81 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "POST", path) do
-    with [channel] <-
-           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-             capture: :all_but_first
-           ),
-         {:ok, session} <- bearer(conn),
-         {:ok, %{"active" => true, "member" => author}} <-
-           MemberStore.request(%{op: "auth", session: session}),
+  defp dispatch(conn, _, "POST", @community <> "/attachments") do
+    with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- post_command(fields, session),
-         command = %{command | channel: channel},
-         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
-           MemberStore.request(command),
-         true <-
-           is_boolean(replay) and message["content"] == command.content and
-             valid_message?(message) do
-      {:ok, message}
+         {:ok, command} <- attachment_upload_command(fields, session),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_attachment_response?(response) do
+      {:ok, Map.drop(response, ["ok", "replay"])}
     else
       {:error, _} = error -> error
-      _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "POST", path) do
+    case forum_post_route(path) do
+      {:post, channel} ->
+        with {:ok, session} <- bearer(conn),
+             {:ok, fields} <- body(conn),
+             {:ok, command} <- forum_post_command(fields, session, channel),
+             {:ok, response} <- MemberStore.request(command),
+             true <- valid_forum_post_response?(response) do
+          {:ok, Map.drop(response, ["ok", "replay"])}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, 503}
+        end
+
+      {:reply, thread} ->
+        with {:ok, session} <- bearer(conn),
+             {:ok, fields} <- body(conn),
+             {:ok, command} <- forum_reply_command(fields, session, thread),
+             {:ok, response} <- MemberStore.request(command),
+             true <- valid_forum_reply_response?(response) do
+          {:ok, Map.drop(response, ["ok", "replay"])}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, 503}
+        end
+
+      :none ->
+        with [channel] <-
+               Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+                 capture: :all_but_first),
+             {:ok, session} <- bearer(conn),
+             {:ok, %{"active" => true, "member" => author}} <-
+               MemberStore.request(%{op: "auth", session: session}),
+             {:ok, fields} <- body(conn),
+             {:ok, command} <- post_command(fields, session),
+             command = %{command | channel: channel},
+             {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
+               MemberStore.request(command),
+             true <-
+               is_boolean(replay) and message["content"] == command.content and
+                 valid_message?(message) do
+          {:ok, message}
+        else
+          {:error, _} = error -> error
+          _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
+        end
+    end
+  end
+
+  defp dispatch(conn, _, "PATCH", path) do
+    with [thread] <-
+           Regex.run(~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/, path,
+             capture: :all_but_first),
+         {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- forum_update_command(fields, session, thread),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_forum_update_response?(response) do
+      {:ok, Map.drop(response, ["ok", "replay"])}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
     end
   end
 
@@ -449,6 +530,13 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp channel_path?(path),
     do: Regex.match?(~r/\A\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages\z/, path)
+
+  defp forum_list_path?(path),
+    do:
+      Regex.match?(
+        ~r/\A#{Regex.escape(@community)}\/forums\/[A-Za-z0-9_-]{1,128}\/threads\z/,
+        path
+      )
 
   defp directory_members(_session, %{"members" => members}) when is_list(members) do
     if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
@@ -649,6 +737,139 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp forum_list_query(query, channel) do
+    with {:ok, fields} <- strict_query(query),
+         true <- Map.keys(fields) -- ["tag", "sort", "limit", "cursor"] == [],
+         {:ok, tag} <- query_optional_id(fields, "tag"),
+         {:ok, sort} <- query_optional_sort(fields),
+         {:ok, limit} <- query_limit(fields),
+         {:ok, cursor} <- query_optional_cursor(fields) do
+      {:ok,
+       %{channel: channel}
+       |> put_optional(:tag, tag)
+       |> put_optional(:sort, sort)
+       |> put_optional(:limit, limit)
+       |> put_optional(:cursor, cursor)}
+    else
+      _ -> {:error, 400}
+    end
+  end
+
+  defp strict_query("") do
+    {:ok, %{}}
+  end
+
+  defp strict_query(query) when is_binary(query) and byte_size(query) <= 2048 do
+    pairs = String.split(query, "&", trim: false)
+
+    with true <- Enum.all?(pairs, &(String.split(&1, "=", parts: 2) |> length() == 2)),
+         decoded <- Enum.map(pairs, fn pair ->
+           [key, value] = String.split(pair, "=", parts: 2)
+           {URI.decode_www_form(key), URI.decode_www_form(value)}
+         end),
+         true <- Enum.all?(decoded, fn {key, _} -> key != "" end),
+         keys = Enum.map(decoded, &elem(&1, 0)),
+         true <- length(keys) == length(Enum.uniq(keys)) do
+      {:ok, Map.new(decoded)}
+    else
+      _ -> {:error, 400}
+    end
+  rescue
+    URI.Error -> {:error, 400}
+  end
+
+  defp strict_query(_), do: {:error, 400}
+
+  defp query_optional_id(fields, key) do
+    case Map.fetch(fields, key) do
+      :error -> {:ok, nil}
+      {:ok, value} when is_binary(value) and byte_size(value) in 1..128 ->
+        if Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value), do: {:ok, value}, else: {:error, 400}
+
+      _ -> {:error, 400}
+    end
+  end
+
+  defp query_optional_sort(fields) do
+    case Map.fetch(fields, "sort") do
+      :error -> {:ok, nil}
+      {:ok, value} when value in ["latest", "created"] -> {:ok, value}
+      _ -> {:error, 400}
+    end
+  end
+
+  defp query_limit(fields) do
+    case Map.fetch(fields, "limit") do
+      :error -> {:ok, nil}
+      {:ok, value} when is_binary(value) ->
+        case Integer.parse(value) do
+          {limit, ""} when limit in 1..50 -> {:ok, limit}
+          _ -> {:error, 400}
+        end
+
+      _ -> {:error, 400}
+    end
+  end
+
+  defp query_optional_cursor(fields) do
+    case Map.fetch(fields, "cursor") do
+      :error -> {:ok, nil}
+      {:ok, value} when is_binary(value) and byte_size(value) in 1..1024 ->
+        if Regex.match?(~r/\Avfc1\.[0-9a-f]+\z/, value), do: {:ok, value}, else: {:error, 400}
+
+      _ -> {:error, 400}
+    end
+  end
+
+  defp put_optional(map, _key, nil), do: map
+  defp put_optional(map, key, value), do: Map.put(map, key, value)
+
+  defp forum_post_command(fields, session, channel)
+       when is_map(fields) and map_size(fields) == 4 do
+    with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
+         true <- valid_id?(nonce),
+         true <- valid_forum_title?(title),
+         true <- is_list(tags) and length(tags) <= 20,
+         true <- Enum.all?(tags, &valid_id?/1) and length(tags) == length(Enum.uniq(tags)),
+         true <- valid_content?(content) do
+      {:ok, %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
+              tags: tags, content: content}}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
+  defp forum_post_command(_, _, _), do: {:error, 422}
+
+  defp forum_reply_command(fields, session, thread)
+       when is_map(fields) and map_size(fields) == 2 do
+    with %{"nonce" => nonce, "content" => content} <- fields,
+         true <- valid_id?(nonce),
+         true <- valid_content?(content) do
+      {:ok, %{op: "forum_reply", session: session, thread: thread, nonce: nonce, content: content}}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
+  defp forum_reply_command(_, _, _), do: {:error, 422}
+
+  defp forum_update_command(fields, session, thread)
+       when is_map(fields) and map_size(fields) in 2..4 do
+    with %{"nonce" => nonce} <- fields,
+         true <- valid_id?(nonce),
+         changes = Map.take(fields, ["pinned", "locked", "archived"]),
+         true <- map_size(changes) in 1..3,
+         true <- Enum.all?(changes, fn {_, value} -> is_boolean(value) end) do
+      {:ok, Map.merge(%{op: "forum_update", session: session, thread: thread, nonce: nonce},
+                      Map.new(changes, fn {key, value} -> {String.to_atom(key), value} end))}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
+  defp forum_update_command(_, _, _), do: {:error, 422}
+
   defp attachment_upload_command(fields, session) when is_map(fields) and map_size(fields) == 5 do
     with %{"channel" => channel, "nonce" => nonce, "filename" => filename,
            "contentType" => content_type, "data" => data} <- fields,
@@ -677,6 +898,93 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp valid_attachment_response?(_), do: false
+
+  defp valid_id?(value),
+    do: is_binary(value) and byte_size(value) in 1..128 and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
+
+  defp valid_forum_title?(value),
+    do: is_binary(value) and String.trim(value) != "" and String.length(value) <= 100 and
+      not Enum.any?(String.to_charlist(value), &invalid_forum_character?/1)
+
+  defp invalid_forum_character?(character) when character <= 0x1F or character == 0x7F, do: true
+  defp invalid_forum_character?(character) when character in [0x61C, 0x200E, 0x200F], do: true
+  defp invalid_forum_character?(character) when character in 0x202A..0x202E, do: true
+  defp invalid_forum_character?(character) when character in 0x2066..0x2069, do: true
+  defp invalid_forum_character?(character) when character in [0x2028, 0x2029], do: true
+  defp invalid_forum_character?(_), do: false
+
+  defp forum_post_route(path) do
+    case Regex.run(
+           ~r/\A#{Regex.escape(@community)}\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/,
+           path,
+           capture: :all_but_first
+         ) do
+      [channel] ->
+        {:post, channel}
+
+      nil ->
+        case Regex.run(
+               ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\/messages\z/,
+               path,
+               capture: :all_but_first
+             ) do
+          [thread] -> {:reply, thread}
+          nil -> :none
+        end
+    end
+  end
+
+  defp valid_forum_post_response?(%{"thread" => thread, "starter" => starter, "replay" => replay} = response),
+    do: map_size(response) == 3 and is_boolean(replay) and valid_forum_thread?(thread) and valid_forum_message?(starter)
+
+  defp valid_forum_post_response?(_), do: false
+
+  defp valid_forum_list_response?(%{"threads" => threads, "nextCursor" => cursor, "replay" => replay} = response),
+    do: map_size(response) == 3 and is_boolean(replay) and is_list(threads) and length(threads) <= 50 and
+      Enum.all?(threads, &valid_forum_thread_with_starter?/1) and (is_nil(cursor) or is_binary(cursor))
+
+  defp valid_forum_list_response?(_), do: false
+
+  defp valid_forum_thread_response?(%{"thread" => thread, "messages" => messages} = response),
+    do: map_size(response) == 2 and valid_forum_thread?(thread) and is_list(messages) and
+      length(messages) in 1..200 and Enum.all?(messages, &valid_forum_message?/1)
+
+  defp valid_forum_thread_response?(_), do: false
+
+  defp valid_forum_reply_response?(%{"thread" => thread, "message" => message, "replay" => replay} = response),
+    do: map_size(response) == 3 and is_boolean(replay) and valid_forum_thread?(thread) and valid_forum_message?(message)
+
+  defp valid_forum_reply_response?(_), do: false
+
+  defp valid_forum_update_response?(%{"thread" => thread, "replay" => replay} = response),
+    do: map_size(response) == 2 and is_boolean(replay) and valid_forum_thread?(thread)
+
+  defp valid_forum_update_response?(_), do: false
+
+  defp valid_forum_thread_with_starter?(%{"thread" => thread, "starter" => starter} = value),
+    do: map_size(value) == 2 and valid_forum_thread?(thread) and valid_forum_message?(starter)
+
+  defp valid_forum_thread_with_starter?(_), do: false
+
+  defp valid_forum_thread?(%{"id" => id, "channelId" => channel, "title" => title, "authorId" => author,
+                             "tags" => tags, "starterId" => starter, "pinned" => pinned,
+                             "locked" => locked, "archived" => archived, "createdAt" => created,
+                             "activityAt" => activity} = value),
+    do: map_size(value) == 11 and valid_thread_id?(id) and valid_id?(channel) and valid_forum_title?(title) and
+      MemberProof.member?(author) and is_list(tags) and length(tags) <= 20 and Enum.all?(tags, &valid_id?/1) and
+      valid_message_id?(starter) and is_boolean(pinned) and is_boolean(locked) and is_boolean(archived) and
+      valid_timestamp?(created) and valid_timestamp?(activity)
+
+  defp valid_forum_thread?(_), do: false
+
+  defp valid_forum_message?(%{"id" => id, "authorId" => author, "content" => content, "createdAt" => created} = value),
+    do: map_size(value) == 4 and valid_message_id?(id) and MemberProof.member?(author) and valid_content?(content) and valid_timestamp?(created)
+
+  defp valid_forum_message?(_), do: false
+
+  defp valid_thread_id?(value), do: is_binary(value) and Regex.match?(~r/\Athread-[1-9][0-9]{0,18}\z/, value)
+  defp valid_message_id?(value), do: is_binary(value) and Regex.match?(~r/\Afmsg-[1-9][0-9]{0,18}\z/, value)
+  defp valid_timestamp?(value), do: is_binary(value) and byte_size(value) in 20..40 and Regex.match?(~r/\A\d{4}-\d{2}-\d{2}T/, value)
 
   defp post_command(%{"content" => content, "nonce" => nonce} = fields, session)
        when map_size(fields) == 2 and is_binary(nonce) do
@@ -939,9 +1247,6 @@ defmodule Intercord.Gateway.MemberGateway do
       length(String.to_charlist(content)) <= 2000 and
       not Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content)
   end
-
-  defp valid_id?(value),
-    do: is_binary(value) and byte_size(value) in 1..128 and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
 
   defp valid_history?(members, messages) do
     is_list(members) and length(members) <= 256 and Enum.all?(members, &MemberProof.member?/1) and

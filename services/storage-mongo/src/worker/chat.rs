@@ -40,7 +40,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) bypass_slowmode: bool,
 }
 
-fn timestamp(value: DateTime) -> MongoResult<String> {
+pub(super) fn timestamp(value: DateTime) -> MongoResult<String> {
     let millis = value.timestamp_millis();
     let utc = OffsetDateTime::from_unix_timestamp_nanos(i128::from(millis) * 1_000_000)
         .map_err(|_| corrupt())?;
@@ -111,7 +111,7 @@ impl Store<'_> {
         for channel in channels
             .iter()
             .copied()
-            .filter(|channel| channel.kind != "category")
+            .filter(|channel| matches!(channel.kind.as_str(), "text" | "announcement"))
         {
             let history = self.history(session, &channel.id)?;
             let history_members = history
@@ -188,7 +188,7 @@ impl Store<'_> {
         Ok(next)
     }
 
-    fn advance(
+    pub(super) fn advance(
         &self,
         session: &mut ClientSession,
         seen: i64,

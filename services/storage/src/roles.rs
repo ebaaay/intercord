@@ -42,6 +42,20 @@ pub struct Overwrite {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForumTag {
+    pub id: String,
+    pub name: String,
+    pub required: bool,
+    pub restricted: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForumConfig {
+    pub guidelines: String,
+    pub tags: Vec<ForumTag>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Channel {
     pub id: String,
     pub name: String,
@@ -52,6 +66,7 @@ pub struct Channel {
     pub slowmode_seconds: u32,
     pub permissions_mode: String,
     pub overwrites: Vec<Overwrite>,
+    pub forum: Option<ForumConfig>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -389,6 +404,7 @@ mod tests {
                 slowmode_seconds: 0,
                 permissions_mode: "custom".into(),
                 overwrites: vec![],
+                forum: None,
             }],
         }
     }
