@@ -770,6 +770,7 @@ version = "0.1.0"
 name = "intercord-storage-mongo"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "hex",
  "intercord-storage",
  "mongodb",

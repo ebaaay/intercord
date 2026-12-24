@@ -33,6 +33,8 @@ Implemented and tested work is listed below; the priority table defines what eac
 
 **Milestone 7 checks.** From the repository root, run `node --test services/storage/test/recovery.test.mjs` (Node.js 24+) and `cargo test --workspace` (stable Rust). The [MongoDB integration workflow](../.github/workflows/mongo-integration.yml) runs separately on GitHub Actions.
 
+**Milestone 14 progress.** The first private attachment slice bounds filename, MIME type and payload size, stores content in scoped Mongo rows, derives content-addressed `att-` IDs, requires the current member session and channel permissions for upload and retrieval, and rejects access after membership revocation or timeout. The member gateway exposes strict authenticated upload and retrieval routes. Object storage migration, message attachment projection, previews, galleries and embeds remain open.
+
 ## Priority order
 
 The list runs from highest to lowest priority. Acceptance checks apply even where part of a feature already works.

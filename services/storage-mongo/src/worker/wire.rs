@@ -198,6 +198,21 @@ pub(super) enum Command {
         #[serde(default, deserialize_with = "history_before")]
         before: Option<i64>,
     },
+    #[serde(rename = "attachment_upload")]
+    AttachmentUpload {
+        session: Digest,
+        channel: String,
+        nonce: String,
+        filename: String,
+        #[serde(rename = "contentType")]
+        content_type: String,
+        data: String,
+    },
+    #[serde(rename = "attachment_get")]
+    AttachmentGet {
+        session: Digest,
+        attachment: String,
+    },
 }
 
 pub(super) fn serve(

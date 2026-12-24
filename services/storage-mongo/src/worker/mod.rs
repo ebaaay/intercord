@@ -2,6 +2,7 @@
 //! signature, audience, purpose, consent, and subject before invoking this
 //! process. Only digests, pairwise host-local IDs and the verified canonical
 //! Discord user ID cross this boundary.
+mod attachment;
 mod chat;
 mod config;
 mod moderation;
@@ -1172,6 +1173,10 @@ impl Worker<'_> {
                 channel,
                 before,
             } => self.history_response(session, channel, before, true),
+            Command::AttachmentUpload { session, channel, nonce, filename, content_type, data } =>
+                attachment::upload(self, session, channel, nonce, filename, content_type, data),
+            Command::AttachmentGet { session, attachment } =>
+                attachment::get(self, session, attachment),
         }
     }
 
