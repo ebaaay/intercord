@@ -67,6 +67,31 @@ Run `node --test --test-name-pattern="paired browser:" test/browserLogin.test.mj
 
 The two-minute deadline starts at native approval. Canceling or replacing the native request invalidates its result immediately, even if the browser cookie has not expired. The tests supply the handle and cookies directly. They do not exercise real desktop delivery, a browser, TLS, Discord or a host session.
 
+## Identity wire compatibility
+
+The canonical issuer emits `icp2` with exact ordered claims
+`iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` and the
+`icp2.` Ed25519 domain. The gateway also accepts legacy `icp1` with its
+original claims `iss, aud, community_id, sub, jti, iat, exp, intent` and
+`icp1.` domain. Legacy proofs never invent a canonical Discord ID; `icp2`
+proofs require one. Join offers use the matching `ica1`
+`[member, jti, issued, expires, revision]` or `ica2`
+`[member, discord_id, jti, issued, expires, revision]` array and separate
+`ica1.`/`ica2.` HMAC domains. The gateway and client parsers reject reordered,
+extra, missing or cross-version fields.
+
+Roll out the dual-read clients and gateways first, upgrade the worker and
+gateway together as a private pair (older workers reject the unknown
+`discord_id` field), and deploy the `icp2` issuer last. Old consumers fail
+closed rather than silently downgrading. For rollback, switch the issuer back
+to `icp1` first, keep persisted `discord_id` mappings and their index, and do
+not deploy a pre-canonical (pre-#165) worker that cannot read them. Retire dual-read only
+after inventorying legacy emitters and draining all legacy proofs and offers
+for at least 120 seconds (operationally one release train, 24 hours), then
+remove the worker and gateway readers atomically. Never drop persisted
+mappings. See the full [wire and rollout contract](discord-identity.md) and
+[maintenance policy](../../docs/maintaining.md).
+
 ## Gates before public sign-in
 
 - **Browser and proxy.** Register the exact HTTPS callback before a live test. Never derive it from request headers. Trust forwarding metadata only from the configured proxy. Verify the expected host, origin and full redirect flow over TLS. Confirm a real browser enforces `__Host-`, `Secure`, `HttpOnly`, `Path=/` and `SameSite=Lax`.

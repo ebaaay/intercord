@@ -6,6 +6,8 @@ import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 import { rootCertificates } from "node:tls";
 
+import { makeOffer, makeProof } from "./identityWireFixture.mjs";
+
 const address = "intercord.test/retro", domain = "intercord.test", origin = "https://intercord.test";
 const id = "retro", name = "Retro Games", base = "/v1/communities/" + id;
 const route = {
@@ -83,8 +85,15 @@ function fixture(t, options = {}) {
         assert.equal(path, "/v1/native/redeem");
         if (!attempt.member) return [200, { state: "pending" }];
         attempts.delete(body.request_id);
-        const proof = "icp1." + key(++counter) + "." + Buffer.alloc(64).toString("base64url");
-        proofs.set(proof, attempt.member);
+        const issued = Date.now() - 1000;
+        const generated = makeProof({
+            member: attempt.member,
+            format: options.proofFormat ?? "icp2",
+            discordId: options.discordId,
+            jti: key(++counter), issued, expires: issued + 60_000
+        });
+        const proof = options.proof ? options.proof(generated) : generated.proof;
+        proofs.set(proof, { ...generated, member: attempt.member });
         return [200, { origin, community_id: id, member_id: attempt.member, proof, ...options.issuer }];
     }
 
@@ -103,12 +112,17 @@ function fixture(t, options = {}) {
         if (path === base + "/membership/resume") {
             assert.equal(authorization, undefined);
             assert.deepEqual(Object.keys(body), ["proof"]);
-            const member = proofs.get(body.proof);
-            if (!member) return error();
+            const proof = proofs.get(body.proof);
+            if (!proof) return error();
             proofs.delete(body.proof);
+            const member = proof.member;
             if (activeTimeout(member)) return error(401);
             if (members.has(member)) return grant(member);
-            const admission = key(++counter);
+            const generated = makeOffer({
+                member, format: proof.format, discordId: proof.discordId,
+                jti: proof.jti, issued: proof.issued, expires: proof.expires, revision: 0
+            });
+            const admission = options.admission ? options.admission(generated) : generated.offer;
             offers.set(admission, member);
             return [200, { state: "inactive", member_id: member, admission, revision: 0, remaining_ms: 60000, ...options.offer }];
         }

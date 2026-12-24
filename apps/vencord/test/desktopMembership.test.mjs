@@ -7,6 +7,7 @@ import {
     native, ordinary, address, alice, bob, carol, aliceVisit, bobVisit, carolVisit, origin, id, first, base, fixture,
     historyCursor
 } from "./desktopFixture.mjs";
+import { defaultDiscordId, encodeProof, makeOffer, makeProof, wireFormats } from "./identityWireFixture.mjs";
 
 async function waitFor(event, visit, expected) {
     for (let i = 0; i < 40; i++) {
@@ -237,6 +238,134 @@ for (const [label, options] of [
         assert.equal(members.size, 0);
         assert.ok(!requests.some(r => r.auth || r.path.endsWith("/join")));
         if (!options.offer) assert.ok(!requests.some(r => r.path.endsWith("/resume")));
+    });
+}
+
+function reorder(object, key, index) {
+    const entries = Object.entries(object);
+    const [entry] = entries.splice(entries.findIndex(([name]) => name === key), 1);
+    entries.splice(index, 0, entry);
+    return Object.fromEntries(entries);
+}
+
+function offerWith(generated, format = generated.format, discordId) {
+    const bound = generated.format !== "icp1-unbound";
+    const fields = bound
+        ? {
+            member: generated.fields[0], discordId: generated.fields[1],
+            jti: generated.fields[2], issued: generated.fields[3], expires: generated.fields[4]
+        }
+        : {
+            member: generated.fields[0], discordId: defaultDiscordId(generated.fields[0]),
+            jti: generated.fields[1], issued: generated.fields[2], expires: generated.fields[3]
+        };
+    return makeOffer({
+        member: fields.member, format,
+        discordId: discordId === undefined ? fields.discordId : discordId,
+        jti: fields.jti, issued: fields.issued, expires: fields.expires, revision: generated.revision
+    }).offer;
+}
+
+for (const [format, label, proofPrefix, offerPrefix, bound] of [
+    ["icp1-unbound", "pre-#165 unbound", "icp1", "ica1", false],
+    ["icp1-bound", "PR-165-era bound", "icp1", "ica1", true],
+    ["icp2", "canonical", "icp2", "ica2", true]
+]) {
+    test(label + " proof produces and accepts its matching offer", async t => {
+        const { requests } = fixture(t, {
+            proofFormat: format,
+            admission: generated => offerWith(generated, format)
+        });
+        const e = { sender: new EventEmitter() };
+        await signIn(e, aliceVisit, alice);
+        const resume = requests.find(r => r.path.endsWith("/membership/resume"));
+        assert.ok(resume.body.proof.startsWith(proofPrefix + "."));
+        const claims = JSON.parse(Buffer.from(resume.body.proof.split(".")[1], "base64url"));
+        assert.equal(claims.discord_id, bound ? defaultDiscordId(alice) : undefined);
+        assert.equal(Object.keys(claims).length, bound ? 9 : 8);
+
+        await join(e, aliceVisit, alice);
+        const admission = requests.find(r => r.path.endsWith("/membership/join")).body.admission;
+        assert.ok(admission.startsWith(offerPrefix + "."));
+        const fields = JSON.parse(Buffer.from(admission.split(".")[1], "base64url"));
+        assert.equal(fields.length, bound ? 6 : 5);
+        assert.equal(fields[0], alice);
+        if (bound) {
+            assert.equal(fields[1], defaultDiscordId(alice));
+            assert.equal(fields[5], 0);
+        } else {
+            assert.equal(fields[4], 0);
+        }
+    });
+}
+
+for (const proofFormat of wireFormats) {
+    for (const offerFormat of wireFormats.filter(format => format !== proofFormat)) {
+        test("offer validation fails before join for " + proofFormat + " proof with " + offerFormat + " offer", async t => {
+            const { requests, members } = fixture(t, {
+                proofFormat,
+                admission: generated => offerWith(generated, offerFormat)
+            });
+            const e = { sender: new EventEmitter() };
+            assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+            assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "pending" });
+            await waitFor(e, aliceVisit, { state: "failed" });
+            assert.equal(members.size, 0);
+            assert.ok(requests.some(r => r.path.endsWith("/membership/resume")));
+            assert.ok(!requests.some(r => r.path.endsWith("/membership/join")));
+            assert.ok(!requests.some(r => r.auth));
+        });
+    }
+}
+
+for (const proofFormat of ["icp1-bound", "icp2"]) {
+    for (const [label, discordId] of [
+        ["another Discord ID", defaultDiscordId(bob)],
+        ["malformed Discord ID", "01"],
+        ["null Discord ID", null],
+        ["non-string Discord ID", 1]
+    ]) {
+        test("offer validation fails before join for " + proofFormat + " offer with " + label, async t => {
+            const { requests, members } = fixture(t, {
+                proofFormat,
+                admission: generated => offerWith(generated, proofFormat, discordId)
+            });
+            const e = { sender: new EventEmitter() };
+            assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+            assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "pending" });
+            await waitFor(e, aliceVisit, { state: "failed" });
+            assert.equal(members.size, 0);
+            assert.ok(requests.some(r => r.path.endsWith("/membership/resume")));
+            assert.ok(!requests.some(r => r.path.endsWith("/membership/join")));
+            assert.ok(!requests.some(r => r.auth));
+        });
+    }
+}
+
+const unboundProof = makeProof({ member: alice, format: "icp1-unbound" });
+for (const [label, corrupt] of [
+    ["unknown proof version", generated => "icp3." + generated.proof.split(".").slice(1).join(".")],
+    ["legacy claims under the canonical prefix", () => "icp2." + unboundProof.proof.split(".").slice(1).join(".")],
+    ["reordered canonical claims", generated => encodeProof("icp2", reorder(generated.claims, "discord_id", 4)).proof],
+    ["reordered PR-165-era claims", generated => encodeProof("icp1", reorder(generated.claims, "discord_id", 4)).proof],
+    ["missing canonical Discord ID", generated => encodeProof("icp2", Object.fromEntries(Object.entries(generated.claims).filter(([name]) => name !== "discord_id"))).proof],
+    ["extra canonical proof claim", generated => encodeProof("icp2", { ...generated.claims, extra: true }).proof],
+    ["malformed canonical Discord ID", generated => encodeProof("icp2", { ...generated.claims, discord_id: "01" }).proof],
+    ["null canonical Discord ID", generated => encodeProof("icp2", { ...generated.claims, discord_id: null }).proof],
+    ["malformed PR-165-era Discord ID", generated => encodeProof("icp1", { ...generated.claims, discord_id: "01" }).proof],
+    ["null PR-165-era Discord ID", generated => encodeProof("icp1", { ...generated.claims, discord_id: null }).proof],
+    ["reordered pre-#165 claims", () => encodeProof("icp1", reorder(unboundProof.claims, "sub", 2)).proof],
+    ["extra pre-#165 proof claim", () => encodeProof("icp1", { ...unboundProof.claims, extra: true }).proof]
+]) {
+    test("client rejects a versioned proof before resume: " + label, async t => {
+        const { requests } = fixture(t, { proof: corrupt });
+        const e = { sender: new EventEmitter() };
+        assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+        assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "pending" });
+        await waitFor(e, aliceVisit, { state: "failed" });
+        assert.ok(!requests.some(r => r.path.endsWith("/membership/resume")));
+        assert.ok(!requests.some(r => r.path.endsWith("/membership/join")));
+        assert.ok(!requests.some(r => r.auth || r.path.endsWith("/join")));
     });
 }
 

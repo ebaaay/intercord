@@ -1,7 +1,8 @@
 //! Private, single-owner JSON port. The trusted gateway verifies issuer,
 //! signature, audience, purpose, consent, and subject before invoking this
-//! process. Only digests, pairwise host-local IDs and the verified canonical
-//! Discord user ID cross this boundary.
+//! process. Only digests, pairwise host-local IDs and, for canonical-identity
+//! commands, the verified Discord user ID cross this boundary. Missing IDs
+//! preserve the legacy unbound admission and authorization semantics.
 mod attachment;
 mod chat;
 mod config;
@@ -206,7 +207,7 @@ impl Deadline {
 
 struct Grant {
     member: String,
-    discord_id: String,
+    discord_id: Option<String>,
     revision: i64,
     deadline: Deadline,
 }
@@ -1448,14 +1449,16 @@ impl Worker<'_> {
     fn establish(
         &mut self,
         id: String,
-        discord_id: String,
+        discord_id: Option<String>,
         proof: Digest,
         expires: i64,
         session: Digest,
         join: Option<(i64, Method)>,
     ) -> Reply {
         if !pairwise(&id)
-            || !valid_discord_id(&discord_id)
+            || discord_id
+                .as_deref()
+                .is_some_and(|discord_id| !valid_discord_id(discord_id))
             || join.is_some_and(|(revision, _)| !(0..MAX_GENERATION - 1).contains(&revision))
         {
             return Err(Failure::Invalid);
@@ -1478,7 +1481,7 @@ impl Worker<'_> {
             };
             let result = self
                 .store
-                .admit_checked(request, Some(&discord_id), |s, first| {
+                .admit_checked(request, discord_id.as_deref(), |s, first| {
                     if first && self.store.member_count(s)? > MAX_MEMBERS {
                         return Err(denied());
                     }
@@ -1493,7 +1496,10 @@ impl Worker<'_> {
                 }
             }
         } else {
-            self.store.recover_bound(member, &discord_id)?
+            match discord_id.as_deref() {
+                Some(discord_id) => self.store.recover_bound(member, discord_id)?,
+                None => self.store.recover(member)?,
+            }
         };
         if !deadline.live() {
             return Err(Failure::Denied);
@@ -1531,7 +1537,9 @@ impl Worker<'_> {
         self.store.transaction(member, |s, state| {
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
-                || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
+                || grant.discord_id.as_deref().is_some_and(|discord_id| {
+                    state.discord_id.as_deref() != Some(discord_id)
+                })
                 || state.timeout.as_ref().is_some_and(|timeout| {
                     timeout.generation == grant.revision
                         && now() < timeout.until
@@ -1539,8 +1547,12 @@ impl Worker<'_> {
             {
                 return Err(denied());
             }
-            self.store
-                .verify_discord_binding(s, member, &grant.discord_id)?;
+            if let Some(discord_id) = grant.discord_id.as_deref() {
+                if state.discord_id.as_deref() != Some(discord_id) {
+                    return Err(denied());
+                }
+                self.store.verify_discord_binding(s, member, discord_id)?;
+            }
             let result = operation(s, grant)?;
             if !grant.deadline.live() {
                 return Err(denied());
@@ -1569,15 +1581,22 @@ impl Worker<'_> {
                         state.membership,
                         Membership::Active { generation, .. } if generation == grant.revision
                     )
-                    || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
+                    || grant
+                        .discord_id
+                        .as_deref()
+                        .is_some_and(|discord_id| state.discord_id.as_deref() != Some(discord_id))
                     || state.timeout.as_ref().is_some_and(|timeout| {
                         timeout.generation == grant.revision && now() < timeout.until
                     })
                 {
                     return Err(denied());
                 }
-                self.store
-                    .verify_discord_binding(s, member, &grant.discord_id)?;
+                if let Some(discord_id) = grant.discord_id.as_deref() {
+                    if state.discord_id.as_deref() != Some(discord_id) {
+                        return Err(denied());
+                    }
+                    self.store.verify_discord_binding(s, member, discord_id)?;
+                }
                 let result = operation(s, state, grant)?;
                 if !grant.deadline.live() {
                     return Err(denied());

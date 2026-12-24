@@ -21,9 +21,11 @@ function domain(value) {
 }
 
 function checkPins(config, keys) {
-    if (!exact(config, ["mode", "issuer", "origin", "domain", "communityId", "name", "clientId", "port", "tlsSha256", "publicKeySha256"]) ||
-        !exact(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
+    const required = ["mode", "issuer", "origin", "domain", "communityId", "name", "clientId", "port", "tlsSha256", "publicKeySha256"];
+    const configKeys = Object.hasOwn(config ?? {}, "proofFormat") ? [...required, "proofFormat"] : required;
+    if (!exact(config, configKeys) || !exact(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
     const { issuer, origin, clientId, port, mode, name } = config;
+    if (config.proofFormat !== undefined && !["icp1", "icp2"].includes(config.proofFormat)) reject();
     const { signingSeed, memberKey, sessionKey, cert, key } = keys;
     if (mode !== "provider" || ![issuer, origin].every(site => typeof site === "string" &&
         site.startsWith("https://") && domain(site.slice(8))) || !domain(config.domain) ||
@@ -68,11 +70,12 @@ export async function startIdentity(config, keys) {
     }
     try {
         const expires = checkPins(config, keys);
-        const { issuer, origin, domain, name, clientId, communityId, port } = config;
+        const { issuer, origin, domain, name, clientId, communityId, port, proofFormat } = config;
         const { signingSeed, memberKey, sessionKey, cert, key } = keys;
         const destination = Object.freeze({ origin, domain, name, communityId });
         app = createDiscordIdentity({
-            issuer, destination, clientId, signingSeed, memberKey, sessionKey, clock: createClock(expires)
+            issuer, destination, clientId, signingSeed, memberKey, sessionKey,
+            proofFormat: proofFormat ?? "icp2", clock: createClock(expires)
         });
         if (digest(app.publicKey) !== config.publicKeySha256) reject();
         server = createServer({

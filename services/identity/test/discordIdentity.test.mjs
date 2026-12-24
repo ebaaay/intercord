@@ -9,7 +9,7 @@ const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
 const aliceId = "810000000000000001";
 const bobId = "810000000000000002";
-const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\./.test(source));
+const noLeaks = source => assert.ok(!/81000000000000000|access_token|refresh_token|code_verifier|request_id|pairing_handle|icp1\.|icp2\./.test(source));
 
 function canonicalBytes(value, size) {
     assert.equal(typeof value, "string");
@@ -18,7 +18,8 @@ function canonicalBytes(value, size) {
     return bytes;
 }
 
-function checkRedemption(body, publicKey, intent, expectedDiscordId) {
+function checkRedemption(body, publicKey, intent, expectedDiscordId, proofFormat = "icp2") {
+    assert.ok(proofFormat === "icp1" || proofFormat === "icp2");
     const result = JSON.parse(body);
     assert.deepEqual(Object.keys(result).sort(), ["community_id", "member_id", "origin", "proof"]);
     assert.ok(JSON.stringify(result) === body && !/81000000000000000|@alice|@bob/.test(body));
@@ -28,9 +29,11 @@ function checkRedemption(body, publicKey, intent, expectedDiscordId) {
     canonicalBytes(member_id.slice(2), 32);
     assert.equal(typeof proof, "string");
     const parts = proof.split(".");
-    const [version, payload, signature] = parts;
-    assert.ok(parts.length === 3 && version === "icp1");
-    assert.ok(verify(null, Buffer.from(version + "." + payload), publicKey, canonicalBytes(signature, 64)));
+    const [prefix, payload, signature] = parts;
+    const other = proofFormat === "icp2" ? "icp1" : "icp2";
+    assert.ok(parts.length === 3 && prefix === proofFormat);
+    assert.ok(verify(null, Buffer.from(prefix + "." + payload), publicKey, canonicalBytes(signature, 64)));
+    assert.ok(!verify(null, Buffer.from(other + "." + payload), publicKey, canonicalBytes(signature, 64)));
 
     const claims = JSON.parse(Buffer.from(payload, "base64url"));
     assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
@@ -60,7 +63,7 @@ test("redemption allows incidental names in opaque IDs but accepts only the cano
             discord_id: aliceId, sub: member_id,
             jti: opaque("bob"), iat: 1700000000000, exp: 1700000060000, intent: "join", ...overrides
         };
-        const input = "icp1." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const input = "icp2." + Buffer.from(JSON.stringify(claims)).toString("base64url");
         const proof = input + "." + sign(null, Buffer.from(input), privateKey).toString("base64url");
         checkRedemption(JSON.stringify({ ...scope, member_id, proof, ...extra }), publicKey, "join");
     }
@@ -84,8 +87,10 @@ test("redemption allows incidental names in opaque IDs but accepts only the cano
     assert.throws(() => check({ sub: "m_alice" }, { member_id: "m_alice" }), assert.AssertionError);
 });
 
-async function setup(t) {
+async function setup(t, options = {}) {
     const { ca, config, keys, publicKey } = materials();
+    if (options.proofFormat !== undefined) config.proofFormat = options.proofFormat;
+    const proofFormat = options.proofFormat ?? "icp2";
     const peer = await provider(t, config.clientId);
     const app = await startIdentity(config, keys);
     t.after(app.close);
@@ -104,7 +109,7 @@ async function setup(t) {
             const response = await redeem();
             assert.equal(response.status, 200);
             assert.ok(!response.headers["set-cookie"]);
-            const claims = checkRedemption(response.body, publicKey, intent, expectedDiscordId);
+            const claims = checkRedemption(response.body, publicKey, intent, expectedDiscordId, proofFormat);
             assert.ok(![request_id, handle, verifier].includes(claims.jti));
             assert.equal((await redeem()).status, 403);
             return claims;
@@ -173,6 +178,15 @@ test("product TLS sign-in: separate browser accounts, consent, one-use signed pr
     const c = await next.finish(aliceId);
     assert.ok(c.sub === a.sub && c.discord_id === a.discord_id && c.jti !== a.jti);
     assert.deepEqual(peer.stats, { authorize: 3, grant: 3, profile: 3, rejected: 0, aborted: 0 });
+});
+
+test("icp1 rollback mode keeps PR-165-era bound claims under the original signature domain", async t => {
+    const { begin, login, pair } = await setup(t, { proofFormat: "icp1" });
+    const alice = await login("alice");
+    const attempt = await begin("join");
+    await (await pair(alice, attempt, "alice"))();
+    const claims = await attempt.finish(aliceId);
+    assert.equal(claims.discord_id, aliceId);
 });
 
 test("browser start, logout and pairing require a signed live session and same-origin intent", async t => {
@@ -322,7 +336,8 @@ test("product startup requires a separate reviewed issuer, private inputs, match
         { issuer: config.origin }, { issuer: "https://id.intercord.test" }, { issuer: "https://other.unregisteredzone" },
         { origin: issuer }, { origin: "https://127.0.0.1" }, { domain: issuer.slice(8) }, { mode: "fixture" },
         { redirectUri: issuer + "/" }, { provider: issuer }, { clientSecret: "unsupported" }, { clientId: "0" },
-        { port: 443 }, { publicKeySha256: "0".repeat(64) }, { tlsSha256: "0".repeat(64) }
+        { port: 443 }, { publicKeySha256: "0".repeat(64) }, { tlsSha256: "0".repeat(64) },
+        { proofFormat: "icp0" }, { proofFormat: "icp1-bound" }, { proofFormat: null }, { proofFormat: undefined }
     ]) await fails(change);
     await fails({}, { sessionKey: keys.memberKey });
     await fails({}, { signingSeed: Buffer.alloc(32) });

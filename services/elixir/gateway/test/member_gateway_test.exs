@@ -300,7 +300,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "member" => member,
              "discord_id" => proof.discord_id,
              "expires" => proof.expires,
-             "proof" => sha(["resume", 0, proof.jti]),
+             "proof" => sha(["resume", 0, "icp2", 0, proof.jti]),
              "session" => resume_command["session"]
            }
 
@@ -329,7 +329,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "invite" => sha(invite),
              "revision" => 0,
              "expires" => proof.expires,
-             "proof" => sha(["join", 0, proof.jti]),
+             "proof" => sha(["join", 0, "icp2", 0, proof.jti]),
              "session" => session
            }
 
@@ -350,7 +350,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "member" => member,
              "discord_id" => canonical,
              "expires" => proof.expires,
-             "proof" => sha(["resume", 0, proof.jti]),
+             "proof" => sha(["resume", 0, "icp2", 0, proof.jti]),
              "session" => command["session"]
            }
 
@@ -359,18 +359,31 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     # The signed offer carries the same canonical ID. Changing it invalidates
     # the offer, and a client supplied ID cannot override the verified value.
-    ["ica1", payload, signature] = String.split(offer, ".")
+    ["ica2", payload, signature] = String.split(offer, ".")
+    assert length(String.split(offer, ".")) == 3
 
-    [member_claim, _old_id | rest] =
+    [member_claim, old_id | rest] =
       payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
 
+    assert old_id == canonical
+    assert length(rest) == 4
     tampered_payload = Jason.encode!([member_claim, "18446744073709551614" | rest]) |> encode()
-    tampered = Enum.join(["ica1", tampered_payload, signature], ".")
+    tampered = Enum.join(["ica2", tampered_payload, signature], ".")
 
     assert post(
              request(),
              @community <> "/membership/join",
              Jason.encode!(%{admission: tampered, revision: 0})
+           ).status == 401
+
+    # Re-labelling the canonical payload as a legacy offer fails closed.
+    assert post(
+             request(),
+             @community <> "/membership/join",
+             Jason.encode!(%{
+               admission: Enum.join(["ica1", payload, signature], "."),
+               revision: 0
+             })
            ).status == 401
 
     assert post(
@@ -391,12 +404,418 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "discord_id" => canonical,
              "revision" => 0,
              "expires" => proof.expires,
-             "proof" => sha(["join", 0, proof.jti]),
+             "proof" => sha(["join", 0, "icp2", 0, proof.jti]),
              "session" => session
            }
 
     respond(from, active(member))
     grant(Task.await(task), member, session)
+  end
+
+  test "pre-#165 icp1 proofs keep unbound semantics and emit exact five-element ica1 offers", %{
+    private: key,
+    config: config
+  } do
+    member = "m_" <> random()
+    proof = issue_legacy(key, member)
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, resume_command} = command()
+
+    assert resume_command == %{
+             "op" => "resume",
+             "member" => member,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => resume_command["session"]
+           }
+
+    refute Map.has_key?(resume_command, "discord_id")
+    respond(from, %{member: member, active: false, revision: 0})
+    offered = Task.await(task) |> json_response(200)
+
+    assert %{
+             "state" => "inactive",
+             "member_id" => ^member,
+             "revision" => 0,
+             "admission" => offer
+           } = offered
+
+    assert ["ica1", payload, mac] = String.split(offer, ".")
+
+    assert [^member, jti, issued, expires, 0] =
+             payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+    assert jti == proof.jti
+    assert issued == proof.issued
+    assert expires == proof.expires
+    assert byte_size(mac) == 43
+    assert mac == encode(offer_mac(config, "ica1.", payload))
+    refute mac == encode(offer_mac(config, "ica2.", payload))
+
+    assert MemberProof.accept(config, offer, 0) ==
+             {:ok,
+              %{
+                format: :icp1_unbound,
+                member: member,
+                jti: proof.jti,
+                issued: proof.issued,
+                expires: proof.expires
+              }}
+
+    # A five-element offer cannot be relabelled or cross-signed as ica2.
+    assert MemberProof.accept(config, "ica2." <> payload <> "." <> mac, 0) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             signed_offer(config, "ica2", "ica2.", [member, jti, issued, expires, 0]),
+             0
+           ) == {:error, 401}
+
+    task = Task.async(fn -> accept(offer, 0) end)
+    {from, join_command} = command()
+    session = join_command["session"]
+
+    assert join_command == %{
+             "op" => "join",
+             "member" => member,
+             "expires" => proof.expires,
+             "proof" => sha(["join", 0, proof.jti]),
+             "session" => session,
+             "revision" => 0
+           }
+
+    refute Map.has_key?(join_command, "discord_id")
+    respond(from, active(member))
+    grant(Task.await(task), member, session)
+  end
+
+  test "PR-165-era icp1 proofs stay bound under the original domain and emit six-element ica1 offers",
+       %{private: key, config: config} do
+    member = "m_" <> random()
+    canonical = "18446744073709551615"
+    proof = issue_bound(key, member, discord_id: canonical)
+
+    assert {:ok,
+            %{
+              format: :icp1_bound,
+              member: ^member,
+              discord_id: ^canonical,
+              jti: jti,
+              issued: issued,
+              expires: expires,
+              intent: "join"
+            }} = MemberProof.verify(config, proof.token)
+
+    # The nine-claim form is bound to the icp1. prefix and signature domain.
+    ["icp1", payload, signature] = String.split(proof.token, ".")
+    assert MemberProof.verify(config, "icp2." <> payload <> "." <> signature) == {:error, 401}
+
+    ["icp2", canonical_payload, canonical_signature] =
+      String.split(issue(key, member, discord_id: canonical).token, ".")
+
+    assert MemberProof.verify(config, "icp1." <> canonical_payload <> "." <> canonical_signature) ==
+             {:error, 401}
+
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, resume_command} = command()
+
+    assert resume_command == %{
+             "op" => "resume",
+             "member" => member,
+             "discord_id" => canonical,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => resume_command["session"]
+           }
+
+    respond(from, %{member: member, active: false, revision: 0})
+    offered = Task.await(task) |> json_response(200)
+
+    assert %{
+             "state" => "inactive",
+             "member_id" => ^member,
+             "revision" => 0,
+             "admission" => offer
+           } = offered
+
+    assert ["ica1", offer_payload, mac] = String.split(offer, ".")
+
+    assert [^member, ^canonical, ^jti, ^issued, ^expires, 0] =
+             offer_payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+    assert byte_size(mac) == 43
+    assert mac == encode(offer_mac(config, "ica1.", offer_payload))
+    refute mac == encode(offer_mac(config, "ica2.", offer_payload))
+
+    assert MemberProof.accept(config, offer, 0) ==
+             {:ok,
+              %{
+                format: :icp1_bound,
+                member: member,
+                discord_id: canonical,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    # Prefixes and MAC domains are not interchangeable.
+    assert MemberProof.accept(config, "ica2." <> offer_payload <> "." <> mac, 0) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             "ica1." <>
+               offer_payload <> "." <> encode(offer_mac(config, "ica2.", offer_payload)),
+             0
+           ) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             signed_offer(config, "ica2", "ica1.", [member, canonical, jti, issued, expires, 0]),
+             0
+           ) == {:error, 401}
+
+    task = Task.async(fn -> accept(offer, 0) end)
+    {from, join_command} = command()
+    session = join_command["session"]
+
+    assert join_command == %{
+             "op" => "join",
+             "member" => member,
+             "discord_id" => canonical,
+             "expires" => proof.expires,
+             "proof" => sha(["join", 0, proof.jti]),
+             "session" => session,
+             "revision" => 0
+           }
+
+    respond(from, active(member))
+    grant(Task.await(task), member, session)
+  end
+
+  test "replaying a proof preserves the selected wire format and digest", %{private: key} do
+    for proof <- [
+          issue(key, "m_" <> random()),
+          issue_bound(key, "m_" <> random()),
+          issue_legacy(key, "m_" <> random())
+        ] do
+      member = proof.member
+
+      expected =
+        case proof.format do
+          :icp2 -> sha(["resume", 0, "icp2", 0, proof.jti])
+          format when format in [:icp1_bound, :icp1_unbound] -> sha(["resume", 0, proof.jti])
+        end
+
+      task = Task.async(fn -> resume(proof.token) end)
+      {from, first} = command()
+      assert first["member"] == member
+      assert first["proof"] == expected
+
+      if proof.format == :icp1_unbound do
+        refute Map.has_key?(first, "discord_id")
+      else
+        assert first["discord_id"] == proof.discord_id
+      end
+
+      respond(from, %{ok: false, error: "denied"})
+      assert Task.await(task).status == 403
+
+      task = Task.async(fn -> resume(proof.token) end)
+      {from, retry} = command()
+      assert retry["proof"] == first["proof"]
+      assert retry["member"] == member
+      refute retry["session"] == first["session"]
+
+      if proof.format == :icp1_unbound do
+        refute Map.has_key?(retry, "discord_id")
+      else
+        assert retry["discord_id"] == first["discord_id"]
+      end
+
+      respond(from, %{ok: false, error: "denied"})
+      assert Task.await(task).status == 403
+    end
+  end
+
+  test "versioned offers retain exact layouts and separate MAC domains", %{config: config} do
+    member = "m_" <> random()
+    discord = "18446744073709551615"
+    now = System.system_time(:millisecond)
+    jti = random()
+    issued = now - 20
+    expires = now + 60_000
+
+    unbound_proof = %{
+      intent: "join",
+      format: :icp1_unbound,
+      member: member,
+      jti: jti,
+      issued: issued,
+      expires: expires
+    }
+
+    bound_proof = %{
+      intent: "join",
+      format: :icp1_bound,
+      member: member,
+      discord_id: discord,
+      jti: jti,
+      issued: issued,
+      expires: expires
+    }
+
+    canonical_proof = %{bound_proof | format: :icp2}
+
+    unbound = MemberProof.offer(config, unbound_proof, 0)
+    bound = MemberProof.offer(config, bound_proof, 0)
+    canonical = MemberProof.offer(config, canonical_proof, 0)
+
+    assert ["ica1", unbound_payload, unbound_mac] = String.split(unbound, ".")
+
+    assert unbound_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+             [member, jti, issued, expires, 0]
+
+    assert ["ica1", bound_payload, bound_mac] = String.split(bound, ".")
+
+    assert bound_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+             [member, discord, jti, issued, expires, 0]
+
+    assert ["ica2", canonical_payload, canonical_mac] = String.split(canonical, ".")
+
+    assert canonical_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+             [member, discord, jti, issued, expires, 0]
+
+    assert bound_payload == canonical_payload
+    assert unbound_mac == encode(offer_mac(config, "ica1.", unbound_payload))
+    assert bound_mac == encode(offer_mac(config, "ica1.", bound_payload))
+    assert canonical_mac == encode(offer_mac(config, "ica2.", canonical_payload))
+    refute bound_mac == canonical_mac
+
+    assert byte_size(unbound_mac) == 43 and byte_size(bound_mac) == 43 and
+             byte_size(canonical_mac) == 43
+
+    assert MemberProof.accept(config, unbound, 0) ==
+             {:ok,
+              %{
+                format: :icp1_unbound,
+                member: member,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    assert MemberProof.accept(config, bound, 0) ==
+             {:ok,
+              %{
+                format: :icp1_bound,
+                member: member,
+                discord_id: discord,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    assert MemberProof.accept(config, canonical, 0) ==
+             {:ok,
+              %{
+                format: :icp2,
+                member: member,
+                discord_id: discord,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    assert MemberProof.accept(config, unbound, 1) == {:error, 401}
+    assert MemberProof.accept(config, bound, 1) == {:error, 401}
+    assert MemberProof.accept(config, canonical, 1) == {:error, 401}
+
+    noncanonical_payload = noncanonical(canonical_payload)
+
+    noncanonical_payload_offer =
+      "ica2." <>
+        noncanonical_payload <>
+        "." <> encode(offer_mac(config, "ica2.", noncanonical_payload))
+
+    bad_offers = [
+      # Exact array length and ordering per wire state.
+      signed_offer(config, "ica1", "ica1.", [member, jti, issued, expires]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, expires]),
+      signed_offer(config, "ica1", "ica1.", [member, jti, issued, expires, 0, 1]),
+      signed_offer(config, "ica1", "ica1.", [discord, member, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, expires, 0, 1]),
+      signed_offer(config, "ica2", "ica2.", [member, jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, discord, jti, issued, expires, 0, 1]),
+      signed_offer(config, "ica2", "ica2.", [jti, member, discord, issued, expires, 0]),
+      # MAC domains and wire prefixes are not interchangeable.
+      signed_offer(config, "ica2", "ica1.", [member, discord, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica2.", [member, discord, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica2.", [member, jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica1.", [member, jti, issued, expires, 0]),
+      signed_offer(config, "ica3", "ica3.", [member, discord, jti, issued, expires, 0]),
+      "ica1." <> canonical_payload <> "." <> canonical_mac,
+      "ica2." <> bound_payload <> "." <> bound_mac,
+      "ica2." <> unbound_payload <> "." <> unbound_mac,
+      "ica1." <> bound_payload <> "." <> encode(offer_mac(config, "ica2.", bound_payload)),
+      # Value, lifetime and canonical-encoding checks.
+      signed_offer(config, "ica1", "ica1.", [member, "0", jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, "01", jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, 1, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, issued + 120_001, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, now - 60_000, now - 1000, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, now + 20_000, now + 60_000, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, "0", jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, "01", jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, 1, jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, discord, jti, issued, issued + 120_001, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, discord, jti, now - 60_000, now - 1000, 0]),
+      signed_offer(config, "ica2", "ica2.", [member, discord, jti, now + 20_000, now + 60_000, 0]),
+      unbound <> "=",
+      "ica1." <> unbound_payload <> "=." <> unbound_mac,
+      "ica1." <> unbound_payload <> "." <> unbound_mac <> "=",
+      bound <> "=",
+      "ica1." <> bound_payload <> "=." <> bound_mac,
+      "ica1." <> bound_payload <> "." <> bound_mac <> "=",
+      canonical <> "=",
+      "ica2." <> canonical_payload <> "=." <> canonical_mac,
+      "ica2." <> canonical_payload <> "." <> canonical_mac <> "=",
+      "ica2." <> canonical_payload <> "." <> noncanonical(canonical_mac),
+      noncanonical_payload_offer,
+      signed_offer_body(
+        config,
+        "ica1",
+        "ica1.",
+        " " <> Jason.encode!([member, jti, issued, expires, 0])
+      ),
+      signed_offer_body(
+        config,
+        "ica2",
+        "ica2.",
+        " " <> Jason.encode!([member, discord, jti, issued, expires, 0])
+      ),
+      "ica2." <> canonical_payload <> "." <> canonical_mac <> ".extra"
+    ]
+
+    for offer <- bad_offers do
+      assert MemberProof.accept(config, offer, 0) == {:error, 401}
+    end
+
+    for invalid <- [
+          %{canonical_proof | intent: "resume"},
+          %{bound_proof | intent: "resume"},
+          %{canonical_proof | discord_id: "01"},
+          %{bound_proof | discord_id: "01"},
+          Map.delete(canonical_proof, :discord_id),
+          Map.delete(bound_proof, :discord_id),
+          Map.delete(canonical_proof, :format),
+          Map.delete(bound_proof, :format),
+          Map.delete(unbound_proof, :format),
+          %{bound_proof | format: :icp1_unbound},
+          %{unbound_proof | format: :icp1_bound},
+          %{unbound_proof | format: :icp2}
+        ] do
+      assert_raise ArgumentError, fn -> MemberProof.offer(config, invalid, 0) end
+    end
   end
 
   test "canonical Discord ID validator accepts positive uint64 decimal strings only", %{
@@ -426,22 +845,36 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         ] do
       refute MemberProof.snowflake?(bad), "accepted invalid canonical Discord ID #{inspect(bad)}"
 
-      offer =
-        MemberProof.offer(
-          config,
-          %{
-            intent: "join",
-            member: "m_" <> random(),
-            discord_id: bad,
-            jti: random(),
-            issued: now - 20,
-            expires: now + 60_000
-          },
-          0
-        )
+      for format <- [:icp1_bound, :icp2] do
+        assert_raise ArgumentError, fn ->
+          MemberProof.offer(
+            config,
+            %{
+              intent: "join",
+              format: format,
+              member: "m_" <> random(),
+              discord_id: bad,
+              jti: random(),
+              issued: now - 20,
+              expires: now + 60_000
+            },
+            0
+          )
+        end
+      end
 
-      assert MemberProof.accept(config, offer, 0) == {:error, 401},
-             "accepted signed offer with invalid Discord ID #{inspect(bad)}"
+      for {prefix, domain} <- [{"ica1", "ica1."}, {"ica2", "ica2."}] do
+        offer =
+          signed_offer(
+            config,
+            prefix,
+            domain,
+            ["m_" <> random(), bad, random(), now - 20, now + 60_000, 0]
+          )
+
+        assert MemberProof.accept(config, offer, 0) == {:error, 401},
+               "accepted signed #{prefix} offer with invalid Discord ID #{inspect(bad)}"
+      end
     end
   end
 
@@ -770,7 +1203,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "member" => member,
              "discord_id" => proof.discord_id,
              "expires" => proof.expires,
-             "proof" => sha(["resume", 0, proof.jti]),
+             "proof" => sha(["resume", 0, "icp2", 0, proof.jti]),
              "session" => params["session"]
            }
 
@@ -797,48 +1230,103 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   end
 
   test "only the pinned, intended, short-lived, host-local claims may reach storage", %{
-    private: key
+    private: key,
+    config: config
   } do
     {_, other} = :crypto.generate_key(:eddsa, :ed25519)
     member = "m_" <> random()
     now = System.system_time(:millisecond)
-    claims = proof_claims(member)
-    {{:discord_id, canonical}, rest} = List.keytake(claims, :discord_id, 0)
-    wrong_order = List.insert_at(rest, 4, {:discord_id, canonical})
-    missing_discord_id = Keyword.delete(claims, :discord_id)
+    canonical = proof_claims(member)
+    legacy = legacy_claims(member)
+    canonical_json = canonical |> Jason.OrderedObject.new() |> Jason.encode!()
+    pinned = issue(key, member)
+    [prefix, payload, signature] = String.split(pinned.token, ".")
+
+    # Both icp1 layouts and canonical icp2 are valid when their exact claims,
+    # prefix and signature domain agree.
+    assert {:ok, %{format: :icp1_bound, discord_id: id}} =
+             MemberProof.verify(config, sign(key, canonical, "icp1").token)
+
+    assert id == canonical[:discord_id]
+
+    assert {:ok, %{format: :icp1_unbound}} =
+             MemberProof.verify(config, issue_legacy(key, member).token)
+
+    assert {:ok, %{format: :icp2, discord_id: ^id}} =
+             MemberProof.verify(config, pinned.token)
 
     for proof <- [
-          issue(other, member),
-          issue(key, member, iss: "https://other.test"),
-          issue(key, member, aud: "https://other.test"),
-          issue(key, member, community_id: "other"),
-          issue(key, member, discord_id: "0"),
-          issue(key, member, discord_id: "0810000000000000001"),
-          issue(key, member, discord_id: "-810000000000000001"),
-          issue(key, member, discord_id: "+810000000000000001"),
-          issue(key, member, discord_id: " 810000000000000001"),
-          issue(key, member, discord_id: "810000000000000001 "),
-          issue(key, member, discord_id: "81000000000000000a"),
-          issue(key, member, discord_id: "100000000000000000000"),
-          issue(key, member, discord_id: "18446744073709551616"),
-          issue(key, member, discord_id: 810_000_000_000_000_001),
-          issue(key, member, discord_id: nil),
-          issue(key, member, discord_id: true),
-          issue(key, member, discord_id: []),
-          sign(key, missing_discord_id),
-          sign(key, wrong_order),
-          issue(key, "guest"),
-          issue(key, member, exp: now - 10),
-          issue(key, member, iat: now + 20_000),
-          issue(key, member, exp: now + 200_000),
-          issue(key, member, intent: "other"),
-          issue(key, member, extra: "discard")
+          issue(other, member).token,
+          issue(key, member, iss: "https://other.test").token,
+          issue(key, member, aud: "https://other.test").token,
+          issue(key, member, community_id: "other").token,
+          issue(key, member, discord_id: "0").token,
+          issue(key, member, discord_id: "0810000000000000001").token,
+          issue(key, member, discord_id: "-810000000000000001").token,
+          issue(key, member, discord_id: "+810000000000000001").token,
+          issue(key, member, discord_id: " 810000000000000001").token,
+          issue(key, member, discord_id: "810000000000000001 ").token,
+          issue(key, member, discord_id: "81000000000000000a").token,
+          issue(key, member, discord_id: "100000000000000000000").token,
+          issue(key, member, discord_id: "18446744073709551616").token,
+          issue(key, member, discord_id: 810_000_000_000_000_001).token,
+          issue(key, member, discord_id: nil).token,
+          issue(key, member, discord_id: true).token,
+          issue(key, member, discord_id: []).token,
+          issue_bound(key, member, discord_id: "0").token,
+          issue_bound(key, member, discord_id: "18446744073709551616").token,
+          issue_bound(key, member, discord_id: nil).token,
+          issue_bound(key, member, discord_id: 810_000_000_000_000_001).token,
+          # The three wire states cannot borrow each other's prefix, layout or
+          # ordering. The nine-claim icp1-bound form is valid only under icp1.
+          sign(key, legacy, "icp2").token,
+          sign(key, move(canonical, :discord_id, 4), "icp2").token,
+          sign(key, move(canonical, :discord_id, 4), "icp1").token,
+          sign(key, move(legacy, :sub, 2), "icp1").token,
+          sign(key, proof_claims(member, omit: :discord_id), "icp2").token,
+          sign(key, legacy_claims(member, omit: :jti), "icp1").token,
+          sign(key, proof_claims(member, extra: "discard"), "icp2").token,
+          sign(key, proof_claims(member, extra: "discard"), "icp1").token,
+          sign(key, legacy_claims(member, extra: "discard"), "icp1").token,
+          # Signature domains and wire prefixes are distinct.
+          sign_domain(key, "icp2", "icp1", canonical),
+          sign_domain(key, "icp1", "icp2", canonical),
+          sign_domain(key, "icp1", "icp2", legacy),
+          sign_domain(key, "icp3", "icp3", canonical),
+          sign_domain(key, "icp0", "icp0", canonical),
+          sign_domain(key, "ICP2", "ICP2", canonical),
+          # Canonical JSON and exact base64url envelopes only.
+          sign_raw(key, "icp2", encode(String.replace(canonical_json, ",", ", "))),
+          sign_raw(
+            key,
+            "icp2",
+            encode(
+              String.replace(
+                canonical_json,
+                ~s("intent":"join"),
+                ~s("intent":"resume","intent":"join")
+              )
+            )
+          ),
+          sign_raw(key, "icp2", encode(<<0xC3, 0x28>>)),
+          sign_raw(key, "icp2", encode(~s({"not":"a proof"}))),
+          sign_raw(key, "icp2", noncanonical(payload)),
+          prefix <> "." <> payload <> "=." <> signature,
+          prefix <> "." <> payload <> "." <> signature <> "=",
+          prefix <> "." <> payload <> "." <> noncanonical(signature),
+          prefix <> "." <> payload <> "." <> signature <> ".extra",
+          prefix <> "." <> payload,
+          # Per-target, lifetime and purpose constraints.
+          issue(key, "guest").token,
+          issue(key, member, exp: now - 10).token,
+          issue(key, member, iat: now + 20_000).token,
+          issue(key, member, exp: now + 200_000).token,
+          issue(key, member, intent: "other").token
         ] do
-      assert resume(proof.token) |> json_response(401) == %{"error" => "Unauthorized"}
+      assert resume(proof) |> json_response(401) == %{"error" => "Unauthorized"}
     end
 
-    proof = issue(key, member)
-    assert resume(proof.token <> "=").status == 401
+    assert resume(pinned.token <> "=").status == 401
 
     assert post(request(), @community <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
              400
@@ -849,7 +1337,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert post(
              request(),
              @community <> "/membership/join",
-             Jason.encode!(%{admission: proof.token, revision: 0})
+             Jason.encode!(%{admission: pinned.token, revision: 0})
            ).status == 401
 
     refute_received {:"$gen_call", _, _}
@@ -1589,8 +2077,15 @@ test "moderation timeout routes forward exact commands, validate state and publi
   end
 
   defp issue(key, member, overrides \\ []) do
-    claims = proof_claims(member, overrides)
-    sign(key, claims)
+    sign(key, proof_claims(member, overrides), "icp2")
+  end
+
+  defp issue_bound(key, member, overrides \\ []) do
+    sign(key, proof_claims(member, overrides), "icp1")
+  end
+
+  defp issue_legacy(key, member, overrides \\ []) do
+    sign(key, legacy_claims(member, overrides), "icp1")
   end
 
   defp proof_claims(member, overrides \\ []) do
@@ -1608,23 +2103,97 @@ test "moderation timeout routes forward exact commands, validate state and publi
       intent: "join"
     ]
 
+    apply_overrides(claims, overrides)
+  end
+
+  defp legacy_claims(member, overrides \\ []) do
+    now = System.system_time(:millisecond)
+
+    claims = [
+      iss: @issuer,
+      aud: @origin,
+      community_id: @id,
+      sub: member,
+      jti: random(),
+      iat: now - 20,
+      exp: now + 60_000,
+      intent: "join"
+    ]
+
+    apply_overrides(claims, overrides)
+  end
+
+  defp apply_overrides(claims, overrides) do
     Enum.reduce(overrides, claims, fn
       {:omit, key}, acc -> Keyword.delete(acc, key)
       {key, value}, acc -> List.keystore(acc, key, 0, {key, value})
     end)
   end
 
-  defp sign(key, claims) do
+  defp move(claims, key, index) do
+    {entry, rest} = List.keytake(claims, key, 0)
+    List.insert_at(rest, index, entry)
+  end
+
+  defp sign(key, claims, prefix) do
     payload = claims |> Jason.OrderedObject.new() |> Jason.encode!() |> encode()
-    signed = "icp1." <> payload
-    signature = :crypto.sign(:eddsa, :none, signed, [key, :ed25519])
+    signature = :crypto.sign(:eddsa, :none, prefix <> "." <> payload, [key, :ed25519])
 
     %{
-      token: signed <> "." <> encode(signature),
+      token: prefix <> "." <> payload <> "." <> encode(signature),
+      member: claims[:sub],
       jti: claims[:jti],
+      issued: claims[:iat],
       expires: claims[:exp],
-      discord_id: claims[:discord_id]
+      discord_id: Keyword.get(claims, :discord_id),
+      format:
+        case prefix do
+          "icp1" -> if Keyword.has_key?(claims, :discord_id), do: :icp1_bound, else: :icp1_unbound
+          "icp2" -> :icp2
+        end
     }
+  end
+
+  defp sign_domain(key, wire_prefix, signed_prefix, claims) do
+    payload = claims |> Jason.OrderedObject.new() |> Jason.encode!() |> encode()
+    signature = :crypto.sign(:eddsa, :none, signed_prefix <> "." <> payload, [key, :ed25519])
+    wire_prefix <> "." <> payload <> "." <> encode(signature)
+  end
+
+  defp sign_raw(key, prefix, payload, signed_prefix \\ nil) do
+    signed_prefix = signed_prefix || prefix
+    signature = :crypto.sign(:eddsa, :none, signed_prefix <> "." <> payload, [key, :ed25519])
+    prefix <> "." <> payload <> "." <> encode(signature)
+  end
+
+  defp noncanonical(value) do
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    <<prefix::binary-size(byte_size(value) - 1), last>> = value
+    {index, 1} = :binary.match(alphabet, <<last>>)
+    prefix <> <<:binary.at(alphabet, Bitwise.bxor(index, 1))>>
+  end
+
+  defp offer_mac(config, domain, payload) do
+    :crypto.mac(:hmac, :sha256, config.key, [
+      domain,
+      config.public,
+      config.issuer,
+      0,
+      config.origin,
+      0,
+      config.community,
+      0,
+      payload
+    ])
+  end
+
+  defp signed_offer(config, prefix, domain, fields) do
+    signed_offer_body(config, prefix, domain, Jason.encode!(fields))
+  end
+
+  defp signed_offer_body(config, prefix, domain, body) do
+    payload = encode(body)
+    prefix <> "." <> payload <> "." <> encode(offer_mac(config, domain, payload))
   end
 
   defp discord_id(member) do
@@ -1642,7 +2211,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
              "expires" => proof.expires,
              "member" => member,
              "discord_id" => proof.discord_id,
-             "proof" => sha(["resume", 0, proof.jti]),
+             "proof" => sha(["resume", 0, "icp2", 0, proof.jti]),
              "session" => params["session"]
            }
 
@@ -1660,6 +2229,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
 
     assert remaining in 1..60_000
     refute Map.has_key?(inactive, "credential")
+    assert String.starts_with?(offer, "ica2.")
     assert accept(offer, 1).status == 401
     assert accept(offer <> "x", 0).status == 401
 
@@ -1671,7 +2241,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
              "expires" => proof.expires,
              "member" => member,
              "discord_id" => proof.discord_id,
-             "proof" => sha(["join", 0, proof.jti]),
+             "proof" => sha(["join", 0, "icp2", 0, proof.jti]),
              "session" => params["session"],
              "revision" => 0
            }

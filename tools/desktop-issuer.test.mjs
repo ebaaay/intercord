@@ -11,7 +11,7 @@ import { startIssuer } from "../services/identity/fixtures/issuer/acceptance.mjs
 const entry = new URL("../apps/vencord/plugin/desktopIdentity.ts", import.meta.url);
 const hooks = registerHooks({
     resolve(specifier, context, next) {
-        return next(context.parentURL === entry.href && specifier === "./validation" ? "./validation.ts" : specifier, context);
+        return next(context.parentURL?.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
 const { identify } = await import(entry.href).finally(() => hooks.deregister());
@@ -19,9 +19,9 @@ const { identify } = await import(entry.href).finally(() => hooks.deregister());
 const host = "id.intercord.test";
 const destination = { origin: "https://intercord.test", id: "0194ad36-298f-7b7a-aee5-a860e50fef23" };
 
-async function setup(t) {
+async function setup(t, options = {}) {
     const logs = ["info", "log", "error", "warn", "debug"].map(name => t.mock.method(console, name, () => {}));
-    const issuer = await startIssuer();
+    const issuer = await startIssuer(options);
     t.after(async () => {
         await issuer.close();
         assert.ok(logs.every(log => !log.mock.callCount()), "Unexpected sign-in diagnostics");
@@ -48,22 +48,47 @@ test("desktop sign-in keeps members distinct and preserves identity on return", 
     const { issuer, post } = await setup(t);
     const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: issuer.publicKey.toString("base64url") } });
 
-    async function visit(actor, direct, intent) {
-        const { memberId, proof } = await identify({ ...destination, direct }, post,
+    async function visit(actor) {
+        const { memberId, proof, format } = await identify(destination, post,
             handle => issuer.pair(handle, actor), AbortSignal.timeout(10_000));
-        const [version, payload, signature] = proof.split(".");
-        assert.ok(version === "icp1" && verify(null, Buffer.from(version + "." + payload), key, Buffer.from(signature, "base64url")));
+        assert.equal(format, "icp2");
+        const [prefix, payload, signature] = proof.split(".");
+        const signatureBytes = Buffer.from(signature, "base64url");
+        assert.ok(prefix === "icp2" && verify(null, Buffer.from("icp2." + payload), key, signatureBytes));
+        assert.ok(!verify(null, Buffer.from("icp1." + payload), key, signatureBytes));
         const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+        assert.deepEqual(Object.keys(claims),
+            ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
         assert.ok(claims.sub === memberId && claims.aud === destination.origin && claims.community_id === destination.id);
-        assert.ok(claims.intent === intent, "Unexpected signed intent");
+        assert.ok(/^[1-9][0-9]{0,19}$/.test(claims.discord_id) && BigInt(claims.discord_id) < 1n << 64n);
+        assert.equal(claims.intent, "join");
         return memberId;
     }
 
-    const alice = await visit("alice", true, "join");
-    const bob = await visit("bob", true, "join");
+    const alice = await visit("alice");
+    const bob = await visit("bob");
     assert.ok(alice !== bob);
-    assert.ok(await visit("alice", false, "resume") === alice);
-    assert.ok(await visit("bob", false, "resume") === bob);
+    assert.ok(await visit("alice") === alice);
+    assert.ok(await visit("bob") === bob);
+});
+
+test("desktop sign-in accepts the PR-165-era icp1 rollback format", async t => {
+    const { issuer, post } = await setup(t, { proofFormat: "icp1" });
+    const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: issuer.publicKey.toString("base64url") } });
+    const { memberId, proof, format } = await identify(destination, post,
+        handle => issuer.pair(handle, "alice"), AbortSignal.timeout(10_000));
+    assert.equal(format, "icp1-bound");
+    const [prefix, payload, signature] = proof.split(".");
+    const signatureBytes = Buffer.from(signature, "base64url");
+    assert.equal(prefix, "icp1");
+    assert.ok(verify(null, Buffer.from("icp1." + payload), key, signatureBytes));
+    assert.ok(!verify(null, Buffer.from("icp2." + payload), key, signatureBytes));
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+    assert.deepEqual(Object.keys(claims),
+        ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
+    assert.ok(claims.sub === memberId && claims.aud === destination.origin && claims.community_id === destination.id);
+    assert.ok(/^[1-9][0-9]{0,19}$/.test(claims.discord_id) && BigInt(claims.discord_id) < 1n << 64n);
+    assert.equal(claims.intent, "join");
 });
 
 test("closing a desktop visit after approval cancels the attempt before redemption", async t => {
@@ -78,7 +103,7 @@ test("closing a desktop visit after approval cancels the attempt before redempti
         if (path === "/v1/native/cancel") cancellation = response;
         return response;
     }
-    await assert.rejects(identify({ ...destination, direct: true }, track, async handle => {
+    await assert.rejects(identify(destination, track, async handle => {
         await issuer.pair(handle, "alice");
         visit.abort();
     }, visit.signal), { message: "Sign-in ended" });

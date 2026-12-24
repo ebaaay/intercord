@@ -18,17 +18,19 @@ const random = () => randomBytes(32).toString("base64url");
 const keys = () => ({ signingSeed: randomBytes(32), memberKey: randomBytes(32) });
 const challenge = verifier => createHash("sha256").update(verifier).digest("base64url");
 
-function inspect(result, publicKey, intent, discordId) {
+function inspect(result, publicKey, intent, discordId, proofFormat = "icp2") {
+    assert.ok(proofFormat === "icp1" || proofFormat === "icp2");
     assert.deepEqual(Object.keys(result).sort(), ["community_id", "member_id", "origin", "proof"]);
     assert.equal(result.origin, scope.origin);
     assert.equal(result.community_id, scope.community_id);
     assert.ok(/^m_[\w-]{43}$/.test(result.member_id));
-    assert.ok(/^icp1\.[\w-]+\.[\w-]{86}$/.test(result.proof) && result.proof.length <= 2048);
-    const [version, payload, signature] = result.proof.split(".");
+    assert.ok(new RegExp(`^${proofFormat}\\.[\\w-]+\\.[\\w-]{86}$`).test(result.proof) && result.proof.length <= 2048);
+    const [prefix, payload, signature] = result.proof.split(".");
+    const other = proofFormat === "icp2" ? "icp1" : "icp2";
     const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: publicKey.toString("base64url") } });
     const valid = input => verify(null, Buffer.from(input), key, Buffer.from(signature, "base64url"));
-    assert.ok(valid(version + "." + payload));
-    assert.ok(!valid("icp2." + payload));
+    assert.ok(valid(prefix + "." + payload));
+    assert.ok(!valid(other + "." + payload));
     const wire = Buffer.from(payload, "base64url").toString();
     const claims = JSON.parse(wire);
     assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
@@ -103,6 +105,16 @@ test("issuer: two simulated people, stable IDs across signing-key rotation, fres
     await assert.rejects(first.obtain("mallory", "join"), /Test session unavailable/);
 });
 
+test("issuer: icp1 rollback mode emits the PR-165-era bound proof under the original domain", async t => {
+    const s = await setup(t, { proofFormat: "icp1" });
+    const alice = await s.obtain("alice", "join");
+    const resume = await s.obtain("alice", "resume");
+    const joined = inspect(alice, s.publicKey, "join", aliceId, "icp1");
+    const resumed = inspect(resume, s.publicKey, "resume", aliceId, "icp1");
+    assert.ok(joined.sub === resumed.sub && joined.sub === alice.member_id);
+    assert.ok(joined.jti !== resumed.jti);
+});
+
 test("issuer: pairing is not consent, browser sessions and nonces stay bound, and only one redemption wins", async t => {
     const s = await setup(t);
     const { handle, fields } = await s.begin();
@@ -116,7 +128,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     assert.equal(review.status, 200);
     assert.ok(review.result.includes(scope.origin) && review.result.includes(scope.community_id));
     assert.ok(review.result.includes("Retro Games") && review.result.includes("Alice") && review.result.includes("separate confirmation"));
-    assert.ok(![handle, fields.request_id, fields.verifier, "810000000000000001", "icp1."].some(v => review.result.includes(v)));
+    assert.ok(![handle, fields.request_id, fields.verifier, "810000000000000001", "icp1.", "icp2."].some(v => review.result.includes(v)));
     const entry = review.headers["set-cookie"][0];
     assert.ok(entry.includes("Secure; HttpOnly; SameSite=Strict"));
     const cookie = "; " + entry.split(";")[0];
@@ -130,7 +142,7 @@ test("issuer: pairing is not consent, browser sessions and nonces stay bound, an
     assert.ok((await s.redeem(fields)).result === '{"state":"pending"}');
     const approved = await s.post("/consent", a + cookie, approval);
     assert.equal(approved.status, 200);
-    assert.ok(!approved.result.includes("icp1.") && !approved.result.includes(fields.request_id));
+    assert.ok(!approved.result.includes("icp1.") && !approved.result.includes("icp2.") && !approved.result.includes(fields.request_id));
     assert.equal((await s.post("/consent", a + cookie, approval)).status, 403);
     const results = await Promise.all([s.redeem(fields), s.redeem(fields)]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 403]);
@@ -380,6 +392,8 @@ test("issuer: startup requires independent signing and member keys, pinned HTTPS
         { signingSeed: Buffer.alloc(32) }, { memberKey: valid.signingSeed }, { memberKey: random() },
         { issuer: scope.origin }, { issuer: "http://id.intercord.test" }, { issuer: "https://id.intercord.test/" },
         { verifySession: undefined }, { verifySession: async () => "111" }, { subject: "111" }, { fixture: true },
+        { proofFormat: "icp0" }, { proofFormat: "icp1-bound" }, { proofFormat: "icp3" },
+        { proofFormat: null }, { proofFormat: undefined }, { proofFormat: true },
         { destination: { ...destination, domain: "127.0.0.1" } }, { destination: { ...destination, name: "\u202etest" } }
     ]) assert.throws(() => createIntercordIssuer({ ...valid, ...extra }), /Invalid issuer configuration/);
 });

@@ -58,6 +58,65 @@ Confirm the agreed outcome, CI results, review threads, attribution and updated 
 
 A useful closure gives the contributor a reason and a way to provide new evidence. If the project has declined a feature on product grounds, say so clearly and avoid inviting further implementation work.
 
+## Identity wire migrations
+
+Intercord identity proofs and join offers are versioned wire formats, not
+in-place payload changes. Keep the old format readable through an explicitly
+owned migration window and make any new format explicit.
+
+| Format | Exact layout | Domain | Semantics |
+| --- | --- | --- | --- |
+| `icp1` (unbound) | Ordered claims `iss, aud, community_id, sub, jti, iat, exp, intent` | Ed25519 `icp1.` | Pre-#165 legacy; no `discord_id`; never invents a canonical ID |
+| `icp1` (bound) | Ordered claims `iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` | Ed25519 `icp1.` | PR-165-era rollback format; carries the verified ID under the original domain |
+| `icp2` | Ordered claims `iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` | Ed25519 `icp2.` | Canonical; requires a positive uint64 decimal Discord ID |
+| `ica1` (unbound) | Exact array `[member, jti, issued, expires, revision]` | HMAC `ica1.` | Pre-#165 legacy; five elements; no canonical ID |
+| `ica1` (bound) | Exact array `[member, discord_id, jti, issued, expires, revision]` | HMAC `ica1.` | PR-165-era rollback format; six elements; carries the verified ID |
+| `ica2` | Exact array `[member, discord_id, jti, issued, expires, revision]` | HMAC `ica2.` | Canonical; six elements; carries the verified ID |
+
+Verifiers must enforce exact claim order, array order and length, compact JSON,
+unpadded base64url and the separate signature/MAC domains. Reject cross-version
+keys, extra or missing fields, downgrade attempts and version substitution.
+Gateway retries and replays keep the selected format fixed. The worker gets
+`discord_id` only for canonical commands and uses the versioned replay digest
+`SHA256([op, 0, "icp2", 0, jti])`; a missing field selects legacy
+`recover`/`admit` with the original digest `SHA256([op, 0, jti])`. A present
+field must be a canonical positive uint64 decimal string; explicit `null` or
+malformed values fail before dispatch. Legacy commands retain pre-canonical
+semantics, never invent a canonical ID, preserve an existing mapping and do
+not require a mapping for grants.
+
+### Atomic rollout and rollback
+
+1. Deploy gateway and client changes that dual-read both proof and offer
+   versions. Do not switch the issuer yet; old consumers must fail closed on a
+   version they do not understand rather than silently downgrading.
+2. Upgrade the worker and gateway together as a private pair. Older workers
+   reject unknown fields, including `discord_id`; never pair a new gateway
+   that can emit canonical commands with an older worker.
+3. Deploy the issuer emitting `icp2` last, after every gateway and supported
+   client accepts the versioned handoff.
+
+To roll back while the dual-read window is open, switch the issuer to the
+explicit bound `icp1` emission mode first when the deployed worker and client
+support PR-165-era claims. Use unbound `icp1` only for a pre-#165 issuer and
+gateway pair that cannot carry canonical IDs. Keep persisted `discord_id` mappings and the
+unique partial index. Never deploy a pre-canonical worker (pre-#165) that cannot read rows
+containing `discord_id`, and keep the legacy worker paths while legacy gateways
+can omit the field. Do not rewrite or downgrade already issued
+`icp2`/`ica2` values; an old consumer must fail closed.
+
+### Retire the dual-read window
+
+Give the migration window an owner and a deadline. Before deleting legacy
+`icp1`/`ica1` readers, inventory every issuer, gateway and supported client and
+confirm there are no legacy emitters and no live legacy proofs or offers. Drain
+at least the maximum proof and offer lifetime (120 seconds); operationally keep
+the window open for at least one full release train (24 hours) to cover rollout
+skew and delayed retries. Update worker and gateway atomically in a controlled
+release before removing legacy readers. Never drop persisted canonical
+mappings. See the [identity contract](../services/identity/discord-identity.md)
+and [storage adapter notes](../services/storage-mongo/README.md).
+
 ## Projects consulted
 
 These policies draw on specific practices. The Intercord documents above define the rules here.
