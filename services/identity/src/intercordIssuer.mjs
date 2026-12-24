@@ -88,10 +88,20 @@ function html(content) {
 // displayName, signal} or nothing. Abort that signal on logout, expiry or an
 // account change. Use fresh independent secrets and a UTC millisecond clock.
 // Neither the operator, the native request nor a form can choose an identity.
+const issuerOptions = ["issuer", "destination", "signingSeed", "memberKey", "verifySession", "now"];
+
 export function createIntercordIssuer(options) {
     const { issuer, destination, signingSeed, memberKey, verifySession, now } = options ?? {};
     const { name, domain: discovery, origin, communityId } = destination ?? {};
-    if (!only(options, ["issuer", "destination", "signingSeed", "memberKey", "verifySession", "now"]) ||
+    // `icp1` is the PR-165-era expanded proof carrying `discord_id` under the
+    // original domain, for rollback while dual-read gateways remain deployed.
+    // It is never the pre-PR-165 eight-claim unbound format.
+    const proofFormat = Object.hasOwn(options ?? {}, "proofFormat") ? options.proofFormat : "icp2";
+    const validOptions = options && typeof options === "object" && !Array.isArray(options) &&
+        Reflect.ownKeys(options).every(key => typeof key === "string" && (issuerOptions.includes(key) || key === "proofFormat")) &&
+        issuerOptions.every(key => Object.hasOwn(options, key)) &&
+        ["icp1", "icp2"].includes(proofFormat);
+    if (!validOptions ||
         !site(issuer) || !site(origin) || origin === issuer || !domain(discovery) ||
         !validLabel(name) ||
         typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId) ||
@@ -155,7 +165,7 @@ export function createIntercordIssuer(options) {
             iss: issuer, aud: origin, community_id: communityId, discord_id: result.subject,
             sub, jti: token(), iat, exp, intent: a.intent
         };
-        const input = "icp2." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        const input = proofFormat + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
         const proof = input + "." + sign(null, Buffer.from(input), signingKey).toString("base64url");
         return { member_id: sub, origin, community_id: communityId, proof };
     }

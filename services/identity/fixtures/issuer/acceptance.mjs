@@ -17,10 +17,11 @@ const destination = {
 const actors = new Map([["alice", "810000000000000001"], ["bob", "810000000000000002"]]);
 const random = () => randomBytes(32).toString("base64url");
 
-export async function startIssuer({ signingSeed = randomBytes(32), memberKey = randomBytes(32), now = Date.now } = {}) {
+export async function startIssuer({ signingSeed = randomBytes(32), memberKey = randomBytes(32), now = Date.now, proofFormat } = {}) {
     const sessions = new Map();
     const app = createIntercordIssuer({
         issuer, destination, signingSeed, memberKey, now,
+        ...(proofFormat === undefined ? {} : { proofFormat }),
         verifySession: cookie => sessions.get(cookie)
     });
     const { ca, cert, key } = ephemeralTls(host);
@@ -94,8 +95,8 @@ export async function startIssuer({ signingSeed = randomBytes(32), memberKey = r
     return Object.freeze({ ca, port, publicKey: app.publicKey, pair, obtain, browserSession, close });
 }
 
-export async function createAcceptanceIssuer({ signingSeed, memberKey }) {
+export async function createAcceptanceIssuer({ signingSeed, memberKey, proofFormat }) {
     if (!signingSeed || !memberKey) throw new Error("Missing acceptance keys");
-    const { obtain, close, publicKey } = await startIssuer({ signingSeed, memberKey });
+    const { obtain, close, publicKey } = await startIssuer({ signingSeed, memberKey, proofFormat });
     return Object.freeze({ obtain, close, publicKey });
 }

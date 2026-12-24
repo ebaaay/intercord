@@ -49,7 +49,7 @@ async function submitted(req, issuer, csrf) {
 
 // This adapter owns the authenticated browser session only. The issuer still
 // requires a separate native verifier, pairing handle and destination consent.
-export function createDiscordIdentity({ issuer, destination, clientId, signingSeed, memberKey, sessionKey, clock }) {
+export function createDiscordIdentity({ issuer, destination, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2" }) {
     const key = createSecretKey(sessionKey);
     const sessions = new Map();
     let closed = false;
@@ -112,7 +112,7 @@ export function createDiscordIdentity({ issuer, destination, clientId, signingSe
     }
 
     const core = createIntercordIssuer({
-        issuer, destination, signingSeed, memberKey, now,
+        issuer, destination, signingSeed, memberKey, proofFormat, now,
         verifySession(value) {
             const entry = lookup(value, true);
             if (entry) return { ...entry.person, signal: entry.controller.signal };

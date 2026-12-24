@@ -412,7 +412,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     grant(Task.await(task), member, session)
   end
 
-  test "legacy icp1 proofs keep legacy semantics and emit exact ica1 offers", %{
+  test "pre-#165 icp1 proofs keep unbound semantics and emit exact five-element ica1 offers", %{
     private: key,
     config: config
   } do
@@ -449,19 +449,27 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert issued == proof.issued
     assert expires == proof.expires
     assert byte_size(mac) == 43
+    assert mac == encode(offer_mac(config, "ica1.", payload))
+    refute mac == encode(offer_mac(config, "ica2.", payload))
 
     assert MemberProof.accept(config, offer, 0) ==
              {:ok,
               %{
-                version: 1,
+                format: :icp1_unbound,
                 member: member,
                 jti: proof.jti,
                 issued: proof.issued,
                 expires: proof.expires
               }}
 
-    # A legacy offer cannot be relabelled as canonical or vice versa.
+    # A five-element offer cannot be relabelled or cross-signed as ica2.
     assert MemberProof.accept(config, "ica2." <> payload <> "." <> mac, 0) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             signed_offer(config, "ica2", "ica2.", [member, jti, issued, expires, 0]),
+             0
+           ) == {:error, 401}
 
     task = Task.async(fn -> accept(offer, 0) end)
     {from, join_command} = command()
@@ -481,19 +489,90 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     grant(Task.await(task), member, session)
   end
 
-  test "a pre-upgrade ica1 offer is accepted with legacy semantics", %{config: config} do
+  test "PR-165-era icp1 proofs stay bound under the original domain and emit six-element ica1 offers",
+       %{private: key, config: config} do
     member = "m_" <> random()
-    now = System.system_time(:millisecond)
-    jti = random()
-    issued = now - 20
-    expires = now + 60_000
+    canonical = "18446744073709551615"
+    proof = issue_bound(key, member, discord_id: canonical)
 
-    # The pre-upgrade gateway emitted this exact five-element layout under the
-    # ica1. HMAC domain. It remains valid for its original lifetime.
-    offer = signed_offer(config, "ica1", "ica1.", [member, jti, issued, expires, 0])
+    assert {:ok,
+            %{
+              format: :icp1_bound,
+              member: ^member,
+              discord_id: ^canonical,
+              jti: jti,
+              issued: issued,
+              expires: expires,
+              intent: "join"
+            }} = MemberProof.verify(config, proof.token)
+
+    # The nine-claim form is bound to the icp1. prefix and signature domain.
+    ["icp1", payload, signature] = String.split(proof.token, ".")
+    assert MemberProof.verify(config, "icp2." <> payload <> "." <> signature) == {:error, 401}
+
+    ["icp2", canonical_payload, canonical_signature] =
+      String.split(issue(key, member, discord_id: canonical).token, ".")
+
+    assert MemberProof.verify(config, "icp1." <> canonical_payload <> "." <> canonical_signature) ==
+             {:error, 401}
+
+    task = Task.async(fn -> resume(proof.token) end)
+    {from, resume_command} = command()
+
+    assert resume_command == %{
+             "op" => "resume",
+             "member" => member,
+             "discord_id" => canonical,
+             "expires" => proof.expires,
+             "proof" => sha(["resume", 0, proof.jti]),
+             "session" => resume_command["session"]
+           }
+
+    respond(from, %{member: member, active: false, revision: 0})
+    offered = Task.await(task) |> json_response(200)
+
+    assert %{
+             "state" => "inactive",
+             "member_id" => ^member,
+             "revision" => 0,
+             "admission" => offer
+           } = offered
+
+    assert ["ica1", offer_payload, mac] = String.split(offer, ".")
+
+    assert [^member, ^canonical, ^jti, ^issued, ^expires, 0] =
+             offer_payload |> Base.url_decode64!(padding: false) |> Jason.decode!()
+
+    assert byte_size(mac) == 43
+    assert mac == encode(offer_mac(config, "ica1.", offer_payload))
+    refute mac == encode(offer_mac(config, "ica2.", offer_payload))
 
     assert MemberProof.accept(config, offer, 0) ==
-             {:ok, %{version: 1, member: member, jti: jti, issued: issued, expires: expires}}
+             {:ok,
+              %{
+                format: :icp1_bound,
+                member: member,
+                discord_id: canonical,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    # Prefixes and MAC domains are not interchangeable.
+    assert MemberProof.accept(config, "ica2." <> offer_payload <> "." <> mac, 0) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             "ica1." <>
+               offer_payload <> "." <> encode(offer_mac(config, "ica2.", offer_payload)),
+             0
+           ) == {:error, 401}
+
+    assert MemberProof.accept(
+             config,
+             signed_offer(config, "ica2", "ica1.", [member, canonical, jti, issued, expires, 0]),
+             0
+           ) == {:error, 401}
 
     task = Task.async(fn -> accept(offer, 0) end)
     {from, join_command} = command()
@@ -502,35 +581,40 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert join_command == %{
              "op" => "join",
              "member" => member,
-             "expires" => expires,
-             "proof" => sha(["join", 0, jti]),
+             "discord_id" => canonical,
+             "expires" => proof.expires,
+             "proof" => sha(["join", 0, proof.jti]),
              "session" => session,
              "revision" => 0
            }
 
-    refute Map.has_key?(join_command, "discord_id")
     respond(from, active(member))
     grant(Task.await(task), member, session)
   end
 
-  test "replaying a proof preserves the selected wire version and digest", %{private: key} do
-    for proof <- [issue(key, "m_" <> random()), issue_legacy(key, "m_" <> random())] do
+  test "replaying a proof preserves the selected wire format and digest", %{private: key} do
+    for proof <- [
+          issue(key, "m_" <> random()),
+          issue_bound(key, "m_" <> random()),
+          issue_legacy(key, "m_" <> random())
+        ] do
       member = proof.member
 
       expected =
-        if proof.version == 1,
-          do: sha(["resume", 0, proof.jti]),
-          else: sha(["resume", 0, "icp2", 0, proof.jti])
+        case proof.format do
+          :icp2 -> sha(["resume", 0, "icp2", 0, proof.jti])
+          format when format in [:icp1_bound, :icp1_unbound] -> sha(["resume", 0, proof.jti])
+        end
 
       task = Task.async(fn -> resume(proof.token) end)
       {from, first} = command()
       assert first["member"] == member
       assert first["proof"] == expected
 
-      if proof.version == 2 do
-        assert first["discord_id"] == proof.discord_id
-      else
+      if proof.format == :icp1_unbound do
         refute Map.has_key?(first, "discord_id")
+      else
+        assert first["discord_id"] == proof.discord_id
       end
 
       respond(from, %{ok: false, error: "denied"})
@@ -542,10 +626,10 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       assert retry["member"] == member
       refute retry["session"] == first["session"]
 
-      if proof.version == 2 do
-        assert retry["discord_id"] == first["discord_id"]
-      else
+      if proof.format == :icp1_unbound do
         refute Map.has_key?(retry, "discord_id")
+      else
+        assert retry["discord_id"] == first["discord_id"]
       end
 
       respond(from, %{ok: false, error: "denied"})
@@ -561,18 +645,18 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     issued = now - 20
     expires = now + 60_000
 
-    legacy_proof = %{
+    unbound_proof = %{
       intent: "join",
-      version: 1,
+      format: :icp1_unbound,
       member: member,
       jti: jti,
       issued: issued,
       expires: expires
     }
 
-    canonical_proof = %{
+    bound_proof = %{
       intent: "join",
-      version: 2,
+      format: :icp1_bound,
       member: member,
       discord_id: discord,
       jti: jti,
@@ -580,28 +664,50 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       expires: expires
     }
 
-    legacy = MemberProof.offer(config, legacy_proof, 0)
+    canonical_proof = %{bound_proof | format: :icp2}
+
+    unbound = MemberProof.offer(config, unbound_proof, 0)
+    bound = MemberProof.offer(config, bound_proof, 0)
     canonical = MemberProof.offer(config, canonical_proof, 0)
 
-    assert ["ica1", legacy_payload, legacy_mac] = String.split(legacy, ".")
+    assert ["ica1", unbound_payload, unbound_mac] = String.split(unbound, ".")
 
-    assert legacy_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+    assert unbound_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
              [member, jti, issued, expires, 0]
+
+    assert ["ica1", bound_payload, bound_mac] = String.split(bound, ".")
+
+    assert bound_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
+             [member, discord, jti, issued, expires, 0]
 
     assert ["ica2", canonical_payload, canonical_mac] = String.split(canonical, ".")
 
     assert canonical_payload |> Base.url_decode64!(padding: false) |> Jason.decode!() ==
              [member, discord, jti, issued, expires, 0]
 
-    assert byte_size(legacy_mac) == 43 and byte_size(canonical_mac) == 43
+    assert bound_payload == canonical_payload
+    assert unbound_mac == encode(offer_mac(config, "ica1.", unbound_payload))
+    assert bound_mac == encode(offer_mac(config, "ica1.", bound_payload))
+    assert canonical_mac == encode(offer_mac(config, "ica2.", canonical_payload))
+    refute bound_mac == canonical_mac
 
-    assert MemberProof.accept(config, legacy, 0) ==
-             {:ok, %{version: 1, member: member, jti: jti, issued: issued, expires: expires}}
+    assert byte_size(unbound_mac) == 43 and byte_size(bound_mac) == 43 and
+             byte_size(canonical_mac) == 43
 
-    assert MemberProof.accept(config, canonical, 0) ==
+    assert MemberProof.accept(config, unbound, 0) ==
              {:ok,
               %{
-                version: 2,
+                format: :icp1_unbound,
+                member: member,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    assert MemberProof.accept(config, bound, 0) ==
+             {:ok,
+              %{
+                format: :icp1_bound,
                 member: member,
                 discord_id: discord,
                 jti: jti,
@@ -609,7 +715,19 @@ defmodule Intercord.Gateway.MemberGatewayTest do
                 expires: expires
               }}
 
-    assert MemberProof.accept(config, legacy, 1) == {:error, 401}
+    assert MemberProof.accept(config, canonical, 0) ==
+             {:ok,
+              %{
+                format: :icp2,
+                member: member,
+                discord_id: discord,
+                jti: jti,
+                issued: issued,
+                expires: expires
+              }}
+
+    assert MemberProof.accept(config, unbound, 1) == {:error, 401}
+    assert MemberProof.accept(config, bound, 1) == {:error, 401}
     assert MemberProof.accept(config, canonical, 1) == {:error, 401}
 
     noncanonical_payload = noncanonical(canonical_payload)
@@ -620,24 +738,44 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         "." <> encode(offer_mac(config, "ica2.", noncanonical_payload))
 
     bad_offers = [
-      # Exact array length and ordering per version.
-      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, expires, 0]),
+      # Exact array length and ordering per wire state.
+      signed_offer(config, "ica1", "ica1.", [member, jti, issued, expires]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, expires]),
+      signed_offer(config, "ica1", "ica1.", [member, jti, issued, expires, 0, 1]),
+      signed_offer(config, "ica1", "ica1.", [discord, member, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, expires, 0, 1]),
       signed_offer(config, "ica2", "ica2.", [member, jti, issued, expires, 0]),
       signed_offer(config, "ica2", "ica2.", [member, discord, jti, issued, expires, 0, 1]),
       signed_offer(config, "ica2", "ica2.", [jti, member, discord, issued, expires, 0]),
-      # MAC domains and version prefixes are not interchangeable.
+      # MAC domains and wire prefixes are not interchangeable.
       signed_offer(config, "ica2", "ica1.", [member, discord, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica2.", [member, discord, jti, issued, expires, 0]),
       signed_offer(config, "ica1", "ica2.", [member, jti, issued, expires, 0]),
+      signed_offer(config, "ica2", "ica1.", [member, jti, issued, expires, 0]),
       signed_offer(config, "ica3", "ica3.", [member, discord, jti, issued, expires, 0]),
       "ica1." <> canonical_payload <> "." <> canonical_mac,
-      "ica2." <> legacy_payload <> "." <> legacy_mac,
+      "ica2." <> bound_payload <> "." <> bound_mac,
+      "ica2." <> unbound_payload <> "." <> unbound_mac,
+      "ica1." <> bound_payload <> "." <> encode(offer_mac(config, "ica2.", bound_payload)),
       # Value, lifetime and canonical-encoding checks.
+      signed_offer(config, "ica1", "ica1.", [member, "0", jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, "01", jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, 1, jti, issued, expires, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, issued, issued + 120_001, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, now - 60_000, now - 1000, 0]),
+      signed_offer(config, "ica1", "ica1.", [member, discord, jti, now + 20_000, now + 60_000, 0]),
       signed_offer(config, "ica2", "ica2.", [member, "0", jti, issued, expires, 0]),
       signed_offer(config, "ica2", "ica2.", [member, "01", jti, issued, expires, 0]),
       signed_offer(config, "ica2", "ica2.", [member, 1, jti, issued, expires, 0]),
       signed_offer(config, "ica2", "ica2.", [member, discord, jti, issued, issued + 120_001, 0]),
       signed_offer(config, "ica2", "ica2.", [member, discord, jti, now - 60_000, now - 1000, 0]),
       signed_offer(config, "ica2", "ica2.", [member, discord, jti, now + 20_000, now + 60_000, 0]),
+      unbound <> "=",
+      "ica1." <> unbound_payload <> "=." <> unbound_mac,
+      "ica1." <> unbound_payload <> "." <> unbound_mac <> "=",
+      bound <> "=",
+      "ica1." <> bound_payload <> "=." <> bound_mac,
+      "ica1." <> bound_payload <> "." <> bound_mac <> "=",
       canonical <> "=",
       "ica2." <> canonical_payload <> "=." <> canonical_mac,
       "ica2." <> canonical_payload <> "." <> canonical_mac <> "=",
@@ -664,9 +802,17 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     for invalid <- [
           %{canonical_proof | intent: "resume"},
+          %{bound_proof | intent: "resume"},
           %{canonical_proof | discord_id: "01"},
+          %{bound_proof | discord_id: "01"},
           Map.delete(canonical_proof, :discord_id),
-          Map.delete(canonical_proof, :version)
+          Map.delete(bound_proof, :discord_id),
+          Map.delete(canonical_proof, :format),
+          Map.delete(bound_proof, :format),
+          Map.delete(unbound_proof, :format),
+          %{bound_proof | format: :icp1_unbound},
+          %{unbound_proof | format: :icp1_bound},
+          %{unbound_proof | format: :icp2}
         ] do
       assert_raise ArgumentError, fn -> MemberProof.offer(config, invalid, 0) end
     end
@@ -699,32 +845,36 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         ] do
       refute MemberProof.snowflake?(bad), "accepted invalid canonical Discord ID #{inspect(bad)}"
 
-      assert_raise ArgumentError, fn ->
-        MemberProof.offer(
-          config,
-          %{
-            intent: "join",
-            version: 2,
-            member: "m_" <> random(),
-            discord_id: bad,
-            jti: random(),
-            issued: now - 20,
-            expires: now + 60_000
-          },
-          0
-        )
+      for format <- [:icp1_bound, :icp2] do
+        assert_raise ArgumentError, fn ->
+          MemberProof.offer(
+            config,
+            %{
+              intent: "join",
+              format: format,
+              member: "m_" <> random(),
+              discord_id: bad,
+              jti: random(),
+              issued: now - 20,
+              expires: now + 60_000
+            },
+            0
+          )
+        end
       end
 
-      offer =
-        signed_offer(
-          config,
-          "ica2",
-          "ica2.",
-          ["m_" <> random(), bad, random(), now - 20, now + 60_000, 0]
-        )
+      for {prefix, domain} <- [{"ica1", "ica1."}, {"ica2", "ica2."}] do
+        offer =
+          signed_offer(
+            config,
+            prefix,
+            domain,
+            ["m_" <> random(), bad, random(), now - 20, now + 60_000, 0]
+          )
 
-      assert MemberProof.accept(config, offer, 0) == {:error, 401},
-             "accepted signed offer with invalid Discord ID #{inspect(bad)}"
+        assert MemberProof.accept(config, offer, 0) == {:error, 401},
+               "accepted signed #{prefix} offer with invalid Discord ID #{inspect(bad)}"
+      end
     end
   end
 
@@ -1080,7 +1230,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   end
 
   test "only the pinned, intended, short-lived, host-local claims may reach storage", %{
-    private: key
+    private: key,
+    config: config
   } do
     {_, other} = :crypto.generate_key(:eddsa, :ed25519)
     member = "m_" <> random()
@@ -1090,6 +1241,19 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     canonical_json = canonical |> Jason.OrderedObject.new() |> Jason.encode!()
     pinned = issue(key, member)
     [prefix, payload, signature] = String.split(pinned.token, ".")
+
+    # Both icp1 layouts and canonical icp2 are valid when their exact claims,
+    # prefix and signature domain agree.
+    assert {:ok, %{format: :icp1_bound, discord_id: id}} =
+             MemberProof.verify(config, sign(key, canonical, "icp1").token)
+
+    assert id == canonical[:discord_id]
+
+    assert {:ok, %{format: :icp1_unbound}} =
+             MemberProof.verify(config, issue_legacy(key, member).token)
+
+    assert {:ok, %{format: :icp2, discord_id: ^id}} =
+             MemberProof.verify(config, pinned.token)
 
     for proof <- [
           issue(other, member).token,
@@ -1109,18 +1273,24 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           issue(key, member, discord_id: nil).token,
           issue(key, member, discord_id: true).token,
           issue(key, member, discord_id: []).token,
-          # Canonical and legacy proofs cannot borrow each other's prefix,
-          # layout or ordering.
-          sign(key, canonical, "icp1").token,
+          issue_bound(key, member, discord_id: "0").token,
+          issue_bound(key, member, discord_id: "18446744073709551616").token,
+          issue_bound(key, member, discord_id: nil).token,
+          issue_bound(key, member, discord_id: 810_000_000_000_000_001).token,
+          # The three wire states cannot borrow each other's prefix, layout or
+          # ordering. The nine-claim icp1-bound form is valid only under icp1.
           sign(key, legacy, "icp2").token,
           sign(key, move(canonical, :discord_id, 4), "icp2").token,
+          sign(key, move(canonical, :discord_id, 4), "icp1").token,
           sign(key, move(legacy, :sub, 2), "icp1").token,
           sign(key, proof_claims(member, omit: :discord_id), "icp2").token,
           sign(key, legacy_claims(member, omit: :jti), "icp1").token,
           sign(key, proof_claims(member, extra: "discard"), "icp2").token,
+          sign(key, proof_claims(member, extra: "discard"), "icp1").token,
           sign(key, legacy_claims(member, extra: "discard"), "icp1").token,
-          # Signature domains and wire versions are distinct.
+          # Signature domains and wire prefixes are distinct.
           sign_domain(key, "icp2", "icp1", canonical),
+          sign_domain(key, "icp1", "icp2", canonical),
           sign_domain(key, "icp1", "icp2", legacy),
           sign_domain(key, "icp3", "icp3", canonical),
           sign_domain(key, "icp0", "icp0", canonical),
@@ -1910,6 +2080,10 @@ test "moderation timeout routes forward exact commands, validate state and publi
     sign(key, proof_claims(member, overrides), "icp2")
   end
 
+  defp issue_bound(key, member, overrides \\ []) do
+    sign(key, proof_claims(member, overrides), "icp1")
+  end
+
   defp issue_legacy(key, member, overrides \\ []) do
     sign(key, legacy_claims(member, overrides), "icp1")
   end
@@ -1972,7 +2146,11 @@ test "moderation timeout routes forward exact commands, validate state and publi
       issued: claims[:iat],
       expires: claims[:exp],
       discord_id: Keyword.get(claims, :discord_id),
-      version: if(prefix == "icp1", do: 1, else: 2)
+      format:
+        case prefix do
+          "icp1" -> if Keyword.has_key?(claims, :discord_id), do: :icp1_bound, else: :icp1_unbound
+          "icp2" -> :icp2
+        end
     }
   end
 

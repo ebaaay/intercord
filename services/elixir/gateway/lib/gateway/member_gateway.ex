@@ -646,9 +646,11 @@ defmodule Intercord.Gateway.MemberGateway do
     member = proof.member
 
     # Identity-proof and offer redemption use distinct one-use namespaces.
-    # The selected wire version stays fixed across retries: legacy proofs omit
-    # the canonical ID and keep the original digest; canonical proofs include
-    # both the verified ID and a version-separated digest.
+    # The selected wire format stays fixed across retries. The two `icp1`
+    # layouts keep the original unversioned digest so a proof consumed by an
+    # old gateway cannot be replayed against a new one in a mixed fleet;
+    # only `icp2` uses a version-separated digest. Unbound legacy proofs omit
+    # `discord_id`; both bound formats carry the verified canonical ID.
     request =
       Map.merge(command, %{
         member: member,
@@ -702,11 +704,18 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp proof_fields(%{version: 1, jti: jti}, op) do
+  defp proof_fields(%{format: :icp1_unbound, jti: jti}, op) do
     %{proof: MemberProof.digest([op, 0, jti])}
   end
 
-  defp proof_fields(%{version: 2, discord_id: discord_id, jti: jti}, op) do
+  defp proof_fields(%{format: :icp1_bound, discord_id: discord_id, jti: jti}, op) do
+    %{
+      discord_id: discord_id,
+      proof: MemberProof.digest([op, 0, jti])
+    }
+  end
+
+  defp proof_fields(%{format: :icp2, discord_id: discord_id, jti: jti}, op) do
     %{
       discord_id: discord_id,
       proof: MemberProof.digest([op, 0, "icp2", 0, jti])
