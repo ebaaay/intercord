@@ -4,6 +4,7 @@
 //! Discord user ID cross this boundary.
 mod chat;
 mod config;
+mod attachment;
 mod moderation;
 mod wire;
 
@@ -1172,6 +1173,10 @@ impl Worker<'_> {
                 channel,
                 before,
             } => self.history_response(session, channel, before, true),
+            Command::AttachmentUpload { session, channel, nonce, filename, content_type, data } =>
+                attachment::upload(self, session, channel, nonce, filename, content_type, data),
+            Command::AttachmentGet { session, attachment } =>
+                attachment::get(self, session, attachment),
         }
     }
 
