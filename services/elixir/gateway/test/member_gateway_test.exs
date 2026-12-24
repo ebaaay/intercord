@@ -1233,6 +1233,8 @@ defp member_message(sequence, author, overrides \\ %{}) do
       },
       overrides
     )
+  end
+
 test "moderation timeout routes forward exact commands, validate state and publish catalog invalidation" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
