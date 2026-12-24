@@ -13,7 +13,9 @@ use super::{
     changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError, TransferOutcome,
 };
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
-use intercord_storage::roles::{self, Action, Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role};
+use intercord_storage::roles::{
+    self, Action, Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
+};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},
