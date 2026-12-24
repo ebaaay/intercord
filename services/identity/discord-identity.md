@@ -8,9 +8,72 @@ This is a separate, single-destination ID service. It is not the [private operat
 2. The page names the community, domain and operator before the person chooses **Continue to Discord**. The [Discord authorization flow](https://docs.discord.com/developers/topics/oauth2) requests only `identify`, using S256 and an exact callback at the issuer origin plus `/oauth/discord/callback`. The [provider endpoints](https://discord.com/.well-known/oauth-authorization-server) are fixed. No discovery override, client secret, alternate provider or guest flow is supported.
 3. A valid browser-bound callback is consumed before the exchange. The service calls [Get Current User](https://docs.discord.com/developers/resources/user#get-current-user) once. It does not persist or refresh provider tokens. It keeps the immutable ID and a username for this browser session only. The username is shown for account confirmation; the community does not receive it. The immutable Discord user snowflake is the canonical public identity.
 4. Enter the one-use code from **your own app**. The browser shows who is signing in, to which community and for what purpose. Approval allows a single native redemption. A join-capable sign-in still requires separate confirmation in the app. A resume-only sign-in cannot authorize joining.
-5. The host must verify the signed proof, issuer, audience, community, intent and expiry, and consume the proof ID once before issuing any session. The signed claims carry the canonical positive uint64 decimal Discord user ID as `discord_id` and the community-local membership key as `sub`. The host binds `discord_id` one-to-one within its scope and never authorizes from the public ID alone. The `m_...` membership key remains host-local and is not a second account. It is stable only with the same issuer, operator, community, account and member key.
+5. The host must verify the signed proof, issuer, audience, community, intent and expiry, and consume the proof ID once before issuing any session. The current canonical `icp2` proof carries the canonical positive uint64 decimal Discord user ID as `discord_id` and the community-local membership key as `sub`. The host binds `discord_id` one-to-one within its scope and never authorizes from the public ID alone. The `m_...` membership key remains host-local and is not a second account. It is stable only with the same issuer, operator, community, account and member key.
 
 The native attempt expires 120 seconds after it starts. The browser sign-in attempt lasts at most 120 seconds. After OAuth the signed-in browser session lasts at most another 120 seconds, bounded by the provider grant. Signing out there cancels its pending approvals, including approved but unredeemed attempts. It does **not** log out of Discord or invalidate already issued proofs or host sessions. Proofs last at most 60 seconds. Sessions are in memory: use one process, not a load-balanced pool. Restarting invalidates outstanding browser and native state.
+
+## Versioned identity wire formats
+
+The canonical issuer emits `icp2` proofs. A gateway during the migration
+window accepts both `icp2` and the legacy `icp1` proof and emits the matching
+offer version. Legacy proofs and offers retain their pre-canonical semantics:
+they do not carry a canonical Discord ID and the gateway must never invent one.
+New proofs and offers carry and verify the canonical Discord ID.
+
+| Format | Exact layout | Signature/MAC domain | Semantics |
+| --- | --- | --- | --- |
+| `icp1` | Ordered JSON claims `iss, aud, community_id, sub, jti, iat, exp, intent` | Ed25519 over `icp1.<payload>` | Legacy; no `discord_id`; unbound legacy admission |
+| `icp2` | Ordered JSON claims `iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` | Ed25519 over `icp2.<payload>` | Canonical; requires a positive uint64 decimal `discord_id` |
+| `ica1` | Exact JSON array `[member, jti, issued, expires, revision]` | HMAC-SHA256 domain `ica1.` | Legacy; five elements; no canonical ID |
+| `ica2` | Exact JSON array `[member, discord_id, jti, issued, expires, revision]` | HMAC-SHA256 domain `ica2.` | Canonical; six elements; carries the verified ID |
+
+The claim order, array length and order, compact JSON encoding, unpadded
+base64url encoding and domain prefix are all part of the wire contract. A
+verifier must reject extra, missing, reordered or cross-version fields instead
+of normalizing them. `m_...` remains a host-local membership/session key; the
+public Discord snowflake and Discord-shaped host wire semantics are unchanged.
+
+The worker preserves that version boundary. An `icp2` proof produces a
+command with `discord_id` and the replay digest
+`SHA256([op, 0, "icp2", 0, jti])`. An `icp1` proof omits `discord_id` and keeps
+the original digest `SHA256([op, 0, jti])`. An absent `discord_id` selects the
+legacy `recover`/`admit` paths; a present value must be a canonical positive
+uint64 decimal string, and explicit `null` or malformed values are rejected
+before dispatch. Legacy commands never invent or clear a mapping, and an
+existing canonical mapping is preserved. The selected version and digest stay
+fixed across retries rather than downgrading.
+
+## Atomic rollout, rollback and retirement
+
+Treat this as an atomic migration, not an in-place format change:
+
+1. Deploy updated clients and gateways that dual-read both proof and offer
+   versions. Do not deploy the `icp2` issuer yet. Old consumers must fail
+   closed when they receive a version they do not understand; they must never
+   silently fall back to legacy semantics.
+2. Upgrade the worker and gateway together as a private pair. Older workers
+   use strict unknown-field decoding and reject `discord_id`; a new gateway
+   emitting canonical commands must not be paired with an older worker. The
+   new worker still accepts legacy commands that omit the field.
+3. Only after every gateway and supported client accepts the versioned handoff,
+   deploy the issuer that emits `icp2`. This leaves legacy `icp1` clients and
+   pre-upgrade `ica1` offers working until they are upgraded or retired.
+
+To roll back safely while the dual-read window is open, switch the issuer back
+to legacy `icp1` emission first. Do not remove persisted `discord_id` mappings
+or the unique partial index, and do not deploy a pre-canonical (pre-#165) worker
+that cannot read rows containing `discord_id`. Keep the legacy worker paths while
+legacy gateways can omit the field. A proof or offer already issued in the new
+version fails closed at an old consumer rather than being downgraded.
+
+Dual-read is a migration window with an owner and a deadline, not a permanent
+format. Before retiring `icp1`/`ica1` readers, inventory all issuers, gateways
+and clients and confirm that there are no legacy emitters and no live legacy
+proofs or offers. Drain at least the maximum proof and offer lifetime (120
+seconds); operationally allow at least one full release train (24 hours) to
+cover rollout skew and delayed retries. Then update the worker and gateway
+atomically in a controlled release before removing the legacy readers. Never
+drop persisted canonical mappings.
 
 ## Verify offline
 
