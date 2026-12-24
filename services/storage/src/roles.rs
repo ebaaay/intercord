@@ -13,7 +13,7 @@ pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const ADMINISTRATOR: u64 = 1 << 3;
-pub const MODERATE_MEMBERS: u64 = 1 << 28;
+pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
@@ -729,6 +729,26 @@ mod tests {
             Some(("m_other", 1))
         ));
         assert!(!can_moderate(&config, None, Some((MEMBER, 1))));
+    }
+
+    #[test]
+    fn moderate_members_is_discord_bit_40_not_manage_roles_bit_28() {
+        let mut config = config();
+        config.roles[1].permissions = 1_u64 << 28;
+        assert!(!can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+
+        config.roles[1].permissions = 1_u64 << 40;
+        assert!(can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+        assert_eq!(MODERATE_MEMBERS, 1_u64 << 40);
+        assert_eq!(MODERATE_MEMBERS, 1_099_511_627_776);
     }
 
     #[test]

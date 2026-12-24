@@ -1191,14 +1191,18 @@ fn durable_member_timeouts() {
     assert_eq!(timeouts_col.count_documents(doc! {}).run().checked(), 0);
     assert_eq!(receipt_count(), 0);
 
-    // A role named "Moderator" without the permission bit grants nothing.
+    // Discord MANAGE_ROLES is bit 28; MODERATE_MEMBERS is bit 40. A role name
+    // alone grants nothing, and bit 28 must not authorize timeout operations.
     let roles = json!([
         {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
         {"id":"named-mod","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"0"},
-        {"id":"mod","name":"Timeout moderator","position":2,"color":null,"hoist":false,"permissions":"268435456"},
-        {"id":"admin","name":"Administrator","position":3,"color":null,"hoist":false,"permissions":"8"}
+        {"id":"manage-roles","name":"Manage roles","position":2,"color":null,"hoist":false,"permissions":"268435456"},
+        {"id":"mod","name":"Timeout moderator","position":3,"color":null,"hoist":false,"permissions":"1099511627776"},
+        {"id":"admin","name":"Administrator","position":4,"color":null,"hoist":false,"permissions":"8"}
     ]);
-    let named_assignments = json!([{"member":&b,"generation":1,"roleIds":["named-mod"]}]);
+    let named_assignments = json!([{
+        "member":&b,"generation":1,"roleIds":["named-mod","manage-roles"]
+    }]);
     assert_eq!(
         port.send(json!({
             "op":"replace_roles","session":hash("a"),"revision":0,
@@ -1208,6 +1212,7 @@ fn durable_member_timeouts() {
         json!({"ok": true, "revision": 1})
     );
     port.reject(apply_timeout("b", &d, 1, 60, "deny-named-role"), "denied");
+    port.reject(apply_timeout("b", &d, 1, 60, "deny-manage-roles"), "denied");
     port.reject(apply_timeout("e", &d, 1, 60, "deny-ordinary"), "denied");
 
     let assignments = json!([
