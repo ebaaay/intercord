@@ -4,6 +4,7 @@
 //! Discord user ID cross this boundary.
 mod chat;
 mod config;
+mod moderation;
 mod wire;
 
 use super::{
@@ -352,6 +353,7 @@ impl Store<'_> {
         for name in [
             "policies",
             "ownership_consents",
+            "member_timeouts",
             "community_settings",
             "role_config",
             "channel_tombstones",
@@ -1046,6 +1048,78 @@ impl Worker<'_> {
                 }
                 Ok(reply)
             }
+            Command::ApplyTimeout {
+                session,
+                target,
+                target_generation,
+                duration_seconds,
+                request_id,
+            } => {
+                if !pairwise(&target)
+                    || !(1..=MAX_GENERATION).contains(&target_generation)
+                    || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&duration_seconds)
+                    || !valid_id(&request_id)
+                {
+                    return Err(Failure::Invalid);
+                }
+                let active_timeout = Cell::new(false);
+                let reply = self.authorized(session, |session, grant| {
+                    let outcome = self.store.apply_timeout_in_transaction(
+                        session,
+                        &grant.member,
+                        grant.revision,
+                        &target,
+                        target_generation,
+                        duration_seconds,
+                        &request_id,
+                    )?;
+                    Ok(match outcome {
+                        moderation::TimeoutOutcome::Committed {
+                            until,
+                            revision,
+                            retry,
+                            active_generation,
+                        } => {
+                            active_timeout.set(active_generation);
+                            Ok(json!({
+                                "ok": true,
+                                "member": &target,
+                                "generation": target_generation,
+                                "until": until,
+                                "revision": revision,
+                                "retry": retry
+                            }))
+                        }
+                        moderation::TimeoutOutcome::Denied => Err(Failure::Denied),
+                        moderation::TimeoutOutcome::Conflict => Err(Failure::Conflict),
+                    })
+                })?;
+                if active_timeout.get() {
+                    // Other workers reject stale grants from durable state on
+                    // the target's next authorized operation. Locally, retire
+                    // the affected exact-generation sessions as soon as an
+                    // active timeout is observed, including when this worker
+                    // lost an exact retry race to another worker. A retry for
+                    // an older generation must not retire a newer active one.
+                    self.grants
+                        .retain(|_, grant| grant.member != target || grant.revision != target_generation);
+                }
+                Ok(reply)
+            }
+            Command::Timeouts { session } => {
+                self.authorized(session, |session, grant| {
+                    Ok(
+                        match self.store.observe_timeouts(
+                            session,
+                            &grant.member,
+                            grant.revision,
+                        )? {
+                            Some(value) => Ok(value),
+                            None => Err(Failure::Denied),
+                        },
+                    )
+                })
+            }
             Command::Post {
                 session,
                 channel,
@@ -1229,6 +1303,10 @@ impl Worker<'_> {
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
                 || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
+                || state.timeout.as_ref().is_some_and(|timeout| {
+                    timeout.generation == grant.revision
+                        && now() < timeout.until
+                })
             {
                 return Err(denied());
             }
@@ -1263,6 +1341,9 @@ impl Worker<'_> {
                         Membership::Active { generation, .. } if generation == grant.revision
                     )
                     || state.discord_id.as_deref() != Some(grant.discord_id.as_str())
+                    || state.timeout.as_ref().is_some_and(|timeout| {
+                        timeout.generation == grant.revision && now() < timeout.until
+                    })
                 {
                     return Err(denied());
                 }

@@ -33,7 +33,10 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         observe: () => destination, signIn: () => inactive, join: () => active,
         status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
         consentOwnership: () => { throw new Error("No ownership consent"); },
-        transfer: () => { throw new Error("No ownership transfer"); }, ...overrides
+        transfer: () => { throw new Error("No ownership transfer"); },
+        timeouts: () => ({ members: [], timeouts: [] }),
+        applyTimeout: () => ({ memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false }),
+        ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
         return implementation(...args);
@@ -197,7 +200,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 
 function desktop(account, room) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -1062,4 +1065,68 @@ test("a complete recent poll supersedes an older member page in either completio
         assert.equal(harness.calls.length, requests, scenario.name);
         harness.unmount();
     }
+});
+
+async function activeVisit(t, overrides = {}) {
+    const ui = fixture(overrides);
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    assert.equal(ui.screen?.state, "active");
+    return ui;
+}
+
+test("member visit reads timeout state, rejects stale visits and validates the IPC result", async t => {
+    const state = {
+        members: [{ member: bob, generation: 1 }],
+        timeouts: [{ member: bob, generation: 1, until: 1_800_000_000_000, revision: 0 }]
+    };
+    const ui = await activeVisit(t, { timeouts: () => state });
+    assert.deepEqual(JSON.parse(JSON.stringify(await ui.screen.session.timeouts())), state);
+    const stale = ui.screen.session.timeouts;
+    ui.close();
+    await assert.rejects(stale(), /No member session/);
+    assert.equal(ui.calls.filter(([key]) => key === "timeouts").length, 1);
+
+    const malformed = await activeVisit(t, { timeouts: () => ({ members: [{ member: bob, generation: 0 }], timeouts: [] }) });
+    await assert.rejects(malformed.screen.session.timeouts(), /Invalid member timeout state/);
+    assert.deepEqual(malformed.screen.session.memberId, alice);
+    malformed.close();
+});
+
+test("member visit validates timeout results and reconciles revoked or expired sessions", async t => {
+    const valid = { memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false };
+    const accepted = await activeVisit(t, { applyTimeout: () => valid });
+    assert.deepEqual(JSON.parse(JSON.stringify(await accepted.screen.session.applyTimeout(bob, 60, "req-1"))), valid);
+    accepted.close();
+
+    const malformed = await activeVisit(t, { applyTimeout: () => ({ ...valid, memberId: alice }) });
+    await assert.rejects(malformed.screen.session.applyTimeout(bob, 60, "req-2"), /Invalid member timeout response/);
+    assert.equal(malformed.screen.state, "active");
+    assert.ok(malformed.calls.some(([key]) => key === "status"));
+    malformed.close();
+
+    for (const [status, title] of [
+        [{ state: "disconnected" }, "Disconnected on this device"],
+        [{ state: "expired" }, "Session expired"]
+    ]) {
+        const ui = await activeVisit(t, {
+            applyTimeout: () => { throw new Error("Member access revoked"); },
+            status: () => status
+        });
+        await assert.rejects(ui.screen.session.applyTimeout(bob, 60, "req-3"), /Member access revoked/);
+        assert.equal(ui.screen.state, "prompt");
+        assert.equal(ui.screen.title, title);
+        ui.close();
+    }
+
+    const active = await activeVisit(t, {
+        applyTimeout: () => { throw new Error("Member timeout denied"); },
+        status: () => ({ state: "active", memberId: alice })
+    });
+    await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
+    assert.equal(active.screen.state, "active");
+    active.close();
 });

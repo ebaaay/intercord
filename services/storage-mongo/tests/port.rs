@@ -62,11 +62,10 @@ impl Port {
         worker
     }
 
-    fn send(&mut self, message: Value) -> Value {
-        let body = serde_json::to_vec(&message).unwrap();
+    fn send_bytes(&mut self, body: &[u8]) -> Value {
         let input = self.0.stdin.as_mut().unwrap();
         input.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
-        input.write_all(&body).unwrap();
+        input.write_all(body).unwrap();
         input.flush().unwrap();
         let output = self.0.stdout.as_mut().unwrap();
         let mut header = [0; 4];
@@ -76,6 +75,11 @@ impl Port {
         let mut bytes = vec![0; n as usize];
         output.read_exact(&mut bytes).unwrap();
         serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn send(&mut self, message: Value) -> Value {
+        let body = serde_json::to_vec(&message).unwrap();
+        self.send_bytes(&body)
     }
 
     fn reject(&mut self, request: Value, expected: &str) {
@@ -139,6 +143,26 @@ fn post(seed: &str, content: &str) -> Value {
 
 fn history(seed: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":"general"})
+}
+fn apply_timeout(
+    seed: &str,
+    target: &str,
+    target_generation: i64,
+    duration_seconds: i64,
+    request_id: &str,
+) -> Value {
+    json!({
+        "op": "apply_timeout",
+        "session": hash(seed),
+        "target": target,
+        "target_generation": target_generation,
+        "duration_seconds": duration_seconds,
+        "request_id": request_id
+    })
+}
+
+fn observe_timeouts(seed: &str) -> Value {
+    json!({"op": "timeouts", "session": hash(seed)})
 }
 
 fn history_page(seed: &str, before: Option<i64>) -> Value {
@@ -1065,5 +1089,710 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
             ]
         }),
         "conflict",
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn durable_member_timeouts() {
+    let mut fixture = Fixture::create();
+    check(&fixture, true);
+    let member = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let a = member('a');
+    let b = member('b');
+    let c = member('c');
+    let d = member('d');
+    let e = member('e');
+    let g = member('g');
+    let h = member('h');
+    let mut port = Port::start(&fixture);
+    let mut second = Port::start(&fixture);
+    for (id, seed) in [
+        (&a, "a"),
+        (&b, "b"),
+        (&c, "c"),
+        (&d, "d"),
+        (&e, "e"),
+        (&g, "g"),
+    ] {
+        let joined = port.send(proof(id, seed, Some(0)));
+        assert_eq!(joined["ok"], true, "join {seed}: {joined}");
+        assert_eq!(joined["active"], true);
+        assert_eq!(joined["revision"], 1);
+    }
+    // Hold a second worker's live grant for the eventual target so the test
+    // can prove durable stale-grant rejection after another worker applies.
+    assert_eq!(second.send(proof(&d, "d-second", None))["active"], true);
+
+    let db = fixture.database();
+    let timeouts_col = db.collection::<Document>("member_timeouts");
+    let consents = db.collection::<Document>("ownership_consents");
+    let audit = db.collection::<Document>("audit");
+    let receipt_count = || {
+        audit
+            .count_documents(doc! {"_id.event": "timeout_applied"})
+            .run()
+            .checked()
+    };
+    assert_eq!(timeouts_col.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(receipt_count(), 0);
+
+    // Malformed or ambiguous wire input is rejected before any mutation.
+    let mut malformed = vec![
+        apply_timeout("a", "guest", 1, 60, "bad"),
+        apply_timeout("a", &format!("m_{}", "a".repeat(42)), 1, 60, "bad"),
+        apply_timeout("a", &d, 0, 60, "bad"),
+        apply_timeout("a", &d, -1, 60, "bad"),
+        apply_timeout("a", &d, 9_007_199_254_740_992, 60, "bad"),
+        apply_timeout("a", &d, 1, 0, "bad"),
+        apply_timeout("a", &d, 1, -1, "bad"),
+        apply_timeout("a", &d, 1, 2_419_201, "bad"),
+        apply_timeout("a", &d, 1, 60, ""),
+        apply_timeout("a", &d, 1, 60, &"x".repeat(129)),
+        apply_timeout("a", &d, 1, 60, "bad id"),
+        apply_timeout("a", &d, 1, 60, "bad/id"),
+    ];
+    for field in [
+        "target",
+        "target_generation",
+        "duration_seconds",
+        "request_id",
+        "session",
+    ] {
+        let mut request = apply_timeout("a", &d, 1, 60, "bad");
+        request.as_object_mut().unwrap().remove(field);
+        malformed.push(request);
+    }
+    for (field, value) in [
+        ("target", json!(1)),
+        ("target_generation", json!("1")),
+        ("duration_seconds", json!(true)),
+        ("request_id", json!(1)),
+        ("session", json!("A".repeat(64))),
+    ] {
+        let mut request = apply_timeout("a", &d, 1, 60, "bad");
+        request[field] = value;
+        malformed.push(request);
+    }
+    let mut extra = apply_timeout("a", &d, 1, 60, "bad");
+    extra["extra"] = json!(true);
+    malformed.push(extra);
+    for request in malformed {
+        port.reject(request, "invalid");
+    }
+    let duplicate = format!(
+        r#"{{"op":"apply_timeout","session":"{}","target":"{}","target_generation":1,"duration_seconds":60,"request_id":"dup-1","request_id":"dup-2"}}"#,
+        hash("a"),
+        d
+    );
+    assert_eq!(
+        port.send_bytes(duplicate.as_bytes()),
+        json!({"ok": false, "error": "invalid"})
+    );
+    assert_eq!(timeouts_col.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(receipt_count(), 0);
+
+    // Discord MANAGE_ROLES is bit 28; MODERATE_MEMBERS is bit 40. A role name
+    // alone grants nothing, and bit 28 must not authorize timeout operations.
+    let roles = json!([
+        {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+        {"id":"named-mod","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"0"},
+        {"id":"manage-roles","name":"Manage roles","position":2,"color":null,"hoist":false,"permissions":"268435456"},
+        {"id":"mod","name":"Timeout moderator","position":3,"color":null,"hoist":false,"permissions":"1099511627776"},
+        {"id":"admin","name":"Administrator","position":4,"color":null,"hoist":false,"permissions":"8"}
+    ]);
+    let named_assignments = json!([{
+        "member":&b,"generation":1,"roleIds":["named-mod","manage-roles"]
+    }]);
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a"),"revision":0,
+            "roles":&roles,"assignments":named_assignments,
+            "channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 1})
+    );
+    port.reject(apply_timeout("b", &d, 1, 60, "deny-named-role"), "denied");
+    port.reject(apply_timeout("b", &d, 1, 60, "deny-manage-roles"), "denied");
+    port.reject(apply_timeout("e", &d, 1, 60, "deny-ordinary"), "denied");
+
+    let assignments = json!([
+        {"member":&b,"generation":1,"roleIds":["mod"]},
+        {"member":&c,"generation":1,"roleIds":["admin"]}
+    ]);
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a"),"revision":1,
+            "roles":&roles,"assignments":assignments,
+            "channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 2})
+    );
+    port.reject(apply_timeout("c", &c, 1, 60, "deny-self-admin"), "denied");
+    port.reject(apply_timeout("c", &a, 1, 60, "deny-admin-owner"), "denied");
+    port.reject(apply_timeout("a", &a, 1, 60, "deny-self-owner"), "denied");
+    let absent = member('z');
+    port.reject(apply_timeout("a", &absent, 1, 60, "deny-absent"), "denied");
+    port.reject(apply_timeout("a", &d, 2, 60, "deny-stale-gen"), "conflict");
+    assert_eq!(timeouts_col.count_documents(doc! {}).run().checked(), 0);
+    assert_eq!(receipt_count(), 0);
+
+    // Pending ownership consent must not survive the timeout that follows it.
+    assert_eq!(
+        port.send(json!({
+            "op":"consent_ownership","session":hash("d"),"revision":0
+        })),
+        json!({"ok":true,"member":&d,"generation":1,"revision":0})
+    );
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&d)})
+            .run()
+            .checked(),
+        1
+    );
+
+    // Exact-generation moderator bit applies the timeout and every local
+    // session for the target is retired immediately.
+    let before = DateTime::now().timestamp_millis();
+    let applied = port.send(apply_timeout("b", &d, 1, 60, "req-1"));
+    let after = DateTime::now().timestamp_millis();
+    assert_eq!(applied["ok"], true, "apply: {applied}");
+    assert_eq!(applied["member"], d);
+    assert_eq!(applied["generation"], 1);
+    assert_eq!(applied["revision"], 0);
+    assert_eq!(applied["retry"], false);
+    let until = applied["until"].as_i64().unwrap();
+    assert!(
+        until >= before + 60_000 && until <= after + 60_000,
+        "until {until} outside [{}, {}]",
+        before + 60_000,
+        after + 60_000
+    );
+    let row = timeouts_col
+        .find_one(doc! {"_id": member_key(&d)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.len(), 5);
+    assert_eq!(row.get_i64("generation"), Ok(1));
+    assert_eq!(row.get_i64("until"), Ok(until));
+    assert_eq!(row.get_i64("revision"), Ok(0));
+    assert_eq!(row.get_str("requestId"), Ok("req-1"));
+    let receipt = audit
+        .find_one(doc! {
+            "_id": {"origin": ORIGIN, "community": COMMUNITY,
+                    "event": "timeout_applied", "request": "req-1"}
+        })
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(receipt.len(), 9);
+    assert_eq!(receipt.get_str("actor"), Ok(b.as_str()));
+    assert_eq!(receipt.get_i64("actorGeneration"), Ok(1));
+    assert_eq!(receipt.get_str("target"), Ok(d.as_str()));
+    assert_eq!(receipt.get_i64("targetGeneration"), Ok(1));
+    assert_eq!(receipt.get_i64("durationSeconds"), Ok(60));
+    assert_eq!(receipt.get_i64("until"), Ok(until));
+    assert_eq!(receipt.get_i64("revision"), Ok(0));
+    assert_eq!(receipt_count(), 1);
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&d)})
+            .run()
+            .checked(),
+        0,
+        "applying a timeout must invalidate pending ownership consent"
+    );
+
+    port.reject(json!({"op":"auth","session":hash("d")}), "unauthorized");
+    port.reject(post("d", "blocked locally"), "unauthorized");
+    port.reject(json!({"op":"leave","session":hash("d")}), "unauthorized");
+    port.reject(history("d"), "unauthorized");
+    port.reject(json!({"op":"channels","session":hash("d")}), "unauthorized");
+    port.reject(
+        json!({"op":"ownership","session":hash("d")}),
+        "unauthorized",
+    );
+    port.reject(
+        json!({"op":"consent_ownership","session":hash("d"),"revision":0}),
+        "unauthorized",
+    );
+    port.reject(observe_timeouts("d"), "unauthorized");
+    port.reject(proof(&d, "d-join-retry", Some(0)), "denied");
+    assert_eq!(
+        consents.count_documents(doc! {}).run().checked(),
+        0,
+        "a timed out target cannot create ownership consent"
+    );
+    second.reject(
+        json!({"op":"auth","session":hash("d-second")}),
+        "unauthorized",
+    );
+    second.reject(post("d-second", "blocked elsewhere"), "unauthorized");
+    second.reject(history("d-second"), "unauthorized");
+    second.reject(
+        json!({"op":"ownership","session":hash("d-second")}),
+        "unauthorized",
+    );
+    second.reject(
+        json!({"op":"consent_ownership","session":hash("d-second"),"revision":0}),
+        "unauthorized",
+    );
+    assert_eq!(
+        consents.count_documents(doc! {}).run().checked(),
+        0,
+        "a live grant on another worker cannot consent during a timeout"
+    );
+
+    // Transfers to an actively timed-out target are denied without consuming
+    // a consent row, and malformed target timeout state fails closed.
+    let transfer_to_d = json!({
+        "op":"transfer_ownership","session":hash("a"),
+        "target":&d,"target_generation":1,"revision":0
+    });
+    port.reject(transfer_to_d.clone(), "denied");
+    consents
+        .insert_one(doc! {"_id": member_key(&d), "generation": 1_i64, "revision": 0_i64})
+        .run()
+        .checked();
+    port.reject(transfer_to_d.clone(), "denied");
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&d)})
+            .run()
+            .checked(),
+        1,
+        "denied transfer must not consume a consent row"
+    );
+    timeouts_col
+        .update_one(doc! {"_id": member_key(&d)}, doc! {"$set": {"extra": true}})
+        .run()
+        .checked();
+    port.reject(transfer_to_d.clone(), "unavailable");
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&d)})
+            .run()
+            .checked(),
+        1,
+        "malformed timeout state must fail closed before consuming consent"
+    );
+    timeouts_col
+        .update_one(doc! {"_id": member_key(&d)}, doc! {"$unset": {"extra": ""}})
+        .run()
+        .checked();
+    consents
+        .delete_one(doc! {"_id": member_key(&d)})
+        .run()
+        .checked();
+
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("b")}))["active"],
+        true
+    );
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("e")}))["active"],
+        true
+    );
+
+    // Exact retry is write-free. Reusing the same request ID with a changed
+    // field conflicts. Reapplying for the same generation advances revision.
+    let retried = port.send(apply_timeout("b", &d, 1, 60, "req-1"));
+    assert_eq!(
+        retried,
+        json!({"ok": true, "member": &d, "generation": 1, "until": until,
+               "revision": 0, "retry": true})
+    );
+    assert_eq!(receipt_count(), 1);
+    for changed in [
+        apply_timeout("b", &d, 1, 61, "req-1"),
+        apply_timeout("b", &e, 1, 60, "req-1"),
+        apply_timeout("b", &d, 2, 60, "req-1"),
+        apply_timeout("c", &d, 1, 60, "req-1"),
+    ] {
+        port.reject(changed, "conflict");
+    }
+    assert_eq!(receipt_count(), 1);
+    let second_apply = port.send(apply_timeout("b", &d, 1, 60, "req-2"));
+    assert_eq!(second_apply["ok"], true);
+    assert_eq!(second_apply["revision"], 1);
+    assert_eq!(second_apply["retry"], false);
+    let until2 = second_apply["until"].as_i64().unwrap();
+    assert!(until2 >= until);
+    assert_eq!(receipt_count(), 2);
+    let row = timeouts_col
+        .find_one(doc! {"_id": member_key(&d)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_i64("until"), Ok(until2));
+    assert_eq!(row.get_i64("revision"), Ok(1));
+    assert_eq!(row.get_str("requestId"), Ok("req-2"));
+    let original = port.send(apply_timeout("b", &d, 1, 60, "req-1"));
+    assert_eq!(original["until"], until);
+    assert_eq!(original["revision"], 0);
+    assert_eq!(original["retry"], true);
+    assert_eq!(receipt_count(), 2);
+
+    // Worker restart loses grants but keeps the timeout and audit receipt.
+    drop(port);
+    drop(second);
+    let mut port = Port::start(&fixture);
+    port.reject(proof(&d, "d-restart", None), "denied");
+    port.reject(proof(&d, "d-join-retry-restart", Some(0)), "denied");
+    assert_eq!(port.send(proof(&a, "a-restart", None))["active"], true);
+    assert_eq!(port.send(proof(&b, "b-restart", None))["active"], true);
+    assert_eq!(port.send(proof(&c, "c-restart", None))["active"], true);
+    assert_eq!(port.send(proof(&e, "e-restart", None))["active"], true);
+    let retry_restarted = port.send(apply_timeout("b-restart", &d, 1, 60, "req-1"));
+    assert_eq!(
+        retry_restarted,
+        json!({"ok": true, "member": &d, "generation": 1, "until": until,
+               "revision": 0, "retry": true})
+    );
+    assert_eq!(receipt_count(), 2);
+
+    let observation = port.send(observe_timeouts("a-restart"));
+    assert_eq!(observation["ok"], true, "observation: {observation}");
+    assert_eq!(
+        observation["members"],
+        json!([
+            {"member": &a, "generation": 1},
+            {"member": &b, "generation": 1},
+            {"member": &c, "generation": 1},
+            {"member": &d, "generation": 1},
+            {"member": &e, "generation": 1},
+            {"member": &g, "generation": 1}
+        ])
+    );
+    assert_eq!(
+        observation["timeouts"],
+        json!([{"member": &d, "generation": 1, "until": until2, "revision": 1}])
+    );
+    assert_eq!(port.send(observe_timeouts("b-restart"))["ok"], true);
+    assert_eq!(port.send(observe_timeouts("c-restart"))["ok"], true);
+    port.reject(observe_timeouts("e-restart"), "denied");
+
+    // Expiry hides the entry and lets the same generation act again. Pending
+    // consent is invalidated by the timeout, so a transfer remains denied
+    // after expiry until the target consents again.
+    assert_eq!(
+        port.send(json!({
+            "op":"consent_ownership","session":hash("e-restart"),"revision":0
+        })),
+        json!({"ok":true,"member":&e,"generation":1,"revision":0})
+    );
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&e)})
+            .run()
+            .checked(),
+        1
+    );
+    let short = port.send(apply_timeout("c-restart", &e, 1, 1, "req-short-e"));
+    assert_eq!(short["ok"], true);
+    assert_eq!(short["retry"], false);
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&e)})
+            .run()
+            .checked(),
+        0,
+        "timeout must remove the target's pending ownership consent"
+    );
+    let transfer_to_e = json!({
+        "op":"transfer_ownership","session":hash("a-restart"),
+        "target":&e,"target_generation":1,"revision":0
+    });
+    port.reject(transfer_to_e.clone(), "denied");
+    port.reject(
+        json!({"op":"auth","session":hash("e-restart")}),
+        "unauthorized",
+    );
+    port.reject(post("e-restart", "blocked during timeout"), "unauthorized");
+    let during = port.send(observe_timeouts("a-restart"));
+    assert!(during["timeouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["member"].as_str() == Some(e.as_str())));
+    std::thread::sleep(std::time::Duration::from_millis(1_300));
+    assert_eq!(port.send(proof(&e, "e-after-expiry", None))["active"], true);
+    let mut e_post = post("e-after-expiry", "allowed after expiry");
+    e_post["nonce"] = json!("e-after-expiry");
+    assert_eq!(port.send(e_post)["replay"], false);
+    let after_expiry = port.send(observe_timeouts("a-restart"));
+    assert!(after_expiry["timeouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["member"].as_str() != Some(e.as_str())));
+    port.reject(transfer_to_e, "denied");
+    assert_eq!(
+        consents
+            .count_documents(doc! {"_id": member_key(&e)})
+            .run()
+            .checked(),
+        0,
+        "expired timeout must not restore the invalidated consent"
+    );
+
+    // Replaying an older long timeout receipt after a later shorter override
+    // has expired must not retire the current generation's valid local grant.
+    let long_e = port.send(apply_timeout("c-restart", &e, 1, 60, "req-long-e"));
+    assert_eq!(long_e["ok"], true);
+    assert_eq!(long_e["retry"], false);
+    assert_eq!(long_e["revision"], 1);
+    let long_until = long_e["until"].as_i64().unwrap();
+    let short_again = port.send(apply_timeout("c-restart", &e, 1, 1, "req-short-2-e"));
+    assert_eq!(short_again["ok"], true);
+    assert_eq!(short_again["retry"], false);
+    assert_eq!(short_again["revision"], 2);
+    std::thread::sleep(std::time::Duration::from_millis(1_300));
+    assert_eq!(port.send(proof(&e, "e-replay-valid", None))["active"], true);
+    let replayed_long = port.send(apply_timeout("c-restart", &e, 1, 60, "req-long-e"));
+    assert_eq!(replayed_long["retry"], true);
+    assert_eq!(replayed_long["revision"], 1);
+    assert_eq!(replayed_long["until"], long_until);
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("e-replay-valid")}))["active"],
+        true
+    );
+    let mut e_replay_post = post("e-replay-valid", "valid after stale receipt replay");
+    e_replay_post["nonce"] = json!("e-replay-valid");
+    assert_eq!(port.send(e_replay_post)["replay"], false);
+
+    // Advancing generation by leave/rejoin ignores an older future-dated row.
+    let g_short = port.send(apply_timeout("a-restart", &g, 1, 1, "req-short-g"));
+    assert_eq!(g_short["revision"], 0);
+    std::thread::sleep(std::time::Duration::from_millis(1_300));
+    assert_eq!(port.send(proof(&g, "g-after-expiry", None))["active"], true);
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("g-after-expiry")}))["ok"],
+        true
+    );
+    let g_row = db
+        .collection::<Document>("members")
+        .find_one(doc! {"_id": member_key(&g)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(g_row.get_bool("active"), Ok(false));
+    assert_eq!(g_row.get_i64("generation"), Ok(2));
+    port.reject(
+        apply_timeout("a-restart", &g, 2, 60, "deny-inactive"),
+        "conflict",
+    );
+    timeouts_col
+        .update_one(
+            doc! {"_id": member_key(&g)},
+            doc! {"$set": {"until": DateTime::now().timestamp_millis() + 60_000_i64}},
+        )
+        .run()
+        .checked();
+    let rejoined = port.send(proof(&g, "g-rejoined", Some(2)));
+    assert_eq!(rejoined["revision"], 3);
+    assert_eq!(rejoined["active"], true);
+    let mut g_post = post("g-rejoined", "stale generation timeout ignored");
+    g_post["nonce"] = json!("g-rejoined");
+    assert_eq!(port.send(g_post)["replay"], false);
+    let stale = port.send(observe_timeouts("a-restart"));
+    assert!(stale["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["member"].as_str() == Some(g.as_str()) && entry["generation"] == 3));
+    assert!(stale["timeouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["member"].as_str() != Some(g.as_str())));
+
+    // An exact retry for a stale generation is idempotent but must not retire
+    // a newer-generation session, even when a backward clock move leaves the
+    // older row looking active.
+    let stale_until = DateTime::now().timestamp_millis() + 60_000_i64;
+    audit
+        .update_one(
+            doc! {
+                "_id": {
+                    "origin": ORIGIN,
+                    "community": COMMUNITY,
+                    "event": "timeout_applied",
+                    "request": "req-short-g"
+                }
+            },
+            doc! {"$set": {"until": stale_until}},
+        )
+        .run()
+        .checked();
+    let stale_retry = port.send(apply_timeout("a-restart", &g, 1, 1, "req-short-g"));
+    assert_eq!(stale_retry["ok"], true, "stale retry: {stale_retry}");
+    assert_eq!(stale_retry["retry"], true);
+    assert_eq!(stale_retry["until"], stale_until);
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("g-rejoined")}))["active"],
+        true
+    );
+    let mut g_after_retry = post("g-rejoined", "newer generation survives stale retry");
+    g_after_retry["nonce"] = json!("g-after-stale-retry");
+    assert_eq!(port.send(g_after_retry)["replay"], false);
+
+    // A malformed retained row fails closed even when it is for a stale
+    // generation, for direct auth, posts, resume and observation.
+    timeouts_col
+        .update_one(doc! {"_id": member_key(&g)}, doc! {"$set": {"extra": true}})
+        .run()
+        .checked();
+    port.reject(
+        json!({"op":"auth","session":hash("g-rejoined")}),
+        "unavailable",
+    );
+    let mut g_bad_post = post("g-rejoined", "malformed state");
+    g_bad_post["nonce"] = json!("g-malformed");
+    port.reject(g_bad_post, "unavailable");
+    port.reject(observe_timeouts("a-restart"), "unavailable");
+    port.reject(proof(&g, "g-malformed-resume", None), "unavailable");
+    timeouts_col
+        .update_one(doc! {"_id": member_key(&g)}, doc! {"$unset": {"extra": ""}})
+        .run()
+        .checked();
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("g-rejoined")}))["active"],
+        true
+    );
+
+    // Crash and restart the real mongod while workers are down. The timeout,
+    // receipt and exact retry remain durable.
+    drop(port);
+    fixture.stop();
+    fixture.start();
+    let db = fixture.database();
+    let timeouts_col = db.collection::<Document>("member_timeouts");
+    let audit = db.collection::<Document>("audit");
+    let mut port = Port::start(&fixture);
+    assert_eq!(port.send(proof(&a, "a-crash", None))["active"], true);
+    assert_eq!(port.send(proof(&b, "b-crash", None))["active"], true);
+    port.reject(proof(&d, "d-crash", None), "denied");
+    let crashed = port.send(observe_timeouts("a-crash"));
+    assert_eq!(
+        crashed["timeouts"],
+        json!([{"member": &d, "generation": 1, "until": until2, "revision": 1}])
+    );
+    let retry_crash = port.send(apply_timeout("b-crash", &d, 1, 60, "req-1"));
+    assert_eq!(retry_crash["until"], until);
+    assert_eq!(retry_crash["revision"], 0);
+    assert_eq!(retry_crash["retry"], true);
+    let receipts_before_race = audit
+        .count_documents(doc! {"_id.event": "timeout_applied"})
+        .run()
+        .checked();
+    assert_eq!(receipts_before_race, 6);
+
+    // Two workers racing the same request commit one row and one receipt;
+    // the losing attempt reads the receipt and returns the exact retry.
+    assert_eq!(port.send(proof(&h, "h-join", Some(0)))["revision"], 1);
+    assert_eq!(port.send(proof(&c, "c-left", None))["active"], true);
+    let mut right = Port::start(&fixture);
+    assert_eq!(right.send(proof(&c, "c-right", None))["active"], true);
+    let left_request = apply_timeout("c-left", &h, 1, 60, "req-concurrent");
+    let right_request = apply_timeout("c-right", &h, 1, 60, "req-concurrent");
+    let (left_reply, right_reply) = std::thread::scope(|scope| {
+        let left_task = scope.spawn(|| port.send(left_request));
+        let right_reply = right.send(right_request);
+        (left_task.join().unwrap(), right_reply)
+    });
+    assert_eq!(left_reply["ok"], true, "left: {left_reply}");
+    assert_eq!(right_reply["ok"], true, "right: {right_reply}");
+    let retries = [
+        left_reply["retry"].as_bool().unwrap(),
+        right_reply["retry"].as_bool().unwrap(),
+    ];
+    assert!(
+        matches!(retries, [false, true] | [true, false]),
+        "concurrent retries: {retries:?}"
+    );
+    assert_eq!(left_reply["until"], right_reply["until"]);
+    assert_eq!(left_reply["revision"], right_reply["revision"]);
+    assert_eq!(
+        timeouts_col
+            .count_documents(doc! {"_id.member": &h})
+            .run()
+            .checked(),
+        1
+    );
+    assert_eq!(
+        audit
+            .count_documents(doc! {"_id.event": "timeout_applied", "_id.request": "req-concurrent"})
+            .run()
+            .checked(),
+        1
+    );
+    assert_eq!(
+        audit
+            .count_documents(doc! {"_id.event": "timeout_applied"})
+            .run()
+            .checked(),
+        7
+    );
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("c-left")}))["active"],
+        true
+    );
+    assert_eq!(
+        right.send(json!({"op":"auth","session":hash("c-right")}))["active"],
+        true
+    );
+    port.reject(
+        json!({"op":"auth","session":hash("h-join")}),
+        "unauthorized",
+    );
+    let right_observation = right.send(observe_timeouts("c-right"));
+    assert!(right_observation["timeouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["member"].as_str() == Some(h.as_str())));
+
+    // Revoking the moderator role takes effect in the next transaction for
+    // both timeout application and observation, even with an existing grant.
+    let revoked_assignments = json!([{"member":&c,"generation":1,"roleIds":["admin"]}]);
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a-crash"),"revision":2,
+            "roles":&roles,"assignments":revoked_assignments,
+            "channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 3})
+    );
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("b-crash")}))["active"],
+        true
+    );
+    let e_before = timeouts_col
+        .find_one(doc! {"_id": member_key(&e)})
+        .run()
+        .checked()
+        .unwrap();
+    port.reject(
+        apply_timeout("b-crash", &e, 1, 60, "denied-after-revoke"),
+        "denied",
+    );
+    port.reject(observe_timeouts("b-crash"), "denied");
+    let e_after = timeouts_col
+        .find_one(doc! {"_id": member_key(&e)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(e_before, e_after);
+    assert_eq!(
+        audit
+            .count_documents(doc! {
+                "_id.event": "timeout_applied", "_id.request": "denied-after-revoke"
+            })
+            .run()
+            .checked(),
+        0
     );
 }

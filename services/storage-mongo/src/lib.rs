@@ -58,6 +58,13 @@ struct Snapshot<'a> {
     membership: Membership<'a>,
     persisted: bool,
     discord_id: Option<String>,
+    timeout: Option<rows::TimeoutRecord>,
+}
+
+fn active_timeout(timeout: &Option<rows::TimeoutRecord>, generation: i64, now: i64) -> bool {
+    timeout
+        .as_ref()
+        .is_some_and(|entry| entry.generation == generation && now < entry.until)
 }
 
 struct OwnershipState {
@@ -165,7 +172,16 @@ impl<'a> Store<'a> {
             }
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
-                Membership::Active { generation, .. } => State::Active(generation),
+                Membership::Active { generation, .. } => {
+                    if active_timeout(
+                        &state.timeout,
+                        generation,
+                        DateTime::now().timestamp_millis(),
+                    ) {
+                        return Err(Error::custom(StoreError::Denied));
+                    }
+                    State::Active(generation)
+                }
             })
         })
     }
@@ -432,6 +448,27 @@ impl<'a> Store<'a> {
         let target_row = self.read(session, "members", rows::member_key(target))?;
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
+        let target_timeout_row = self.read(
+            session,
+            "member_timeouts",
+            rows::timeout_key(self.scope, target.id),
+        )?;
+        let target_timeout = target_timeout_row
+            .as_ref()
+            .map(|row| rows::timeout(self.scope, target.id, row))
+            .transpose()
+            .map_err(Error::custom)?;
+        let target_current_generation = match target_membership {
+            Membership::Active { generation, .. } | Membership::Inactive { generation, .. } => {
+                generation
+            }
+        };
+        if target_timeout
+            .as_ref()
+            .is_some_and(|entry| entry.generation > target_current_generation)
+        {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
         let actor_membership = state.membership;
         let request = OwnershipRequest {
             actor,
@@ -469,6 +506,17 @@ impl<'a> Store<'a> {
                 revision: current.revision,
                 retry: true,
             });
+        }
+
+        // An active timeout for the requested target generation prevents a new
+        // transfer. Parse and check the authoritative row before consuming
+        // consent so a denied attempt cannot spend it.
+        if active_timeout(
+            &target_timeout,
+            target_generation,
+            DateTime::now().timestamp_millis(),
+        ) {
+            return Ok(TransferOutcome::Denied);
         }
 
         // Only the current owner can spend a recipient's consent. Otherwise a
@@ -559,7 +607,12 @@ impl<'a> Store<'a> {
             let now = DateTime::now().timestamp_millis();
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
-                Some(Plan::Retry { generation, .. }) => Ok(Admission::Retry(generation)),
+                Some(Plan::Retry { generation, .. }) => {
+                    if active_timeout(&state.timeout, generation, now) {
+                        return Err(Error::custom(StoreError::Denied));
+                    }
+                    Ok(Admission::Retry(generation))
+                }
                 Some(Plan::Commit {
                     receipt,
                     generation,
@@ -629,6 +682,26 @@ impl<'a> Store<'a> {
                         .transpose()
                         .map_err(Error::custom)?
                         .flatten();
+                    let timeout_row = self.read(
+                        session,
+                        "member_timeouts",
+                        rows::timeout_key(self.scope, member.id),
+                    )?;
+                    let timeout = timeout_row
+                        .as_ref()
+                        .map(|row| rows::timeout(self.scope, member.id, row))
+                        .transpose()
+                        .map_err(Error::custom)?;
+                    let current_generation = match &membership {
+                        Membership::Active { generation, .. }
+                        | Membership::Inactive { generation, .. } => *generation,
+                    };
+                    if timeout
+                        .as_ref()
+                        .is_some_and(|entry| entry.generation > current_generation)
+                    {
+                        return Err(Error::custom(StoreError::Corrupt));
+                    }
                     operation(
                         session,
                         Snapshot {
@@ -637,6 +710,7 @@ impl<'a> Store<'a> {
                             membership,
                             persisted: row.is_some(),
                             discord_id,
+                            timeout,
                         },
                     )
                 })

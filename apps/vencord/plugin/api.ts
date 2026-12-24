@@ -26,3 +26,4 @@ export const directoryLive = desktop?.watchDirectory ? desktop : undefined;
 export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
 export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./desktopMembership";
+export type { TimeoutEntry, TimeoutResult, TimeoutState } from "./desktopMembership";

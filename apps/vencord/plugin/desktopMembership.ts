@@ -17,6 +17,9 @@ export type ChannelReplacementResult =
     | { state: "saved"; revision: number; }
     | { state: "conflict"; }
     | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
+export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
+export type TimeoutState = { members: { member: string; generation: number; }[]; timeouts: TimeoutEntry[]; };
+export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -83,6 +86,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let offer: ReturnType<typeof admission> | undefined;
     let consentRequest: Promise<OwnershipConsent> | undefined;
     let transferRequest: Promise<OwnershipTransfer> | undefined;
+    let timeoutRequest: Promise<TimeoutResult> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
     let channelMutation: Promise<ChannelReplacementResult> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
@@ -237,7 +241,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return response;
     }
 
-    function validOwner(value: unknown): value is string {
+    function validMember(value: unknown): value is string {
         return typeof value === "string" && /^m_[A-Za-z0-9_-]{43}$/.test(value);
     }
 
@@ -245,8 +249,20 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
     }
 
+    function validUntil(value: unknown): value is number {
+        return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
+    }
+
+    function validRevision(value: unknown): value is number {
+        return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 9_007_199_254_740_991;
+    }
+
+    function validRequestId(value: unknown): value is string {
+        return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+    }
+
     function ownershipState(doc: unknown, memberId: string): OwnershipState {
-        if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validOwner(doc.owner) ||
+        if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validMember(doc.owner) ||
             typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
             doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256 ||
             doc.owner !== memberId && doc.targets.length !== 0) {
@@ -254,7 +270,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         }
         const seen = new Set<string>();
         const targets = doc.targets.map(target => {
-            if (!record(target) || Object.keys(target).length !== 2 || !validOwner(target.member) ||
+            if (!record(target) || Object.keys(target).length !== 2 || !validMember(target.member) ||
                 target.member === doc.owner || !validGeneration(target.generation) || seen.has(target.member)) {
                 throw new Error("Invalid ownership state");
             }
@@ -271,6 +287,42 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             throw new Error("Invalid ownership consent response");
         }
         return { memberId, targetGeneration: doc.target_generation, revision };
+    }
+
+    function timeoutState(doc: unknown): TimeoutState {
+        if (!record(doc) || Object.keys(doc).length !== 2 || !Array.isArray(doc.members) || !Array.isArray(doc.timeouts) ||
+            doc.members.length > 256 || doc.timeouts.length > 256) throw new Error("Invalid member timeout state");
+        const active = new Map<string, number>();
+        const members = doc.members.map(item => {
+            if (!record(item) || Object.keys(item).length !== 2) throw new Error("Invalid member timeout state");
+            const member = item.member, generation = item.generation;
+            if (!validMember(member) || !validGeneration(generation) || active.has(member)) {
+                throw new Error("Invalid member timeout state");
+            }
+            active.set(member, generation);
+            return { member, generation };
+        });
+        const seen = new Set<string>();
+        const timeouts = doc.timeouts.map(item => {
+            if (!record(item) || Object.keys(item).length !== 4) throw new Error("Invalid member timeout state");
+            const member = item.member, generation = item.generation, until = item.until, revision = item.revision;
+            if (!validMember(member) || !validGeneration(generation) || !validUntil(until) || !validRevision(revision) ||
+                active.get(member) !== generation || seen.has(member)) {
+                throw new Error("Invalid member timeout state");
+            }
+            seen.add(member);
+            return { member, generation, until, revision };
+        });
+        return { members, timeouts };
+    }
+
+    function timeoutResult(doc: unknown, target: string, expectedGeneration: number): TimeoutResult {
+        if (!record(doc) || Object.keys(doc).length !== 5 || doc.member_id !== target ||
+            !validGeneration(doc.target_generation) || doc.target_generation !== expectedGeneration ||
+            !validUntil(doc.until) || !validRevision(doc.revision) || typeof doc.retry !== "boolean") {
+            throw new Error("Invalid member timeout response");
+        }
+        return { memberId: target, targetGeneration: expectedGeneration, until: doc.until, revision: doc.revision, retry: doc.retry };
     }
 
     function currentMember(memberId: string): boolean {
@@ -329,6 +381,88 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             if (error instanceof ForbiddenResponse) return undefined;
             throw new Error("Ownership state request failed", { cause: error });
         }
+    }
+
+    async function timeouts(memberId: string): Promise<TimeoutState | undefined> {
+        if (!currentMember(memberId)) throw new Error("No member session");
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let response: Promise<unknown> | undefined;
+        if (!active!.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/moderation/timeouts", method: "GET", credential, signal: deadline, limit: 256 * 1024
+            });
+        }) || !response) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        try {
+            const result = await response;
+            if (status().state !== "active") throw new Error("No member session");
+            const state = timeoutState(result);
+            if (!currentMember(memberId)) throw new Error("No member session");
+            return state;
+        } catch (error) {
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw error;
+            }
+            if (error instanceof ForbiddenResponse) return undefined;
+            throw new Error("Member timeout state request failed", { cause: error });
+        }
+    }
+
+    function applyTimeout(memberId: string, target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid member timeout"));
+        if (typeof durationSeconds !== "number" || !Number.isSafeInteger(durationSeconds) ||
+            durationSeconds < 1 || durationSeconds > 2_419_200) {
+            return Promise.reject(new Error("Invalid member timeout"));
+        }
+        if (!validRequestId(requestId)) return Promise.reject(new Error("Invalid member timeout"));
+        if (timeoutRequest) return Promise.reject(new Error("Member timeout already in progress"));
+        const pending = (async (): Promise<TimeoutResult> => {
+            // The renderer supplies only a target and duration. Re-read the
+            // authoritative active generation before every mutation, even an
+            // explicit retry, and never invent or cache one.
+            const state = await timeouts(memberId);
+            if (!state) throw new Error("Member timeout was denied");
+            const candidate = state.members.find(entry => entry.member === target);
+            if (!candidate) throw new Error("Target is not an active member");
+            if (!currentMember(memberId)) throw new Error("No member session");
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            try {
+                if (!active!.use(credential => {
+                    response = driver.request(origin, {
+                        path: base + "/moderation/timeouts", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                        body: { target, target_generation: candidate.generation, duration_seconds: durationSeconds, request_id: requestId }
+                    });
+                }) || !response) {
+                    stop("expired");
+                    throw new Error("No member session");
+                }
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                const applied = timeoutResult(result, target, candidate.generation);
+                if (!currentMember(memberId)) throw new Error("No member session");
+                return applied;
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                if (error instanceof ForbiddenResponse) throw new Error("Member timeout was denied", { cause: error });
+                if (error instanceof NonceConflict) {
+                    throw new Error("Member timeout failed: stale target or request conflict", { cause: error });
+                }
+                throw new Error("Member timeout failed", { cause: error });
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (timeoutRequest === tracked) timeoutRequest = undefined;
+        });
+        timeoutRequest = tracked;
+        return tracked;
     }
 
     async function ownerCatalog(memberId: string): Promise<{ raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined> {
@@ -476,7 +610,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
     function transfer(memberId: string, target: string): Promise<OwnershipTransfer> {
         if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!validOwner(target) || target === memberId) return Promise.reject(new Error("Invalid ownership transfer"));
+        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid ownership transfer"));
         if (transferRequest) return Promise.reject(new Error("Ownership transfer already in progress"));
         const pending = (async () => {
             // Re-read the owner snapshot for every mutation. The renderer supplies
@@ -530,7 +664,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, watch, chat: () => {
+    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout, watch, chat: () => {
         const current = status();
         return current.state === "active" ? active?.chat : undefined;
     } };
@@ -631,6 +765,20 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.transfer(status.memberId, target);
+        },
+        timeouts(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.timeouts(status.memberId);
+        },
+        applyTimeout(sender: Sender, visit: string, target: string, durationSeconds: number, requestId: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

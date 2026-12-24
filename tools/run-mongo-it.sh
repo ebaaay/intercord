@@ -102,7 +102,9 @@ for test_name in \
     departure_strips_assignments_and_member_overwrites \
     history_and_post_use_channel_local_sequences \
     paginated_member_history_uses_sequences_and_keeps_departed_authors \
-    owner_can_replace_channel_catalog_and_restart_preserves_it; do
+    owner_can_replace_channel_catalog_and_restart_preserves_it \
+    durable_member_timeouts; do
+
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
             --test port -- --ignored --exact "$test_name" --color never | tee "$work/port-$test_name.result"

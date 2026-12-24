@@ -234,6 +234,39 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, config, "POST", @community <> "/moderation/timeouts") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- timeout_command(fields, session),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_timeout_result?(response, command) do
+      LiveFeed.publish_catalog(config.origin, config.community)
+
+      {:ok,
+       %{
+         member_id: response["member"],
+         target_generation: response["generation"],
+         until: response["until"],
+         revision: response["revision"],
+         retry: response["retry"]
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", @community <> "/moderation/timeouts") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, response} <- MemberStore.request(%{op: "timeouts", session: session}),
+         true <- valid_timeout_state?(response) do
+      {:ok, %{members: response["members"], timeouts: response["timeouts"]}}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", @community <> "/roles") do
     with {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "roles", session: session}),
@@ -629,6 +662,105 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp transfer_command(_, _), do: {:error, 422}
+
+  defp timeout_command(
+         %{
+           "target" => target,
+           "target_generation" => generation,
+           "duration_seconds" => duration,
+           "request_id" => request_id
+         } = fields,
+         session
+       )
+       when map_size(fields) == 4 and is_integer(generation) and generation in 1..@max_revision and
+              is_integer(duration) and duration in 1..2_419_200 and is_binary(request_id) do
+    if timeout_member?(target) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, request_id),
+      do:
+        {:ok,
+         %{
+           op: "apply_timeout",
+           session: session,
+           target: target,
+           target_generation: generation,
+           duration_seconds: duration,
+           request_id: request_id
+         }},
+      else: {:error, 422}
+  end
+
+  defp timeout_command(_, _), do: {:error, 422}
+
+  defp valid_timeout_result?(
+         %{
+           "member" => member,
+           "generation" => generation,
+           "until" => until,
+           "revision" => revision,
+           "retry" => retry
+         } = response,
+         %{target: target, target_generation: expected}
+       )
+       when map_size(response) == 5 and member == target and generation == expected and
+              is_integer(generation) and generation in 1..@max_revision and is_integer(until) and
+              until in 1..@max_revision and is_integer(revision) and revision in 0..@max_revision and
+              is_boolean(retry),
+       do: true
+
+  defp valid_timeout_result?(_, _), do: false
+
+  defp valid_timeout_state?(%{"members" => members, "timeouts" => timeouts} = state)
+       when map_size(state) == 2 and is_list(members) and is_list(timeouts) and
+              length(members) <= 256 and length(timeouts) <= 256 do
+    pairs = Enum.map(members, &timeout_member_pair/1)
+    entries = Enum.map(timeouts, &timeout_entry/1)
+
+    with true <- Enum.all?(pairs, &is_tuple/1),
+         true <-
+           length(Enum.uniq(Enum.map(pairs, fn {member, _generation} -> member end))) ==
+             length(members),
+         true <- Enum.all?(entries, &is_tuple/1),
+         true <-
+           length(Enum.uniq(Enum.map(entries, fn {member, _, _, _} -> member end))) ==
+             length(entries) do
+      active = Map.new(pairs)
+
+      Enum.all?(entries, fn {member, generation, _, _} ->
+        Map.get(active, member) == generation
+      end)
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_timeout_state?(_), do: false
+
+  defp timeout_member_pair(%{"member" => member, "generation" => generation} = entry)
+       when map_size(entry) == 2 and is_integer(generation) and generation in 1..@max_revision do
+    if timeout_member?(member), do: {member, generation}
+  end
+
+  defp timeout_member_pair(_), do: nil
+
+  defp timeout_entry(
+         %{
+           "member" => member,
+           "generation" => generation,
+           "until" => until,
+           "revision" => revision
+         } = entry
+       )
+       when map_size(entry) == 4 and is_integer(generation) and generation in 1..@max_revision and
+              is_integer(until) and until in 1..@max_revision and is_integer(revision) and
+              revision in 0..@max_revision do
+    if timeout_member?(member), do: {member, generation, until, revision}
+  end
+
+  defp timeout_entry(_), do: nil
+
+  defp timeout_member?(member) when is_binary(member),
+    do: Regex.match?(~r/\Am_[A-Za-z0-9_-]{43}\z/, member)
+
+  defp timeout_member?(_), do: false
 
   defp roles_command(
          %{

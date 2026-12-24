@@ -18,6 +18,46 @@ pub(super) struct CommunitySettings {
     pub icon: Option<String>,
 }
 
+pub(super) const MAX_MEMBER_VALUE: i64 = (1_i64 << 53) - 1;
+pub(super) const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
+const TIMEOUT_EVENT: &str = "timeout_applied";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TimeoutRecord {
+    pub member: String,
+    pub generation: i64,
+    pub until: i64,
+    pub revision: i64,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TimeoutReceipt {
+    pub actor: String,
+    pub actor_generation: i64,
+    pub target: String,
+    pub target_generation: i64,
+    pub duration_seconds: i64,
+    pub until: i64,
+    pub revision: i64,
+    pub request_id: String,
+}
+
+fn valid_pairwise_member(value: &str) -> bool {
+    value.len() == 45
+        && value.starts_with("m_")
+        && value[2..]
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn valid_request_id(value: &str) -> bool {
+    (1..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
 fn valid_text(value: &str, max: usize) -> bool {
     let trimmed = value.trim();
     !trimmed.is_empty()
@@ -306,6 +346,130 @@ pub(super) fn ownership<'a>(scope: Scope<'a>, row: &'a Document) -> Result<Owner
         generation,
         revision,
     })
+}
+
+pub(super) fn timeout_key(scope: Scope, member: &str) -> Document {
+    let mut id = key(scope);
+    id.insert("member", member);
+    id
+}
+
+pub(super) fn timeout(
+    scope: Scope,
+    member: &str,
+    row: &Document,
+) -> Result<TimeoutRecord, StoreError> {
+    if !valid_pairwise_member(member) {
+        return Err(Corrupt);
+    }
+    let expected = timeout_key(scope, member);
+    if row.len() != 5
+        || !row
+            .get_document("_id")
+            .is_ok_and(|id| id.iter().eq(expected.iter()))
+    {
+        return Err(Corrupt);
+    }
+    let generation = row.get_i64("generation").map_err(|_| Corrupt)?;
+    let until = row.get_i64("until").map_err(|_| Corrupt)?;
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    let request_id = row.get_str("requestId").map_err(|_| Corrupt)?;
+    if !(1..=MAX_MEMBER_VALUE).contains(&generation)
+        || !(1..=MAX_MEMBER_VALUE).contains(&until)
+        || !(0..=MAX_MEMBER_VALUE).contains(&revision)
+        || !valid_request_id(request_id)
+    {
+        return Err(Corrupt);
+    }
+    Ok(TimeoutRecord {
+        member: member.to_owned(),
+        generation,
+        until,
+        revision,
+        request_id: request_id.to_owned(),
+    })
+}
+
+pub(super) fn timeout_from_row(scope: Scope, row: &Document) -> Result<TimeoutRecord, StoreError> {
+    let id = row.get_document("_id").map_err(|_| Corrupt)?;
+    let member = id.get_str("member").map_err(|_| Corrupt)?;
+    timeout(scope, member, row)
+}
+
+pub(super) fn timeout_row(scope: Scope, record: &TimeoutRecord) -> Document {
+    doc! {
+        "_id": timeout_key(scope, &record.member),
+        "generation": record.generation,
+        "until": record.until,
+        "revision": record.revision,
+        "requestId": &record.request_id
+    }
+}
+
+pub(super) fn timeout_receipt_key(scope: Scope, request_id: &str) -> Document {
+    let mut id = key(scope);
+    id.insert("event", TIMEOUT_EVENT);
+    id.insert("request", request_id);
+    id
+}
+
+pub(super) fn timeout_receipt(
+    scope: Scope,
+    request_id: &str,
+    row: &Document,
+) -> Result<TimeoutReceipt, StoreError> {
+    let expected = timeout_receipt_key(scope, request_id);
+    if row.len() != 9
+        || !valid_request_id(request_id)
+        || !row
+            .get_document("_id")
+            .is_ok_and(|id| id.iter().eq(expected.iter()))
+        || row.get_str("event") != Ok(TIMEOUT_EVENT)
+    {
+        return Err(Corrupt);
+    }
+    let actor = row.get_str("actor").map_err(|_| Corrupt)?;
+    let actor_generation = row.get_i64("actorGeneration").map_err(|_| Corrupt)?;
+    let target = row.get_str("target").map_err(|_| Corrupt)?;
+    let target_generation = row.get_i64("targetGeneration").map_err(|_| Corrupt)?;
+    let duration_seconds = row.get_i64("durationSeconds").map_err(|_| Corrupt)?;
+    let until = row.get_i64("until").map_err(|_| Corrupt)?;
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    if !valid_pairwise_member(actor)
+        || !valid_pairwise_member(target)
+        || actor == target
+        || !(1..=MAX_MEMBER_VALUE).contains(&actor_generation)
+        || !(1..=MAX_MEMBER_VALUE).contains(&target_generation)
+        || !(1..=MAX_TIMEOUT_SECONDS).contains(&duration_seconds)
+        || !(1..=MAX_MEMBER_VALUE).contains(&until)
+        || !(0..=MAX_MEMBER_VALUE).contains(&revision)
+    {
+        return Err(Corrupt);
+    }
+    Ok(TimeoutReceipt {
+        actor: actor.to_owned(),
+        actor_generation,
+        target: target.to_owned(),
+        target_generation,
+        duration_seconds,
+        until,
+        revision,
+        request_id: request_id.to_owned(),
+    })
+}
+
+pub(super) fn timeout_receipt_row(scope: Scope, receipt: &TimeoutReceipt) -> Document {
+    doc! {
+        "_id": timeout_receipt_key(scope, &receipt.request_id),
+        "event": TIMEOUT_EVENT,
+        "actor": &receipt.actor,
+        "actorGeneration": receipt.actor_generation,
+        "target": &receipt.target,
+        "targetGeneration": receipt.target_generation,
+        "durationSeconds": receipt.duration_seconds,
+        "until": receipt.until,
+        "revision": receipt.revision
+    }
 }
 
 pub(super) fn member_from_row(scope: Scope, row: &Document) -> Result<(String, i64), StoreError> {

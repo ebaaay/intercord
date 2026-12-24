@@ -13,6 +13,7 @@ pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const ADMINISTRATOR: u64 = 1 << 3;
+pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
@@ -303,20 +304,47 @@ pub fn permissions(
     Ok(bits & required)
 }
 
-/// Whether the member's assigned roles include the administrator bit.
-pub fn administrator(config: &Config, member: Option<(&str, i64)>) -> bool {
+fn assigned_role_bits(config: &Config, member: Option<(&str, i64)>) -> u64 {
     let assigned = member.and_then(|(id, generation)| {
         config
             .assignments
             .iter()
             .find(|assignment| assignment.member == id && assignment.generation == generation)
     });
-    config.roles.iter().any(|role| {
-        role.permissions & ADMINISTRATOR != 0
-            && (role.id == "everyone"
+    config
+        .roles
+        .iter()
+        .filter(|role| {
+            role.id == "everyone"
                 || assigned
-                    .is_some_and(|assignment| assignment.role_ids.iter().any(|id| id == &role.id)))
-    })
+                    .is_some_and(|assignment| assignment.role_ids.iter().any(|id| id == &role.id))
+        })
+        .fold(0, |bits, role| bits | role.permissions)
+}
+
+/// Whether the member's assigned roles include the administrator bit.
+pub fn administrator(config: &Config, member: Option<(&str, i64)>) -> bool {
+    assigned_role_bits(config, member) & ADMINISTRATOR != 0
+}
+
+/// Whether an exact-generation member may perform member moderation.
+///
+/// The current owner is authorized only at the exact ownership generation.
+/// Other members need `ADMINISTRATOR` or `MODERATE_MEMBERS` from `@everyone`
+/// or an assigned role bound to their exact active generation. Role names are
+/// never consulted.
+pub fn can_moderate(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<(&str, i64)>,
+) -> bool {
+    let Some((id, generation)) = member else {
+        return false;
+    };
+    if owner == Some((id, generation)) {
+        return true;
+    }
+    assigned_role_bits(config, Some((id, generation))) & (ADMINISTRATOR | MODERATE_MEMBERS) != 0
 }
 
 #[cfg(test)]
@@ -649,6 +677,78 @@ mod tests {
             permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
             read
         );
+    }
+
+    #[test]
+    fn moderation_requires_an_exact_role_generation_or_owner_generation() {
+        let mut config = config();
+        config.roles[1].permissions = 0;
+        config.roles.push(Role {
+            id: "named-moderator".into(),
+            name: "Moderator".into(),
+            position: 2,
+            color: None,
+            hoist: false,
+            permissions: 0,
+        });
+        config.assignments[0].role_ids = vec!["member".into(), "named-moderator".into()];
+
+        // A role name alone is not authority.
+        assert!(!can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+
+        config.roles[2].permissions = MODERATE_MEMBERS;
+        assert!(can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+        assert!(!can_moderate(
+            &config,
+            Some((MEMBER, 2)),
+            Some(("m_owner", 1))
+        ));
+
+        config.roles[2].permissions = ADMINISTRATOR;
+        assert!(can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+
+        // The owner is recognized only by the exact owner generation.
+        config.roles[2].permissions = 0;
+        assert!(can_moderate(&config, Some((MEMBER, 1)), Some((MEMBER, 1))));
+        assert!(!can_moderate(&config, Some((MEMBER, 1)), Some((MEMBER, 2))));
+        assert!(!can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_other", 1))
+        ));
+        assert!(!can_moderate(&config, None, Some((MEMBER, 1))));
+    }
+
+    #[test]
+    fn moderate_members_is_discord_bit_40_not_manage_roles_bit_28() {
+        let mut config = config();
+        config.roles[1].permissions = 1_u64 << 28;
+        assert!(!can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+
+        config.roles[1].permissions = 1_u64 << 40;
+        assert!(can_moderate(
+            &config,
+            Some((MEMBER, 1)),
+            Some(("m_owner", 1))
+        ));
+        assert_eq!(MODERATE_MEMBERS, 1_u64 << 40);
+        assert_eq!(MODERATE_MEMBERS, 1_099_511_627_776);
     }
 
     #[test]

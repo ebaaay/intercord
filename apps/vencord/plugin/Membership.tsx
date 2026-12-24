@@ -4,7 +4,8 @@ import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common"
 import type { ReactNode } from "react";
 
 import {
-    membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer
+    membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
+    type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { record } from "./validation";
@@ -34,6 +35,51 @@ function transferResponse(doc: unknown, target: string): OwnershipTransfer {
     return { member: target, revision: doc.revision, retry: doc.retry };
 }
 
+function timeoutMember(value: unknown): value is string {
+    return typeof value === "string" && /^m_[A-Za-z0-9_-]{43}$/.test(value);
+}
+
+function timeoutInteger(value: unknown, minimum: number): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= 9_007_199_254_740_991;
+}
+
+function timeoutStateResponse(doc: unknown): TimeoutState {
+    if (!record(doc) || Object.keys(doc).length !== 2 || !Array.isArray(doc.members) || !Array.isArray(doc.timeouts) ||
+        doc.members.length > 256 || doc.timeouts.length > 256) throw new Error("Invalid member timeout state");
+    const active = new Map<string, number>();
+    const members = doc.members.map(item => {
+        if (!record(item) || Object.keys(item).length !== 2) throw new Error("Invalid member timeout state");
+        const member = item.member, generation = item.generation;
+        if (!timeoutMember(member) || !timeoutInteger(generation, 1) || active.has(member)) {
+            throw new Error("Invalid member timeout state");
+        }
+        active.set(member, generation);
+        return { member, generation };
+    });
+    const seen = new Set<string>();
+    const timeouts = doc.timeouts.map(item => {
+        if (!record(item) || Object.keys(item).length !== 4) throw new Error("Invalid member timeout state");
+        const member = item.member, generation = item.generation, until = item.until, revision = item.revision;
+        if (!timeoutMember(member) || !timeoutInteger(generation, 1) || !timeoutInteger(until, 1) ||
+            !timeoutInteger(revision, 0) || active.get(member) !== generation || seen.has(member)) {
+            throw new Error("Invalid member timeout state");
+        }
+        seen.add(member);
+        return { member, generation, until, revision };
+    });
+    return { members, timeouts };
+}
+
+function timeoutResultResponse(doc: unknown, target: string): TimeoutResult {
+    if (!record(doc) || Object.keys(doc).length !== 5 || doc.memberId !== target) {
+        throw new Error("Invalid member timeout response");
+    }
+    const targetGeneration = doc.targetGeneration, until = doc.until, revision = doc.revision, retry = doc.retry;
+    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(until, 1) || !timeoutInteger(revision, 0) ||
+        typeof retry !== "boolean") throw new Error("Invalid member timeout response");
+    return { memberId: target, targetGeneration, until, revision, retry };
+}
+
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -49,6 +95,8 @@ export interface MemberVisit {
     ownership: () => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
+    timeouts: () => Promise<TimeoutState | undefined>;
+    applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -190,6 +238,44 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             }
             return ownershipRequest;
         }
+        async function reconcileSession(error: unknown): Promise<never> {
+            if (current !== screen) throw error;
+            const next = await bridge.status(visit).catch(() => undefined);
+            if (current !== screen) throw error;
+            if (!next || next.state === "disconnected") {
+                disconnected();
+                throw error;
+            }
+            if (next.state === "expired") {
+                expired();
+                throw error;
+            }
+            if (next.state !== "active" || next.memberId !== memberId) {
+                disconnected();
+                throw error;
+            }
+            throw error;
+        }
+        async function readTimeouts(): Promise<TimeoutState | undefined> {
+            if (current !== screen) throw new Error("No member session");
+            try {
+                const result = await bridge.timeouts(visit);
+                if (current !== screen) throw new Error("No member session");
+                return result === undefined ? undefined : timeoutStateResponse(result);
+            } catch (error) {
+                return reconcileSession(error);
+            }
+        }
+        async function submitTimeout(target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
+            if (current !== screen) throw new Error("No member session");
+            try {
+                const result = await bridge.applyTimeout(visit, target, durationSeconds, requestId);
+                if (current !== screen) throw new Error("No member session");
+                return timeoutResultResponse(result, target);
+            } catch (error) {
+                return reconcileSession(error);
+            }
+        }
         const screen: View = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -286,6 +372,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     throw error;
                 });
             },
+            timeouts: readTimeouts,
+            applyTimeout: submitTimeout,
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);
