@@ -318,7 +318,6 @@ fn assert_counts(db: &Database, expected: &[(&str, u64)]) {
     }
 }
 
-
 fn persisted(db: &Database, posts: u64) {
     for (name, n) in [
         ("messages", posts),
