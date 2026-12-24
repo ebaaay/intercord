@@ -594,6 +594,8 @@ test("invalid historyPagination metadata fails membership observation without au
     assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { state: "failed" });
     assert.ok(requests.length > 0 && requests.every(request => request.method === "GET" && !request.auth));
     assert.equal(e.sender.listenerCount("destroyed"), 0);
+});
+
 const timeoutPath = base + "/moderation/timeouts";
 
 async function joinedThree(t, options = {}) {

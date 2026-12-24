@@ -1065,6 +1065,8 @@ test("a complete recent poll supersedes an older member page in either completio
         assert.equal(harness.calls.length, requests, scenario.name);
         harness.unmount();
     }
+});
+
 async function activeVisit(t, overrides = {}) {
     const ui = fixture(overrides);
     await setImmediate();
