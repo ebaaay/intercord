@@ -66,15 +66,17 @@ owned migration window and make any new format explicit.
 
 | Format | Exact layout | Domain | Semantics |
 | --- | --- | --- | --- |
-| `icp1` | Ordered claims `iss, aud, community_id, sub, jti, iat, exp, intent` | Ed25519 `icp1.` | Legacy; no `discord_id`; never invents a canonical ID |
+| `icp1` (unbound) | Ordered claims `iss, aud, community_id, sub, jti, iat, exp, intent` | Ed25519 `icp1.` | Pre-#165 legacy; no `discord_id`; never invents a canonical ID |
+| `icp1` (bound) | Ordered claims `iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` | Ed25519 `icp1.` | PR-165-era rollback format; carries the verified ID under the original domain |
 | `icp2` | Ordered claims `iss, aud, community_id, discord_id, sub, jti, iat, exp, intent` | Ed25519 `icp2.` | Canonical; requires a positive uint64 decimal Discord ID |
-| `ica1` | Exact array `[member, jti, issued, expires, revision]` | HMAC `ica1.` | Legacy; five elements; no canonical ID |
+| `ica1` (unbound) | Exact array `[member, jti, issued, expires, revision]` | HMAC `ica1.` | Pre-#165 legacy; five elements; no canonical ID |
+| `ica1` (bound) | Exact array `[member, discord_id, jti, issued, expires, revision]` | HMAC `ica1.` | PR-165-era rollback format; six elements; carries the verified ID |
 | `ica2` | Exact array `[member, discord_id, jti, issued, expires, revision]` | HMAC `ica2.` | Canonical; six elements; carries the verified ID |
 
 Verifiers must enforce exact claim order, array order and length, compact JSON,
 unpadded base64url and the separate signature/MAC domains. Reject cross-version
 keys, extra or missing fields, downgrade attempts and version substitution.
-Gateway retries and replays keep the selected version fixed. The worker gets
+Gateway retries and replays keep the selected format fixed. The worker gets
 `discord_id` only for canonical commands and uses the versioned replay digest
 `SHA256([op, 0, "icp2", 0, jti])`; a missing field selects legacy
 `recover`/`admit` with the original digest `SHA256([op, 0, jti])`. A present
@@ -94,8 +96,10 @@ not require a mapping for grants.
 3. Deploy the issuer emitting `icp2` last, after every gateway and supported
    client accepts the versioned handoff.
 
-To roll back while the dual-read window is open, switch the issuer back to
-legacy `icp1` emission first. Keep persisted `discord_id` mappings and the
+To roll back while the dual-read window is open, switch the issuer to the
+explicit bound `icp1` emission mode first when the deployed worker and client
+support PR-165-era claims. Use unbound `icp1` only for a pre-#165 issuer and
+gateway pair that cannot carry canonical IDs. Keep persisted `discord_id` mappings and the
 unique partial index. Never deploy a pre-canonical worker (pre-#165) that cannot read rows
 containing `discord_id`, and keep the legacy worker paths while legacy gateways
 can omit the field. Do not rewrite or downgrade already issued

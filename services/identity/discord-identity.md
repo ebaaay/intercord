@@ -60,7 +60,9 @@ Treat this as an atomic migration, not an in-place format change:
    pre-upgrade `ica1` offers working until they are upgraded or retired.
 
 To roll back safely while the dual-read window is open, switch the issuer back
-to legacy `icp1` emission first. Do not remove persisted `discord_id` mappings
+to the explicitly selected bound `icp1` emission mode when the deployed pair
+supports PR-165-era claims. Use unbound `icp1` only when rolling back to a
+pre-#165 pair. Do not remove persisted `discord_id` mappings
 or the unique partial index, and do not deploy a pre-canonical (pre-#165) worker
 that cannot read rows containing `discord_id`. Keep the legacy worker paths while
 legacy gateways can omit the field. A proof or offer already issued in the new
