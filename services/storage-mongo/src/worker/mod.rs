@@ -13,7 +13,7 @@ use super::{
     changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError, TransferOutcome,
 };
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
-use intercord_storage::roles::{self, Action, Assignment, Channel, Config, Overwrite, Role};
+use intercord_storage::roles::{self, Action, Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role};
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},
@@ -588,6 +588,19 @@ impl Worker<'_> {
             .enumerate()
             .map(|(index, channel)| {
                 let id = channel.id;
+                let forum = channel.forum.map(|forum| ForumConfig {
+                    guidelines: forum.guidelines,
+                    tags: forum
+                        .tags
+                        .into_iter()
+                        .map(|tag| ForumTag {
+                            id: tag.id,
+                            name: tag.name,
+                            required: tag.required,
+                            restricted: tag.restricted,
+                        })
+                        .collect(),
+                });
                 let overwrites = channel
                     .overwrites
                     .unwrap_or_default()
@@ -612,6 +625,7 @@ impl Worker<'_> {
                     slowmode_seconds: channel.slowmode.unwrap_or(0),
                     permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
                     overwrites,
+                    forum,
                 })
             })
             .collect::<Result<Vec<_>, Failure>>()?;
@@ -769,6 +783,23 @@ impl Worker<'_> {
                         })
                         .collect::<Result<Vec<_>, Failure>>()?
                 };
+                let forum = match channel.forum {
+                    Some(Some(forum)) => Some(ForumConfig {
+                        guidelines: forum.guidelines,
+                        tags: forum
+                            .tags
+                            .into_iter()
+                            .map(|tag| ForumTag {
+                                id: tag.id,
+                                name: tag.name,
+                                required: tag.required,
+                                restricted: tag.restricted,
+                            })
+                            .collect(),
+                    }),
+                    Some(None) => None,
+                    None => existing.and_then(|entry| entry.forum.clone()),
+                };
                 Ok(Channel {
                     id,
                     name,
@@ -779,6 +810,7 @@ impl Worker<'_> {
                     slowmode_seconds,
                     permissions_mode,
                     overwrites,
+                    forum,
                 })
             })
             .collect()
