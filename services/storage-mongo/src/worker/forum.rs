@@ -1,0 +1,1461 @@
+//! Durable community-public forum posts. A post, its starter message, nonce
+//! receipt, audit event and outbox event commit together. Exact retries never
+//! advance the scope counter. All forum IDs are host-local strings.
+use super::chat::{self, valid_content};
+use super::{
+    changed, corrupt, pairwise, rows, Channel, ClientSession, Config, DateTime, Document, Failure,
+    MongoResult, Reply, Store,
+};
+use intercord_storage::roles::{self, Action};
+use mongodb::bson::{doc, Bson};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+pub(super) const DEFAULT_LIMIT: usize = 20;
+pub(super) const MAX_LIMIT: usize = 50;
+const DETAIL_MESSAGES: i64 = 200;
+const MAX_CURSOR_CHARS: usize = 1024;
+const MAX_TITLE_CHARS: usize = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Sort {
+    Latest,
+    Created,
+}
+
+impl Sort {
+    pub(super) fn parse(value: Option<&str>) -> Option<Self> {
+        match value.unwrap_or("latest") {
+            "latest" => Some(Self::Latest),
+            "created" => Some(Self::Created),
+            _ => None,
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Latest => 0,
+            Self::Created => 1,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Latest),
+            1 => Some(Self::Created),
+            _ => None,
+        }
+    }
+
+    fn field(self) -> &'static str {
+        match self {
+            Self::Latest => "activityOrder",
+            Self::Created => "createdOrder",
+        }
+    }
+}
+
+pub(super) struct Access<'a> {
+    pub(super) config: &'a Config,
+    pub(super) owner: &'a str,
+    pub(super) owner_generation: i64,
+    pub(super) member: &'a str,
+    pub(super) generation: i64,
+}
+
+impl Access<'_> {
+    fn is_owner(&self) -> bool {
+        self.owner == self.member && self.owner_generation == self.generation
+    }
+
+    fn is_admin(&self) -> bool {
+        roles::administrator(self.config, Some((self.member, self.generation)))
+    }
+
+    fn is_moderator(&self) -> bool {
+        self.is_owner() || self.is_admin()
+    }
+}
+
+pub(super) struct PostRequest<'a> {
+    pub(super) channel: &'a str,
+    pub(super) nonce: &'a str,
+    pub(super) title: &'a str,
+    pub(super) tags: &'a [String],
+    pub(super) content: &'a str,
+}
+
+pub(super) struct ListRequest<'a> {
+    pub(super) channel: &'a str,
+    pub(super) tag: Option<&'a str>,
+    pub(super) sort: Sort,
+    pub(super) limit: usize,
+    pub(super) cursor: Option<&'a str>,
+}
+
+pub(super) struct ReplyRequest<'a> {
+    pub(super) thread: &'a str,
+    pub(super) nonce: &'a str,
+    pub(super) content: &'a str,
+}
+
+pub(super) struct UpdateRequest<'a> {
+    pub(super) thread: &'a str,
+    pub(super) nonce: &'a str,
+    pub(super) pinned: Option<bool>,
+    pub(super) locked: Option<bool>,
+    pub(super) archived: Option<bool>,
+}
+
+pub(super) fn valid_title(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_TITLE_CHARS
+        && !value.chars().any(|character| {
+            character.is_control()
+                || matches!(character, '\u{061c}' | '\u{200e}' | '\u{200f}')
+                || ('\u{202a}'..='\u{202e}').contains(&character)
+                || ('\u{2066}'..='\u{2069}').contains(&character)
+                || matches!(character, '\u{2028}' | '\u{2029}')
+        })
+}
+
+pub(super) fn valid_thread_id(value: &str) -> bool {
+    positive_local_id(value, "thread-")
+}
+
+fn positive_local_id(value: &str, prefix: &str) -> bool {
+    let Some(digits) = value.strip_prefix(prefix) else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.len() <= 19
+        && !digits.starts_with('0')
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.parse::<i64>().is_ok_and(|number| number > 0)
+}
+
+fn valid_message_id(value: &str) -> bool {
+    positive_local_id(value, "fmsg-")
+}
+
+fn basic_tags_valid(tags: &[String]) -> bool {
+    if tags.len() > 20 {
+        return false;
+    }
+    let mut seen = HashSet::new();
+    tags.iter()
+        .all(|tag| super::valid_id(tag) && seen.insert(tag.as_str()))
+}
+
+fn canonical_tags(tags: &[String]) -> Vec<String> {
+    let mut canonical = tags.to_vec();
+    canonical.sort();
+    canonical
+}
+
+fn channel_entry<'a>(config: &'a Config, id: &str) -> Option<&'a Channel> {
+    config.channels.iter().find(|entry| entry.id == id)
+}
+
+fn permissions(
+    config: &Config,
+    access: &Access<'_>,
+    channel: &str,
+    action: Action,
+) -> MongoResult<u64> {
+    roles::permissions(
+        config,
+        Some((access.member, access.generation)),
+        Some(access.owner),
+        channel,
+        action,
+    )
+    .map_err(|_| corrupt())
+}
+
+fn can_read(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoResult<bool> {
+    let bits = permissions(config, access, &channel.id, Action::History)?;
+    Ok(bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
+        == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY))
+}
+
+fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoResult<bool> {
+    let bits = permissions(config, access, &channel.id, Action::Send)?;
+    Ok(
+        bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+            == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES),
+    )
+}
+
+struct ThreadRow {
+    id: String,
+    channel: String,
+    title: String,
+    author: String,
+    tags: Vec<String>,
+    starter_seq: i64,
+    pinned: bool,
+    locked: bool,
+    archived: bool,
+    created_order: i64,
+    activity_order: i64,
+    created_at: DateTime,
+    activity_at: DateTime,
+    revision: i64,
+}
+
+struct MessageRow {
+    id: String,
+    author: String,
+    content: String,
+    created_at: DateTime,
+    starter: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cursor {
+    pinned: bool,
+    order: i64,
+    channel: String,
+    sort: Sort,
+    tag: Option<String>,
+    thread: String,
+}
+fn exact_key(row: &Document, expected: &Document) -> MongoResult<()> {
+    if row
+        .get_document("_id")
+        .is_ok_and(|found| found.iter().eq(expected))
+    {
+        Ok(())
+    } else {
+        Err(corrupt())
+    }
+}
+
+fn string_field<'a>(row: &'a Document, name: &str) -> MongoResult<&'a str> {
+    row.get_str(name).map_err(|_| corrupt())
+}
+
+fn timestamp(value: DateTime) -> MongoResult<String> {
+    chat::timestamp(value)
+}
+
+fn canonical_string(value: &Value) -> MongoResult<String> {
+    let serialized = serde_json::to_string(value).map_err(|_| corrupt())?;
+    let decoded: Value = serde_json::from_str(&serialized).map_err(|_| corrupt())?;
+    if &decoded != value {
+        return Err(corrupt());
+    }
+    Ok(serialized)
+}
+
+fn request_hash(value: &Value) -> MongoResult<String> {
+    let bytes = serde_json::to_vec(value).map_err(|_| corrupt())?;
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+fn with_replay(mut response: Value, replay: bool) -> MongoResult<Value> {
+    let object = response.as_object_mut().ok_or_else(corrupt)?;
+    if object.get("ok") != Some(&json!(true)) || object.contains_key("replay") {
+        return Err(corrupt());
+    }
+    object.insert("replay".to_owned(), json!(replay));
+    Ok(response)
+}
+
+fn read_bytes<'a>(bytes: &'a [u8], position: &mut usize, length: usize) -> Option<&'a [u8]> {
+    let end = position.checked_add(length)?;
+    let value = bytes.get(*position..end)?;
+    *position = end;
+    Some(value)
+}
+
+fn read_u8(bytes: &[u8], position: &mut usize) -> Option<u8> {
+    read_bytes(bytes, position, 1).map(|value| value[0])
+}
+
+fn encode_cursor(cursor: &Cursor) -> Option<String> {
+    if !sort_binding_valid(cursor) {
+        return None;
+    }
+    let order = u64::try_from(cursor.order).ok()?;
+    let channel = cursor.channel.as_bytes();
+    let tag = cursor.tag.as_deref().map(str::as_bytes);
+    let thread = cursor.thread.as_bytes();
+    let mut payload =
+        Vec::with_capacity(12 + channel.len() + tag.map_or(0, <[u8]>::len) + thread.len());
+    payload.push(u8::from(cursor.pinned));
+    payload.extend_from_slice(&order.to_be_bytes());
+    payload.push(u8::try_from(channel.len()).ok()?);
+    payload.extend_from_slice(channel);
+    payload.push(cursor.sort.code());
+    let tag = tag.unwrap_or(&[]);
+    payload.push(u8::try_from(tag.len()).ok()?);
+    payload.extend_from_slice(tag);
+    payload.push(u8::try_from(thread.len()).ok()?);
+    payload.extend_from_slice(thread);
+    Some(format!("vfc1.{}", hex::encode(payload)))
+}
+
+fn sort_binding_valid(cursor: &Cursor) -> bool {
+    (1..=128).contains(&cursor.channel.len())
+        && super::valid_id(&cursor.channel)
+        && cursor.tag.as_deref().is_none_or(super::valid_id)
+        && valid_thread_id(&cursor.thread)
+        && cursor.order >= 1
+}
+
+fn decode_cursor(token: &str) -> Option<Cursor> {
+    if token.len() > MAX_CURSOR_CHARS || !token.starts_with("vfc1.") {
+        return None;
+    }
+    let encoded = token.strip_prefix("vfc1.")?;
+    if encoded.is_empty()
+        || encoded.len() % 2 != 0
+        || !encoded
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let bytes = hex::decode(encoded).ok()?;
+    let mut position = 0;
+    let pinned = match read_u8(&bytes, &mut position)? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let raw_order = read_bytes(&bytes, &mut position, 8)?;
+    let order = i64::try_from(u64::from_be_bytes(raw_order.try_into().ok()?)).ok()?;
+    if order < 1 {
+        return None;
+    }
+    let channel_length = usize::from(read_u8(&bytes, &mut position)?);
+    if !(1..=128).contains(&channel_length) {
+        return None;
+    }
+    let channel = std::str::from_utf8(read_bytes(&bytes, &mut position, channel_length)?).ok()?;
+    if !super::valid_id(channel) {
+        return None;
+    }
+    let sort = Sort::from_code(read_u8(&bytes, &mut position)?)?;
+    let tag_length = usize::from(read_u8(&bytes, &mut position)?);
+    if tag_length > 128 {
+        return None;
+    }
+    let tag = if tag_length == 0 {
+        None
+    } else {
+        let raw = std::str::from_utf8(read_bytes(&bytes, &mut position, tag_length)?).ok()?;
+        if !super::valid_id(raw) {
+            return None;
+        }
+        Some(raw.to_owned())
+    };
+    let thread_length = usize::from(read_u8(&bytes, &mut position)?);
+    if !(1..=128).contains(&thread_length) {
+        return None;
+    }
+    let thread = std::str::from_utf8(read_bytes(&bytes, &mut position, thread_length)?).ok()?;
+    if !valid_thread_id(thread) || position != bytes.len() {
+        return None;
+    }
+    let cursor = Cursor {
+        pinned,
+        order,
+        channel: channel.to_owned(),
+        sort,
+        tag,
+        thread: thread.to_owned(),
+    };
+    (encode_cursor(&cursor).as_deref() == Some(token)).then_some(cursor)
+}
+
+fn decode_cursor_for(token: &str, channel: &str, sort: Sort, tag: Option<&str>) -> Option<Cursor> {
+    let cursor = decode_cursor(token)?;
+    (cursor.channel == channel && cursor.sort == sort && cursor.tag.as_deref() == tag)
+        .then_some(cursor)
+}
+
+fn order_tail(field: &str, cursor: &Cursor) -> Bson {
+    let mut less = Document::new();
+    less.insert(field, doc! { "$lt": cursor.order });
+    let mut equal = Document::new();
+    equal.insert(field, cursor.order);
+    equal.insert("_id.thread", doc! { "$lt": &cursor.thread });
+    Bson::Array(vec![Bson::Document(less), Bson::Document(equal)])
+}
+
+fn keyset(cursor: &Cursor, sort: Sort) -> Document {
+    if cursor.pinned {
+        let mut within = Document::new();
+        within.insert("pinned", true);
+        within.insert("$or", order_tail(sort.field(), cursor));
+        let mut result = Document::new();
+        result.insert(
+            "$or",
+            Bson::Array(vec![
+                Bson::Document(within),
+                Bson::Document(doc! { "pinned": false }),
+            ]),
+        );
+        result
+    } else {
+        let mut result = Document::new();
+        result.insert("pinned", false);
+        result.insert("$or", order_tail(sort.field(), cursor));
+        result
+    }
+}
+impl Store<'_> {
+    fn forum_key(&self) -> Document {
+        rows::key(self.scope)
+    }
+
+    fn thread_key(&self, thread: &str) -> Document {
+        let mut key = self.forum_key();
+        key.insert("thread", thread);
+        key
+    }
+
+    fn forum_message_key(&self, thread: &str, seq: i64) -> Document {
+        let mut key = self.thread_key(thread);
+        key.insert("seq", seq);
+        key
+    }
+
+    fn nonce_key(&self, operation: &str, target: &str, author: &str, nonce: &str) -> Document {
+        let mut key = self.forum_key();
+        key.insert("operation", operation);
+        key.insert("target", target);
+        key.insert("author", author);
+        key.insert("nonce", nonce);
+        key
+    }
+
+    fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
+        exact_key(row, &self.thread_key(thread))?;
+        if row.len() != 14 || !valid_thread_id(thread) {
+            return Err(corrupt());
+        }
+        let channel = string_field(row, "channel")?.to_owned();
+        let title = string_field(row, "title")?.to_owned();
+        let author = string_field(row, "author")?.to_owned();
+        let tags = row
+            .get_array("tags")
+            .map_err(|_| corrupt())?
+            .iter()
+            .map(|value| {
+                let tag = value.as_str().ok_or_else(corrupt)?.to_owned();
+                if !super::valid_id(&tag) {
+                    return Err(corrupt());
+                }
+                Ok(tag)
+            })
+            .collect::<MongoResult<Vec<_>>>()?;
+        let unique = tags.iter().collect::<HashSet<_>>();
+        let starter_seq = row.get_i64("starterSeq").map_err(|_| corrupt())?;
+        let pinned = row.get_bool("pinned").map_err(|_| corrupt())?;
+        let locked = row.get_bool("locked").map_err(|_| corrupt())?;
+        let archived = row.get_bool("archived").map_err(|_| corrupt())?;
+        let created_order = row.get_i64("createdOrder").map_err(|_| corrupt())?;
+        let activity_order = row.get_i64("activityOrder").map_err(|_| corrupt())?;
+        let created_at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        let activity_at = *row.get_datetime("activityAt").map_err(|_| corrupt())?;
+        let revision = row.get_i64("revision").map_err(|_| corrupt())?;
+        if !super::valid_id(&channel)
+            || !valid_title(&title)
+            || !pairwise(&author)
+            || tags.len() > 20
+            || unique.len() != tags.len()
+            || !valid_message_id(&format!("fmsg-{starter_seq}"))
+            || created_order < 1
+            || starter_seq != created_order.checked_add(1).unwrap_or(i64::MIN)
+            || activity_order < starter_seq
+            || revision < 0
+            || created_at.timestamp_millis() < 0
+            || activity_at.timestamp_millis() < created_at.timestamp_millis()
+        {
+            return Err(corrupt());
+        }
+        Ok(ThreadRow {
+            id: thread.to_owned(),
+            channel,
+            title,
+            author,
+            tags,
+            starter_seq,
+            pinned,
+            locked,
+            archived,
+            created_order,
+            activity_order,
+            created_at,
+            activity_at,
+            revision,
+        })
+    }
+
+    fn parse_message(
+        &self,
+        row: &Document,
+        thread: &ThreadRow,
+        seq: i64,
+        starter: bool,
+    ) -> MongoResult<MessageRow> {
+        exact_key(row, &self.forum_message_key(&thread.id, seq))?;
+        let author = string_field(row, "author")?.to_owned();
+        let content = string_field(row, "content")?.to_owned();
+        let created_at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        let stored_starter = row.get_bool("starter").map_err(|_| corrupt())?;
+        if row.len() != 5
+            || seq < 1
+            || !pairwise(&author)
+            || !valid_content(&content)
+            || created_at.timestamp_millis() < 0
+            || stored_starter != starter
+        {
+            return Err(corrupt());
+        }
+        Ok(MessageRow {
+            id: format!("fmsg-{seq}"),
+            author,
+            content,
+            created_at,
+            starter,
+        })
+    }
+
+    fn message_value(&self, message: &MessageRow) -> MongoResult<Value> {
+        Ok(json!({
+            "id": message.id,
+            "authorId": message.author,
+            "content": message.content,
+            "createdAt": timestamp(message.created_at)?
+        }))
+    }
+
+    fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
+        Ok(json!({
+            "id": thread.id,
+            "channelId": thread.channel,
+            "title": thread.title,
+            "authorId": thread.author,
+            "tags": thread.tags,
+            "starterId": format!("fmsg-{}", thread.starter_seq),
+            "pinned": thread.pinned,
+            "locked": thread.locked,
+            "archived": thread.archived,
+            "createdAt": timestamp(thread.created_at)?,
+            "activityAt": timestamp(thread.activity_at)?
+        }))
+    }
+
+    fn load_thread(
+        &self,
+        session: &mut ClientSession,
+        thread: &str,
+    ) -> MongoResult<Option<ThreadRow>> {
+        if !valid_thread_id(thread) {
+            return Ok(None);
+        }
+        let Some(row) = self.read(session, "forum_threads", self.thread_key(thread))? else {
+            return Ok(None);
+        };
+        Ok(Some(self.parse_thread(&row, thread)?))
+    }
+
+    fn load_forum_message(
+        &self,
+        session: &mut ClientSession,
+        thread: &ThreadRow,
+        seq: i64,
+    ) -> MongoResult<MessageRow> {
+        let starter = seq == thread.starter_seq;
+        let row = self
+            .read(
+                session,
+                "forum_messages",
+                self.forum_message_key(&thread.id, seq),
+            )?
+            .ok_or_else(corrupt)?;
+        self.parse_message(&row, thread, seq, starter)
+    }
+
+    fn starter(&self, session: &mut ClientSession, thread: &ThreadRow) -> MongoResult<MessageRow> {
+        let starter = self.load_forum_message(session, thread, thread.starter_seq)?;
+        if !starter.starter
+            || starter.author != thread.author
+            || starter.created_at.timestamp_millis() != thread.created_at.timestamp_millis()
+        {
+            return Err(corrupt());
+        }
+        Ok(starter)
+    }
+
+    fn list_starter(&self, session: &mut ClientSession, thread: &ThreadRow) -> MongoResult<Value> {
+        let starter = self.starter(session, thread)?;
+        Ok(json!({
+            "id": starter.id,
+            "authorId": starter.author,
+            "content": starter.content,
+            "createdAt": timestamp(starter.created_at)?
+        }))
+    }
+
+    fn found_channel<'a>(
+        &self,
+        config: &'a Config,
+        channel: &str,
+        access: &Access<'_>,
+        send: bool,
+    ) -> MongoResult<Result<&'a Channel, Failure>> {
+        let Some(entry) = channel_entry(config, channel) else {
+            return Ok(Err(Failure::Denied));
+        };
+        if entry.kind != "forum" || entry.forum.is_none() {
+            return Ok(Err(Failure::Denied));
+        }
+        let permitted = if send {
+            can_send(config, access, entry)?
+        } else {
+            can_read(config, access, entry)?
+        };
+        Ok(if permitted {
+            Ok(entry)
+        } else {
+            Err(Failure::Denied)
+        })
+    }
+
+    fn read_receipt(
+        &self,
+        session: &mut ClientSession,
+        key: Document,
+    ) -> MongoResult<Option<(String, String, Value)>> {
+        let Some(row) = self.read(session, "forum_nonces", key)? else {
+            return Ok(None);
+        };
+        if row.len() != 3 {
+            return Err(corrupt());
+        }
+        let hash = string_field(&row, "hash")?.to_owned();
+        if hash.len() != 64
+            || hash
+                .bytes()
+                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+        {
+            return Err(corrupt());
+        }
+        let stored = string_field(&row, "response")?.to_owned();
+        let response: Value = serde_json::from_str(&stored).map_err(|_| corrupt())?;
+        if canonical_string(&response)? != stored {
+            return Err(corrupt());
+        }
+        Ok(Some((hash, stored, response)))
+    }
+
+    fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
+        let object = response.as_object().ok_or_else(corrupt)?;
+        if object.get("ok") != Some(&json!(true))
+            || object.contains_key("replay")
+            || object.len() != keys.len() + 1
+            || keys.iter().any(|key| !object.contains_key(*key))
+        {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    fn write_nonce(
+        &self,
+        session: &mut ClientSession,
+        key: Document,
+        hash: &str,
+        response: &Value,
+    ) -> MongoResult<()> {
+        let stored = canonical_string(response)?;
+        self.db
+            .collection::<Document>("forum_nonces")
+            .insert_one(doc! { "_id": key, "hash": hash, "response": stored })
+            .session(&mut *session)
+            .run()?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_audit_outbox(
+        &self,
+        session: &mut ClientSession,
+        id: Document,
+        event: &str,
+        order: i64,
+        actor: &str,
+        generation: i64,
+        channel: &str,
+        thread: &str,
+        detail: Document,
+        now: DateTime,
+    ) -> MongoResult<()> {
+        let mut audit = doc! {
+            "_id": &id,
+            "event": event,
+            "actor": actor,
+            "actorGeneration": generation,
+            "channel": channel,
+            "thread": thread,
+            "createdAt": now
+        };
+        let mut outbox = doc! {
+            "_id": &id,
+            "type": event,
+            "order": order,
+            "actor": actor,
+            "actorGeneration": generation,
+            "channel": channel,
+            "thread": thread,
+            "createdAt": now
+        };
+        for (key, value) in detail.iter() {
+            audit.insert(key.clone(), value.clone());
+            outbox.insert(key.clone(), value.clone());
+        }
+        self.db
+            .collection::<Document>("audit")
+            .insert_one(audit)
+            .session(&mut *session)
+            .run()?;
+        self.db
+            .collection::<Document>("outbox")
+            .insert_one(outbox)
+            .session(&mut *session)
+            .run()?;
+        Ok(())
+    }
+
+    fn normalize_tags(
+        &self,
+        entry: &Channel,
+        requested: &[String],
+        moderator: bool,
+    ) -> Result<Vec<String>, Failure> {
+        let forum = entry.forum.as_ref().ok_or(Failure::Denied)?;
+        if requested.len() > forum.tags.len() || !basic_tags_valid(requested) {
+            return Err(Failure::Invalid);
+        }
+        let seen = requested.iter().map(String::as_str).collect::<HashSet<_>>();
+        for tag in requested {
+            let Some(config) = forum.tags.iter().find(|config| config.id == *tag) else {
+                return Err(Failure::Invalid);
+            };
+            if config.restricted && !moderator {
+                return Err(Failure::Denied);
+            }
+        }
+        if forum
+            .tags
+            .iter()
+            .any(|tag| tag.required && !seen.contains(tag.id.as_str()))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok(forum
+            .tags
+            .iter()
+            .filter(|tag| seen.contains(tag.id.as_str()))
+            .map(|tag| tag.id.clone())
+            .collect())
+    }
+
+    fn thread_doc(&self, thread: &ThreadRow) -> Document {
+        doc! {
+            "_id": self.thread_key(&thread.id),
+            "channel": &thread.channel,
+            "title": &thread.title,
+            "author": &thread.author,
+            "tags": &thread.tags,
+            "starterSeq": thread.starter_seq,
+            "pinned": thread.pinned,
+            "locked": thread.locked,
+            "archived": thread.archived,
+            "createdOrder": thread.created_order,
+            "activityOrder": thread.activity_order,
+            "createdAt": thread.created_at,
+            "activityAt": thread.activity_at,
+            "revision": thread.revision
+        }
+    }
+
+    pub(super) fn forum_post(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        request: PostRequest<'_>,
+    ) -> MongoResult<Reply> {
+        let entry = match self.found_channel(access.config, request.channel, access, true)? {
+            Ok(entry) => entry,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !super::valid_id(request.nonce)
+            || !valid_title(request.title)
+            || !valid_content(request.content)
+            || !basic_tags_valid(request.tags)
+        {
+            return Ok(Err(Failure::Invalid));
+        }
+        let requested = canonical_tags(request.tags);
+        let hash = request_hash(&json!({
+            "channel": request.channel,
+            "content": request.content,
+            "tags": requested,
+            "title": request.title
+        }))?;
+        let nonce_key = self.nonce_key("post", request.channel, access.member, request.nonce);
+        let seen = self.counter(session)?;
+        if let Some((stored_hash, _stored, response)) =
+            self.read_receipt(session, nonce_key.clone())?
+        {
+            Self::verify_receipt_shape(&response, &["thread", "starter"])?;
+            if stored_hash != hash {
+                return Ok(Err(Failure::Conflict));
+            }
+            let thread_id = response["thread"]["id"].as_str().ok_or_else(corrupt)?;
+            let thread = self.load_thread(session, thread_id)?.ok_or_else(corrupt)?;
+            let starter = self.starter(session, &thread)?;
+            let stored_tags = thread
+                .tags
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>();
+            let expected_tags = request
+                .tags
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>();
+            if thread.channel != request.channel
+                || thread.author != access.member
+                || thread.title != request.title
+                || stored_tags != expected_tags
+                || starter.content != request.content
+                || response["thread"]["channelId"].as_str() != Some(request.channel)
+                || response["thread"]["authorId"].as_str() != Some(access.member)
+                || response["thread"]["title"].as_str() != Some(request.title)
+                || response["starter"]["id"].as_str() != Some(starter.id.as_str())
+                || response["starter"]["authorId"].as_str() != Some(access.member)
+                || response["starter"]["content"].as_str() != Some(request.content)
+            {
+                return Err(corrupt());
+            }
+            return Ok(Ok(with_replay(response, true)?));
+        }
+        let tags = match self.normalize_tags(entry, request.tags, access.is_moderator()) {
+            Ok(tags) => tags,
+            Err(error) => return Ok(Err(error)),
+        };
+        let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
+        let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
+        let thread_id = format!("thread-{created_order}");
+        let now = DateTime::now();
+        let starter = MessageRow {
+            id: format!("fmsg-{starter_seq}"),
+            author: access.member.to_owned(),
+            content: request.content.to_owned(),
+            created_at: now,
+            starter: true,
+        };
+        let thread = ThreadRow {
+            id: thread_id.clone(),
+            channel: entry.id.clone(),
+            title: request.title.to_owned(),
+            author: access.member.to_owned(),
+            tags,
+            starter_seq,
+            pinned: false,
+            locked: false,
+            archived: false,
+            created_order,
+            activity_order: starter_seq,
+            created_at: now,
+            activity_at: now,
+            revision: 0,
+        };
+        let summary = self.thread_value(&thread)?;
+        let starter_value = self.message_value(&starter)?;
+        let core = json!({"ok": true, "thread": summary, "starter": starter_value});
+        self.advance(session, seen, doc! {"next": 2_i64})?;
+        self.db
+            .collection::<Document>("forum_threads")
+            .insert_one(self.thread_doc(&thread))
+            .session(&mut *session)
+            .run()?;
+        self.db
+            .collection::<Document>("forum_messages")
+            .insert_one(doc! {
+                "_id": self.forum_message_key(&thread_id, starter_seq),
+                "author": &starter.author,
+                "content": &starter.content,
+                "createdAt": now,
+                "starter": true
+            })
+            .session(&mut *session)
+            .run()?;
+        self.write_nonce(session, nonce_key, &hash, &core)?;
+        let mut audit_id = self.forum_key();
+        audit_id.insert("event", "forum_post_created");
+        audit_id.insert("thread", &thread_id);
+        self.write_audit_outbox(
+            session,
+            audit_id,
+            "forum_post_created",
+            created_order,
+            access.member,
+            access.generation,
+            &entry.id,
+            &thread_id,
+            doc! {"starterId": &starter.id},
+            now,
+        )?;
+        Ok(Ok(with_replay(core, false)?))
+    }
+
+    pub(super) fn forum_list(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        request: ListRequest<'_>,
+    ) -> MongoResult<Reply> {
+        let entry = match self.found_channel(access.config, request.channel, access, false)? {
+            Ok(entry) => entry,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !(1..=MAX_LIMIT).contains(&request.limit)
+            || request.tag.is_some_and(|tag| !super::valid_id(tag))
+        {
+            return Ok(Err(Failure::Invalid));
+        }
+        if let Some(tag) = request.tag {
+            if !entry
+                .forum
+                .as_ref()
+                .is_some_and(|forum| forum.tags.iter().any(|item| item.id == tag))
+            {
+                return Ok(Err(Failure::Invalid));
+            }
+        }
+        let cursor = match request.cursor {
+            Some(token) => {
+                match decode_cursor_for(token, request.channel, request.sort, request.tag) {
+                    Some(cursor) => Some(cursor),
+                    None => return Ok(Err(Failure::Invalid)),
+                }
+            }
+            None => None,
+        };
+        let _ = self.counter(session)?;
+        let mut conditions = vec![doc! {
+            "_id.origin": self.scope.origin,
+            "_id.community": self.scope.community_id,
+            "channel": request.channel,
+            "archived": false
+        }];
+        if let Some(tag) = request.tag {
+            conditions.push(doc! {"tags": tag});
+        }
+        if let Some(cursor) = &cursor {
+            conditions.push(keyset(cursor, request.sort));
+        }
+        let filter = if conditions.len() == 1 {
+            conditions.pop().unwrap()
+        } else {
+            doc! {"$and": conditions}
+        };
+        let mut cursor = self
+            .db
+            .collection::<Document>("forum_threads")
+            .find(filter)
+            .sort(doc! {
+                "pinned": -1,
+                request.sort.field(): -1,
+                "_id.thread": -1
+            })
+            .limit(i64::try_from(request.limit + 1).map_err(|_| corrupt())?)
+            .session(&mut *session)
+            .run()?;
+        let mut threads = Vec::new();
+        let mut thread_rows = Vec::new();
+        while let Some(row) = cursor.next(session) {
+            let row = row?;
+            let key = row
+                .get_document("_id")
+                .map_err(|_| corrupt())?
+                .get_str("thread")
+                .map_err(|_| corrupt())?
+                .to_owned();
+            let thread = self.load_thread(session, &key)?.ok_or_else(corrupt)?;
+            if thread.archived || thread.channel != request.channel {
+                return Err(corrupt());
+            }
+            let starter = self.list_starter(session, &thread)?;
+            let mut item = self.thread_value(&thread)?;
+            item.as_object_mut()
+                .ok_or_else(corrupt)?
+                .insert("starter".to_owned(), starter);
+            thread_rows.push(thread);
+            threads.push(item);
+        }
+        let has_more = threads.len() > request.limit;
+        threads.truncate(request.limit);
+        thread_rows.truncate(request.limit);
+        let next_cursor = if has_more {
+            let last = thread_rows.pop().ok_or_else(corrupt)?;
+            let value = Cursor {
+                pinned: last.pinned,
+                order: match request.sort {
+                    Sort::Latest => last.activity_order,
+                    Sort::Created => last.created_order,
+                },
+                channel: request.channel.to_owned(),
+                sort: request.sort,
+                tag: request.tag.map(str::to_owned),
+                thread: last.id,
+            };
+            Some(encode_cursor(&value).ok_or_else(corrupt)?)
+        } else {
+            None
+        };
+        Ok(Ok(json!({
+            "ok": true,
+            "threads": threads,
+            "nextCursor": next_cursor
+        })))
+    }
+
+    pub(super) fn forum_thread(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        thread_id: &str,
+    ) -> MongoResult<Reply> {
+        let Some(thread) = self.load_thread(session, thread_id)? else {
+            return Ok(Err(Failure::Denied));
+        };
+        match self.found_channel(access.config, &thread.channel, access, false)? {
+            Ok(_) => {}
+            Err(error) => return Ok(Err(error)),
+        }
+        let _ = self.counter(session)?;
+        let mut cursor = self
+            .db
+            .collection::<Document>("forum_messages")
+            .find(doc! {
+                "_id.origin": self.scope.origin,
+                "_id.community": self.scope.community_id,
+                "_id.thread": thread_id,
+                "_id.seq": {"$gte": 1_i64}
+            })
+            .sort(doc! {"_id.seq": 1})
+            .limit(DETAIL_MESSAGES)
+            .session(&mut *session)
+            .run()?;
+        let mut messages = Vec::new();
+        let mut previous = 0_i64;
+        while let Some(row) = cursor.next(session) {
+            let row = row?;
+            let seq = row
+                .get_document("_id")
+                .map_err(|_| corrupt())?
+                .get_i64("seq")
+                .map_err(|_| corrupt())?;
+            if previous != 0 && seq <= previous {
+                return Err(corrupt());
+            }
+            previous = seq;
+            let message = self.parse_message(&row, &thread, seq, seq == thread.starter_seq)?;
+            messages.push(self.message_value(&message)?);
+        }
+        if messages.is_empty() {
+            return Err(corrupt());
+        }
+        let starter = self.starter(session, &thread)?;
+        if messages[0]["id"].as_str() != Some(starter.id.as_str()) {
+            return Err(corrupt());
+        }
+        Ok(Ok(json!({
+            "ok": true,
+            "thread": self.thread_value(&thread)?,
+            "messages": messages
+        })))
+    }
+
+    pub(super) fn forum_reply(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        request: ReplyRequest<'_>,
+    ) -> MongoResult<Reply> {
+        if !valid_thread_id(request.thread)
+            || !super::valid_id(request.nonce)
+            || !valid_content(request.content)
+        {
+            return Ok(Err(Failure::Invalid));
+        }
+        let Some(mut thread) = self.load_thread(session, request.thread)? else {
+            return Ok(Err(Failure::Denied));
+        };
+        let entry = match self.found_channel(access.config, &thread.channel, access, true)? {
+            Ok(entry) => entry,
+            Err(error) => return Ok(Err(error)),
+        };
+        let hash = request_hash(&json!({
+            "content": request.content,
+            "thread": request.thread
+        }))?;
+        let nonce_key = self.nonce_key("reply", request.thread, access.member, request.nonce);
+        let seen = self.counter(session)?;
+        if let Some((stored_hash, _stored, response)) =
+            self.read_receipt(session, nonce_key.clone())?
+        {
+            Self::verify_receipt_shape(&response, &["thread", "message"])?;
+            if stored_hash != hash {
+                return Ok(Err(Failure::Conflict));
+            }
+            if response["thread"]["id"].as_str() != Some(request.thread)
+                || response["message"]["authorId"].as_str() != Some(access.member)
+            {
+                return Err(corrupt());
+            }
+            let message_id = response["message"]["id"].as_str().ok_or_else(corrupt)?;
+            let seq = message_id
+                .strip_prefix("fmsg-")
+                .and_then(|digits| digits.parse::<i64>().ok())
+                .filter(|seq| *seq > 0)
+                .ok_or_else(corrupt)?;
+            let message = self.load_forum_message(session, &thread, seq)?;
+            if message.starter
+                || message.author != access.member
+                || message.content != request.content
+                || response["thread"]["id"].as_str() != Some(request.thread)
+                || response["thread"]["channelId"].as_str() != Some(thread.channel.as_str())
+                || response["message"]["id"].as_str() != Some(message.id.as_str())
+                || response["message"]["authorId"].as_str() != Some(access.member)
+                || response["message"]["content"].as_str() != Some(request.content)
+            {
+                return Err(corrupt());
+            }
+            return Ok(Ok(with_replay(response, true)?));
+        }
+        if thread.locked || thread.archived {
+            return Ok(Err(Failure::Denied));
+        }
+        let seq = seen.checked_add(1).ok_or_else(corrupt)?;
+        let previous_revision = thread.revision;
+        let now = DateTime::from_millis(
+            DateTime::now()
+                .timestamp_millis()
+                .max(thread.activity_at.timestamp_millis()),
+        );
+        thread.activity_order = seq;
+        thread.activity_at = now;
+        thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
+        let message = MessageRow {
+            id: format!("fmsg-{seq}"),
+            author: access.member.to_owned(),
+            content: request.content.to_owned(),
+            created_at: now,
+            starter: false,
+        };
+        let summary = self.thread_value(&thread)?;
+        let message_value = self.message_value(&message)?;
+        let core = json!({"ok": true, "thread": summary, "message": message_value});
+        self.advance(session, seen, doc! {"next": 1_i64})?;
+        changed(
+            self.db
+                .collection::<Document>("forum_threads")
+                .replace_one(
+                    doc! {
+                        "_id": self.thread_key(&thread.id),
+                        "revision": previous_revision
+                    },
+                    self.thread_doc(&thread),
+                )
+                .session(&mut *session)
+                .run()?,
+        )?;
+        self.db
+            .collection::<Document>("forum_messages")
+            .insert_one(doc! {
+                "_id": self.forum_message_key(&thread.id, seq),
+                "author": &message.author,
+                "content": &message.content,
+                "createdAt": now,
+                "starter": false
+            })
+            .session(&mut *session)
+            .run()?;
+        self.write_nonce(session, nonce_key, &hash, &core)?;
+        let mut audit_id = self.forum_key();
+        audit_id.insert("event", "forum_reply_created");
+        audit_id.insert("thread", &thread.id);
+        audit_id.insert("message", &message.id);
+        self.write_audit_outbox(
+            session,
+            audit_id,
+            "forum_reply_created",
+            seq,
+            access.member,
+            access.generation,
+            &entry.id,
+            &thread.id,
+            doc! {"messageId": &message.id},
+            now,
+        )?;
+        Ok(Ok(with_replay(core, false)?))
+    }
+
+    pub(super) fn forum_update(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        request: UpdateRequest<'_>,
+    ) -> MongoResult<Reply> {
+        if !valid_thread_id(request.thread)
+            || !super::valid_id(request.nonce)
+            || (request.pinned.is_none() && request.locked.is_none() && request.archived.is_none())
+        {
+            return Ok(Err(Failure::Invalid));
+        }
+        let Some(mut thread) = self.load_thread(session, request.thread)? else {
+            return Ok(Err(Failure::Denied));
+        };
+        let Some(entry) = channel_entry(access.config, &thread.channel) else {
+            return Ok(Err(Failure::Denied));
+        };
+        if entry.kind != "forum" || entry.forum.is_none() || !access.is_moderator() {
+            return Ok(Err(Failure::Denied));
+        }
+        let mut payload = Map::new();
+        payload.insert("thread".to_owned(), json!(request.thread));
+        if let Some(pinned) = request.pinned {
+            payload.insert("pinned".to_owned(), json!(pinned));
+        }
+        if let Some(locked) = request.locked {
+            payload.insert("locked".to_owned(), json!(locked));
+        }
+        if let Some(archived) = request.archived {
+            payload.insert("archived".to_owned(), json!(archived));
+        }
+        let hash = request_hash(&Value::Object(payload))?;
+        let nonce_key = self.nonce_key("update", request.thread, access.member, request.nonce);
+        let seen = self.counter(session)?;
+        if let Some((stored_hash, _stored, response)) =
+            self.read_receipt(session, nonce_key.clone())?
+        {
+            Self::verify_receipt_shape(&response, &["thread"])?;
+            if stored_hash != hash {
+                return Ok(Err(Failure::Conflict));
+            }
+            let stored_id = response["thread"]["id"].as_str().ok_or_else(corrupt)?;
+            if stored_id != request.thread {
+                return Err(corrupt());
+            }
+            let stored_thread = self.load_thread(session, stored_id)?.ok_or_else(corrupt)?;
+            if response["thread"]["channelId"].as_str() != Some(stored_thread.channel.as_str())
+                || request
+                    .pinned
+                    .is_some_and(|value| response["thread"]["pinned"].as_bool() != Some(value))
+                || request
+                    .locked
+                    .is_some_and(|value| response["thread"]["locked"].as_bool() != Some(value))
+                || request
+                    .archived
+                    .is_some_and(|value| response["thread"]["archived"].as_bool() != Some(value))
+            {
+                return Err(corrupt());
+            }
+            return Ok(Ok(with_replay(response, true)?));
+        }
+
+        let previous_revision = thread.revision;
+        if let Some(pinned) = request.pinned {
+            thread.pinned = pinned;
+        }
+        if let Some(locked) = request.locked {
+            thread.locked = locked;
+        }
+        if let Some(archived) = request.archived {
+            thread.archived = archived;
+        }
+        thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
+        let order = seen.checked_add(1).ok_or_else(corrupt)?;
+        let now = DateTime::from_millis(
+            DateTime::now()
+                .timestamp_millis()
+                .max(thread.activity_at.timestamp_millis()),
+        );
+        let summary = self.thread_value(&thread)?;
+        let core = json!({"ok": true, "thread": summary});
+        self.advance(session, seen, doc! {"next": 1_i64})?;
+        changed(
+            self.db
+                .collection::<Document>("forum_threads")
+                .replace_one(
+                    doc! {
+                        "_id": self.thread_key(&thread.id),
+                        "revision": previous_revision
+                    },
+                    self.thread_doc(&thread),
+                )
+                .session(&mut *session)
+                .run()?,
+        )?;
+        self.write_nonce(session, nonce_key, &hash, &core)?;
+        let mut audit_id = self.forum_key();
+        audit_id.insert("event", "forum_thread_updated");
+        audit_id.insert("thread", &thread.id);
+        audit_id.insert("revision", thread.revision);
+        self.write_audit_outbox(
+            session,
+            audit_id,
+            "forum_thread_updated",
+            order,
+            access.member,
+            access.generation,
+            &entry.id,
+            &thread.id,
+            doc! {
+                "pinned": thread.pinned,
+                "locked": thread.locked,
+                "archived": thread.archived
+            },
+            now,
+        )?;
+        Ok(Ok(with_replay(core, false)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_local_identifiers_are_bounded_and_never_snowflakes() {
+        assert!(valid_thread_id("thread-1"));
+        assert!(valid_thread_id("thread-9223372036854775807"));
+        assert!(valid_message_id("fmsg-1"));
+        for bad in [
+            "",
+            "thread-0",
+            "thread-01",
+            "thread-9223372036854775808",
+            "thread--1",
+            "thread-1a",
+            "123456789012345678",
+            "fmsg-1",
+        ] {
+            assert!(!valid_thread_id(bad), "accepted {bad}");
+        }
+        for bad in [
+            "",
+            "fmsg-0",
+            "fmsg-01",
+            "fmsg-9223372036854775808",
+            "thread-1",
+        ] {
+            assert!(!valid_message_id(bad), "accepted {bad}");
+        }
+        assert!(!valid_message_id(&format!("fmsg-{}", "9".repeat(20))));
+    }
+
+    #[test]
+    fn title_bounds_control_characters_and_bidi() {
+        assert!(valid_title("A question"));
+        assert!(valid_title(&"x".repeat(100)));
+        assert!(!valid_title(&"x".repeat(101)));
+        assert!(!valid_title(" \t\n "));
+        for bad in ["a\u{0}b", "a\nb", "a\u{202e}b", "a\u{2066}b", "a\u{2028}b"] {
+            assert!(!valid_title(bad), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn cursors_round_trip_and_bind_the_query() {
+        let cursor = Cursor {
+            pinned: true,
+            order: 42,
+            channel: "help".into(),
+            sort: Sort::Latest,
+            tag: Some("bug".into()),
+            thread: "thread-7".into(),
+        };
+        let encoded = encode_cursor(&cursor).unwrap();
+        assert!(encoded.starts_with("vfc1."));
+        assert_eq!(decode_cursor(&encoded), Some(cursor.clone()));
+        assert_eq!(
+            decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug")),
+            Some(cursor.clone())
+        );
+        assert!(decode_cursor_for(&encoded, "other", Sort::Latest, Some("bug")).is_none());
+        assert!(decode_cursor_for(&encoded, "help", Sort::Created, Some("bug")).is_none());
+        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, None).is_none());
+        assert!(decode_cursor(&encoded.replace("vfc1.", "VFC1.")).is_none());
+        assert!(decode_cursor(&encoded.to_uppercase()).is_none());
+        assert!(decode_cursor("vfc1.").is_none());
+        assert!(decode_cursor("vfc1.00").is_none());
+        let invalid = Cursor { order: 0, ..cursor };
+        assert!(encode_cursor(&invalid).is_none());
+        assert_eq!(Sort::parse(None), Some(Sort::Latest));
+        assert_eq!(Sort::parse(Some("created")), Some(Sort::Created));
+        assert!(Sort::parse(Some("oldest")).is_none());
+    }
+
+    #[test]
+    fn keyset_moves_strictly_after_pinned_and_unpinned_rows() {
+        let pinned = Cursor {
+            pinned: true,
+            order: 7,
+            channel: "help".into(),
+            sort: Sort::Latest,
+            tag: None,
+            thread: "thread-2".into(),
+        };
+        assert_eq!(
+            keyset(&pinned, Sort::Latest),
+            doc! { "$or": [
+                { "pinned": true, "$or": [
+                    { "activityOrder": { "$lt": 7_i64 } },
+                    { "activityOrder": 7_i64, "_id.thread": { "$lt": "thread-2" } }
+                ]},
+                { "pinned": false }
+            ]}
+        );
+        let unpinned = Cursor {
+            pinned: false,
+            sort: Sort::Created,
+            ..pinned
+        };
+        assert_eq!(
+            keyset(&unpinned, Sort::Created),
+            doc! {
+                "pinned": false,
+                "$or": [
+                    { "createdOrder": { "$lt": 7_i64 } },
+                    { "createdOrder": 7_i64, "_id.thread": { "$lt": "thread-2" } }
+                ]
+            }
+        );
+    }
+
+    #[test]
+    fn requested_tags_are_unique_and_canonicalized_as_a_set() {
+        assert!(basic_tags_valid(&["bug".into(), "help".into()]));
+        assert!(!basic_tags_valid(&["bug".into(), "bug".into()]));
+        assert!(!basic_tags_valid(&["bad id".into()]));
+        assert!(!basic_tags_valid(&vec!["tag".to_owned(); 21]));
+        assert_eq!(
+            canonical_tags(&["help".into(), "bug".into()]),
+            vec!["bug".to_owned(), "help".to_owned()]
+        );
+    }
+}

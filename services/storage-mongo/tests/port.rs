@@ -190,6 +190,135 @@ fn message_sequences(page: &Value) -> Vec<i64> {
         .collect()
 }
 
+fn forum_post(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    title: &str,
+    tags: &[&str],
+    content: &str,
+) -> Value {
+    json!({"op":"forum_post","session":hash(seed),"channel":channel,"title":title,
+        "tags":tags,"content":content,"nonce":nonce})
+}
+
+fn forum_list(seed: &str, channel: &str) -> Value {
+    json!({"op":"forum_list","session":hash(seed),"channel":channel})
+}
+
+fn forum_list_page(
+    seed: &str,
+    channel: &str,
+    tag: Option<&str>,
+    sort: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = json!({"op":"forum_list","session":hash(seed),"channel":channel});
+    if let Some(tag) = tag {
+        body["tag"] = json!(tag);
+    }
+    if let Some(sort) = sort {
+        body["sort"] = json!(sort);
+    }
+    if let Some(limit) = limit {
+        body["limit"] = json!(limit);
+    }
+    if let Some(cursor) = cursor {
+        body["cursor"] = json!(cursor);
+    }
+    body
+}
+
+fn forum_thread(seed: &str, thread: &str) -> Value {
+    json!({"op":"forum_thread","session":hash(seed),"thread":thread})
+}
+
+fn forum_reply(seed: &str, thread: &str, nonce: &str, content: &str) -> Value {
+    json!({"op":"forum_reply","session":hash(seed),"thread":thread,"nonce":nonce,
+        "content":content})
+}
+
+fn forum_update(
+    seed: &str,
+    thread: &str,
+    nonce: &str,
+    pinned: Option<bool>,
+    locked: Option<bool>,
+    archived: Option<bool>,
+) -> Value {
+    let mut body = json!({"op":"forum_update","session":hash(seed),"thread":thread,"nonce":nonce});
+    if let Some(value) = pinned {
+        body["pinned"] = json!(value);
+    }
+    if let Some(value) = locked {
+        body["locked"] = json!(value);
+    }
+    if let Some(value) = archived {
+        body["archived"] = json!(value);
+    }
+    body
+}
+
+fn replace_channels(seed: &str, revision: i64, channels: Value) -> Value {
+    json!({"op":"replace_channels","session":hash(seed),"revision":revision,
+        "channels":channels})
+}
+
+fn forum_tags(entries: &[(&str, &str, bool, bool)]) -> Value {
+    Value::Array(
+        entries
+            .iter()
+            .map(|(id, name, required, restricted)| {
+                json!({"id":id,"name":name,"required":required,"restricted":restricted})
+            })
+            .collect(),
+    )
+}
+
+fn forum_channels(guidelines: &str, tags: Value) -> Value {
+    json!([
+        {"id":"general","name":"general","type":"text","parentId":null,
+         "position":0,"topic":"Community chat","slowmode":0,"overwrites":[]},
+        {"id":"help","name":"Help","type":"forum","parentId":null,
+         "position":1,"topic":"Questions","slowmode":0,"overwrites":[],
+         "forum":{"guidelines":guidelines,"tags":tags}}
+    ])
+}
+
+fn thread_ids(list: &Value) -> Vec<String> {
+    list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn counter_next(db: &Database) -> i64 {
+    db.collection::<Document>("chat_counters")
+        .find_one(doc! {"_id": key()})
+        .run()
+        .checked()
+        .unwrap()
+        .get_i64("next")
+        .unwrap()
+}
+
+fn assert_counts(db: &Database, expected: &[(&str, u64)]) {
+    for (name, count) in expected {
+        assert_eq!(
+            db.collection::<Document>(name)
+                .count_documents(doc! {})
+                .run()
+                .checked(),
+            *count,
+            "collection {name}"
+        );
+    }
+}
+
+
 fn persisted(db: &Database, posts: u64) {
     for (name, n) in [
         ("messages", posts),
@@ -1794,5 +1923,1025 @@ fn durable_member_timeouts() {
             .run()
             .checked(),
         0
+    );
+}
+
+fn forum_catalog_fixture() -> Value {
+    let chapters = forum_tags(&[
+        ("bug", "Bug", false, false),
+        ("question", "Question", false, false),
+        ("verified", "Verified", false, true),
+    ]);
+    json!({
+        "op":"replace_channels","session":hash("forum-owner"),"revision":1,
+        "channels":forum_channels("Read the guidelines before posting.", chapters)
+    })
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn durable_forum_posts_replies_and_lifecycle() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let admin = format!("m_{}", "c".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "forum-owner", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&member, "forum-member", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&admin, "forum-admin", Some(0)))["revision"] == 1);
+
+    // Grant one ordinary member the administrator bit; the other stays an
+    // ordinary member with the default @everyone send permission.
+    let roles = json!({
+        "op":"replace_roles","session":hash("forum-owner"),"revision":0,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"admin","name":"Admin","position":1,"color":null,"hoist":false,"permissions":"8"}
+        ],
+        "assignments":[{"member":admin,"generation":1,"roleIds":["admin"]}],
+        "channels":[{"id":"general","overwrites":[]}]
+    });
+    assert_eq!(port.send(roles), json!({"ok":true,"revision":1}));
+
+    // Forum configuration is owner-only channel metadata.
+    let editor = json!({
+        "op":"replace_channels","session":hash("forum-member"),"revision":1,
+        "channels":forum_channels("Member edited.", forum_tags(&[("bug","Bug",false,false)]))
+    });
+    port.reject(editor, "denied");
+    assert_eq!(
+        port.send(forum_catalog_fixture()),
+        json!({"ok":true,"revision":2})
+    );
+
+    // The directory carries the forum metadata, keeps canSend false for the
+    // parent, and never invents a synthetic latestMessageId for a forum.
+    let directory = port.send(json!({"op":"channels","session":hash("forum-member")}));
+    assert_eq!(directory["revision"], 2);
+    let help = directory["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "help")
+        .unwrap();
+    assert_eq!(help["type"], "forum");
+    assert_eq!(help["canSend"], false);
+    assert!(help.get("latestMessageId").is_none());
+    assert_eq!(
+        help["forum"],
+        json!({
+            "guidelines":"Read the guidelines before posting.",
+            "tags":[
+                {"id":"bug","name":"Bug","required":false,"restricted":false},
+                {"id":"question","name":"Question","required":false,"restricted":false},
+                {"id":"verified","name":"Verified","required":false,"restricted":true}
+            ]
+        })
+    );
+
+    // Direct text-channel primitives reject forum parents; forum commands
+    // reject text channels.
+    let mut legacy = post("forum-member", "legacy");
+    legacy["channel"] = json!("help");
+    port.reject(legacy, "denied");
+    port.reject(
+        json!({"op":"history","session":hash("forum-member"),"channel":"help"}),
+        "denied",
+    );
+    port.reject(
+        json!({"op":"history_page","session":hash("forum-member"),"channel":"help"}),
+        "denied",
+    );
+    port.reject(
+        forum_post(
+            "forum-member",
+            "general",
+            "wrong-channel",
+            "Title",
+            &[],
+            "body",
+        ),
+        "denied",
+    );
+
+    // A member post atomically creates host-local thread/fmsg IDs plus the
+    // starter, nonce, audit and outbox rows, consuming two fence slots.
+    let first = port.send(forum_post(
+        "forum-member",
+        "help",
+        "first-post",
+        "How do I fix this?",
+        &["bug"],
+        "The bug details.",
+    ));
+    assert_eq!(first["ok"], true);
+    assert_eq!(first["replay"], false);
+    assert_eq!(first["thread"]["id"], "thread-1");
+    assert_eq!(first["thread"]["channelId"], "help");
+    assert_eq!(first["thread"]["title"], "How do I fix this?");
+    assert_eq!(first["thread"]["authorId"], member);
+    assert_eq!(first["thread"]["tags"], json!(["bug"]));
+    assert_eq!(first["thread"]["starterId"], "fmsg-2");
+    assert_eq!(first["thread"]["pinned"], false);
+    assert_eq!(first["thread"]["locked"], false);
+    assert_eq!(first["thread"]["archived"], false);
+    assert_eq!(first["starter"]["id"], "fmsg-2");
+    assert_eq!(first["starter"]["authorId"], member);
+    assert_eq!(first["starter"]["content"], "The bug details.");
+    assert_eq!(first["thread"]["createdAt"], first["starter"]["createdAt"]);
+    assert_eq!(counter_next(&fixture.database()), 2);
+    let db = fixture.database();
+    assert_counts(
+        &db,
+        &[
+            ("forum_threads", 1),
+            ("forum_messages", 1),
+            ("forum_nonces", 1),
+            ("outbox", 1),
+        ],
+    );
+    let outbox = db
+        .collection::<Document>("outbox")
+        .find_one(doc! {"type":"forum_post_created"})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(outbox.get_i64("order"), Ok(1));
+    assert_eq!(outbox.get_str("thread"), Ok("thread-1"));
+    assert_eq!(outbox.get_str("channel"), Ok("help"));
+    assert_eq!(outbox.get_str("actor"), Ok(member.as_str()));
+    let audit = db
+        .collection::<Document>("audit")
+        .find_one(doc! {"event":"forum_post_created"})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(audit.get_str("starterId"), Ok("fmsg-2"));
+
+    // Exact retry returns the same receipt without new writes or fence moves.
+    let retry = port.send(forum_post(
+        "forum-member",
+        "help",
+        "first-post",
+        "How do I fix this?",
+        &["bug"],
+        "The bug details.",
+    ));
+    assert_eq!(retry["replay"], true);
+    assert_eq!(retry["thread"], first["thread"]);
+    assert_eq!(retry["starter"], first["starter"]);
+    assert_eq!(counter_next(&fixture.database()), 2);
+    assert_counts(
+        &db,
+        &[
+            ("forum_threads", 1),
+            ("forum_messages", 1),
+            ("forum_nonces", 1),
+            ("outbox", 1),
+        ],
+    );
+    port.reject(
+        forum_post(
+            "forum-member",
+            "help",
+            "first-post",
+            "Changed title",
+            &["bug"],
+            "The bug details.",
+        ),
+        "conflict",
+    );
+
+    // A reply bumps activity and its exact retry survives locking/archiving.
+    let reply = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "reply-1",
+        "First reply.",
+    ));
+    assert_eq!(reply["replay"], false);
+    assert_eq!(reply["message"]["id"], "fmsg-3");
+    assert_eq!(reply["message"]["authorId"], member);
+    assert_eq!(reply["message"]["content"], "First reply.");
+    assert_eq!(reply["thread"]["id"], "thread-1");
+    assert!(
+        reply["thread"]["activityAt"].as_str().unwrap()
+            >= first["thread"]["activityAt"].as_str().unwrap()
+    );
+    assert_eq!(counter_next(&fixture.database()), 3);
+    let reply_retry = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "reply-1",
+        "First reply.",
+    ));
+    assert_eq!(reply_retry["replay"], true);
+    assert_eq!(reply_retry["message"], reply["message"]);
+    assert_eq!(counter_next(&fixture.database()), 3);
+    port.reject(
+        forum_reply("forum-member", "thread-1", "reply-1", "Changed reply."),
+        "conflict",
+    );
+
+    let detail = port.send(forum_thread("forum-member", "thread-1"));
+    assert_eq!(detail["thread"]["id"], "thread-1");
+    assert_eq!(
+        detail["messages"],
+        json!([first["starter"], reply["message"]])
+    );
+
+    // Ordinary members cannot change lifecycle; the owner and an
+    // administrator can. Locked and archived threads reject fresh replies.
+    port.reject(
+        forum_update(
+            "forum-member",
+            "thread-1",
+            "member-pin",
+            Some(true),
+            None,
+            None,
+        ),
+        "denied",
+    );
+    let pinned = port.send(forum_update(
+        "forum-owner",
+        "thread-1",
+        "owner-pin",
+        Some(true),
+        None,
+        None,
+    ));
+    assert_eq!(pinned["replay"], false);
+    assert_eq!(pinned["thread"]["pinned"], true);
+    assert_eq!(counter_next(&fixture.database()), 4);
+
+    let archived = port.send(forum_update(
+        "forum-admin",
+        "thread-1",
+        "admin-archive",
+        None,
+        None,
+        Some(true),
+    ));
+    assert_eq!(archived["thread"]["archived"], true);
+    port.reject(
+        forum_reply("forum-member", "thread-1", "reply-archive", "Denied."),
+        "denied",
+    );
+    let archived_replay = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "reply-1",
+        "First reply.",
+    ));
+    assert_eq!(archived_replay["replay"], true);
+    let archived_list = port.send(forum_list("forum-member", "help"));
+    assert!(archived_list["threads"].as_array().unwrap().is_empty());
+    assert_eq!(
+        port.send(forum_thread("forum-member", "thread-1"))["messages"],
+        json!([first["starter"], reply["message"]])
+    );
+
+    let locked = port.send(forum_update(
+        "forum-owner",
+        "thread-1",
+        "owner-unarchive-lock",
+        None,
+        Some(true),
+        Some(false),
+    ));
+    assert_eq!(locked["thread"]["archived"], false);
+    assert_eq!(locked["thread"]["locked"], true);
+    port.reject(
+        forum_reply("forum-member", "thread-1", "reply-locked", "Denied."),
+        "denied",
+    );
+    let unlocked = port.send(forum_update(
+        "forum-owner",
+        "thread-1",
+        "owner-unlock",
+        None,
+        Some(false),
+        None,
+    ));
+    assert_eq!(unlocked["thread"]["locked"], false);
+    assert_eq!(counter_next(&fixture.database()), 7);
+    let second_reply = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "reply-2",
+        "Second reply.",
+    ));
+    assert_eq!(second_reply["message"]["id"], "fmsg-8");
+    assert_eq!(counter_next(&fixture.database()), 8);
+
+    // Owner-configured required and restricted tags are enforced, while an
+    // administrator may use restricted tags.
+    let required_tags = forum_tags(&[
+        ("bug", "Bug", true, false),
+        ("question", "Question", false, false),
+        ("verified", "Verified", false, true),
+    ]);
+    assert_eq!(
+        port.send(replace_channels(
+            "forum-owner",
+            2,
+            forum_channels("Read the guidelines before posting.", required_tags),
+        )),
+        json!({"ok":true,"revision":3})
+    );
+    port.reject(
+        forum_post(
+            "forum-member",
+            "help",
+            "missing-required",
+            "No tag",
+            &[],
+            "Body.",
+        ),
+        "invalid",
+    );
+    port.reject(
+        forum_post(
+            "forum-member",
+            "help",
+            "restricted-tag",
+            "Restricted",
+            &["bug", "verified"],
+            "Body.",
+        ),
+        "denied",
+    );
+    port.reject(
+        forum_post(
+            "forum-member",
+            "help",
+            "unknown-tag",
+            "Unknown",
+            &["nope"],
+            "Body.",
+        ),
+        "invalid",
+    );
+    let second = port.send(forum_post(
+        "forum-member",
+        "help",
+        "second-post",
+        "Second post",
+        &["bug"],
+        "Second body.",
+    ));
+    assert_eq!(second["thread"]["id"], "thread-9");
+    assert_eq!(second["starter"]["id"], "fmsg-10");
+    let admin_post = port.send(forum_post(
+        "forum-admin",
+        "help",
+        "admin-post",
+        "Admin post",
+        &["bug", "verified"],
+        "Admin body.",
+    ));
+    assert_eq!(admin_post["thread"]["id"], "thread-11");
+    assert_eq!(admin_post["starter"]["id"], "fmsg-12");
+    assert_eq!(admin_post["thread"]["tags"], json!(["bug", "verified"]));
+
+    // Channel metadata survives a role replacement that only edits overwrites.
+    let role_edit = json!({
+        "op":"replace_roles","session":hash("forum-owner"),"revision":3,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"admin","name":"Admin","position":1,"color":null,"hoist":false,"permissions":"8"}
+        ],
+        "assignments":[{"member":admin,"generation":1,"roleIds":["admin"]}],
+        "channels":[{"id":"general","overwrites":[]}]
+    });
+    assert_eq!(port.send(role_edit), json!({"ok":true,"revision":4}));
+    let roles_view = port.send(json!({"op":"roles","session":hash("forum-owner")}));
+    assert_eq!(roles_view["channels"][1]["type"], "forum");
+    assert_eq!(
+        roles_view["channels"][1]["forum"]["guidelines"],
+        "Read the guidelines before posting."
+    );
+
+    // Exactly one audit and outbox row per successful forum operation, and
+    // the counter fence reflects every accepted mutation.
+    assert_eq!(counter_next(&fixture.database()), 12);
+    assert_counts(
+        &db,
+        &[
+            ("forum_threads", 3),
+            ("forum_messages", 5),
+            ("forum_nonces", 9),
+            ("outbox", 9),
+        ],
+    );
+    for event in [
+        "forum_post_created",
+        "forum_reply_created",
+        "forum_thread_updated",
+    ] {
+        let expected = match event {
+            "forum_post_created" => 3,
+            "forum_reply_created" => 2,
+            _ => 4,
+        };
+        assert_eq!(
+            db.collection::<Document>("outbox")
+                .count_documents(doc! {"type":event})
+                .run()
+                .checked(),
+            expected
+        );
+        assert_eq!(
+            db.collection::<Document>("audit")
+                .count_documents(doc! {"event":event})
+                .run()
+                .checked(),
+            expected
+        );
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn forum_listing_filters_sorts_and_binds_cursors() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "forum-owner", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&member, "forum-member", Some(0)))["revision"] == 1);
+    let tags = forum_tags(&[
+        ("bug", "Bug", false, false),
+        ("help", "Help", false, false),
+        ("question", "Question", false, false),
+    ]);
+    assert_eq!(
+        port.send(replace_channels(
+            "forum-owner",
+            0,
+            forum_channels("Listing guidelines.", tags)
+        )),
+        json!({"ok":true,"revision":1})
+    );
+
+    let thread_ids_for = |port: &mut Port, requests: &[(&str, &str, &[&str])]| -> Vec<String> {
+        requests
+            .iter()
+            .map(|(nonce, title, tags)| {
+                let response = port.send(forum_post(
+                    "forum-member",
+                    "help",
+                    nonce,
+                    title,
+                    tags,
+                    &format!("body for {title}"),
+                ));
+                assert_eq!(response["ok"], true, "post {nonce}: {response}");
+                response["thread"]["id"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+
+    let mut ids = thread_ids_for(
+        &mut port,
+        &[
+            ("p1", "Alpha", &["bug"]),
+            ("p2", "Bravo", &["help"]),
+            ("p3", "Charlie", &["bug", "help"]),
+        ],
+    );
+    let t1 = ids.remove(0);
+    let t2 = ids.remove(0);
+    let t3 = ids.remove(0);
+    assert_eq!(
+        (t1.as_str(), t2.as_str(), t3.as_str()),
+        ("thread-1", "thread-3", "thread-5")
+    );
+
+    // Pinning t2 moves it to the front of every list regardless of sort.
+    assert_eq!(
+        port.send(forum_update(
+            "forum-owner",
+            &t2,
+            "pin-bravo",
+            Some(true),
+            None,
+            None,
+        ))["thread"]["pinned"],
+        true
+    );
+    let later = thread_ids_for(
+        &mut port,
+        &[("p4", "Delta", &["bug"]), ("p5", "Echo", &["help"])],
+    );
+    let t4 = later[0].clone();
+    let t5 = later[1].clone();
+    assert_eq!(
+        port.send(forum_update(
+            "forum-owner",
+            &t3,
+            "archive-charlie",
+            None,
+            None,
+            Some(true),
+        ))["thread"]["archived"],
+        true
+    );
+    let tail = thread_ids_for(&mut port, &[("p6", "Foxtrot", &["bug"])]);
+    let t6 = tail[0].clone();
+    assert_eq!(
+        (t4.as_str(), t5.as_str(), t6.as_str()),
+        ("thread-8", "thread-10", "thread-13")
+    );
+    assert_eq!(
+        port.send(forum_reply(
+            "forum-member",
+            &t1,
+            "bump-alpha",
+            "Latest activity."
+        ))["message"]["id"],
+        "fmsg-15"
+    );
+
+    // Default latest order is pinned-first, then activity descending, with
+    // archived posts omitted and each summary carrying its starter.
+    let default = port.send(forum_list("forum-member", "help"));
+    assert_eq!(
+        thread_ids(&default),
+        vec![t2.clone(), t1.clone(), t6.clone(), t5.clone(), t4.clone()]
+    );
+    assert_eq!(default["nextCursor"], Value::Null);
+    assert_eq!(default["threads"][0]["starter"]["id"], "fmsg-4");
+    assert_eq!(
+        default["threads"][1]["starter"]["content"],
+        "body for Alpha"
+    );
+    assert!(default["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|thread| thread["id"] != t3));
+
+    // Explicit created order keeps pinned first and sorts the rest by created.
+    let created = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        None,
+        Some("created"),
+        None,
+        None,
+    ));
+    assert_eq!(
+        thread_ids(&created),
+        vec![t2.clone(), t6.clone(), t5.clone(), t4.clone(), t1.clone()]
+    );
+    assert_eq!(created["nextCursor"], Value::Null);
+
+    // Keyset pagination never repeats or skips rows across pages.
+    for (sort, expected_pages) in [
+        (
+            "latest",
+            vec![
+                vec![t2.clone(), t1.clone()],
+                vec![t6.clone(), t5.clone()],
+                vec![t4.clone()],
+            ],
+        ),
+        (
+            "created",
+            vec![
+                vec![t2.clone(), t6.clone()],
+                vec![t5.clone(), t4.clone()],
+                vec![t1.clone()],
+            ],
+        ),
+    ] {
+        let mut cursor: Option<String> = None;
+        let mut seen: Vec<String> = Vec::new();
+        for expected in &expected_pages {
+            let page = port.send(forum_list_page(
+                "forum-member",
+                "help",
+                None,
+                Some(sort),
+                Some(2),
+                cursor.as_deref(),
+            ));
+            assert_eq!(&thread_ids(&page), expected, "sort {sort}");
+            seen.extend(thread_ids(&page));
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert!(cursor.is_none(), "sort {sort} must terminate");
+        assert_eq!(seen.len(), 5);
+        let mut unique = seen.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 5);
+    }
+
+    // Tag filters narrow the same ordering and reject unknown tags.
+    let bug_page = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        Some("bug"),
+        None,
+        Some(2),
+        None,
+    ));
+    assert_eq!(thread_ids(&bug_page), vec![t1.clone(), t6.clone()]);
+    let bug_cursor = bug_page["nextCursor"].as_str().unwrap().to_owned();
+    let bug_next = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        Some("bug"),
+        None,
+        Some(2),
+        Some(&bug_cursor),
+    ));
+    assert_eq!(thread_ids(&bug_next), vec![t4.clone()]);
+    assert_eq!(bug_next["nextCursor"], Value::Null);
+    let help_list = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        Some("help"),
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(thread_ids(&help_list), vec![t2.clone(), t5.clone()]);
+    let empty = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        Some("question"),
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(empty["threads"], json!([]));
+    assert_eq!(empty["nextCursor"], Value::Null);
+    port.reject(
+        forum_list_page("forum-member", "help", Some("missing"), None, None, None),
+        "invalid",
+    );
+
+    // A cursor is bound to its channel, sort, and tag filter.
+    port.reject(
+        forum_list_page(
+            "forum-member",
+            "help",
+            Some("help"),
+            None,
+            Some(2),
+            Some(&bug_cursor),
+        ),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page(
+            "forum-member",
+            "help",
+            None,
+            None,
+            Some(2),
+            Some(&bug_cursor),
+        ),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page(
+            "forum-member",
+            "help",
+            Some("bug"),
+            Some("created"),
+            Some(2),
+            Some(&bug_cursor),
+        ),
+        "invalid",
+    );
+    let tampered = bug_cursor.replace("68656c70", "68656c6c");
+    assert_ne!(tampered, bug_cursor);
+    port.reject(
+        forum_list_page(
+            "forum-member",
+            "help",
+            Some("bug"),
+            None,
+            Some(2),
+            Some(&tampered),
+        ),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page(
+            "forum-member",
+            "help",
+            Some("bug"),
+            None,
+            Some(2),
+            Some("vfc1.00"),
+        ),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page("forum-member", "help", None, None, Some(0), None),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page("forum-member", "help", None, None, Some(51), None),
+        "invalid",
+    );
+    port.reject(
+        forum_list_page("forum-member", "help", None, Some("oldest"), None, None),
+        "invalid",
+    );
+
+    // Archived threads stay readable by exact detail but never reappear in a
+    // list, and non-forum channels reject forum listing.
+    let archived = port.send(forum_thread("forum-member", &t3));
+    assert_eq!(archived["thread"]["id"], t3);
+    assert_eq!(archived["thread"]["archived"], true);
+    port.reject(forum_list("forum-member", "general"), "denied");
+    port.reject(forum_thread("forum-member", "thread-0"), "invalid");
+    port.reject(forum_thread("forum-member", "thread-999"), "denied");
+    assert_eq!(counter_next(&fixture.database()), 15);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn forum_restart_generation_and_binding_enforcement() {
+    let mut fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "forum-owner", Some(0)))["revision"] == 1);
+    assert!(port.send(proof(&member, "forum-member", Some(0)))["revision"] == 1);
+
+    // Grant the member the administrator bit at generation 1.
+    let roles = json!({
+        "op":"replace_roles","session":hash("forum-owner"),"revision":0,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"admin","name":"Admin","position":1,"color":null,"hoist":false,"permissions":"8"}
+        ],
+        "assignments":[{"member":member,"generation":1,"roleIds":["admin"]}],
+        "channels":[{"id":"general","overwrites":[]}]
+    });
+    assert_eq!(port.send(roles), json!({"ok":true,"revision":1}));
+    let tags = forum_tags(&[("bug", "Bug", false, false)]);
+    assert_eq!(
+        port.send(replace_channels(
+            "forum-owner",
+            1,
+            forum_channels("Persistence guidelines.", tags.clone())
+        )),
+        json!({"ok":true,"revision":2})
+    );
+
+    // Administrator status does not extend to owner-only channel metadata.
+    port.reject(
+        replace_channels(
+            "forum-member",
+            2,
+            forum_channels("Administrator edited.", tags),
+        ),
+        "denied",
+    );
+
+    let created = port.send(forum_post(
+        "forum-member",
+        "help",
+        "restart-post",
+        "Persisted post",
+        &["bug"],
+        "Persisted starter body.",
+    ));
+    assert_eq!(created["thread"]["id"], "thread-1");
+    assert_eq!(created["starter"]["id"], "fmsg-2");
+    let reply = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "restart-reply",
+        "Persisted reply body.",
+    ));
+    assert_eq!(reply["message"]["id"], "fmsg-3");
+    let pinned = port.send(forum_update(
+        "forum-member",
+        "thread-1",
+        "restart-pin",
+        Some(true),
+        None,
+        None,
+    ));
+    assert_eq!(pinned["thread"]["pinned"], true);
+    assert_eq!(counter_next(&fixture.database()), 4);
+    let detail = port.send(forum_thread("forum-member", "thread-1"));
+    assert_eq!(
+        detail["messages"],
+        json!([created["starter"], reply["message"]])
+    );
+
+    // Worker replacement with MongoDB still running loses grants but not
+    // durable forum state, nonces, audit/outbox rows, or the counter fence.
+    drop(port);
+    let mut port = Port::start(&fixture);
+    port.reject(forum_thread("forum-member", "thread-1"), "unauthorized");
+    port.reject(forum_list("forum-member", "help"), "unauthorized");
+    assert!(port.send(proof(&owner, "forum-owner-restart", None))["active"] == true);
+    assert!(port.send(proof(&member, "forum-member-restart", None))["active"] == true);
+    assert_eq!(
+        port.send(forum_thread("forum-member-restart", "thread-1")),
+        detail
+    );
+    let post_replay = port.send(forum_post(
+        "forum-member-restart",
+        "help",
+        "restart-post",
+        "Persisted post",
+        &["bug"],
+        "Persisted starter body.",
+    ));
+    assert_eq!(post_replay["replay"], true);
+    assert_eq!(post_replay["thread"], created["thread"]);
+    assert_eq!(post_replay["starter"], created["starter"]);
+    let reply_replay = port.send(forum_reply(
+        "forum-member-restart",
+        "thread-1",
+        "restart-reply",
+        "Persisted reply body.",
+    ));
+    assert_eq!(reply_replay["replay"], true);
+    assert_eq!(reply_replay["message"], reply["message"]);
+    let pin_replay = port.send(forum_update(
+        "forum-member-restart",
+        "thread-1",
+        "restart-pin",
+        Some(true),
+        None,
+        None,
+    ));
+    assert_eq!(pin_replay["replay"], true);
+    assert_eq!(pin_replay["thread"], pinned["thread"]);
+    assert_eq!(counter_next(&fixture.database()), 4);
+    let fresh_reply = port.send(forum_reply(
+        "forum-member-restart",
+        "thread-1",
+        "after-worker-restart",
+        "After worker restart.",
+    ));
+    assert_eq!(fresh_reply["message"]["id"], "fmsg-5");
+    assert_eq!(counter_next(&fixture.database()), 5);
+
+    // A deliberate mongod crash and restart recovers the committed state.
+    drop(port);
+    fixture.stop();
+    fixture.start();
+    let db = fixture.database();
+    assert_counts(
+        &db,
+        &[
+            ("forum_threads", 1),
+            ("forum_messages", 3),
+            ("forum_nonces", 4),
+            ("outbox", 4),
+        ],
+    );
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&owner, "forum-owner-crash", None))["active"] == true);
+    assert!(port.send(proof(&member, "forum-member-crash", None))["active"] == true);
+    let recovered = port.send(forum_thread("forum-member-crash", "thread-1"));
+    assert_eq!(recovered["thread"]["pinned"], true);
+    assert_eq!(recovered["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(recovered["messages"][0], created["starter"]);
+    assert_eq!(recovered["messages"][1], reply["message"]);
+    assert_eq!(recovered["messages"][2], fresh_reply["message"]);
+    let crash_replay = port.send(forum_post(
+        "forum-member-crash",
+        "help",
+        "restart-post",
+        "Persisted post",
+        &["bug"],
+        "Persisted starter body.",
+    ));
+    assert_eq!(crash_replay["replay"], true);
+    assert_eq!(crash_replay["thread"], created["thread"]);
+    let directory = port.send(json!({"op":"channels","session":hash("forum-member-crash")}));
+    let help = directory["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "help")
+        .unwrap();
+    assert_eq!(help["forum"]["guidelines"], "Persistence guidelines.");
+    assert_eq!(help["canSend"], false);
+    assert!(help.get("latestMessageId").is_none());
+    assert_eq!(counter_next(&fixture.database()), 5);
+
+    // Departure advances the generation and revokes the old session. The
+    // administrator role was bound to generation 1, so the rejoined member
+    // is an ordinary member who can no longer perform lifecycle actions.
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("forum-member-crash")}))["ok"],
+        true
+    );
+    port.reject(forum_list("forum-member-crash", "help"), "unauthorized");
+    port.reject(
+        forum_thread("forum-member-crash", "thread-1"),
+        "unauthorized",
+    );
+    port.reject(
+        forum_reply("forum-member-crash", "thread-1", "departed", "Denied."),
+        "unauthorized",
+    );
+    port.reject(
+        forum_update(
+            "forum-member-crash",
+            "thread-1",
+            "departed-pin",
+            Some(false),
+            None,
+            None,
+        ),
+        "unauthorized",
+    );
+    assert_eq!(
+        port.send(proof(&member, "forum-member-departed", None)),
+        json!({"ok":true,"active":false,"member":member,"revision":2})
+    );
+    assert!(port.send(proof(&member, "forum-member-rejoin", Some(2)))["revision"] == 3);
+    port.reject(
+        forum_update(
+            "forum-member-rejoin",
+            "thread-1",
+            "ordinary-pin",
+            Some(false),
+            None,
+            None,
+        ),
+        "denied",
+    );
+    assert_eq!(
+        port.send(forum_thread("forum-member-rejoin", "thread-1"))["messages"],
+        recovered["messages"]
+    );
+    let rejoin_replay = port.send(forum_post(
+        "forum-member-rejoin",
+        "help",
+        "restart-post",
+        "Persisted post",
+        &["bug"],
+        "Persisted starter body.",
+    ));
+    assert_eq!(rejoin_replay["replay"], true);
+    assert_eq!(rejoin_replay["thread"], created["thread"]);
+    assert_eq!(counter_next(&fixture.database()), 5);
+
+    // A grant is not authority by itself: removing the persisted canonical
+    // Discord binding invalidates reads, writes, lifecycle, and replay.
+    db.collection::<Document>("members")
+        .update_one(
+            doc! {"_id": member_key(&member)},
+            doc! {"$unset": {"discord_id": ""}},
+        )
+        .run()
+        .checked();
+    port.reject(forum_list("forum-member-rejoin", "help"), "unauthorized");
+    port.reject(
+        forum_thread("forum-member-rejoin", "thread-1"),
+        "unauthorized",
+    );
+    port.reject(
+        forum_reply("forum-member-rejoin", "thread-1", "unbound", "Denied."),
+        "unauthorized",
+    );
+    port.reject(
+        forum_update(
+            "forum-member-rejoin",
+            "thread-1",
+            "unbound-pin",
+            Some(false),
+            None,
+            None,
+        ),
+        "unauthorized",
+    );
+    port.reject(
+        forum_post(
+            "forum-member-rejoin",
+            "help",
+            "restart-post",
+            "Persisted post",
+            &["bug"],
+            "Persisted starter body.",
+        ),
+        "unauthorized",
+    );
+    assert!(port.send(proof(&member, "forum-member-restore", None))["active"] == true);
+    assert_eq!(
+        port.send(forum_thread("forum-member-rejoin", "thread-1"))["thread"]["id"],
+        "thread-1"
     );
 }

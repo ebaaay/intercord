@@ -5,6 +5,7 @@
 mod attachment;
 mod chat;
 mod config;
+mod forum;
 mod moderation;
 mod wire;
 
