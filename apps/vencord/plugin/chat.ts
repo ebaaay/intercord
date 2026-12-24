@@ -2,6 +2,11 @@ import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
 import { normalizeSnapshot } from "./snapshot";
 import { color, identifier, label, record, snowflake } from "./validation";
+import {
+    forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
+    parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
+    parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig
+} from "./forum";
 
 export interface Role {
     id: string;
@@ -27,8 +32,11 @@ export interface Channel {
     category: string;
     categoryId?: string;
     topic: string;
-    type: "category" | "text" | "announcement";
+    type: "category" | "text" | "announcement" | "forum";
     canSend?: boolean;
+    canPost?: boolean;
+    canModerate?: boolean;
+    forum?: ForumConfig;
     latestMessageId?: string;
     permissionOverwrites?: PermissionOverwrite[];
     guestPermissions?: string;
@@ -109,11 +117,24 @@ function parseOverwrite(doc: unknown, roles: Map<string, Role>, members: Set<str
 }
 
 function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Role>): Channel {
-    if (!record(doc) || (doc.type !== "category" && doc.type !== "text" && doc.type !== "announcement")) {
+    if (!record(doc) || (doc.type !== "category" && doc.type !== "text" && doc.type !== "announcement" && doc.type !== "forum")) {
         throw new Error("Invalid channel");
     }
     if (!roles && ("permissionOverwrites" in doc || "guestPermissions" in doc || "publicPermissions" in doc)) {
         throw new Error("Missing roles");
+    }
+    if ("canPost" in doc && typeof doc.canPost !== "boolean") throw new Error("Invalid channel");
+    if ("canModerate" in doc && typeof doc.canModerate !== "boolean") throw new Error("Invalid channel");
+    if ("canSend" in doc && typeof doc.canSend !== "boolean") throw new Error("Invalid channel");
+    if (doc.type === "forum" && (typeof doc.canPost !== "boolean" || typeof doc.canModerate !== "boolean")) {
+        throw new Error("Invalid channel");
+    }
+    const forum = "forum" in doc ? parseForumConfig(doc.forum) : undefined;
+    if (doc.type === "forum" && !forum) throw new Error("Missing forum metadata");
+    if (doc.type !== "forum" && forum) throw new Error("Unexpected forum metadata");
+    if (doc.type === "forum" && doc.latestMessageId !== undefined) throw new Error("Unexpected forum latest message");
+    if (doc.type === "forum" && (doc.permissionOverwrites !== undefined || doc.publicPermissions !== undefined || doc.guestPermissions !== undefined)) {
+        throw new Error("Unexpected forum permissions");
     }
     const category = doc.type === "category" ? label(doc.name) : label(doc.category);
     return {
@@ -122,6 +143,9 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         ..."categoryId" in doc && { categoryId: snowflake(doc.categoryId) },
         topic: label(doc.topic, 1024, true), type: doc.type,
         ...typeof doc.canSend === "boolean" && { canSend: doc.canSend },
+        ...typeof doc.canPost === "boolean" && { canPost: doc.canPost },
+        ...typeof doc.canModerate === "boolean" && { canModerate: doc.canModerate },
+        ...forum && { forum },
         ...roles && {
             permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
                 item => item.type + ":" + item.id),
@@ -197,6 +221,12 @@ export function canRead(channel: Channel) {
 export function canPost(channel: Channel) {
     return channel.type === "text" && channel.canSend !== false && canRead(channel) && (channel.guestPermissions === undefined ||
         (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
+}
+
+// Forum parent channels never accept direct messages. Posting is governed by
+// the worker-projected canPost flag plus the member/guest write capability.
+export function canPostForum(channel: Channel) {
+    return channel.type === "forum" && channel.forum !== undefined && channel.canPost === true && canRead(channel);
 }
 
 function messageContent(value: unknown) {
@@ -426,12 +456,13 @@ function parseDiscordHistory(doc: unknown, channelId: string, members: Member[],
     }).reverse();
 }
 
-type Write =
+export type Write =
     | { method: "POST"; body: ReturnType<typeof parseSend> | {
         content: string; nonce: string; enforce_nonce: true; message_reference?: { channel_id: string; message_id: string; };
     }; }
-    | { method: "PATCH"; messageId: string; body: { content: string; }; }
-    | { method: "DELETE"; messageId: string; body?: never; };
+    | { method: "PATCH"; messageId?: string; body: { content: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
+    | { method: "DELETE"; messageId: string; body?: never; }
+    | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; } | { nonce: string; content: string; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
@@ -638,6 +669,7 @@ export function createChat(connect: (address: string) => Connection) {
         const { data, targets } = current;
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
+        if (channel.type === "forum") throw new Error("Forum channel requires thread routes");
         const host = new URL(data.origin).hostname;
         const wire = data.messageActions ? snowflake(channel.discordId) : undefined;
         const legacy = `/v1/channels/${channel.id}/messages`;
@@ -695,7 +727,7 @@ export function createChat(connect: (address: string) => Connection) {
                 return wire ? targets.verify(channel, identifier(local), remote) : identifier(local);
             },
             write(write: Write) {
-                if (!connection.canSend || !canPost(channel)) throw new Error("Read-only channel");
+                if (connection.canSend !== true || !canPost(channel)) throw new Error("Read-only channel");
                 const suffix = write.method === "POST" ? "" : "/" + write.messageId;
                 return connection.request(host, (wire ? api : legacy) + suffix, 16 * 1024, write);
             },
@@ -715,13 +747,88 @@ export function createChat(connect: (address: string) => Connection) {
         };
     }
 
+    // Member forum routes are only available to an authenticated member whose
+    // directory carries forum metadata. Forum parents reject direct messages.
+    function memberForum(address: string, origin: string, id: string, channelId: string) {
+        const session = open(address);
+        const { connection } = session;
+        if (!connection.member) throw new Error("Membership required");
+        const saved = cache.get(session.key);
+        if (!saved || saved.data.origin !== origin || saved.data.id !== id) throw new Error("Unverified community");
+        const directory = currentDirectory(session, saved.data);
+        const channel = directory.channels.find(entry => entry.id === channelId);
+        if (!channel || channel.type !== "forum" || !channel.forum) throw new Error("Unknown forum channel");
+        const host = new URL(directory.origin).hostname;
+        const base = `/v1/communities/${id}`;
+        async function read<T>(path: string, parse: (doc: unknown) => T, errorLabel: string) {
+            let doc: unknown;
+            try {
+                doc = await connection.request(host, path, 1024 * 1024);
+            } catch (error) {
+                if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
+                    return "revoked" as const;
+                }
+                const detail = error instanceof Error ? error.message : String(error);
+                throw new Error(errorLabel + ": " + detail, { cause: error });
+            }
+            return parse(doc);
+        }
+        async function write<T>(path: string, method: "POST" | "PATCH", body: object, parse: (doc: unknown) => T) {
+            if (connection.canSend !== true) throw new Error("Read-only community");
+            const doc = await connection.request(host, path, 64 * 1024, { method, body } as Write);
+            return parse(doc);
+        }
+        return {
+            async list(options?: unknown) {
+                const query = parseForumListOptions(options ?? {});
+                if (query.archived === true && channel.canModerate !== true) throw new Error("Moderator permission required");
+                const result = await read(`${base}/forums/${channel.id}/threads${forumListQuery(query)}`,
+                    parseForumList, "Forum request failed");
+                if (result === "revoked") return result;
+                const archived = query.archived === true;
+                if (result.threads.some(({ thread: item }) => item.channelId !== channel.id || item.archived !== archived)) {
+                    throw new Error("Invalid forum page");
+                }
+                return result;
+            },
+            async thread(threadId: string) {
+                if (!parseThreadId(threadId)) throw new Error("Invalid forum thread");
+                const result = await read(`${base}/threads/${threadId}`, parseForumThreadDetail, "Forum request failed");
+                if (result !== "revoked" && result.thread.channelId !== channel.id) throw new Error("Invalid forum thread page");
+                return result;
+            },
+            post(input: unknown) {
+                const body = parseForumPostBody(input);
+                if (channel.canPost !== true) throw new Error("Read-only channel");
+                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                return write(`${base}/forums/${channel.id}/threads`, "POST", body, doc =>
+                    parseForumPostAck(doc, { ...body, channelId: channel.id, memberId: connection.member!.memberId }));
+            },
+            reply(threadId: string, input: unknown) {
+                if (!parseThreadId(threadId)) return Promise.reject(new Error("Invalid forum thread"));
+                const body = parseForumReplyBody(input);
+                if (channel.canPost !== true) throw new Error("Read-only channel");
+                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                return write(`${base}/threads/${threadId}/messages`, "POST", body, doc =>
+                    parseForumReplyAck(doc, { ...body, threadId, memberId: connection.member!.memberId }));
+            },
+            update(threadId: string, input: unknown) {
+                if (!parseThreadId(threadId)) return Promise.reject(new Error("Invalid forum thread"));
+                const body = parseForumUpdateBody(input);
+                if (channel.canModerate !== true) throw new Error("Moderator permission required");
+                if (connection.member && !connection.member.current()) throw new Error("No member session");
+                return write(`${base}/threads/${threadId}`, "PATCH", body, doc => parseForumUpdateAck(doc, { ...body, threadId }));
+            }
+        };
+    }
+
     return {
         liveTarget(address: string, origin: string, id: string, channelId: string) {
             const { key } = open(address);
             const entry = cache.get(key);
             if (!entry || Date.now() >= entry.expires || !entry.data.liveDelivery ||
                 entry.data.origin !== origin || entry.data.id !== id ||
-                !entry.data.channels.some(channel => channel.id === channelId)) throw new Error("Unverified live channel");
+                !entry.data.channels.some(channel => channel.id === channelId && channel.type !== "forum")) throw new Error("Unverified live channel");
             return { host: new URL(entry.data.origin).hostname, path: `/v1/channels/${channelId}/live` };
         },
         async discover(address: string) {
@@ -736,6 +843,21 @@ export function createChat(connect: (address: string) => Connection) {
         },
         async history(address: string, origin: string, id: string, channelId: string, cursor?: string) {
             return (await messages(address, origin, id, channelId)).history(cursor);
+        },
+        async forumList(address: string, origin: string, id: string, channelId: string, options?: unknown) {
+            return memberForum(address, origin, id, channelId).list(options);
+        },
+        async forumThread(address: string, origin: string, id: string, channelId: string, threadId: string) {
+            return memberForum(address, origin, id, channelId).thread(threadId);
+        },
+        async forumPost(address: string, origin: string, id: string, channelId: string, input: unknown) {
+            return memberForum(address, origin, id, channelId).post(input);
+        },
+        async forumReply(address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown) {
+            return memberForum(address, origin, id, channelId).reply(threadId, input);
+        },
+        async forumUpdate(address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown) {
+            return memberForum(address, origin, id, channelId).update(threadId, input);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
             replyTo?: string, replyDiscordId?: string) {
