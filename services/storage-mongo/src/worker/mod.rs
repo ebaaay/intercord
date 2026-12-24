@@ -1078,8 +1078,9 @@ impl Worker<'_> {
                             until,
                             revision,
                             retry,
+                            active_generation,
                         } => {
-                            active_timeout.set(!retry || now() < until);
+                            active_timeout.set(active_generation);
                             Ok(json!({
                                 "ok": true,
                                 "member": &target,

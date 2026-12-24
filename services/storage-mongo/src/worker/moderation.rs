@@ -20,6 +20,7 @@ pub(super) enum TimeoutOutcome {
         until: i64,
         revision: i64,
         retry: bool,
+        active_generation: bool,
     },
     Denied,
     Conflict,
@@ -108,10 +109,15 @@ impl Store<'_> {
             {
                 return Ok(TimeoutOutcome::Conflict);
             }
+            let active_generation = current.as_ref().is_some_and(|entry| {
+                entry.generation == target_generation
+                    && DateTime::now().timestamp_millis() < entry.until
+            });
             return Ok(TimeoutOutcome::Committed {
                 until: receipt.until,
                 revision: receipt.revision,
                 retry: true,
+                active_generation,
             });
         }
 
@@ -159,6 +165,14 @@ impl Store<'_> {
         // Serialize with departure, ownership transfer and other timeout
         // applications before replacing the row and inserting its receipt.
         self.departure_fence(session)?;
+        // Applying a timeout invalidates any pending ownership consent for
+        // this target in the same transaction. After expiry the target must
+        // consent again before an owner can transfer ownership to them.
+        self.db
+            .collection::<Document>("ownership_consents")
+            .delete_one(doc! { "_id": rows::consent_key(self.scope, target_member) })
+            .session(&mut *session)
+            .run()?;
         let record = rows::TimeoutRecord {
             member: target.to_owned(),
             generation: target_generation,
@@ -217,6 +231,7 @@ impl Store<'_> {
             until,
             revision,
             retry: false,
+            active_generation: true,
         })
     }
 
