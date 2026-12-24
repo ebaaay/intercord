@@ -88,7 +88,7 @@ function fixture(t, options = {}) {
         const issued = Date.now() - 1000;
         const generated = makeProof({
             member: attempt.member,
-            version: options.proofVersion ?? 2,
+            format: options.proofFormat ?? "icp2",
             discordId: options.discordId,
             jti: key(++counter), issued, expires: issued + 60_000
         });
@@ -119,7 +119,7 @@ function fixture(t, options = {}) {
             if (activeTimeout(member)) return error(401);
             if (members.has(member)) return grant(member);
             const generated = makeOffer({
-                member, version: proof.version, discordId: proof.discordId,
+                member, format: proof.format, discordId: proof.discordId,
                 jti: proof.jti, issued: proof.issued, expires: proof.expires, revision: 0
             });
             const admission = options.admission ? options.admission(generated) : generated.offer;

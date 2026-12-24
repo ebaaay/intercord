@@ -1,6 +1,6 @@
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, parseMemberHistoryPath, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
-import { parseOffer, type WireVersion } from "./identityWire";
+import { parseOffer, type WireFormat } from "./identityWire";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
 import { parseOwnerChannels, serializeChannels, type EditableChannel, type OwnerChannelSnapshot, type RawChannel } from "./channelCatalog";
@@ -58,14 +58,14 @@ interface Driver {
     anonymous: Chat;
     connect: (address: string) => Connection;
     configured: (domain: string) => boolean;
-    identify: (target: Destination, signal: AbortSignal) => Promise<{ memberId: string; proof: string; version: WireVersion; discordId?: string; }>;
+    identify: (target: Destination, signal: AbortSignal) => Promise<{ memberId: string; proof: string; format: WireFormat; discordId?: string; }>;
     request: (origin: string, request: MemberRequest) => Promise<unknown>;
     watch: (origin: string, path: string, credential: string, signal: AbortSignal,
         handlers: MemberLiveHandlers) => MemberLiveSocket;
 }
 
 function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number,
-    expectedVersion: WireVersion, expectedDiscordId?: string) {
+    expectedFormat: WireFormat, expectedDiscordId?: string) {
     const { admission, revision, remaining_ms: remaining } = doc;
     if (Object.keys(doc).length !== 5 || doc.member_id !== memberId ||
         typeof admission !== "string" || typeof revision !== "number" ||
@@ -73,7 +73,7 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
         typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining < 1 || remaining > 120_000) {
         throw new Error("Invalid offer");
     }
-    parseOffer(admission, memberId, revision, expectedVersion, expectedDiscordId);
+    parseOffer(admission, memberId, revision, expectedFormat, expectedDiscordId);
     // Don't give time back to the client if the machine slept during the request.
     const valid = () => Date.now() < wall + remaining && performance.now() < started + remaining;
     return { memberId, valid, body: { admission, revision } };
@@ -175,7 +175,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     async function exchange(memberId: string, action: "resume" | "join", body: object | undefined, valid?: () => boolean,
-        expectedVersion?: WireVersion, expectedDiscordId?: string) {
+        expectedFormat?: WireFormat, expectedDiscordId?: string) {
         // Recheck after external browser consent and again at the Join click.
         const current = await driver.anonymous.discover(address);
         signal.throwIfAborted();
@@ -195,8 +195,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 const result = await request;
                 signal.throwIfAborted();
                 if (record(result) && result.state === "inactive" && action === "resume") {
-                    if (!expectedVersion) throw new Error("Invalid offer");
-                    next = admission(result, memberId, wall, at, expectedVersion, expectedDiscordId);
+                    if (!expectedFormat) throw new Error("Invalid offer");
+                    next = admission(result, memberId, wall, at, expectedFormat, expectedDiscordId);
                     return;
                 }
                 if (!record(result) || Object.keys(result).length !== 2 || !record(result.metadata) ||
@@ -227,9 +227,9 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         offer = undefined;
         state = { state: "pending" };
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
-            driver.identify(target, signal).then(({ memberId, proof, version, discordId }) => {
+            driver.identify(target, signal).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
-                return exchange(memberId, "resume", { proof }, undefined, version, discordId);
+                return exchange(memberId, "resume", { proof }, undefined, format, discordId);
             });
         void work.catch(() => { if (!signal.aborted) stop("failed"); });
         return state;

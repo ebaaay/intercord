@@ -1,13 +1,15 @@
 import { record } from "./validation";
 
-export type WireVersion = 1 | 2;
-export type ParsedProof = { version: WireVersion; discordId?: string; };
+export type WireFormat = "icp1-unbound" | "icp1-bound" | "icp2";
+export type ParsedProof = { format: WireFormat; discordId?: string; };
 
 type Destination = { origin: string; id: string; };
 
 const maxProof = 2048;
 const maxOffer = 1029;
 const maxLifetime = 120_000;
+const unboundClaims = ["iss", "aud", "community_id", "sub", "jti", "iat", "exp", "intent"];
+const boundClaims = ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"];
 
 function decode(value: unknown, size?: number): Buffer {
     if (typeof value !== "string" || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid opaque value");
@@ -81,24 +83,33 @@ function lifetime(issued: unknown, expires: unknown) {
     }
 }
 
+function sameKeys(actual: string[], expected: string[]): boolean {
+    return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+}
+
 // Proof signatures are verified by the gateway. The client still enforces the
-// exact versioned shape and canonical encoding before forwarding a proof.
+// exact prefix, claim order and canonical encoding before forwarding a proof.
+// `icp1` has two exact layouts: eight claims is pre-#165 unbound and nine
+// claims is the #165-era bound format. Only the latter and `icp2` carry a
+// canonical Discord ID.
 export function parseProof(value: unknown, memberId: string, destination: Destination): ParsedProof {
     if (typeof value !== "string" || value.length > maxProof) throw new Error("Invalid proof");
     const parts = value.split(".");
     if (parts.length !== 3) throw new Error("Invalid proof");
     const [prefix, payload, signature] = parts;
-    const version = prefix === "icp1" ? 1 : prefix === "icp2" ? 2 : undefined;
-    if (!version) throw new Error("Invalid proof version");
+    if (prefix !== "icp1" && prefix !== "icp2") throw new Error("Invalid proof version");
     decode(signature, 64);
     const claims = json(decode(payload));
     if (!record(claims)) throw new Error("Invalid proof claims");
-    const keys = version === 1
-        ? ["iss", "aud", "community_id", "sub", "jti", "iat", "exp", "intent"]
-        : ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"];
     const actual = Object.keys(claims);
-    if (actual.length !== keys.length || actual.some((key, index) => key !== keys[index])) {
-        throw new Error("Invalid proof claims");
+    let format: WireFormat;
+    if (prefix === "icp1") {
+        if (sameKeys(actual, unboundClaims)) format = "icp1-unbound";
+        else if (sameKeys(actual, boundClaims)) format = "icp1-bound";
+        else throw new Error("Invalid proof claims");
+    } else {
+        if (!sameKeys(actual, boundClaims)) throw new Error("Invalid proof claims");
+        format = "icp2";
     }
     if (!memberId.startsWith("m_")) throw new Error("Invalid proof target");
     opaque(memberId.slice(2), 32);
@@ -106,38 +117,48 @@ export function parseProof(value: unknown, memberId: string, destination: Destin
     if (claims.aud !== destination.origin || claims.community_id !== destination.id || claims.sub !== memberId) {
         throw new Error("Invalid proof target");
     }
-    const id = version === 2 ? discordId(claims.discord_id) : undefined;
+    const id = format === "icp1-unbound" ? undefined : discordId(claims.discord_id);
     token(claims.jti);
     lifetime(claims.iat, claims.exp);
     if (claims.intent !== "join") throw new Error("Invalid proof intent");
-    return id === undefined ? { version } : { version, discordId: id };
+    return id === undefined ? { format } : { format, discordId: id };
 }
 
-// Offer MACs are verified by the gateway. The client enforces the selected
-// proof version, exact array layout, canonical encoding and offer lifetime so
-// a malformed or downgraded offer cannot reach the join route.
-export function parseOffer(value: unknown, memberId: string, revision: number, expectedVersion: WireVersion,
-    expectedDiscordId?: string): WireVersion {
+// Offer MACs are verified by the gateway. The client still enforces the exact
+// proof-selected format, array layout, canonical encoding and offer lifetime
+// so a malformed, downgraded or cross-version offer cannot reach the join
+// route. `ica1` is five elements for unbound legacy and six for #165-era bound;
+// `ica2` is six elements for canonical `icp2`.
+export function parseOffer(value: unknown, memberId: string, revision: number, expectedFormat: WireFormat,
+    expectedDiscordId?: string): WireFormat {
     if (typeof value !== "string" || value.length > maxOffer) throw new Error("Invalid offer");
     const parts = value.split(".");
     if (parts.length !== 3) throw new Error("Invalid offer");
     const [prefix, payload, mac] = parts;
-    const version = prefix === "ica1" ? 1 : prefix === "ica2" ? 2 : undefined;
-    if (!version || version !== expectedVersion) throw new Error("Invalid offer version");
+    if (prefix !== "ica1" && prefix !== "ica2") throw new Error("Invalid offer version");
     decode(mac, 32);
     const fields = json(decode(payload));
     if (!Array.isArray(fields)) throw new Error("Invalid offer fields");
     if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid offer revision");
     if (!memberId.startsWith("m_")) throw new Error("Invalid offer target");
     opaque(memberId.slice(2), 32);
-    if (version === 1) {
-        if (expectedDiscordId !== undefined || fields.length !== 5) throw new Error("Invalid offer fields");
+    let format: WireFormat;
+    if (prefix === "ica1") {
+        if (fields.length === 5) format = "icp1-unbound";
+        else if (fields.length === 6) format = "icp1-bound";
+        else throw new Error("Invalid offer fields");
+    } else {
+        if (fields.length !== 6) throw new Error("Invalid offer fields");
+        format = "icp2";
+    }
+    if (format !== expectedFormat) throw new Error("Invalid offer version");
+    if (format === "icp1-unbound") {
+        if (expectedDiscordId !== undefined) throw new Error("Invalid offer fields");
         const [member, jti, issued, expires, offeredRevision] = fields;
         if (member !== memberId || offeredRevision !== revision) throw new Error("Invalid offer target");
         token(jti);
         lifetime(issued, expires);
     } else {
-        if (fields.length !== 6) throw new Error("Invalid offer fields");
         const [member, id, jti, issued, expires, offeredRevision] = fields;
         if (member !== memberId || offeredRevision !== revision) throw new Error("Invalid offer target");
         if (expectedDiscordId === undefined || discordId(id) !== discordId(expectedDiscordId)) {
@@ -146,5 +167,5 @@ export function parseOffer(value: unknown, memberId: string, revision: number, e
         token(jti);
         lifetime(issued, expires);
     }
-    return version;
+    return format;
 }
