@@ -1435,10 +1435,11 @@ impl Store<'_> {
             Ok(thread) => thread,
             Err(error) => return Ok(Err(error)),
         };
-        let Some(entry) = channel_entry(access.config, &thread.channel) else {
-            return Ok(Err(Failure::Denied));
+        let entry = match self.found_channel(access.config, &thread.channel, access, false)? {
+            Ok(entry) => entry,
+            Err(error) => return Ok(Err(error)),
         };
-        if entry.kind != "forum" || entry.forum.is_none() || !access.is_moderator() {
+        if !access.is_moderator() {
             return Ok(Err(Failure::Denied));
         }
         let mut payload = Map::new();

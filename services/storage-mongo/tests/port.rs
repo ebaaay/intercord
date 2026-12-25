@@ -3138,6 +3138,47 @@ fn forum_private_threads_are_author_and_moderator_only() {
             ("forum_nonces", 4),
         ],
     );
+
+    // A community moderator must still pass the parent channel checks. Even
+    // when MODERATE_MEMBERS remains assigned, a channel overwrite denying view
+    // blocks both private listings and direct thread updates.
+    assert!(port.send(proof(&owner, "private-owner-restart", None))["active"] == true);
+    let denied_tags = forum_tags(&[("bug", "Bug", false, false), ("help", "Help", false, false)]);
+    let mut denied_channels = forum_channels("Private thread guidelines.", denied_tags);
+    denied_channels[1]["overwrites"] = json!([{
+        "type":"member","id":&moderator,"generation":1,"allow":"0","deny":"1024"
+    }]);
+    assert_eq!(
+        port.send(replace_channels(
+            "private-owner-restart",
+            2,
+            denied_channels
+        )),
+        json!({"ok":true,"revision":3})
+    );
+    port.reject(
+        forum_list_visibility(
+            "private-moderator-restart",
+            "help",
+            "private",
+            None,
+            None,
+            None,
+            None,
+        ),
+        "denied",
+    );
+    port.reject(
+        forum_update(
+            "private-moderator-restart",
+            &t1,
+            &test_nonce(),
+            Some(false),
+            None,
+            None,
+        ),
+        "denied",
+    );
 }
 
 #[test]
