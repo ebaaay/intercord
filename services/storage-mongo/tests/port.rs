@@ -2756,7 +2756,6 @@ fn forum_private_threads_are_author_and_moderator_only() {
         .find_one(doc! {"_id.thread": &t1})
         .run()
         .checked()
-        .unwrap()
         .unwrap();
     assert_eq!(stored.get_str("visibility"), Ok("private"));
     assert_eq!(counter_next(&fixture.database()), 2);
@@ -2903,7 +2902,6 @@ fn forum_private_threads_are_author_and_moderator_only() {
         .find_one(doc! {"event": "forum_reply_created", "thread": &t1})
         .run()
         .checked()
-        .unwrap()
         .unwrap();
     assert_eq!(reply_audit.get_str("visibility"), Ok("private"));
     let moderator_detail = port.send(forum_thread("private-moderator", &t1));
@@ -2938,7 +2936,6 @@ fn forum_private_threads_are_author_and_moderator_only() {
         .find_one(doc! {"type": "forum_thread_updated", "thread": &t1})
         .run()
         .checked()
-        .unwrap()
         .unwrap();
     assert_eq!(update_outbox.get_str("visibility"), Ok("private"));
     port.reject(
