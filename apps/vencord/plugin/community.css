@@ -419,10 +419,63 @@
     padding: 0;
 }
 
-.ic-history .ic-attachment-list {
-    margin-inline-start: 72px;
-}
-
 .ic-attachment-list bdi {
     overflow-wrap: anywhere;
+}
+
+.ic-message-attachments {
+    max-inline-size: 34rem;
+    margin-inline: clamp(16px, 9%, 72px) 16px;
+}
+
+.ic-image-gallery {
+    margin: 8px 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-base-lowest);
+    overflow: hidden;
+}
+
+.ic-image-gallery-preview {
+    display: grid;
+    place-items: center;
+    min-block-size: 6rem;
+    padding: 8px;
+}
+
+.ic-image-gallery-preview img {
+    display: block;
+    max-inline-size: 100%;
+    max-block-size: min(26rem, 56vh);
+    object-fit: contain;
+}
+
+.ic-image-gallery-preview p {
+    margin: 8px;
+    color: var(--text-muted);
+}
+
+.ic-image-gallery figcaption,
+.ic-image-gallery-navigation {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-image-gallery figcaption {
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-block-start: 1px solid var(--border-subtle);
+    color: var(--text-default);
+}
+
+.ic-image-gallery figcaption bdi {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.ic-image-gallery-navigation span {
+    color: var(--text-muted);
+    white-space: nowrap;
 }

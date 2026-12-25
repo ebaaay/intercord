@@ -34,7 +34,15 @@ Implemented and tested work is listed below; the priority table defines what eac
 
 **Milestone 7 checks.** From the repository root, run `node --test services/storage/test/recovery.test.mjs` (Node.js 24+) and `cargo test --workspace` (stable Rust). The [MongoDB integration workflow](../.github/workflows/mongo-integration.yml) runs separately on GitHub Actions.
 
-**Milestone 14 progress.** Authenticated desktop members can send up to four files with a text-channel message, including a message containing only attachments. Uploads accept up to 8 MiB per file by default. Operators can [lower the file size and count limits](../services/storage-mongo/README.md#running-the-private-port) for new writes. The worker verifies that each reference belongs to the author and channel, commits references with the message and its nonce receipt, and checks the current session and channel permissions on download. Hosts advertise `messageAttachments.version` 1. Clients opt in to metadata with `attachments=1` on paginated member history and retrieve bytes through the existing authenticated attachment route. The desktop client keeps confirmed uploads across retries within the same visit and verifies downloaded bytes before saving them. Upload identities for this capability include the uploader and upload nonce so identical files can be shared independently. Existing clients can still load history and see an attachment placeholder for a message with no text. Object storage, retention of unused uploads, previews, galleries and embeds remain open.
+**Milestone 14 progress.** Authenticated desktop members can send up to four files with a text-channel message, including a message containing only attachments. Uploads accept up to 8 MiB per file by default. Operators can [lower the file size and count limits](../services/storage-mongo/README.md#running-the-private-port) for new writes. The worker verifies that each reference belongs to the author and channel, commits references with the message and its nonce receipt, and checks the current session and channel permissions on download. Hosts advertise `messageAttachments.version` 1. Clients opt in to metadata with `attachments=1` on paginated member history and retrieve bytes through the existing authenticated attachment route. The desktop client keeps confirmed uploads across retries within the same visit and verifies downloaded bytes before saving them. Upload identities for this capability include the uploader and upload nonce so identical files can be shared independently. Existing clients can still load history and see an attachment placeholder for a message with no text.
+
+Desktop text messages with PNG, JPEG or WebP attachments can open an inline
+image gallery. Previews use an authenticated fetch for the selected image,
+validate its recorded digest and bound the decoded dimensions. Closing the
+gallery or leaving the conversation releases the preview. Other attachments
+remain available through the download control. Object storage, retention of
+unused uploads, a dedicated media gallery, server-generated thumbnails and
+embeds remain open.
 
 ## Priority order
 
