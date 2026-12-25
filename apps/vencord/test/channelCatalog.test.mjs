@@ -25,6 +25,14 @@ test("parses the owner catalog without exposing overwrite bodies", () => {
     assert.equal("overwrites" in parsed.snapshot.channels[0], false);
 });
 
+test("accepts voice metadata while keeping it audio-only", () => {
+    const voice = { id: "voice", name: "Voice", type: "voice", parentId: "news", position: 2,
+        topic: "Audio room", slowmode: 0, permissionsMode: "category", overwrites: [] };
+    const parsed = parseOwnerChannels({ ...catalog, channels: [...catalog.channels, voice] });
+    assert.equal(parsed.snapshot.channels[2].type, "voice");
+    assert.throws(() => parseOwnerChannels({ ...catalog, channels: [...catalog.channels, { ...voice, slowmode: 1 }] }));
+});
+
 test("serializes edits while preserving permission metadata and dense ordering", () => {
     const parsed = parseOwnerChannels(catalog);
     const wire = serializeChannels(parsed.raw, parsed.snapshot.channels.map(channel => ({

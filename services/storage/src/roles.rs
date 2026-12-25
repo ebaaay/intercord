@@ -87,6 +87,12 @@ pub enum Action {
     Speak,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceSeat {
+    Listen,
+    Publish,
+}
+
 fn valid_id(value: &str) -> bool {
     (1..=128).contains(&value.len())
         && value
@@ -323,6 +329,37 @@ pub fn permissions(
         }
     }
     Ok(bits & required)
+}
+
+/// Resolve admission bits for an audio-only voice seat.
+///
+/// This checks the durable channel kind before applying the shared permission
+/// resolver. It does not create a lease or authorize an SFU transport.
+pub fn voice_permissions(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    seat: VoiceSeat,
+) -> Result<u64, &'static str> {
+    if config
+        .channels
+        .iter()
+        .find(|entry| entry.id == channel)
+        .is_none_or(|entry| entry.kind != "voice")
+    {
+        return Err("not a voice channel");
+    }
+    permissions(
+        config,
+        member,
+        owner,
+        channel,
+        match seat {
+            VoiceSeat::Listen => Action::Connect,
+            VoiceSeat::Publish => Action::Speak,
+        },
+    )
 }
 
 fn assigned_role_bits(config: &Config, member: Option<(&str, i64)>) -> u64 {
@@ -742,6 +779,53 @@ mod tests {
         assert_eq!(
             permissions(&config, Some((MEMBER, 1)), None, "general", Action::Speak).unwrap(),
             VIEW_CHANNEL
+        );
+    }
+
+    #[test]
+    fn voice_permissions_require_a_voice_channel_and_select_seat_bits() {
+        let mut config = config();
+        config.roles[0].permissions = VIEW_CHANNEL | CONNECT;
+        config.roles[1].permissions = SPEAK;
+        config.channels.push(Channel {
+            id: "voice".into(),
+            name: "Voice".into(),
+            kind: "voice".into(),
+            parent_id: None,
+            position: 1,
+            topic: None,
+            slowmode_seconds: 0,
+            permissions_mode: "custom".into(),
+            overwrites: vec![],
+            forum: None,
+        });
+
+        assert!(validate(&config, |member| (member == MEMBER).then_some(1)).is_ok());
+        assert_eq!(
+            voice_permissions(&config, Some((MEMBER, 1)), None, "voice", VoiceSeat::Listen)
+                .unwrap(),
+            VIEW_CHANNEL | CONNECT
+        );
+        assert_eq!(
+            voice_permissions(
+                &config,
+                Some((MEMBER, 1)),
+                None,
+                "voice",
+                VoiceSeat::Publish
+            )
+            .unwrap(),
+            VIEW_CHANNEL | CONNECT | SPEAK
+        );
+        assert_eq!(
+            voice_permissions(
+                &config,
+                Some((MEMBER, 1)),
+                None,
+                "general",
+                VoiceSeat::Listen
+            ),
+            Err("not a voice channel")
         );
     }
 

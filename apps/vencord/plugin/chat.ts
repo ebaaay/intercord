@@ -36,10 +36,12 @@ export interface Channel {
     category: string;
     categoryId?: string;
     topic: string;
-    type: "category" | "text" | "announcement" | "forum";
+    type: "category" | "text" | "announcement" | "forum" | "voice";
     canSend?: boolean;
     canPost?: boolean;
     canModerate?: boolean;
+    canConnect?: boolean;
+    canSpeak?: boolean;
     forum?: ForumConfig;
     latestMessageId?: string;
     permissionOverwrites?: PermissionOverwrite[];
@@ -135,7 +137,8 @@ function parseOverwrite(doc: unknown, roles: Map<string, Role>, members: Set<str
 }
 
 function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Role>): Channel {
-    if (!record(doc) || (doc.type !== "category" && doc.type !== "text" && doc.type !== "announcement" && doc.type !== "forum")) {
+    if (!record(doc) || (doc.type !== "category" && doc.type !== "text" && doc.type !== "announcement" &&
+        doc.type !== "forum" && doc.type !== "voice")) {
         throw new Error("Invalid channel");
     }
     if (!roles && ("permissionOverwrites" in doc || "guestPermissions" in doc || "publicPermissions" in doc)) {
@@ -143,6 +146,8 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
     }
     if ("canPost" in doc && typeof doc.canPost !== "boolean") throw new Error("Invalid channel");
     if ("canModerate" in doc && typeof doc.canModerate !== "boolean") throw new Error("Invalid channel");
+    if ("canConnect" in doc && typeof doc.canConnect !== "boolean") throw new Error("Invalid channel");
+    if ("canSpeak" in doc && typeof doc.canSpeak !== "boolean") throw new Error("Invalid channel");
     if ("canSend" in doc && typeof doc.canSend !== "boolean") throw new Error("Invalid channel");
     if (doc.type === "forum" && (typeof doc.canPost !== "boolean" || typeof doc.canModerate !== "boolean")) {
         throw new Error("Invalid channel");
@@ -151,6 +156,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
     if (doc.type === "forum" && !forum) throw new Error("Missing forum metadata");
     if (doc.type !== "forum" && forum) throw new Error("Unexpected forum metadata");
     if (doc.type === "forum" && doc.latestMessageId !== undefined) throw new Error("Unexpected forum latest message");
+    if (doc.type === "voice" && doc.latestMessageId !== undefined) throw new Error("Unexpected voice latest message");
     if (doc.type === "forum" && (doc.permissionOverwrites !== undefined || doc.publicPermissions !== undefined || doc.guestPermissions !== undefined)) {
         throw new Error("Unexpected forum permissions");
     }
@@ -163,6 +169,8 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         ...typeof doc.canSend === "boolean" && { canSend: doc.canSend },
         ...typeof doc.canPost === "boolean" && { canPost: doc.canPost },
         ...typeof doc.canModerate === "boolean" && { canModerate: doc.canModerate },
+        ...typeof doc.canConnect === "boolean" && { canConnect: doc.canConnect },
+        ...typeof doc.canSpeak === "boolean" && { canSpeak: doc.canSpeak },
         ...forum && { forum },
         ...roles && {
             permissionOverwrites: list(doc.permissionOverwrites, 1000, item => parseOverwrite(item, roles, members),
@@ -230,8 +238,12 @@ export function parseChannels(doc: unknown): Directory {
 // Anonymous reads are authorized separately by the community server.
 const READ_PERMISSIONS = (1n << 10n) | (1n << 16n);
 const POST_PERMISSIONS = READ_PERMISSIONS | (1n << 11n);
+const VOICE_VIEW_PERMISSION = 1n << 10n;
 
 export function canRead(channel: Channel) {
+    if (channel.type === "voice") {
+        return channel.publicPermissions === undefined || (BigInt(channel.publicPermissions) & VOICE_VIEW_PERMISSION) !== 0n;
+    }
     return channel.publicPermissions === undefined ||
         (BigInt(channel.publicPermissions) & READ_PERMISSIONS) === READ_PERMISSIONS;
 }
@@ -719,6 +731,7 @@ export function createChat(connect: (address: string) => Connection) {
         const channel = data.channels.find(entry => entry.id === channelId);
         if (!channel) throw new Error("Unknown channel");
         if (channel.type === "forum") throw new Error("Forum channel requires thread routes");
+        if (channel.type === "voice") throw new Error("Voice channel requires voice routes");
         const host = new URL(data.origin).hostname;
         const wire = data.messageActions ? snowflake(channel.discordId) : undefined;
         const legacy = `/v1/channels/${channel.id}/messages`;
@@ -926,7 +939,7 @@ export function createChat(connect: (address: string) => Connection) {
             const entry = cache.get(key);
             if (!entry || Date.now() >= entry.expires || !entry.data.liveDelivery ||
                 entry.data.origin !== origin || entry.data.id !== id ||
-                !entry.data.channels.some(channel => channel.id === channelId && channel.type !== "forum")) throw new Error("Unverified live channel");
+                !entry.data.channels.some(channel => channel.id === channelId && channel.type !== "forum" && channel.type !== "voice")) throw new Error("Unverified live channel");
             return { host: new URL(entry.data.origin).hostname, path: `/v1/channels/${channelId}/live` };
         },
         async discover(address: string) {
