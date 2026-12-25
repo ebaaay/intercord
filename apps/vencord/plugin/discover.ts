@@ -41,9 +41,17 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         historyPagination = { version: 1 };
     }
+    let messageAttachments: { version: 1; } | undefined;
+    if (record(metadata) && "messageAttachments" in metadata) {
+        const capability = metadata.messageAttachments;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !historyPagination) {
+            throw new Error("Unsupported message attachments");
+        }
+        messageAttachments = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
-        ...historyPagination && { historyPagination }
+        ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments }
     };
 }

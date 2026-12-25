@@ -1,10 +1,10 @@
 //! One channel, append-only. The message, durable nonce receipt, and
 //! sequence number commit together. A retry never advances the counter.
 use super::{
-    changed, corrupt, pairwise, rows, Channel, ClientSession, DateTime, Document, Failure, Member,
-    Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, pairwise, rows, Channel, ClientSession, DateTime, Document,
+    Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
-use mongodb::bson::doc;
+use mongodb::bson::{doc, Bson};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,6 +21,10 @@ pub(super) fn valid_content(s: &str) -> bool {
             .any(|b| matches!(b, 0..=8 | 11 | 12 | 14..=31 | 127))
 }
 
+pub(super) fn valid_post_content(content: &str, has_attachments: bool) -> bool {
+    valid_content(content) || (has_attachments && content.is_empty())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Message {
@@ -28,6 +32,8 @@ struct Message {
     author_id: String,
     content: String,
     created_at: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<attachment::Reference>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -36,6 +42,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) author: &'a str,
     pub(super) nonce: &'a str,
     pub(super) content: &'a str,
+    pub(super) attachments: &'a [String],
     pub(super) slowmode_seconds: u32,
     pub(super) bypass_slowmode: bool,
 }
@@ -65,6 +72,38 @@ fn bucket(value: DateTime) -> i64 {
 
 fn field<'a>(doc: &'a Document, name: &str) -> MongoResult<&'a str> {
     doc.get_str(name).map_err(|_| corrupt())
+}
+
+fn message_attachments(row: &Document) -> MongoResult<Vec<attachment::Reference>> {
+    let Some(value) = row.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    let values = value.as_array().ok_or_else(corrupt)?;
+    if values.is_empty() || values.len() > attachment::MAX_REFERENCES {
+        return Err(corrupt());
+    }
+    let mut references: Vec<attachment::Reference> = Vec::with_capacity(values.len());
+    for value in values {
+        let reference =
+            attachment::Reference::from_document(value.as_document().ok_or_else(corrupt)?)?;
+        if references.iter().any(|item| item.id == reference.id) {
+            return Err(corrupt());
+        }
+        references.push(reference);
+    }
+    Ok(references)
+}
+
+fn post_hash(content: &str, ids: &[&str]) -> MongoResult<String> {
+    if ids.is_empty() {
+        // Preserve receipt hashes for existing text-only messages.
+        return Ok(hex::encode(Sha256::digest(content.as_bytes())));
+    }
+    let body = serde_json::to_vec(&(content, ids)).map_err(|_| corrupt())?;
+    let mut hasher = Sha256::new();
+    hasher.update([0]); // Text-only messages cannot start with a NUL.
+    hasher.update(body);
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
@@ -263,12 +302,14 @@ impl Store<'_> {
         let author = field(row, "author")?;
         let content = field(row, "content")?;
         let at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        if !matches!(row.len(), 4 | 6)
-            || (row.len() == 6
+        let attachments = message_attachments(row)?;
+        let base_fields = row.len() - usize::from(!attachments.is_empty());
+        if !matches!(base_fields, 4 | 6)
+            || (base_fields == 6
                 && (row.get_str("messageId") != Ok(message_id.as_str())
                     || row.get_i64("bucket").is_err()))
             || !pairwise(author)
-            || !valid_content(content)
+            || !valid_post_content(content, !attachments.is_empty())
             || seq <= 0
         {
             return Err(corrupt());
@@ -278,6 +319,7 @@ impl Store<'_> {
             author_id: author.to_owned(),
             content: content.to_owned(),
             created_at: timestamp(at)?,
+            attachments,
         })
     }
 
@@ -380,13 +422,15 @@ impl Store<'_> {
             author,
             nonce,
             content,
+            attachments,
             slowmode_seconds,
             bypass_slowmode,
         } = request;
         let mut key = self.channel_key(channel);
         key.insert("author", author);
         key.insert("nonce", nonce);
-        let hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let ids: Vec<_> = attachments.iter().map(String::as_str).collect();
+        let hash = post_hash(content, &ids)?;
         // The scope counter is still the shared write fence, but each
         // channel's sequence is derived from that channel's messages.
         let seen = self.counter(session)?;
@@ -406,12 +450,15 @@ impl Store<'_> {
                 .ok_or_else(corrupt)?;
             let msg = self.message(&row, channel, seq)?;
             let stored = field(&receipt, "hash")?;
-            if msg.author_id != author
-                || stored != hex::encode(Sha256::digest(msg.content.as_bytes()))
-            {
+            let stored_ids: Vec<_> = msg
+                .attachments
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect();
+            if msg.author_id != author || stored != post_hash(&msg.content, &stored_ids)? {
                 return Err(corrupt());
             }
-            if stored != hash || msg.content != content {
+            if stored != hash || msg.content != content || stored_ids != ids {
                 return Ok(Err(Failure::Conflict));
             }
             return Ok(Ok(json!({"ok":true,"message":msg,"replay":true})));
@@ -462,8 +509,18 @@ impl Store<'_> {
             .channel_latest(session, channel)?
             .checked_add(1)
             .ok_or_else(corrupt)?;
-        let row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
+        let mut references = Vec::with_capacity(attachments.len());
+        for id in attachments {
+            let Some(reference) = self.attachment_reference(session, id, author, channel)? else {
+                return Ok(Err(Failure::Invalid));
+            };
+            references.push(Bson::Document(reference));
+        }
+        let mut row = doc! {"_id":self.message_key(channel, seq),"author":author,"content":content,
         "createdAt":now,"messageId":seq.to_string(),"bucket":bucket(now)};
+        if !references.is_empty() {
+            row.insert("attachments", references);
+        }
         let msg = self.message(&row, channel, seq)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
         messages.insert_one(row).session(&mut *session).run()?;

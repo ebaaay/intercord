@@ -416,9 +416,11 @@ export async function history(event: Event, address: string, origin: string, id:
     return client(event, visit, address).history(address, origin, id, channelId, cursor);
 }
 
-export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string, replyTo?: string, replyDiscordId?: string, visit?: string) {
+export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
+    replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
     if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
-    return client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId);
+    if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
+    return client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds);
 }
 
 export async function forumList(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, options?: unknown) {

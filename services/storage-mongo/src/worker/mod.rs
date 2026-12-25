@@ -876,7 +876,7 @@ impl Worker<'_> {
                 let direct = self.store.ready().map_err(|_| Failure::Unavailable)?;
                 Ok(json!({"ok":true, "origin":self.store.scope.origin,
                     "communityId":self.store.scope.community_id, "direct":direct,
-                    "historyPagination":1}))
+                    "historyPagination":1, "messageAttachments":1}))
             }
             Command::Settings {} => {
                 let settings = self.store.settings()?;
@@ -1194,8 +1194,13 @@ impl Worker<'_> {
                 channel,
                 nonce,
                 content,
+                attachments,
             } => {
-                if !valid_id(&channel) || !valid_id(&nonce) || !chat::valid_content(&content) {
+                if !valid_id(&channel)
+                    || !valid_id(&nonce)
+                    || !attachment::valid_references(&attachments)
+                    || !chat::valid_post_content(&content, !attachments.is_empty())
+                {
                     return Err(Failure::Invalid);
                 }
                 self.authorized(session, |s, grant| {
@@ -1226,6 +1231,7 @@ impl Worker<'_> {
                             author: &grant.member,
                             nonce: &nonce,
                             content: &content,
+                            attachments: &attachments,
                             slowmode_seconds: entry.slowmode_seconds,
                             bypass_slowmode: grant.member == owner
                                 || roles::administrator(&config, Some((&grant.member, grant.revision))),
@@ -1422,8 +1428,10 @@ impl Worker<'_> {
                     )
                 })
             }
-            Command::AttachmentUpload { session, channel, nonce, filename, content_type, data } =>
-                attachment::upload(self, session, channel, nonce, filename, content_type, data),
+            Command::AttachmentUpload { session, channel, nonce, filename, content_type, data, scoped } =>
+                attachment::upload(self, session, attachment::UploadRequest {
+                    channel, nonce, filename, content_type, data, scoped,
+                }),
             Command::AttachmentGet { session, attachment } =>
                 attachment::get(self, session, attachment),
         }

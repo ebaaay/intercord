@@ -45,7 +45,7 @@ impl Port {
             worker.send(json!({"op":"ping"}))
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1
+                    "historyPagination":1, "messageAttachments":1
                 })
         );
         assert!(
@@ -2889,17 +2889,82 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         attachment_id
     );
 
-    let channels = json!([{
-        "id":"general",
-        "overwrites":[{
-            "type":"member","id":&other,"generation":1,"allow":"0","deny":"1024"
-        }]
-    }]);
+    let scoped_nonce = test_nonce();
+    let mut scoped = attachment_upload(
+        "attachment-uploader",
+        "general",
+        &scoped_nonce,
+        "hello.txt",
+        "text/plain",
+        data,
+    );
+    scoped["scoped"] = json!(true);
+    let mut independent = scoped.clone();
+    independent["session"] = json!(hash("attachment-other"));
+    let first_scoped = port.send(scoped.clone());
+    let second_scoped = port.send(independent);
+    let scoped_id = first_scoped["attachment"]["id"].as_str().unwrap();
+    assert_ne!(scoped_id, attachment_id);
+    assert_ne!(
+        first_scoped["attachment"]["id"],
+        second_scoped["attachment"]["id"]
+    );
+    assert_eq!(first_scoped["attachment"]["sha256"], digest);
+    assert_eq!(second_scoped["attachment"]["sha256"], digest);
+    let scoped_retry = port.send(scoped);
+    assert_eq!(scoped_retry["replay"], true);
+    assert_eq!(scoped_retry["attachment"], first_scoped["attachment"]);
+
+    let mut with_attachment = post("attachment-uploader", "");
+    with_attachment["attachments"] = json!([scoped_id]);
+    let mut wrong_author = with_attachment.clone();
+    wrong_author["session"] = json!(hash("attachment-other"));
+    port.reject(wrong_author, "invalid");
+
+    let mut duplicate = with_attachment.clone();
+    duplicate["attachments"] = json!([scoped_id, scoped_id]);
+    port.reject(duplicate, "invalid");
+
+    let mut missing = with_attachment.clone();
+    missing["attachments"] = json!([format!("att-{}", "e".repeat(64))]);
+    port.reject(missing.clone(), "invalid");
+
+    let sent = port.send(with_attachment.clone());
+    assert_eq!(sent["replay"], false);
+    assert_eq!(sent["message"]["id"], "msg-1");
+    assert_eq!(sent["message"]["content"], "");
+    assert_eq!(
+        sent["message"]["attachments"],
+        json!([{
+            "id": scoped_id, "filename": "hello.txt", "contentType": "text/plain", "size": 5, "sha256": digest
+        }])
+    );
+    let replay = port.send(with_attachment.clone());
+    assert_eq!(replay["replay"], true);
+    assert_eq!(replay["message"], sent["message"]);
+    port.reject(post("attachment-uploader", "different payload"), "conflict");
+    port.reject(missing, "conflict");
+    let page = port.send(history_page("attachment-other", None));
+    assert_eq!(page["messages"], json!([sent["message"]]));
+
+    let channels = json!([
+        {
+            "id":"general",
+            "overwrites":[{
+                "type":"member","id":&other,"generation":1,"allow":"0","deny":"1024"
+            }]
+        },
+        {"id":"files","name":"files","type":"text","parentId":null,
+         "position":1,"topic":null,"slowmode":0,"overwrites":[]}
+    ]);
     assert_eq!(
         port.send(replace_channels("attachment-owner", 0, channels)),
         json!({"ok":true,"revision":1})
     );
     port.reject(attachment_get("attachment-other", &attachment_id), "denied");
+    let mut wrong_channel = with_attachment.clone();
+    wrong_channel["channel"] = json!("files");
+    port.reject(wrong_channel, "invalid");
 
     assert_eq!(
         port.send(apply_timeout(
@@ -2924,9 +2989,15 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         attachment_get("attachment-uploader", &attachment_id),
         "unauthorized",
     );
+    port.reject(with_attachment, "unauthorized");
     assert_counts(
         &fixture.database(),
-        &[("attachments", 1), ("attachment_nonces", 1)],
+        &[
+            ("attachments", 3),
+            ("attachment_nonces", 3),
+            ("messages", 1),
+            ("nonces", 1),
+        ],
     );
 }
 

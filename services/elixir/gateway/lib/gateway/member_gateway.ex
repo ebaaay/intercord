@@ -25,6 +25,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  @max_message_attachments 4
   @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   @impl true
@@ -159,7 +160,8 @@ defmodule Intercord.Gateway.MemberGateway do
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
 
   defp dispatch(_, config, "GET", @community) do
-    with {:ok, %{direct: direct, history_pagination: pagination}} <- policy_state(config),
+    with {:ok, %{direct: direct, history_pagination: pagination, message_attachments: attachments}} <-
+           policy_state(config),
          {:ok, settings} <- settings(config) do
       metadata = %{
         id: config.community,
@@ -171,6 +173,11 @@ defmodule Intercord.Gateway.MemberGateway do
       metadata =
         if pagination,
           do: Map.put(metadata, :historyPagination, %{version: 1}),
+          else: metadata
+
+      metadata =
+        if attachments,
+          do: Map.put(metadata, :messageAttachments, %{version: 1}),
           else: metadata
 
       {:ok, metadata}
@@ -353,7 +360,7 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, %{"members" => members, "messages" => messages}} <-
            MemberStore.request(%{op: "history", channel: "general", session: session}),
          true <- valid_history?(members, messages) do
-      {:ok, messages}
+      {:ok, Enum.map(messages, &legacy_message/1)}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -393,7 +400,7 @@ defmodule Intercord.Gateway.MemberGateway do
              {:ok, %{"members" => members, "messages" => messages}} <-
                MemberStore.request(%{op: "history", channel: channel, session: session}),
              true <- valid_history?(members, messages) do
-          {:ok, messages}
+          {:ok, Enum.map(messages, &legacy_message/1)}
         else
           {:error, _} = error -> error
           _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
@@ -401,25 +408,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "POST", @messages) do
-    # Authorize before reading content. The worker rechecks the live session
-    # and current write policy in the transaction that derives the author.
-    with {:ok, session} <- bearer(conn),
-         {:ok, %{"active" => true, "member" => author}} <-
-           MemberStore.request(%{op: "auth", session: session}),
-         {:ok, fields} <- body(conn),
-         {:ok, command} <- post_command(fields, session),
-         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
-           MemberStore.request(command),
-         true <-
-           is_boolean(replay) and message["content"] == command.content and
-             valid_message?(message) do
-      {:ok, message}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
-    end
-  end
+  defp dispatch(conn, _, "POST", @messages), do: post_message(conn, "general")
 
   defp dispatch(conn, _, "POST", @community <> "/attachments") do
     with {:ok, session} <- bearer(conn),
@@ -469,22 +458,10 @@ defmodule Intercord.Gateway.MemberGateway do
       :none ->
         with [channel] <-
                Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-                 capture: :all_but_first),
-             {:ok, session} <- bearer(conn),
-             {:ok, %{"active" => true, "member" => author}} <-
-               MemberStore.request(%{op: "auth", session: session}),
-             {:ok, fields} <- body(conn),
-             {:ok, command} <- post_command(fields, session),
-             command = %{command | channel: channel},
-             {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
-               MemberStore.request(command),
-             true <-
-               is_boolean(replay) and message["content"] == command.content and
-                 valid_message?(message) do
-          {:ok, message}
+                 capture: :all_but_first) do
+          post_message(conn, channel)
         else
-          {:error, _} = error -> error
-          _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
+          _ -> {:error, 404}
         end
     end
   end
@@ -511,14 +488,37 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(_, _, _, _), do: {:error, 404}
 
+  defp post_message(conn, channel) do
+    # Resolve the author before reading content. The worker rechecks the
+    # session, channel permissions and attachment ownership in the write transaction.
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"active" => true, "member" => author}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- post_command(fields, session, channel),
+         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
+           MemberStore.request(command),
+         true <- is_boolean(replay) and message["content"] == command.content and
+                   valid_message?(message),
+         ids <- Enum.map(Map.get(message, "attachments", []), & &1["id"]),
+         true <- ids == Map.get(command, :attachments, []) do
+      {:ok, message}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp member_history(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
-         {:ok, before} <- MemberHistory.query(conn.query_string, config, channel),
+         {:ok, before, attachments} <- MemberHistory.query(conn.query_string, config, channel),
          {:ok, response} <- MemberStore.request(history_page_command(session, channel, before)),
          true <- valid_history_page?(response, before),
          {:ok, next_cursor} <- next_cursor(response["nextBefore"], config, channel) do
-      {:ok,
-       %{messages: response["messages"], authors: response["authors"], nextCursor: next_cursor}}
+      messages =
+        if attachments, do: response["messages"], else: Enum.map(response["messages"], &legacy_message/1)
+
+      {:ok, %{messages: messages, authors: response["authors"], nextCursor: next_cursor}}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -574,10 +574,14 @@ defmodule Intercord.Gateway.MemberGateway do
     case MemberStore.request(%{op: "ping"}) do
       {:ok, %{"origin" => origin, "communityId" => id, "direct" => direct} = reply}
       when origin == config.origin and id == config.community and is_boolean(direct) ->
-        case Map.fetch(reply, "historyPagination") do
-          :error -> {:ok, %{direct: direct, history_pagination: false}}
-          {:ok, 1} -> {:ok, %{direct: direct, history_pagination: true}}
-          _ -> {:error, 503}
+        pagination = Map.get(reply, "historyPagination", 0)
+        attachments = Map.get(reply, "messageAttachments", 0)
+
+        if (not Map.has_key?(reply, "historyPagination") or pagination === 1) and
+             (not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1)) do
+          {:ok, %{direct: direct, history_pagination: pagination === 1, message_attachments: attachments === 1}}
+        else
+          {:error, 503}
         end
 
       _ ->
@@ -971,16 +975,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp forum_update_command(_, _, _), do: {:error, 422}
 
-  defp attachment_upload_command(fields, session) when is_map(fields) and map_size(fields) == 5 do
+  defp attachment_upload_command(fields, session) when is_map(fields) and map_size(fields) in [5, 6] do
     with %{"channel" => channel, "nonce" => nonce, "filename" => filename,
            "contentType" => content_type, "data" => data} <- fields,
          true <- valid_id?(channel) and valid_id?(nonce),
          true <- is_binary(filename) and String.length(filename) in 1..255,
          true <- is_binary(content_type) and String.length(content_type) in 1..128,
          true <- is_binary(data) and byte_size(data) in 4..11_184_812 and
-                   Regex.match?(~r/\A[A-Za-z0-9+\/]*={0,2}\z/, data) do
-      {:ok, %{op: "attachment_upload", session: session, channel: channel, nonce: nonce,
-              filename: filename, contentType: content_type, data: data}}
+                   Regex.match?(~r/\A[A-Za-z0-9+\/]*={0,2}\z/, data),
+         true <- map_size(fields) == 5 or fields["scoped"] === true do
+      command = %{op: "attachment_upload", session: session, channel: channel, nonce: nonce,
+                  filename: filename, contentType: content_type, data: data}
+      {:ok, if(fields["scoped"] === true, do: Map.put(command, :scoped, true), else: command)}
     else
       _ -> {:error, 422}
     end
@@ -1239,15 +1245,31 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_message_id?(_), do: false
 
-  defp post_command(%{"content" => content, "nonce" => nonce} = fields, session)
-       when map_size(fields) == 2 and is_binary(nonce) do
-    if Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, nonce) and valid_content?(content),
-      do:
-        {:ok, %{op: "post", session: session, channel: "general", nonce: nonce, content: content}},
-      else: {:error, 422}
+  defp post_command(%{"content" => content, "nonce" => nonce} = fields, session, channel) do
+    command = %{op: "post", session: session, channel: channel, nonce: nonce, content: content}
+
+    case fields do
+      %{"attachments" => ids} when map_size(fields) == 3 ->
+        if valid_id?(nonce) and valid_attachment_ids?(ids) and (content == "" or valid_content?(content)),
+          do: {:ok, Map.put(command, :attachments, ids)},
+          else: {:error, 422}
+
+      _ ->
+        if map_size(fields) == 2 and valid_id?(nonce) and valid_content?(content),
+          do: {:ok, command},
+          else: {:error, 422}
+    end
   end
 
-  defp post_command(_, _), do: {:error, 422}
+  defp post_command(_, _, _), do: {:error, 422}
+
+  defp valid_attachment_ids?(ids) when is_list(ids) and length(ids) in 1..@max_message_attachments do
+    Enum.all?(ids, &valid_attachment_id?/1) and length(Enum.uniq(ids)) == length(ids)
+  end
+
+  defp valid_attachment_ids?(_), do: false
+
+  defp valid_attachment_id?(id), do: is_binary(id) and Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, id)
 
   defp consent_command(%{"revision" => revision} = fields, session)
        when map_size(fields) == 1 and is_integer(revision) and revision in 0..@max_revision,
@@ -1661,14 +1683,44 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_message?(
          %{"id" => id, "authorId" => author, "content" => body, "createdAt" => time} = message
        )
-       when map_size(message) == 4 and is_binary(id) and is_binary(time) do
-    MemberProof.member?(author) and valid_content?(body) and
+       when is_binary(id) and is_binary(time) do
+    MemberProof.member?(author) and valid_message_body?(message, body) and
       Regex.match?(~r/\Amsg-[1-9][0-9]{0,19}\z/, id) and
       Regex.match?(~r/\A\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\z/, time) and
       match?({:ok, _, 0}, DateTime.from_iso8601(time))
   end
 
   defp valid_message?(_), do: false
+
+  defp valid_message_body?(%{"attachments" => attachments} = message, content)
+       when map_size(message) == 5 and is_list(attachments) and length(attachments) in 1..@max_message_attachments do
+    Enum.all?(attachments, &valid_attachment_reference?/1) and
+      valid_attachment_ids?(Enum.map(attachments, & &1["id"])) and
+      (content == "" or valid_content?(content))
+  end
+
+  defp valid_message_body?(message, content), do: map_size(message) == 4 and valid_content?(content)
+
+  defp valid_attachment_reference?(
+         %{"id" => id, "filename" => filename, "contentType" => type, "size" => size, "sha256" => digest} = reference
+       ) when map_size(reference) == 5 and is_integer(size) and size in 1..8_388_608 do
+    valid_attachment_id?(id) and valid_attachment_text?(filename, 255) and valid_attachment_text?(type, 128) and
+      is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest)
+  end
+
+  defp valid_attachment_reference?(_), do: false
+
+  defp valid_attachment_text?(value, limit) do
+    is_binary(value) and length(String.to_charlist(value)) in 1..limit and
+      not Regex.match?(~r/[\p{Cc}\x{202D}\x{202E}]/u, value)
+  end
+
+  defp legacy_message(%{"attachments" => _} = message) do
+    message = Map.delete(message, "attachments")
+    if message["content"] == "", do: %{message | "content" => "[Attachment]"}, else: message
+  end
+
+  defp legacy_message(message), do: message
 
   defp directory(ids, messages, revision, channels) do
     members =

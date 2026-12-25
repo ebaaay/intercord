@@ -10,10 +10,16 @@ defmodule Intercord.Gateway.MemberHistory do
   def query(query, config, channel) when is_binary(query) and byte_size(query) <= @query_limit do
     case query |> String.split("&") |> Enum.sort() do
       ["limit=50"] ->
-        {:ok, nil}
+        {:ok, nil, false}
 
       ["cursor=" <> token, "limit=50"] ->
-        decode(token, config, channel)
+        with {:ok, before} <- decode(token, config, channel), do: {:ok, before, false}
+
+      ["attachments=1", "limit=50"] ->
+        {:ok, nil, true}
+
+      ["attachments=1", "cursor=" <> token, "limit=50"] ->
+        with {:ok, before} <- decode(token, config, channel), do: {:ok, before, true}
 
       _ ->
         {:error, :bad_request}

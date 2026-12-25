@@ -106,12 +106,16 @@ defmodule Intercord.Gateway.MemberHistoryTest do
     end
   end
 
-  test "accepts only exact limit=50 with an optional cursor in either order", %{config: config} do
+  test "requires limit=50 and accepts an optional cursor and attachment projection", %{config: config} do
     token = MemberHistory.encode(17, config, @channel)
 
-    assert MemberHistory.query("limit=50", config, @channel) == {:ok, nil}
-    assert MemberHistory.query("limit=50&cursor=#{token}", config, @channel) == {:ok, 17}
-    assert MemberHistory.query("cursor=#{token}&limit=50", config, @channel) == {:ok, 17}
+    assert MemberHistory.query("limit=50", config, @channel) == {:ok, nil, false}
+    assert MemberHistory.query("limit=50&cursor=#{token}", config, @channel) == {:ok, 17, false}
+    assert MemberHistory.query("cursor=#{token}&limit=50", config, @channel) == {:ok, 17, false}
+    assert MemberHistory.query("limit=50&attachments=1", config, @channel) == {:ok, nil, true}
+
+    assert MemberHistory.query("cursor=#{token}&attachments=1&limit=50", config, @channel) ==
+             {:ok, 17, true}
 
     for invalid <- [
           "",
@@ -132,6 +136,9 @@ defmodule Intercord.Gateway.MemberHistoryTest do
           "limit=50&cursor=#{token}&cursor=#{token}",
           "limit=50&cursor=#{token}&limit=50",
           "limit=50&unknown=1",
+          "attachments=1",
+          "limit=50&attachments=0",
+          "limit=50&attachments=1&attachments=1",
           "limit=50&cursor=#{token}&unknown=1",
           "limit=50&cursor=#{MemberHistory.encode(1, config, "other")}",
           "limit=500&cursor=#{token}",

@@ -1,9 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { changeDraft, channelDraftKey, clearSentDraft, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft } from "../plugin/draft.ts";
+import { changeDraft, changeDraftAttachments, channelDraftKey, clearSentDraft, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
+    uploadDraftAttachments } from "../plugin/draft.ts";
 
 const reply = { id: "parent", discordId: "44" };
 const draft = { text: "Hi", reply, failedNonce: "retry", plain: true };
+
+test("editing text keeps the upload nonce and changing files invalidates the message nonce", () => {
+    const file = { file: new File(["hello"], "hello.txt"), nonce: "upload-1" };
+    const failed = { ...draft, attachments: [file] };
+    assert.equal(changeDraft(failed, failed.text, reply), failed);
+    const edited = changeDraft(failed, "New text", reply);
+    assert.equal(edited.attachments[0], file);
+    assert.equal(edited.failedNonce, undefined);
+    const removed = changeDraftAttachments(failed, []);
+    assert.equal(removed.attachments, undefined);
+    assert.equal(removed.failedNonce, undefined);
+    assert.equal(clearSentDraft(failed).attachments, undefined);
+});
+
+test("retries reuse confirmed uploads and restart a lost upload with the same nonce", async () => {
+    const first = { file: new File(["hello"], "hello.txt"), nonce: "upload-1" };
+    const second = { file: new File(["world"], "world.txt"), nonce: "upload-2" };
+    const receipts = new WeakMap();
+    const attempts = [];
+    let open = true;
+    async function upload(entry) {
+        attempts.push(entry.nonce);
+        if (attempts.length === 2) throw new Error("response lost");
+        return "id-" + entry.nonce;
+    }
+    const sendFiles = () => uploadDraftAttachments([first, second], receipts, () => open, upload);
+    await assert.rejects(sendFiles(), /response lost/);
+    assert.deepEqual(await sendFiles(), ["id-upload-1", "id-upload-2"]);
+    assert.deepEqual(await sendFiles(), ["id-upload-1", "id-upload-2"]);
+    assert.deepEqual(attempts, ["upload-1", "upload-2", "upload-2"]);
+    open = false;
+    await assert.rejects(sendFiles(), /Channel view is closed/);
+    assert.equal(attempts.length, 3);
+});
 
 test("directory refresh keeps renamed drafts but drops removed and remapped channels", () => {
     const general = { id: "general", discordId: "11" };

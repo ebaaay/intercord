@@ -112,6 +112,52 @@ test("attachment route validation runs before the desktop sends a credential", a
     assert.equal(state.requests.length, start);
 });
 
+test("member messages opt in to attachment history and bind acknowledgements to requested IDs", async t => {
+    const file = { id: "att-" + "a".repeat(64), filename: "memo.txt", contentType: "text/plain", size: 5,
+        sha256: createHash("sha256").update("hello").digest("hex") };
+    const row = { id: "msg-1", authorId: alice, content: "", createdAt: "2026-01-02T03:04:05.123Z", attachments: [file] };
+    const path = "/v1/channels/general/messages";
+    const body = { nonce: "message-1", content: "", attachments: [file.id] };
+    const upload = { nonce: "upload-1", filename: file.filename, contentType: file.contentType, data: "aGVsbG8=" };
+    const uploaded = { ...file, channelId: "general", data: upload.data, createdAt: row.createdAt };
+    let reply = row;
+    const { state, event } = await signedIn(t, {
+        attachment(request) {
+            if (request.method === "POST") assert.deepEqual(request.body, { ...upload, channel: "general", scoped: true });
+            else assert.equal(request.path, base + "/attachments/" + file.id);
+            return [200, { attachment: uploaded }];
+        },
+        messageAttachments(input, member) {
+            assert.deepEqual(input, body);
+            assert.equal(member, alice);
+            return [200, reply];
+        },
+        historyPagination: true,
+        historyPage(query) {
+            assert.equal(query, "limit=50&attachments=1");
+            return { messages: [reply], authors: [alice], nextCursor: null };
+        }
+    });
+    const send = () => native.send(event, address, origin, id, "general", "", body.nonce, undefined, undefined, aliceVisit, [file.id]);
+    const history = () => native.history(event, address, origin, id, "general", aliceVisit);
+    assert.deepEqual(await native.attachmentUpload(event, address, origin, id, "general", upload, aliceVisit), uploaded);
+    const start = state.requests.length;
+    assert.deepEqual(await send(), row);
+    assert.deepEqual((await history()).messages, [row]);
+    const [post, list] = state.requests.slice(start);
+    assert.deepEqual({ path: post.path, body: post.body }, { path, body });
+    assert.equal(state.sessions.get(post.auth), alice);
+    assert.equal(list.auth, post.auth);
+    assert.deepEqual(await native.attachmentGet(event, address, origin, id, file.id, aliceVisit), uploaded);
+    assert.equal(allowedMemberRequest(id, "GET", path + "?limit=50&attachments=1"), true);
+    assert.equal(allowedMemberRequest(id, "GET", path + "?limit=50&attachments=1&attachments=1"), false);
+    assert.equal(allowedMemberRequest(id, "POST", path, { ...body, attachments: [file.id, file.id] }), false);
+    reply = { ...row, attachments: [{ ...file, id: "att-" + "b".repeat(64) }] };
+    await assert.rejects(send(), /Unexpected message acknowledgement/);
+    reply = { ...row, attachments: [{ ...file, data: "aGVsbG8=" }] };
+    await assert.rejects(history(), /Invalid message attachment/);
+});
+
 test("desktop membership forwards forum routes with credentials only after exact validation", async t => {
     const { state, event } = await signedIn(t, { forum: { canModerate: true } });
     const { requests, sessions } = state;
