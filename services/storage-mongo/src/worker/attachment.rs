@@ -30,6 +30,49 @@ fn key(worker: &Worker<'_>, id: &str) -> Document {
     value
 }
 
+fn nonce_key(worker: &Worker<'_>, member: &str, nonce: &str) -> Document {
+    let mut value = super::rows::key(worker.store.scope);
+    value.insert("member", member);
+    value.insert("nonce", nonce);
+    value
+}
+
+fn request_hash(
+    channel: &str,
+    filename: &str,
+    content_type: &str,
+    encoded: &str,
+) -> super::MongoResult<String> {
+    let value = serde_json::json!({
+        "channel": channel,
+        "filename": filename,
+        "contentType": content_type,
+        "data": encoded,
+    });
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(&value).map_err(|_| super::corrupt())?,
+    )))
+}
+
+fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
+    if row.len() != 3 {
+        return Err(super::corrupt());
+    }
+    let attachment = row.get_str("attachment").map_err(|_| super::corrupt())?;
+    if !attachment_id(attachment) {
+        return Err(super::corrupt());
+    }
+    let hash = row.get_str("hash").map_err(|_| super::corrupt())?;
+    if hash.len() != 64
+        || hash
+            .bytes()
+            .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+    {
+        return Err(super::corrupt());
+    }
+    Ok((attachment.to_owned(), hash.to_owned()))
+}
+
 fn channel_access(
     worker: &Worker<'_>,
     session: &mut super::ClientSession,
@@ -94,6 +137,8 @@ pub(super) fn upload(
     }
     let digest = hex::encode(Sha256::digest(&bytes));
     let id = format!("att-{digest}");
+    let hash = request_hash(&channel, &filename, &content_type, &encoded)
+        .map_err(|_| Failure::Unavailable)?;
     worker.authorized(session, |s, grant| {
         channel_access(
             worker,
@@ -102,6 +147,30 @@ pub(super) fn upload(
             &channel,
             intercord_storage::roles::Action::Send,
         )?;
+        let nonces = worker.store.db.collection::<Document>("attachment_nonces");
+        if let Some(row) = nonces
+            .find_one(nonce_key(worker, &grant.member, &nonce))
+            .session(&mut *s)
+            .run()?
+        {
+            let (stored_id, stored_hash) = nonce_receipt(&row)?;
+            if stored_hash != hash {
+                return Ok(Err(Failure::Conflict));
+            }
+            let Some(row) = worker
+                .store
+                .db
+                .collection::<Document>("attachments")
+                .find_one(key(worker, &stored_id))
+                .session(&mut *s)
+                .run()?
+            else {
+                return Err(super::corrupt());
+            };
+            return Ok(Ok(
+                json!({"ok":true,"attachment":attachment_value(&row)? ,"replay":true}),
+            ));
+        }
         let collection = worker.store.db.collection::<Document>("attachments");
         if let Some(row) = collection
             .find_one(key(worker, &id))
@@ -112,6 +181,14 @@ pub(super) fn upload(
                 && row.get_str("channel").ok() == Some(channel.as_str())
                 && row.get_str("author").ok() == Some(grant.member.as_str())
             {
+                nonces
+                    .insert_one(doc! {
+                        "_id": nonce_key(worker, &grant.member, &nonce),
+                        "attachment": &id,
+                        "hash": &hash,
+                    })
+                    .session(&mut *s)
+                    .run()?;
                 return Ok(Ok(
                     json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true}),
                 ));
@@ -133,6 +210,14 @@ pub(super) fn upload(
             "revoked": false
         };
         collection.insert_one(row.clone()).session(&mut *s).run()?;
+        nonces
+            .insert_one(doc! {
+                "_id": nonce_key(worker, &grant.member, &nonce),
+                "attachment": &id,
+                "hash": &hash,
+            })
+            .session(&mut *s)
+            .run()?;
         Ok(Ok(
             json!({"ok":true,"attachment":attachment_value(&row)?,"replay":false}),
         ))

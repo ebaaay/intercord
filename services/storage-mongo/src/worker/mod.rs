@@ -403,6 +403,7 @@ impl Store<'_> {
             "forum_nonces",
             "outbox",
             "attachments",
+            "attachment_nonces",
         ] {
             if !names.iter().any(|n| n == name) {
                 return Err(corrupt());

@@ -108,6 +108,7 @@ for test_name in \
     forum_listing_filters_sorts_and_binds_cursors \
     forum_restart_generation_and_binding_enforcement \
     forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle \
+    attachments_require_current_channel_access_and_replay_nonces \
     forum_private_threads_are_author_and_moderator_only; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \

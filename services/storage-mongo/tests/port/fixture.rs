@@ -200,6 +200,7 @@ impl Fixture {
             "forum_nonces",
             "outbox",
             "attachments",
+            "attachment_nonces",
         ] {
             db.create_collection(name).run().checked();
         }

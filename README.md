@@ -21,7 +21,7 @@ The [Phoenix gateway](services/elixir/gateway) serves one sample community, **Re
 | [Private desktop lab](deploy/README.md#optional-shared-guest-for-desktop-testing) | Post, reply, edit and delete as **Lab guest**. Everyone with the token can edit or delete any guest post. |
 | [Vencord Web](apps/vencord/README.md#desktop-and-web-access) | Read from one trusted HTTPS host configured at build time. The default build has no host configured. |
 
-**Individual membership is in development.** [Discord sign-in](services/identity/README.md) and [host membership](docs/host-membership-increment.md) run in separate offline tests. Adding a server to your sidebar saves its address. Joining as a member will be a separate step. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work on joining, forums and persistent storage.
+**Individual membership is in development.** [Discord sign-in](services/identity/README.md) and [host membership](docs/host-membership-increment.md) run in separate offline tests. Adding a server to your sidebar saves its address. Joining as a member will be a separate step. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work on joining, everyday chat, media and persistent storage.
 
 ## Try Retro Games
 
