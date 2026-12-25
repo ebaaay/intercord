@@ -1058,12 +1058,22 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "voice channel directory preserves separate connect and speak capabilities" do
     token = random()
+    general = %{
+      "id" => "general",
+      "name" => "general",
+      "type" => "text",
+      "parentId" => nil,
+      "position" => 0,
+      "topic" => nil,
+      "slowmode" => 0,
+      "canSend" => true
+    }
     voice = %{
       "id" => "voice",
       "name" => "Voice",
       "type" => "voice",
       "parentId" => nil,
-      "position" => 0,
+      "position" => 1,
       "topic" => "Audio room",
       "slowmode" => 0,
       "canSend" => false,
@@ -1074,11 +1084,23 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
     {from, params} = command()
     assert params == %{"op" => "channels", "session" => sha(token)}
-    respond(from, %{revision: 4, channels: [voice]})
+    respond(from, %{revision: 4, channels: [general, voice]})
+    {history_from, history_params} = command()
+    assert history_params == %{"op" => "history", "channel" => "general", "session" => sha(token)}
+    respond(history_from, %{members: [], messages: []})
 
     assert Task.await(task) |> json_response(200) == %{
              "catalogRevision" => 4,
              "channels" => [
+               %{
+                 "id" => "general",
+                 "name" => "general",
+                 "category" => "Text channels",
+                 "topic" => "",
+                 "type" => "text",
+                 "slowmode" => 0,
+                 "canSend" => true
+               },
                %{
                  "id" => "voice",
                  "name" => "Voice",
