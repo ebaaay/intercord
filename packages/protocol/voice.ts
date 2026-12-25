@@ -77,7 +77,7 @@ export function parseVoiceSignal(value: unknown): VoiceSignal {
             exact(value, ["version", "type", "sdp"]);
             if (!boundedText(value.sdp, MAX_VOICE_SDP_CHARS)) invalid();
             return { version: 1, type: value.type, sdp: value.sdp };
-        case "candidate":
+        case "candidate": {
             if (!(Object.keys(value).length >= 3 && Object.keys(value).length <= 5) ||
                 !Object.keys(value).every(key => ["version", "type", "candidate", "sdp_mid", "sdp_mline_index"].includes(key))) invalid();
             if (!validCandidate(value.candidate)) invalid();
@@ -96,6 +96,7 @@ export function parseVoiceSignal(value: unknown): VoiceSignal {
                 ...hasSdpMid && { sdp_mid: sdpMid as string },
                 ...hasSdpMlineIndex && { sdp_mline_index: sdpMlineIndex as number },
             };
+        }
         case "renew":
             exact(value, ["version", "type"]);
             return { version: 1, type: "renew" };
