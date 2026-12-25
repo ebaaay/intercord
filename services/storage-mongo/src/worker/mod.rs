@@ -4,6 +4,7 @@
 //! commands, the verified Discord user ID cross this boundary. Missing IDs
 //! preserve the legacy unbound admission and authorization semantics.
 mod attachment;
+mod attachment_objects;
 mod chat;
 mod config;
 mod forum;
@@ -223,6 +224,7 @@ impl Grant {
 struct Worker<'a> {
     store: Store<'a>,
     attachment_limits: config::AttachmentLimits,
+    attachment_objects: Option<attachment_objects::AttachmentObjects>,
     // Never persist sessions. A worker restart requires a fresh assertion.
     grants: HashMap<[u8; 32], Grant>,
     completed_transfers: HashMap<[u8; 32], TransferReceipt>,
@@ -254,12 +256,20 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     let Some(attachment_limits) = config::AttachmentLimits::load() else {
         return false;
     };
+    let attachment_objects = match env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR") {
+        Some(root) => match attachment_objects::AttachmentObjects::open(root.into(), scope) {
+            Ok(store) => Some(store),
+            Err(_) => return false,
+        },
+        None => None,
+    };
     let Some(client) = config::connect() else {
         return false;
     };
     let mut worker = Worker {
         store: Store::new(&client, "intercord", scope),
         attachment_limits,
+        attachment_objects,
         grants: HashMap::new(),
         completed_transfers: HashMap::new(),
     };

@@ -7,7 +7,8 @@ defmodule Intercord.Gateway.MemberConfig do
   defstruct [:origin, :community, :issuer, :public, :key, :executable]
 
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
-    INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE)
+    INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
+    INTERCORD_ATTACHMENT_OBJECT_DIR)
 
   # An incomplete member deployment must not quietly start the public demo.
   def load!(env \\ &System.get_env/1) do

@@ -12,6 +12,7 @@ use mongodb::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    fs,
     io::{Read, Write},
     process::{Child, Command, Stdio},
 };
@@ -2865,6 +2866,11 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
     assert_eq!(created["attachment"]["channelId"], "general");
     assert_eq!(created["attachment"]["size"], 5);
     assert_eq!(created["replay"], false);
+    assert_eq!(
+        fs::read_dir(fixture.dir.join("objects")).unwrap().count(),
+        1,
+        "the configured object directory should contain the immutable upload"
+    );
 
     let retry = port.send(attachment_upload(
         "attachment-uploader",
