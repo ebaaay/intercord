@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { registerHooks } from "node:module";
 import test from "node:test";
@@ -46,6 +47,70 @@ const validPost = { nonce: "post-1", title: "New thread", tags: ["bug"], content
 const validPrivatePost = { ...validPost, nonce: "post-private", title: "Private thread", visibility: "private" };
 const validReply = { nonce: "reply-1", content: "Reply body" };
 const validUpdate = { nonce: "update-1", locked: true };
+
+test("desktop attachments use the member route and verify the reply against the file", async t => {
+    const bytes = Buffer.alloc(8 * 1024 * 1024, 13);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const attachment = {
+        id: "att-" + sha256, sha256, channelId: "general", size: bytes.length,
+        data: bytes.toString("base64"), filename: "example.bin", contentType: "application/octet-stream",
+        createdAt: "2026-01-02T03:04:05.123Z"
+    };
+    const path = base + "/attachments";
+    const getPath = path + "/" + attachment.id;
+    const input = { nonce: "upload-1", data: attachment.data, filename: attachment.filename, contentType: attachment.contentType };
+    let reply = attachment;
+    let status = 200;
+    const { state, event } = await signedIn(t, { attachment: () => [status, { attachment: reply }] });
+    const start = state.requests.length;
+
+    const uploaded = await native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit);
+    assert.deepEqual(uploaded, attachment);
+    const retrieved = await native.attachmentGet(event, address, origin, id, attachment.id, aliceVisit);
+    assert.deepEqual(retrieved, attachment);
+    const [upload, download] = state.requests.slice(start);
+    assert.equal(upload.path, path);
+    assert.equal(upload.method, "POST");
+    assert.deepEqual(upload.body, { channel: "general", ...input });
+    assert.equal(download.path, getPath);
+    assert.equal(download.method, "GET");
+    assert.equal(state.sessions.get(upload.auth), alice);
+    assert.equal(download.auth, upload.auth);
+
+    reply = { ...attachment, filename: "different.bin" };
+    await assert.rejects(native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit), /Invalid attachment acknowledgement/);
+    reply = { ...attachment, data: "A" + attachment.data.slice(1) };
+    await assert.rejects(native.attachmentGet(event, address, origin, id, attachment.id, aliceVisit), /Invalid attachment digest/);
+
+    status = 403;
+    await assert.rejects(native.attachmentGet(event, address, origin, id, attachment.id, aliceVisit), /Unexpected HTTP status 403/);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+    state.sessions.delete(download.auth);
+    const beforeRevocation = state.requests.length;
+    await assert.rejects(native.attachmentGet(event, address, origin, id, attachment.id, aliceVisit), /Member access revoked/);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
+    assert.deepEqual(state.requests.slice(beforeRevocation).map(request => request.auth), [download.auth]);
+});
+
+test("attachment route validation runs before the desktop sends a credential", async t => {
+    const { state, event } = await signedIn(t, { attachment: () => assert.fail("Unexpected request") });
+    const start = state.requests.length;
+    const path = base + "/attachments";
+    const attachmentId = "att-" + "a".repeat(64);
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    const body = { ...input, channel: "general" };
+    assert.equal(allowedMemberRequest(id, "POST", path, body), true);
+    assert.equal(allowedMemberRequest(id, "GET", path + "/" + attachmentId), true);
+    assert.equal(allowedMemberRequest(id, "GET", path + "/" + attachmentId + "?raw=1"), false);
+    assert.equal(allowedMemberRequest(id, "GET", path + "/" + attachmentId, body), false);
+    assert.equal(allowedMemberRequest(id, "POST", path, { ...body, extra: true }), false);
+    assert.equal(allowedMemberRequest(id, "POST", path, { ...body, data: "aGVsbG9=" }), false);
+    await assert.rejects(native.attachmentUpload(event, address, origin, id, "missing", input, aliceVisit), /Attachment upload is not permitted/);
+    await assert.rejects(native.attachmentUpload(event, address, origin, id, "general", { ...input, data: "aGVsbG9=" }, aliceVisit), /Invalid attachment data/);
+    await assert.rejects(native.attachmentGet(event, address, origin, id, "att-bad", aliceVisit), /Invalid attachment identifier/);
+    await assert.rejects(native.attachmentGet(event, address, origin, id, attachmentId), /Membership required/);
+    assert.equal(state.requests.length, start);
+});
 
 test("desktop membership forwards forum routes with credentials only after exact validation", async t => {
     const { state, event } = await signedIn(t, { forum: { canModerate: true } });

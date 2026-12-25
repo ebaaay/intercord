@@ -1,3 +1,4 @@
+import { ATTACHMENT_RESPONSE_LIMIT, attachmentSize, parseAttachmentUpload, validAttachmentId, verifyAttachmentDigest } from "./attachment";
 import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
 import { normalizeSnapshot } from "./snapshot";
@@ -77,6 +78,17 @@ export interface HistoryPage {
     messages: Message[];
     authors: string[];
     nextCursor: string | null;
+}
+
+export interface Attachment {
+    id: string;
+    channelId: string;
+    filename: string;
+    contentType: string;
+    size: number;
+    sha256: string;
+    data: string;
+    createdAt: string;
 }
 
 function list<T extends { id: string; }>(doc: unknown, max: number, parse: (item: unknown) => T,
@@ -249,6 +261,21 @@ function timestamp(value: unknown) {
         throw new Error("Invalid message timestamp");
     }
     return value;
+}
+
+function parseAttachmentResponse(response: unknown): Attachment {
+    if (!record(response) || Object.keys(response).length !== 1) throw new Error("Invalid attachment response");
+    const doc = response.attachment;
+    if (!record(doc) || Object.keys(doc).length !== 8 || !validAttachmentId(doc.id) || typeof doc.data !== "string") {
+        throw new Error("Invalid attachment");
+    }
+    const { id, data, size, sha256 } = doc;
+    const channelId = identifier(doc.channelId);
+    const filename = label(doc.filename, 255);
+    const contentType = label(doc.contentType, 128);
+    if (size !== attachmentSize(data)) throw new Error("Invalid attachment size");
+    if (sha256 !== id.slice(4)) throw new Error("Invalid attachment digest");
+    return { id, channelId, filename, contentType, size, sha256, data, createdAt: timestamp(doc.createdAt) };
 }
 
 class UnknownAuthor extends Error {}
@@ -462,7 +489,8 @@ export type Write =
     }; }
     | { method: "PATCH"; messageId?: string; body: { content: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
     | { method: "DELETE"; messageId: string; body?: never; }
-    | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } | { nonce: string; content: string; } };
+    | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } | { nonce: string; content: string; } |
+        { channel: string; nonce: string; filename: string; contentType: string; data: string; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
@@ -824,6 +852,49 @@ export function createChat(connect: (address: string) => Connection) {
         };
     }
 
+    function memberAttachment(address: string, origin: string, id: string) {
+        const session = open(address);
+        const { connection } = session;
+        if (!connection.member) throw new Error("Membership required");
+        const saved = cache.get(session.key);
+        if (!saved || saved.data.origin !== origin || saved.data.id !== id) throw new Error("Unverified community");
+        const directory = currentDirectory(session, saved.data);
+        const host = new URL(directory.origin).hostname;
+        const base = `/v1/communities/${id}`;
+        async function verify(attachment: Attachment) {
+            await verifyAttachmentDigest(attachment.data, attachment.sha256);
+            if (!currentDirectory(session, directory).channels.some(channel =>
+                channel.id === attachment.channelId && channel.type !== "category" && canRead(channel))) {
+                throw new Error("Invalid attachment channel");
+            }
+            return attachment;
+        }
+        return {
+            async upload(channelId: string, input: unknown) {
+                const channel = directory.channels.find(entry => entry.id === channelId);
+                if (!connection.canSend || !channel || channel.canSend !== true || !canPost(channel)) {
+                    throw new Error("Attachment upload is not permitted");
+                }
+                const body = { channel: channelId, ...parseAttachmentUpload(input) };
+                const doc = await connection.request(host, `${base}/attachments`, ATTACHMENT_RESPONSE_LIMIT,
+                    { method: "POST", body });
+                const attachment = parseAttachmentResponse(doc);
+                if (attachment.channelId !== channelId || attachment.filename !== body.filename ||
+                    attachment.contentType !== body.contentType || attachment.data !== body.data) {
+                    throw new Error("Invalid attachment acknowledgement");
+                }
+                return verify(attachment);
+            },
+            async get(attachment: string) {
+                if (!validAttachmentId(attachment)) throw new Error("Invalid attachment identifier");
+                const doc = await connection.request(host, `${base}/attachments/${attachment}`, ATTACHMENT_RESPONSE_LIMIT);
+                const result = parseAttachmentResponse(doc);
+                if (result.id !== attachment) throw new Error("Invalid attachment response");
+                return verify(result);
+            }
+        };
+    }
+
     return {
         liveTarget(address: string, origin: string, id: string, channelId: string) {
             const { key } = open(address);
@@ -860,6 +931,12 @@ export function createChat(connect: (address: string) => Connection) {
         },
         async forumUpdate(address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown) {
             return memberForum(address, origin, id, channelId).update(threadId, input);
+        },
+        async attachmentUpload(address: string, origin: string, id: string, channelId: string, input: unknown) {
+            return memberAttachment(address, origin, id).upload(channelId, input);
+        },
+        async attachmentGet(address: string, origin: string, id: string, attachment: string) {
+            return memberAttachment(address, origin, id).get(attachment);
         },
         async send(address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
             replyTo?: string, replyDiscordId?: string) {

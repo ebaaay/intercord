@@ -264,6 +264,7 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
+            if (options.attachment) channels[0].canSend = true;
             if (forumEnabled) channels.push({
                 id: "help", name: "Help", category: "Text channels", topic: "Questions", type: "forum",
                 forum: {
@@ -280,6 +281,9 @@ function fixture(t, options = {}) {
                 channels,
                 members: [...members].map(id => ({ id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE", ...options.member }))
             }];
+        }
+        if (options.attachment && (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) {
+            return options.attachment({ path, method, body });
         }
         if (forumEnabled) {
             const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);
