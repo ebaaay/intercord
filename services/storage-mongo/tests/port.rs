@@ -2166,6 +2166,9 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let member = format!("m_{}", "b".repeat(43));
     let admin = format!("m_{}", "c".repeat(43));
     let mut port = Port::start(&fixture);
+    let first_post_nonce = test_nonce();
+    let reply_nonce = test_nonce();
+    let owner_pin_nonce = test_nonce();
     assert!(port.send(proof(&owner, "forum-owner", Some(0)))["revision"] == 1);
     assert!(port.send(proof(&member, "forum-member", Some(0)))["revision"] == 1);
     assert!(port.send(proof(&admin, "forum-admin", Some(0)))["revision"] == 1);
@@ -2251,7 +2254,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let first = port.send(forum_post(
         "forum-member",
         "help",
-        "first-post",
+        &first_post_nonce,
         "How do I fix this?",
         &["bug"],
         "The bug details.",
@@ -2306,7 +2309,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let retry = port.send(forum_post(
         "forum-member",
         "help",
-        "first-post",
+        &first_post_nonce,
         "How do I fix this?",
         &["bug"],
         "The bug details.",
@@ -2328,7 +2331,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "first-post",
+            &first_post_nonce,
             "Changed title",
             &["bug"],
             "The bug details.",
@@ -2340,7 +2343,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-1",
+        &reply_nonce,
         "First reply.",
     ));
     assert_eq!(reply["replay"], false);
@@ -2356,14 +2359,14 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let reply_retry = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-1",
+        &reply_nonce,
         "First reply.",
     ));
     assert_eq!(reply_retry["replay"], true);
     assert_eq!(reply_retry["message"], reply["message"]);
     assert_eq!(counter_next(&fixture.database()), 3);
     port.reject(
-        forum_reply("forum-member", "thread-1", "reply-1", "Changed reply."),
+        forum_reply("forum-member", "thread-1", &reply_nonce, "Changed reply."),
         "conflict",
     );
 
@@ -2390,7 +2393,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let pinned = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-pin",
+        &owner_pin_nonce,
         Some(true),
         None,
         None,
@@ -2415,7 +2418,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let archived_replay = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-1",
+        &reply_nonce,
         "First reply.",
     ));
     assert_eq!(archived_replay["replay"], true);
@@ -2614,7 +2617,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .checked();
     downgrade_forum_receipt(
         &db,
-        "first-post",
+        &first_post_nonce,
         Some(legacy_post_hash(
             "help",
             "How do I fix this?",
@@ -2622,12 +2625,12 @@ fn durable_forum_posts_replies_and_lifecycle() {
             "The bug details.",
         )),
     );
-    downgrade_forum_receipt(&db, "reply-1", None);
-    downgrade_forum_receipt(&db, "owner-pin", None);
+    downgrade_forum_receipt(&db, &reply_nonce, None);
+    downgrade_forum_receipt(&db, &owner_pin_nonce, None);
     let legacy_post = port.send(forum_post(
         "forum-member",
         "help",
-        "first-post",
+        &first_post_nonce,
         "How do I fix this?",
         &["bug"],
         "The bug details.",
@@ -2639,7 +2642,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post_visibility(
             "forum-member",
             "help",
-            "first-post",
+            &first_post_nonce,
             "How do I fix this?",
             &["bug"],
             "The bug details.",
@@ -2650,7 +2653,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let legacy_reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-1",
+        &reply_nonce,
         "First reply.",
     ));
     assert_eq!(legacy_reply["replay"], true);
@@ -2659,7 +2662,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let legacy_update = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-pin",
+        &owner_pin_nonce,
         Some(true),
         None,
         None,
