@@ -88,6 +88,7 @@ Following [Discord threads](https://docs.discord.com/developers/topics/threads) 
 - POST /v1/threads/{id}/messages requires reply permission and an accessible parent and thread. Reject direct message sends to forum parents. Missing or inaccessible private threads return not found without disclosing whether they exist. Locked threads require moderation to reopen.
 - PATCH /v1/threads/{id} checks each requested action separately. Only authorized moderators can pin, lock or apply restricted tags.
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
+- Voice uses a separate authenticated control plane and an isolated SFU/TURN media service. The first slice uses transport encryption through the SFU and does not claim operator-resistant E2EE. See [the voice contract](voice-chat.md).
 
 Private attachments use the same host session and channel permission checks as
 messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a

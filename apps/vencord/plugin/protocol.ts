@@ -55,6 +55,24 @@ export function parseMetadata(doc: unknown, id: string) {
     return name;
 }
 
+export interface VoiceChatCapability {
+    version: 1;
+    transport: "sfu";
+    encryption: "dtls-srtp";
+    audioOnly: true;
+}
+
+export function parseVoiceChatCapability(doc: unknown): VoiceChatCapability | undefined {
+    if (!record(doc) || !("voiceChat" in doc)) return undefined;
+    const capability = doc.voiceChat;
+    if (!record(capability) || Object.keys(capability).length !== 4 ||
+        capability.version !== 1 || capability.transport !== "sfu" ||
+        capability.encryption !== "dtls-srtp" || capability.audioOnly !== true) {
+        throw new Error("Unsupported voice chat capability");
+    }
+    return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+}
+
 export interface CommunityBranding { version: 1; description?: string; icon?: string; }
 
 export function parseBranding(doc: unknown): CommunityBranding | undefined {

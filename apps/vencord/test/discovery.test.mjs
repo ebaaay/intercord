@@ -74,3 +74,17 @@ test("branding metadata is optional and strict", () => {
     assert.equal(parseBranding({ id: "community", name: "Retro Games" }), undefined);
     assert.throws(() => parseBranding({ branding: { version: 1, icon: "http://cdn.example/icon.png" } }));
 });
+
+test("voice chat capability is optional and strict", async () => {
+    const { parseVoiceChatCapability } = await import("../plugin/protocol.ts");
+    const capability = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+    assert.deepEqual(parseVoiceChatCapability({ voiceChat: capability }), capability);
+    assert.equal(parseVoiceChatCapability({}), undefined);
+    for (const invalid of [
+        null, {}, { ...capability, version: 2 }, { ...capability, transport: "p2p" },
+        { ...capability, encryption: "e2ee" }, { ...capability, audioOnly: false },
+        { ...capability, extra: true }
+    ]) {
+        assert.throws(() => parseVoiceChatCapability({ voiceChat: invalid }), /Unsupported voice chat capability/);
+    }
+});
