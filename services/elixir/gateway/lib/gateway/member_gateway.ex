@@ -24,6 +24,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_revision 9_007_199_254_740_991
   @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
+  @max_attachment_body 12 * 1024 * 1024
   @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   @impl true
@@ -422,7 +423,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(conn, _, "POST", @community <> "/attachments") do
     with {:ok, session} <- bearer(conn),
-         {:ok, fields} <- body(conn),
+         {:ok, fields} <- attachment_body(conn),
          {:ok, command} <- attachment_upload_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_attachment_response?(response) do
@@ -746,10 +747,18 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp body(conn) do
+    body(conn, @max_body)
+  end
+
+  defp attachment_body(conn) do
+    body(conn, @max_attachment_body)
+  end
+
+  defp body(conn, max_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case read_body(conn, length: @max_body, read_length: @max_body) do
-        {:ok, data, _} when byte_size(data) <= @max_body -> decode(data)
+      case read_body(conn, length: max_body, read_length: max_body) do
+        {:ok, data, _} when byte_size(data) <= max_body -> decode(data)
         {:error, _} -> {:error, 400}
         _ -> {:error, 413}
       end

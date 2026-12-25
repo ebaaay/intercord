@@ -4,6 +4,8 @@ use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 
+const MAX_FRAME: usize = 12 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 pub(super) struct Digest(pub [u8; 32]);
 
@@ -327,7 +329,7 @@ pub(super) fn serve(
         }
         input.read_exact(&mut header[1..])?;
         let len = u32::from_be_bytes(header) as usize;
-        if !(1..=256 * 1024).contains(&len) {
+        if !(1..=MAX_FRAME).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; len];
@@ -337,7 +339,7 @@ pub(super) fn serve(
             .and_then(&mut dispatch)
             .unwrap_or_else(|error| json!({"ok":false, "error":error}));
         let bytes = serde_json::to_vec(&result)?;
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() > MAX_FRAME {
             return Err(io::ErrorKind::InvalidData.into());
         }
         output.write_all(&(bytes.len() as u32).to_be_bytes())?;

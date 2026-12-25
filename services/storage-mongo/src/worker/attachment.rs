@@ -179,3 +179,91 @@ fn attachment_value(row: &Document) -> super::MongoResult<serde_json::Value> {
         "createdAt": row.get_datetime("createdAt").map_err(|_| super::corrupt())?.to_string()
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attachment_ids_are_bound_to_lowercase_sha256_digests() {
+        let digest = "0123456789abcdef".repeat(4);
+        assert!(attachment_id(&format!("att-{digest}")));
+        assert!(attachment_id(&format!("att-{}", "a".repeat(64))));
+
+        for bad in [
+            String::new(),
+            format!("att-{}", "a".repeat(63)),
+            format!("att-{}", "a".repeat(65)),
+            format!("att-{}", "A".repeat(64)),
+            format!("att-{}", "g".repeat(64)),
+            format!("xyz-{}", "a".repeat(64)),
+            format!("att-{}", "é".repeat(64)),
+        ] {
+            assert!(!attachment_id(&bad), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn attachment_text_bounds_and_rejects_controls_and_bidi_overrides() {
+        assert!(valid_text("hello.txt", MAX_FILENAME));
+        assert!(valid_text(&"é".repeat(MAX_FILENAME), MAX_FILENAME));
+        assert!(!valid_text(&"x".repeat(MAX_FILENAME + 1), MAX_FILENAME));
+        assert!(valid_text("text/plain", MAX_CONTENT_TYPE));
+        assert!(!valid_text(
+            &"x".repeat(MAX_CONTENT_TYPE + 1),
+            MAX_CONTENT_TYPE
+        ));
+
+        for bad in [
+            "",
+            "line\nbreak",
+            "tab\tname",
+            "nul\0name",
+            "del\u{7f}name",
+            "left\u{202d}override",
+            "right\u{202e}override",
+        ] {
+            assert!(!valid_text(bad, MAX_FILENAME), "accepted {bad:?}");
+        }
+    }
+
+    #[test]
+    fn attachment_rows_emit_the_public_metadata_shape_and_reject_corruption() {
+        let digest = "0123456789abcdef".repeat(4);
+        let id = format!("att-{digest}");
+        let created = DateTime::now();
+        let row = doc! {
+            "_id": { "attachment": &id },
+            "channel": "general",
+            "filename": "hello.txt",
+            "contentType": "text/plain",
+            "size": 5_i64,
+            "sha256": &digest,
+            "data": "aGVsbG8=",
+            "createdAt": created,
+            "revoked": false
+        };
+
+        assert_eq!(
+            attachment_value(&row).unwrap(),
+            json!({
+                "id": &id,
+                "channelId": "general",
+                "filename": "hello.txt",
+                "contentType": "text/plain",
+                "size": 5,
+                "sha256": &digest,
+                "data": "aGVsbG8=",
+                "createdAt": created.to_string()
+            })
+        );
+
+        let mut missing = row.clone();
+        missing.remove("sha256");
+        assert!(attachment_value(&missing).is_err());
+
+        let mut wrong_type = row;
+        wrong_type.insert("size", "five");
+        assert!(attachment_value(&wrong_type).is_err());
+    }
+}
