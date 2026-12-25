@@ -53,7 +53,7 @@ function fixture(t, options = {}) {
         const starter = { id: "fmsg-1", authorId: alice, content: "Welcome to the forum.", createdAt: forumTime(1) };
         const thread = {
             id: "thread-1", channelId: "help", title: "Welcome", authorId: alice, tags: ["bug"],
-            starterId: starter.id, pinned: false, locked: false, archived: false,
+            starterId: starter.id, pinned: false, locked: false, archived: false, visibility: "public",
             createdAt: starter.createdAt, activityAt: starter.createdAt
         };
         forumThreads.set(thread.id, { thread, messages: [starter] });
@@ -288,10 +288,15 @@ function fixture(t, options = {}) {
                 const archivedValue = query.get("archived");
                 if (archivedValue !== null && archivedValue !== "true" && archivedValue !== "false") return error(400);
                 const archived = archivedValue === "true";
+                const visibilityValue = query.get("visibility");
+                if (visibilityValue !== null && visibilityValue !== "public" && visibilityValue !== "private") return error(400);
+                const visibility = visibilityValue ?? "public";
                 const tag = query.get("tag");
                 const sort = query.get("sort");
                 let entries = [...forumThreads.values()].filter(entry =>
-                    entry.thread.archived === archived && (tag === null || entry.thread.tags.includes(tag)));
+                    entry.thread.archived === archived && entry.thread.visibility === visibility &&
+                    (visibility !== "private" || canModerate(member) || entry.thread.authorId === member) &&
+                    (tag === null || entry.thread.tags.includes(tag)));
                 entries.sort((left, right) => {
                     if (left.thread.pinned !== right.thread.pinned) return left.thread.pinned ? -1 : 1;
                     if (sort === "created") return left.thread.createdAt < right.thread.createdAt ? 1 : -1;
@@ -307,17 +312,25 @@ function fixture(t, options = {}) {
             const detailPath = /^\/v1\/communities\/retro\/threads\/(thread-[1-9][0-9]{0,18})$/.exec(path);
             if (detailPath && method === "GET") {
                 const entry = forumThreads.get(detailPath[1]);
-                return entry ? [200, { thread: entry.thread, messages: entry.messages }] : error(403);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                return [200, { thread: entry.thread, messages: entry.messages }];
             }
             if (path === base + "/forums/help/threads" && method === "POST") {
-                assert.deepEqual(Object.keys(body).sort(), ["content", "nonce", "tags", "title"]);
+                const bodyKeys = Object.keys(body);
+                assert.ok(bodyKeys.every(key => ["content", "nonce", "tags", "title", "visibility"].includes(key)));
+                assert.ok(["content", "nonce", "tags", "title"].every(key => bodyKeys.includes(key)));
+                if ("visibility" in body) assert.ok(body.visibility === "public" || body.visibility === "private");
+                const visibility = body.visibility ?? "public";
                 const key = "post:" + member + ":" + body.nonce;
                 const existing = forumNonces.get(key);
                 if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);
                 const starter = { id: "fmsg-" + forumNextMessage, authorId: member, content: body.content, createdAt: forumTime(forumNextMessage) };
                 const thread = {
                     id: "thread-" + forumNextThread, channelId: "help", title: body.title, authorId: member, tags: [...body.tags],
-                    starterId: starter.id, pinned: false, locked: false, archived: false,
+                    starterId: starter.id, pinned: false, locked: false, archived: false, visibility,
                     createdAt: starter.createdAt, activityAt: starter.createdAt
                 };
                 forumNextThread += 1;
@@ -331,7 +344,11 @@ function fixture(t, options = {}) {
             if (replyPath && method === "POST") {
                 assert.deepEqual(Object.keys(body).sort(), ["content", "nonce"]);
                 const entry = forumThreads.get(replyPath[1]);
-                if (!entry) return error(403);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                if (entry.thread.locked || entry.thread.archived) return error(403);
                 const key = "reply:" + replyPath[1] + ":" + member + ":" + body.nonce;
                 const existing = forumNonces.get(key);
                 if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);
@@ -349,7 +366,11 @@ function fixture(t, options = {}) {
                 assert.ok(keys.every(key => ["archived", "locked", "nonce", "pinned"].includes(key)));
                 assert.ok(keys.some(key => ["archived", "locked", "pinned"].includes(key)));
                 const entry = forumThreads.get(updatePath[1]);
-                if (!entry) return error(403);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                if (!canModerate(member)) return error(403);
                 const key = "update:" + updatePath[1] + ":" + member + ":" + body.nonce;
                 const existing = forumNonces.get(key);
                 if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);

@@ -12,6 +12,8 @@ export interface ForumConfig {
     tags: ForumTag[];
 }
 
+export type ForumVisibility = "public" | "private";
+
 export interface ForumThread {
     id: string;
     channelId: string;
@@ -22,6 +24,7 @@ export interface ForumThread {
     pinned: boolean;
     locked: boolean;
     archived: boolean;
+    visibility: ForumVisibility;
     createdAt: string;
     activityAt: string;
 }
@@ -53,6 +56,7 @@ export interface ForumListOptions {
     sort?: "latest" | "created";
     limit?: number;
     archived?: boolean;
+    visibility?: ForumVisibility;
     cursor?: string;
 }
 
@@ -61,6 +65,7 @@ export interface ForumPostInput {
     title: string;
     tags: string[];
     content: string;
+    visibility?: ForumVisibility;
 }
 
 export interface ForumReplyInput {
@@ -139,6 +144,11 @@ function messageId(value: unknown) {
     return id;
 }
 
+function forumVisibility(value: unknown): ForumVisibility {
+    if (value !== "public" && value !== "private") throw new Error("Invalid forum visibility");
+    return value;
+}
+
 function idList(value: unknown, max: number) {
     if (!Array.isArray(value) || value.length > max) throw new Error("Invalid forum identifiers");
     const ids = value.map(identifier);
@@ -174,14 +184,14 @@ export function parseForumConfig(doc: unknown): ForumConfig {
 }
 
 export function parseForumThread(doc: unknown): ForumThread {
-    if (!record(doc) || Object.keys(doc).length !== 11 || !("id" in doc) || !("channelId" in doc) ||
+    if (!record(doc) || Object.keys(doc).length !== 12 || !("id" in doc) || !("channelId" in doc) ||
         !("title" in doc) || !("authorId" in doc) || !("tags" in doc) || !("starterId" in doc) ||
-        !("pinned" in doc) || !("locked" in doc) || !("archived" in doc) || !("createdAt" in doc) ||
-        !("activityAt" in doc)) throw new Error("Invalid forum thread");
+        !("pinned" in doc) || !("locked" in doc) || !("archived" in doc) || !("visibility" in doc) ||
+        !("createdAt" in doc) || !("activityAt" in doc)) throw new Error("Invalid forum thread");
     const thread = {
         id: threadId(doc.id), channelId: identifier(doc.channelId), title: forumTitle(doc.title),
         authorId: memberId(doc.authorId), tags: idList(doc.tags, maxTags), starterId: messageId(doc.starterId),
-        pinned: doc.pinned, locked: doc.locked, archived: doc.archived,
+        pinned: doc.pinned, locked: doc.locked, archived: doc.archived, visibility: forumVisibility(doc.visibility),
         createdAt: timestamp(doc.createdAt), activityAt: timestamp(doc.activityAt)
     };
     if (typeof thread.pinned !== "boolean" || typeof thread.locked !== "boolean" || typeof thread.archived !== "boolean" ||
@@ -249,12 +259,20 @@ export function parseForumThreadDetail(doc: unknown): ForumThreadDetail {
 }
 
 export function parseForumPostBody(doc: unknown): ForumPostInput {
-    if (!record(doc) || Object.keys(doc).length !== 4 || !("nonce" in doc) || !("title" in doc) ||
-        !("tags" in doc) || !("content" in doc)) throw new Error("Invalid forum post");
-    return {
+    if (!record(doc) || !("nonce" in doc) || !("title" in doc) || !("tags" in doc) || !("content" in doc)) {
+        throw new Error("Invalid forum post");
+    }
+    const keys = Object.keys(doc);
+    if (keys.length < 4 || keys.length > 5 ||
+        keys.some(key => !["nonce", "title", "tags", "content", "visibility"].includes(key))) {
+        throw new Error("Invalid forum post");
+    }
+    const post: ForumPostInput = {
         nonce: identifier(doc.nonce), title: forumTitle(doc.title), tags: idList(doc.tags, maxTags),
         content: forumContent(doc.content)
     };
+    if ("visibility" in doc) post.visibility = forumVisibility(doc.visibility);
+    return post;
 }
 
 export function parseForumReplyBody(doc: unknown): ForumReplyInput {
@@ -284,7 +302,7 @@ export function parseForumListOptions(doc: unknown): ForumListOptions {
     if (doc === undefined) return {};
     if (!record(doc)) throw new Error("Invalid forum query");
     const keys = Object.keys(doc);
-    if (keys.some(key => !["tag", "sort", "limit", "archived", "cursor"].includes(key))) throw new Error("Invalid forum query");
+    if (keys.some(key => !["tag", "sort", "limit", "archived", "visibility", "cursor"].includes(key))) throw new Error("Invalid forum query");
     const options: ForumListOptions = {};
     if ("tag" in doc) options.tag = identifier(doc.tag);
     if ("sort" in doc) {
@@ -301,6 +319,7 @@ export function parseForumListOptions(doc: unknown): ForumListOptions {
         if (typeof doc.archived !== "boolean") throw new Error("Invalid forum archived filter");
         options.archived = doc.archived;
     }
+    if ("visibility" in doc) options.visibility = forumVisibility(doc.visibility);
     if ("cursor" in doc) {
         if (typeof doc.cursor !== "string" || doc.cursor.length > maxCursorLength || !cursorPattern.test(doc.cursor)) {
             throw new Error("Invalid forum cursor");
@@ -316,6 +335,7 @@ export function forumListQuery(options: ForumListOptions) {
     if (options.sort !== undefined) parts.push("sort=" + options.sort);
     if (options.limit !== undefined) parts.push("limit=" + options.limit);
     if (options.archived !== undefined) parts.push("archived=" + options.archived);
+    if (options.visibility !== undefined) parts.push("visibility=" + options.visibility);
     if (options.cursor !== undefined) parts.push("cursor=" + options.cursor);
     return parts.length ? "?" + parts.join("&") : "";
 }
@@ -333,7 +353,7 @@ export function parseForumListQuery(query: string | undefined): ForumListOptions
         if (!key || key in fields) throw new Error("Invalid forum query");
         fields[key] = value;
     }
-    if (Object.keys(fields).some(key => !["tag", "sort", "limit", "archived", "cursor"].includes(key))) {
+    if (Object.keys(fields).some(key => !["tag", "sort", "limit", "archived", "visibility", "cursor"].includes(key))) {
         throw new Error("Invalid forum query");
     }
     const options: ForumListOptions = {};
@@ -355,6 +375,10 @@ export function parseForumListQuery(query: string | undefined): ForumListOptions
         if (fields.archived !== "true" && fields.archived !== "false") throw new Error("Invalid forum archived filter");
         options.archived = fields.archived === "true";
     }
+    if ("visibility" in fields) {
+        if (fields.visibility !== "public" && fields.visibility !== "private") throw new Error("Invalid forum visibility");
+        options.visibility = fields.visibility;
+    }
     if ("cursor" in fields) {
         if (fields.cursor.length > maxCursorLength || !cursorPattern.test(fields.cursor)) {
             throw new Error("Invalid forum cursor");
@@ -371,7 +395,8 @@ export function parseForumPostAck(doc: unknown, input: ForumPostInput & { channe
     const thread = parseForumThread(doc.thread);
     const starter = parseForumMessage(doc.starter);
     if (thread.channelId !== input.channelId || thread.title !== input.title ||
-        thread.authorId !== input.memberId || starter.id !== thread.starterId || starter.authorId !== input.memberId ||
+        thread.visibility !== (input.visibility ?? "public") || thread.authorId !== input.memberId ||
+        starter.id !== thread.starterId || starter.authorId !== input.memberId ||
         starter.content !== input.content || starter.createdAt !== thread.createdAt) {
         throw new Error("Invalid forum post response");
     }

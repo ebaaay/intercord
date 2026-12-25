@@ -5,7 +5,7 @@ import { color, identifier, label, record, snowflake } from "./validation";
 import {
     forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
-    parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig
+    parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
 } from "./forum";
 
 export interface Role {
@@ -462,7 +462,7 @@ export type Write =
     }; }
     | { method: "PATCH"; messageId?: string; body: { content: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
     | { method: "DELETE"; messageId: string; body?: never; }
-    | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; } | { nonce: string; content: string; } };
+    | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } | { nonce: string; content: string; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
 export class ForbiddenResponse extends Error {}
@@ -786,7 +786,9 @@ export function createChat(connect: (address: string) => Connection) {
                     parseForumList, "Forum request failed");
                 if (result === "revoked") return result;
                 const archived = query.archived === true;
-                if (result.threads.some(({ thread: item }) => item.channelId !== channel.id || item.archived !== archived)) {
+                const visibility = query.visibility ?? "public";
+                if (result.threads.some(({ thread: item }) =>
+                    item.channelId !== channel.id || item.archived !== archived || item.visibility !== visibility)) {
                     throw new Error("Invalid forum page");
                 }
                 return result;

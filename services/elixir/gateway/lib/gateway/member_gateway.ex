@@ -142,7 +142,8 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, response} <- MemberStore.request(Map.merge(fields, %{op: "forum_list", session: session})),
          limit = Map.get(fields, :limit, 20),
          archived = Map.get(fields, :archived, false),
-         true <- valid_forum_list_response?(response, channel, limit, archived) do
+         visibility = Map.get(fields, :visibility, "public"),
+         true <- valid_forum_list_response?(response, channel, limit, archived, visibility) do
       {:ok, Map.drop(response, ["ok", "replay"])}
     else
       {:error, _} = error -> error
@@ -803,11 +804,12 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp forum_list_query(query, channel) do
     with {:ok, fields} <- strict_query(query),
-         true <- Map.keys(fields) -- ["tag", "sort", "limit", "archived", "cursor"] == [],
+         true <- Map.keys(fields) -- ["tag", "sort", "limit", "archived", "visibility", "cursor"] == [],
          {:ok, tag} <- query_optional_id(fields, "tag"),
          {:ok, sort} <- query_optional_sort(fields),
          {:ok, limit} <- query_limit(fields),
          {:ok, archived} <- query_optional_archived(fields),
+         {:ok, visibility} <- optional_visibility(fields, 400),
          {:ok, cursor} <- query_optional_cursor(fields) do
       {:ok,
        %{channel: channel}
@@ -815,6 +817,7 @@ defmodule Intercord.Gateway.MemberGateway do
        |> put_optional(:sort, sort)
        |> put_optional(:limit, limit)
        |> put_optional(:archived, archived)
+       |> put_optional(:visibility, visibility)
        |> put_optional(:cursor, cursor)}
     else
       _ -> {:error, 400}
@@ -886,6 +889,14 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp optional_visibility(fields, error) do
+    case Map.fetch(fields, "visibility") do
+      :error -> {:ok, nil}
+      {:ok, value} when value in ["public", "private"] -> {:ok, value}
+      _ -> {:error, error}
+    end
+  end
+
   defp query_optional_cursor(fields) do
     case Map.fetch(fields, "cursor") do
       :error -> {:ok, nil}
@@ -900,15 +911,20 @@ defmodule Intercord.Gateway.MemberGateway do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp forum_post_command(fields, session, channel)
-       when is_map(fields) and map_size(fields) == 4 do
+       when is_map(fields) and map_size(fields) in 4..5 do
     with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
+         true <-
+           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility"])),
+         {:ok, visibility} <- optional_visibility(fields, 422),
          true <- valid_id?(nonce),
          true <- valid_forum_title?(title),
          true <- is_list(tags) and length(tags) <= 20,
          true <- Enum.all?(tags, &valid_id?/1) and length(tags) == length(Enum.uniq(tags)),
          true <- valid_content?(content) do
-      {:ok, %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
-              tags: tags, content: content}}
+      {:ok,
+       %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
+         tags: tags, content: content}
+       |> put_optional(:visibility, visibility)}
     else
       _ -> {:error, 422}
     end
@@ -1036,6 +1052,7 @@ defmodule Intercord.Gateway.MemberGateway do
     map_size(response) == 3 and is_boolean(replay) and
       valid_forum_thread?(thread) and valid_forum_message?(starter) and
       thread["channelId"] == command.channel and thread["authorId"] == author and
+      thread["visibility"] == Map.get(command, :visibility, "public") and
       starter["authorId"] == author and starter["id"] == thread["starterId"] and
       starter["content"] == command.content and starter["createdAt"] == thread["createdAt"] and
       thread["title"] == command.title and Enum.sort(thread["tags"]) == Enum.sort(command.tags)
@@ -1047,16 +1064,17 @@ defmodule Intercord.Gateway.MemberGateway do
          %{"threads" => threads, "nextCursor" => cursor, "replay" => replay} = response,
          channel,
          limit,
-         archived
+         archived,
+         visibility
        ) do
     map_size(response) == 3 and is_boolean(replay) and is_list(threads) and
       length(threads) <= limit and
-      Enum.all?(threads, &valid_forum_thread_with_starter?(&1, channel, archived)) and
+      Enum.all?(threads, &valid_forum_thread_with_starter?(&1, channel, archived, visibility)) and
       unique_forum_threads?(threads) and valid_forum_cursor?(cursor) and
       (is_nil(cursor) or length(threads) == limit)
   end
 
-  defp valid_forum_list_response?(_, _, _, _), do: false
+  defp valid_forum_list_response?(_, _, _, _, _), do: false
 
   defp valid_forum_thread_response?(
          %{"thread" => thread, "messages" => messages} = response,
@@ -1103,15 +1121,16 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_forum_thread_with_starter?(
          %{"thread" => thread, "starter" => starter} = value,
          channel,
-         archived
+         archived,
+         visibility
        ) do
     map_size(value) == 2 and valid_forum_thread?(thread) and valid_forum_message?(starter) and
       thread["channelId"] == channel and thread["archived"] == archived and
-      starter["id"] == thread["starterId"] and starter["authorId"] == thread["authorId"] and
-      starter["createdAt"] == thread["createdAt"]
+      thread["visibility"] == visibility and starter["id"] == thread["starterId"] and
+      starter["authorId"] == thread["authorId"] and starter["createdAt"] == thread["createdAt"]
   end
 
-  defp valid_forum_thread_with_starter?(_, _, _), do: false
+  defp valid_forum_thread_with_starter?(_, _, _, _), do: false
 
   defp unique_forum_threads?(threads) do
     ids = Enum.map(threads, & &1["thread"]["id"])
@@ -1153,15 +1172,17 @@ defmodule Intercord.Gateway.MemberGateway do
            "pinned" => pinned,
            "locked" => locked,
            "archived" => archived,
+           "visibility" => visibility,
            "createdAt" => created,
            "activityAt" => activity
          } = value
        ) do
-    map_size(value) == 11 and valid_thread_id?(id) and valid_id?(channel) and
+    map_size(value) == 12 and valid_thread_id?(id) and valid_id?(channel) and
       valid_forum_title?(title) and MemberProof.member?(author) and is_list(tags) and
       length(tags) <= 20 and Enum.all?(tags, &valid_id?/1) and length(Enum.uniq(tags)) == length(tags) and
       valid_message_id?(starter) and is_boolean(pinned) and is_boolean(locked) and
-      is_boolean(archived) and valid_forum_timestamp?(created) and
+      is_boolean(archived) and visibility in ["public", "private"] and
+      valid_forum_timestamp?(created) and
       valid_forum_timestamp?(activity) and forum_timestamp_before_or_equal?(created, activity)
   end
 

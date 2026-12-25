@@ -1,6 +1,6 @@
-//! Durable community-public forum posts. A post, its starter message, nonce
-//! receipt, audit event and outbox event commit together. Exact retries never
-//! advance the scope counter. All forum IDs are host-local strings.
+//! Durable public and private forum threads. A post, its starter message,
+//! nonce receipt, audit event and outbox event commit together. Exact retries
+//! never advance the scope counter. All forum IDs are host-local strings.
 use super::chat::{self, valid_content};
 use super::{
     changed, corrupt, pairwise, rows, Channel, ClientSession, Config, DateTime, Document, Failure,
@@ -22,6 +22,37 @@ const MAX_TITLE_CHARS: usize = 100;
 pub(super) enum Sort {
     Latest,
     Created,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Visibility {
+    Public,
+    Private,
+}
+
+impl Visibility {
+    pub(super) fn parse(value: Option<&str>) -> Option<Self> {
+        match value.unwrap_or("public") {
+            "public" => Some(Self::Public),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
+
+    fn parse_exact(value: &str) -> Option<Self> {
+        match value {
+            "public" => Some(Self::Public),
+            "private" => Some(Self::Private),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+        }
+    }
 }
 
 impl Sort {
@@ -80,6 +111,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) title: &'a str,
     pub(super) tags: &'a [String],
     pub(super) content: &'a str,
+    pub(super) visibility: Visibility,
 }
 
 pub(super) struct ListRequest<'a> {
@@ -89,6 +121,7 @@ pub(super) struct ListRequest<'a> {
     pub(super) limit: usize,
     pub(super) cursor: Option<&'a str>,
     pub(super) archived: bool,
+    pub(super) visibility: Visibility,
 }
 
 pub(super) struct ReplyRequest<'a> {
@@ -189,6 +222,7 @@ fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoRes
 struct ThreadRow {
     id: String,
     channel: String,
+    visibility: Visibility,
     title: String,
     author: String,
     tags: Vec<String>,
@@ -215,6 +249,7 @@ struct MessageRow {
 struct Cursor {
     pinned: bool,
     archived: bool,
+    visibility: Visibility,
     order: i64,
     channel: String,
     sort: Sort,
@@ -285,7 +320,9 @@ fn encode_cursor(cursor: &Cursor) -> Option<String> {
     let mut payload =
         Vec::with_capacity(13 + channel.len() + tag.map_or(0, <[u8]>::len) + thread.len());
     payload.push(u8::from(cursor.pinned));
-    payload.push(u8::from(cursor.archived));
+    payload.push(
+        u8::from(cursor.archived) | (u8::from(cursor.visibility == Visibility::Private) << 1),
+    );
     payload.extend_from_slice(&order.to_be_bytes());
     payload.push(u8::try_from(channel.len()).ok()?);
     payload.extend_from_slice(channel);
@@ -326,10 +363,15 @@ fn decode_cursor(token: &str) -> Option<Cursor> {
         1 => true,
         _ => return None,
     };
-    let archived = match read_u8(&bytes, &mut position)? {
-        0 => false,
-        1 => true,
-        _ => return None,
+    let flags = read_u8(&bytes, &mut position)?;
+    if flags > 3 {
+        return None;
+    }
+    let archived = flags & 1 != 0;
+    let visibility = if flags & 2 != 0 {
+        Visibility::Private
+    } else {
+        Visibility::Public
     };
     let raw_order = read_bytes(&bytes, &mut position, 8)?;
     let order = i64::try_from(u64::from_be_bytes(raw_order.try_into().ok()?)).ok()?;
@@ -369,6 +411,7 @@ fn decode_cursor(token: &str) -> Option<Cursor> {
     let cursor = Cursor {
         pinned,
         archived,
+        visibility,
         order,
         channel: channel.to_owned(),
         sort,
@@ -384,12 +427,14 @@ fn decode_cursor_for(
     sort: Sort,
     tag: Option<&str>,
     archived: bool,
+    visibility: Visibility,
 ) -> Option<Cursor> {
     let cursor = decode_cursor(token)?;
     (cursor.channel == channel
         && cursor.sort == sort
         && cursor.tag.as_deref() == tag
-        && cursor.archived == archived)
+        && cursor.archived == archived
+        && cursor.visibility == visibility)
         .then_some(cursor)
 }
 
@@ -451,9 +496,15 @@ impl Store<'_> {
 
     fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
         exact_key(row, &self.thread_key(thread))?;
-        if row.len() != 14 || !valid_thread_id(thread) {
+        if !valid_thread_id(thread) {
             return Err(corrupt());
         }
+        let visibility = match row.len() {
+            14 => Visibility::Public,
+            15 => Visibility::parse_exact(row.get_str("visibility").map_err(|_| corrupt())?)
+                .ok_or_else(corrupt)?,
+            _ => return Err(corrupt()),
+        };
         let channel = string_field(row, "channel")?.to_owned();
         let title = string_field(row, "title")?.to_owned();
         let author = string_field(row, "author")?.to_owned();
@@ -497,6 +548,7 @@ impl Store<'_> {
         Ok(ThreadRow {
             id: thread.to_owned(),
             channel,
+            visibility,
             title,
             author,
             tags,
@@ -555,6 +607,7 @@ impl Store<'_> {
         Ok(json!({
             "id": thread.id,
             "channelId": thread.channel,
+            "visibility": thread.visibility.as_str(),
             "title": thread.title,
             "authorId": thread.author,
             "tags": thread.tags,
@@ -579,6 +632,24 @@ impl Store<'_> {
             return Ok(None);
         };
         Ok(Some(self.parse_thread(&row, thread)?))
+    }
+
+    fn visible_thread(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        thread: &str,
+    ) -> MongoResult<Result<ThreadRow, Failure>> {
+        let Some(thread) = self.load_thread(session, thread)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        if thread.visibility == Visibility::Private
+            && thread.author != access.member
+            && !access.is_moderator()
+        {
+            return Ok(Err(Failure::NotFound));
+        }
+        Ok(Ok(thread))
     }
 
     fn load_forum_message(
@@ -787,6 +858,7 @@ impl Store<'_> {
         doc! {
             "_id": self.thread_key(&thread.id),
             "channel": &thread.channel,
+            "visibility": thread.visibility.as_str(),
             "title": &thread.title,
             "author": &thread.author,
             "tags": &thread.tags,
@@ -824,7 +896,8 @@ impl Store<'_> {
             "channel": request.channel,
             "content": request.content,
             "tags": requested,
-            "title": request.title
+            "title": request.title,
+            "visibility": request.visibility.as_str()
         }))?;
         let nonce_key = self.nonce_key("post", request.channel, access.member, request.nonce);
         let seen = self.counter(session)?;
@@ -851,11 +924,13 @@ impl Store<'_> {
             if thread.channel != request.channel
                 || thread.author != access.member
                 || thread.title != request.title
+                || thread.visibility != request.visibility
                 || stored_tags != expected_tags
                 || starter.content != request.content
                 || response["thread"]["channelId"].as_str() != Some(request.channel)
                 || response["thread"]["authorId"].as_str() != Some(access.member)
                 || response["thread"]["title"].as_str() != Some(request.title)
+                || response["thread"]["visibility"].as_str() != Some(request.visibility.as_str())
                 || response["starter"]["id"].as_str() != Some(starter.id.as_str())
                 || response["starter"]["authorId"].as_str() != Some(access.member)
                 || response["starter"]["content"].as_str() != Some(request.content)
@@ -882,6 +957,7 @@ impl Store<'_> {
         let thread = ThreadRow {
             id: thread_id.clone(),
             channel: entry.id.clone(),
+            visibility: request.visibility,
             title: request.title.to_owned(),
             author: access.member.to_owned(),
             tags,
@@ -928,7 +1004,7 @@ impl Store<'_> {
             access.generation,
             &entry.id,
             &thread_id,
-            doc! {"starterId": &starter.id},
+            doc! {"starterId": &starter.id, "visibility": request.visibility.as_str()},
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -969,6 +1045,7 @@ impl Store<'_> {
                     request.sort,
                     request.tag,
                     request.archived,
+                    request.visibility,
                 ) {
                     Some(cursor) => Some(cursor),
                     None => return Ok(Err(Failure::Invalid)),
@@ -976,24 +1053,35 @@ impl Store<'_> {
             }
             None => None,
         };
+        let private_author_only =
+            request.visibility == Visibility::Private && !access.is_moderator();
+        let visibility = match request.visibility {
+            Visibility::Public => doc! {"$or": [
+                {"visibility": "public"},
+                {"visibility": {"$exists": false}}
+            ]},
+            Visibility::Private => doc! {"visibility": "private"},
+        };
         let _ = self.counter(session)?;
-        let mut conditions = vec![doc! {
-            "_id.origin": self.scope.origin,
-            "_id.community": self.scope.community_id,
-            "channel": request.channel,
-            "archived": request.archived
-        }];
+        let mut conditions = vec![
+            doc! {
+                "_id.origin": self.scope.origin,
+                "_id.community": self.scope.community_id,
+                "channel": request.channel,
+                "archived": request.archived
+            },
+            visibility,
+        ];
+        if private_author_only {
+            conditions.push(doc! {"author": access.member});
+        }
         if let Some(tag) = request.tag {
             conditions.push(doc! {"tags": tag});
         }
         if let Some(cursor) = &cursor {
             conditions.push(keyset(cursor, request.sort));
         }
-        let filter = if conditions.len() == 1 {
-            conditions.pop().unwrap()
-        } else {
-            doc! {"$and": conditions}
-        };
+        let filter = doc! {"$and": conditions};
         let mut cursor = self
             .db
             .collection::<Document>("forum_threads")
@@ -1017,7 +1105,11 @@ impl Store<'_> {
                 .map_err(|_| corrupt())?
                 .to_owned();
             let thread = self.load_thread(session, &key)?.ok_or_else(corrupt)?;
-            if thread.archived != request.archived || thread.channel != request.channel {
+            if thread.archived != request.archived
+                || thread.channel != request.channel
+                || thread.visibility != request.visibility
+                || private_author_only && thread.author != access.member
+            {
                 return Err(corrupt());
             }
             let starter = self.list_starter(session, &thread)?;
@@ -1033,6 +1125,7 @@ impl Store<'_> {
             let value = Cursor {
                 pinned: last.pinned,
                 archived: request.archived,
+                visibility: request.visibility,
                 order: match request.sort {
                     Sort::Latest => last.activity_order,
                     Sort::Created => last.created_order,
@@ -1062,8 +1155,9 @@ impl Store<'_> {
         access: &Access<'_>,
         thread_id: &str,
     ) -> MongoResult<Reply> {
-        let Some(thread) = self.load_thread(session, thread_id)? else {
-            return Ok(Err(Failure::Denied));
+        let thread = match self.visible_thread(session, access, thread_id)? {
+            Ok(thread) => thread,
+            Err(error) => return Ok(Err(error)),
         };
         match self.found_channel(access.config, &thread.channel, access, false)? {
             Ok(_) => {}
@@ -1125,8 +1219,9 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let Some(mut thread) = self.load_thread(session, request.thread)? else {
-            return Ok(Err(Failure::Denied));
+        let mut thread = match self.visible_thread(session, access, request.thread)? {
+            Ok(thread) => thread,
+            Err(error) => return Ok(Err(error)),
         };
         let entry = match self.found_channel(access.config, &thread.channel, access, true)? {
             Ok(entry) => entry,
@@ -1162,6 +1257,7 @@ impl Store<'_> {
                 || message.content != request.content
                 || response["thread"]["id"].as_str() != Some(request.thread)
                 || response["thread"]["channelId"].as_str() != Some(thread.channel.as_str())
+                || response["thread"]["visibility"].as_str() != Some(thread.visibility.as_str())
                 || response["message"]["id"].as_str() != Some(message.id.as_str())
                 || response["message"]["authorId"].as_str() != Some(access.member)
                 || response["message"]["content"].as_str() != Some(request.content)
@@ -1232,7 +1328,7 @@ impl Store<'_> {
             access.generation,
             &entry.id,
             &thread.id,
-            doc! {"messageId": &message.id},
+            doc! {"messageId": &message.id, "visibility": thread.visibility.as_str()},
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -1250,8 +1346,9 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let Some(mut thread) = self.load_thread(session, request.thread)? else {
-            return Ok(Err(Failure::Denied));
+        let mut thread = match self.visible_thread(session, access, request.thread)? {
+            Ok(thread) => thread,
+            Err(error) => return Ok(Err(error)),
         };
         let Some(entry) = channel_entry(access.config, &thread.channel) else {
             return Ok(Err(Failure::Denied));
@@ -1286,6 +1383,8 @@ impl Store<'_> {
             }
             let stored_thread = self.load_thread(session, stored_id)?.ok_or_else(corrupt)?;
             if response["thread"]["channelId"].as_str() != Some(stored_thread.channel.as_str())
+                || response["thread"]["visibility"].as_str()
+                    != Some(stored_thread.visibility.as_str())
                 || request
                     .pinned
                     .is_some_and(|value| response["thread"]["pinned"].as_bool() != Some(value))
@@ -1351,7 +1450,8 @@ impl Store<'_> {
             doc! {
                 "pinned": thread.pinned,
                 "locked": thread.locked,
-                "archived": thread.archived
+                "archived": thread.archived,
+                "visibility": thread.visibility.as_str()
             },
             now,
         )?;
@@ -1408,6 +1508,7 @@ mod tests {
         let cursor = Cursor {
             pinned: true,
             archived: true,
+            visibility: Visibility::Private,
             order: 42,
             channel: "help".into(),
             sort: Sort::Latest,
@@ -1418,19 +1519,94 @@ mod tests {
         assert!(encoded.starts_with("vfc1."));
         assert_eq!(decode_cursor(&encoded), Some(cursor.clone()));
         assert_eq!(
-            decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug"), true),
+            decode_cursor_for(
+                &encoded,
+                "help",
+                Sort::Latest,
+                Some("bug"),
+                true,
+                Visibility::Private,
+            ),
             Some(cursor.clone())
         );
-        assert!(decode_cursor_for(&encoded, "other", Sort::Latest, Some("bug"), true).is_none());
-        assert!(decode_cursor_for(&encoded, "help", Sort::Created, Some("bug"), true).is_none());
-        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, None, true).is_none());
-        assert!(decode_cursor_for(&encoded, "help", Sort::Latest, Some("bug"), false).is_none());
+        assert!(decode_cursor_for(
+            &encoded,
+            "other",
+            Sort::Latest,
+            Some("bug"),
+            true,
+            Visibility::Private,
+        )
+        .is_none());
+        assert!(decode_cursor_for(
+            &encoded,
+            "help",
+            Sort::Created,
+            Some("bug"),
+            true,
+            Visibility::Private,
+        )
+        .is_none());
+        assert!(decode_cursor_for(
+            &encoded,
+            "help",
+            Sort::Latest,
+            None,
+            true,
+            Visibility::Private,
+        )
+        .is_none());
+        assert!(decode_cursor_for(
+            &encoded,
+            "help",
+            Sort::Latest,
+            Some("bug"),
+            false,
+            Visibility::Private,
+        )
+        .is_none());
+        assert!(decode_cursor_for(
+            &encoded,
+            "help",
+            Sort::Latest,
+            Some("bug"),
+            true,
+            Visibility::Public,
+        )
+        .is_none());
         assert!(decode_cursor(&encoded.replace("vfc1.", "VFC1.")).is_none());
         assert!(decode_cursor(&encoded.to_uppercase()).is_none());
         assert!(decode_cursor("vfc1.").is_none());
         assert!(decode_cursor("vfc1.00").is_none());
-        let invalid = Cursor { order: 0, ..cursor };
+        let invalid = Cursor {
+            order: 0,
+            ..cursor.clone()
+        };
         assert!(encode_cursor(&invalid).is_none());
+        let public = Cursor {
+            visibility: Visibility::Public,
+            ..cursor
+        };
+        let public_encoded = encode_cursor(&public).unwrap();
+        assert_eq!(public_encoded.len(), encoded.len());
+        assert_ne!(public_encoded, encoded);
+        assert_eq!(decode_cursor(&public_encoded), Some(public));
+        let flags_offset = "vfc1.".len() + 2; // prefix, then the pinned byte
+        let mut tampered = public_encoded.into_bytes();
+        let flags = u8::from_str_radix(
+            std::str::from_utf8(&tampered[flags_offset..flags_offset + 2]).unwrap(),
+            16,
+        )
+        .unwrap();
+        tampered[flags_offset..flags_offset + 2]
+            .copy_from_slice(format!("{:02x}", flags | 0x04).as_bytes());
+        assert!(decode_cursor(std::str::from_utf8(&tampered).unwrap()).is_none());
+        assert_eq!(Visibility::parse(None), Some(Visibility::Public));
+        assert_eq!(
+            Visibility::parse(Some("private")),
+            Some(Visibility::Private)
+        );
+        assert!(Visibility::parse(Some("secret")).is_none());
         assert_eq!(Sort::parse(None), Some(Sort::Latest));
         assert_eq!(Sort::parse(Some("created")), Some(Sort::Created));
         assert!(Sort::parse(Some("oldest")).is_none());
@@ -1441,6 +1617,7 @@ mod tests {
         let pinned = Cursor {
             pinned: true,
             archived: false,
+            visibility: Visibility::Public,
             order: 7,
             channel: "help".into(),
             sort: Sort::Latest,

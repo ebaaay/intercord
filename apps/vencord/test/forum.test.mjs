@@ -42,7 +42,7 @@ const directory = { channels: [general, forumChannel], members: [member] };
 const thread = {
     id: "thread-1", channelId: "help", title: "A bug", authorId: memberId,
     tags: ["bug", "verified"], starterId: "fmsg-2", pinned: false, locked: false, archived: false,
-    createdAt: "2026-01-02T03:04:05.000Z", activityAt: "2026-01-02T03:04:05.000Z"
+    visibility: "public", createdAt: "2026-01-02T03:04:05.000Z", activityAt: "2026-01-02T03:04:05.000Z"
 };
 const starter = { id: "fmsg-2", authorId: memberId, content: "Details", createdAt: "2026-01-02T03:04:05.000Z" };
 const reply = { id: "fmsg-3", authorId: memberId, content: "Reply", createdAt: "2026-01-02T03:05:00.000Z" };
@@ -112,23 +112,28 @@ test("parses forum channel metadata and rejects malformed directory entries", ()
 test("validates forum request bodies, list queries and member route shapes before transport", () => {
     assert.deepEqual(parseForumListOptions({ tag: "bug", sort: "created", limit: 10, cursor: "vfc1.abcd" }),
         { tag: "bug", sort: "created", limit: 10, cursor: "vfc1.abcd" });
-    assert.deepEqual(parseForumListOptions({ tag: "bug", sort: "created", limit: 10, archived: true, cursor: "vfc1.abcd" }),
-        { tag: "bug", sort: "created", limit: 10, archived: true, cursor: "vfc1.abcd" });
+    assert.deepEqual(parseForumListOptions({ tag: "bug", sort: "created", limit: 10, archived: true, visibility: "private", cursor: "vfc1.abcd" }),
+        { tag: "bug", sort: "created", limit: 10, archived: true, visibility: "private", cursor: "vfc1.abcd" });
     assert.equal(forumListQuery(parseForumListOptions({ tag: "bug", sort: "latest" })), "?tag=bug&sort=latest");
     assert.equal(forumListQuery(parseForumListOptions({ tag: "bug", archived: true })), "?tag=bug&archived=true");
     assert.equal(forumListQuery(parseForumListOptions({ archived: false })), "?archived=false");
+    assert.equal(forumListQuery(parseForumListOptions({ tag: "bug", visibility: "private" })), "?tag=bug&visibility=private");
     assert.deepEqual(parseForumListQuery("tag=bug&sort=created&limit=5"), { tag: "bug", sort: "created", limit: 5 });
     assert.deepEqual(parseForumListQuery("tag=bug&archived=true"), { tag: "bug", archived: true });
+    assert.deepEqual(parseForumListQuery("tag=bug&visibility=private"), { tag: "bug", visibility: "private" });
     for (const invalid of [
         { limit: 0 }, { limit: 51 }, { sort: "oldest" }, { cursor: "bad" }, { tag: "bad id" }, { archived: "true" },
-        { archived: 1 }, { archived: null }, { extra: 1 }
+        { archived: 1 }, { archived: null }, { visibility: "secret" }, { visibility: null }, { visibility: 1 }, { extra: 1 }
     ]) assert.throws(() => parseForumListOptions(invalid));
     for (const invalid of ["limit=0", "limit=01", "sort=oldest", "tag=a&tag=b", "extra=1", "tag", "cursor=bad",
-        "archived=1", "archived=yes", "archived="]) {
+        "archived=1", "archived=yes", "archived=", "visibility=secret", "visibility=", "visibility=public&visibility=private"]) {
         assert.throws(() => parseForumListQuery(invalid), invalid);
     }
     assert.deepEqual(parseForumPostBody({ nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details" }), {
         nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"
+    });
+    assert.deepEqual(parseForumPostBody({ nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details", visibility: "private" }), {
+        nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details", visibility: "private"
     });
     assert.deepEqual(parseForumReplyBody({ nonce: "reply-1", content: "Hi" }), { nonce: "reply-1", content: "Hi" });
     assert.deepEqual(parseForumUpdateBody({ nonce: "update-1", pinned: true, archived: false }),
@@ -137,7 +142,10 @@ test("validates forum request bodies, list queries and member route shapes befor
         { nonce: "n" }, { nonce: "n", pinned: "yes" }, { nonce: "n", extra: true }, { nonce: "n", locked: false, pinned: true, archived: true, extra: 1 }
     ]) assert.throws(() => parseForumUpdateBody(invalid));
     for (const invalid of [{ nonce: "bad id", title: "T", tags: [], content: "c" },
-        { nonce: "n", title: "x".repeat(101), tags: [], content: "c" }, { nonce: "n", title: "T", tags: ["a", "a"], content: "c" }]) {
+        { nonce: "n", title: "x".repeat(101), tags: [], content: "c" }, { nonce: "n", title: "T", tags: ["a", "a"], content: "c" },
+        { nonce: "n", title: "T", tags: [], content: "c", visibility: "secret" },
+        { nonce: "n", title: "T", tags: [], content: "c", visibility: null },
+        { nonce: "n", title: "T", tags: [], content: "c", visibility: 1 }]) {
         assert.throws(() => parseForumPostBody(invalid));
     }
     assert.throws(() => parseForumConfig({ guidelines: "Read", tags: [{ id: "a", name: "A", required: false, restricted: false }, { id: "b", name: " a ", required: false, restricted: false }] }));
@@ -145,8 +153,10 @@ test("validates forum request bodies, list queries and member route shapes befor
     const base = `/v1/communities/${example.communities.retro}`;
     assert.equal(parseMemberForumRequest(example.communities.retro, "GET", base + "/forums/help/threads?sort=created"), "forum-list");
     assert.equal(parseMemberForumRequest(example.communities.retro, "GET", base + "/forums/help/threads?archived=true"), "forum-list");
+    assert.equal(parseMemberForumRequest(example.communities.retro, "GET", base + "/forums/help/threads?visibility=private"), "forum-list");
     assert.equal(parseMemberForumRequest(example.communities.retro, "GET", base + "/threads/thread-1"), "forum-thread");
     assert.equal(parseMemberForumRequest(example.communities.retro, "POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: [], content: "c" }), "forum-post");
+    assert.equal(parseMemberForumRequest(example.communities.retro, "POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: [], content: "c", visibility: "private" }), "forum-post");
     assert.equal(parseMemberForumRequest(example.communities.retro, "POST", base + "/threads/thread-1/messages", { nonce: "n", content: "c" }), "forum-reply");
     assert.equal(parseMemberForumRequest(example.communities.retro, "PATCH", base + "/threads/thread-1", { nonce: "n", locked: true }), "forum-update");
     assert.equal(parseMemberForumRequest(example.communities.retro, "GET", base + "/threads/" + maxSignedThreadId), "forum-thread");
@@ -157,7 +167,10 @@ test("validates forum request bodies, list queries and member route shapes befor
     for (const [method, path, body] of [
         ["GET", base + "/forums/help/threads?limit=0"],
         ["GET", base + "/forums/help/threads?archived=yes"],
+        ["GET", base + "/forums/help/threads?visibility=secret"],
+        ["GET", base + "/forums/help/threads?visibility="],
         ["POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: [], content: "c", extra: 1 }],
+        ["POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: [], content: "c", visibility: "secret" }],
         ["PATCH", base + "/threads/thread-1", { nonce: "n" }],
         ["PATCH", base + "/threads/thread-1", { nonce: "n", pinned: true, extra: 1 }],
         ["GET", base + "/threads/thread-0"],
@@ -190,7 +203,9 @@ test("bounds forum numeric identifiers to signed i64 and binds starter fields", 
         { threads: [{ thread: { ...thread, id: overflowThreadId }, starter }], nextCursor: null },
         { threads: [{ thread: { ...thread, starterId: overflowMessageId }, starter: { ...starter, id: overflowMessageId } }], nextCursor: null },
         { threads: [{ thread, starter: { ...starter, authorId: otherMemberId } }], nextCursor: null },
-        { threads: [{ thread, starter: { ...starter, createdAt: "2026-01-02T03:04:06.000Z" } }], nextCursor: null }
+        { threads: [{ thread, starter: { ...starter, createdAt: "2026-01-02T03:04:06.000Z" } }], nextCursor: null },
+        { threads: [{ thread: { ...thread, visibility: "secret" }, starter }], nextCursor: null },
+        { threads: [{ thread: { ...thread, visibility: undefined }, starter }], nextCursor: null }
     ]) assert.throws(() => parseForumList(invalid));
 
     for (const invalid of [
@@ -201,6 +216,33 @@ test("bounds forum numeric identifiers to signed i64 and binds starter fields", 
     assert.throws(() => parseForumPostAck({
         thread, starter: { ...starter, createdAt: "2026-01-02T03:04:06.000Z" }
     }, postAckInput));
+    assert.throws(() => parseForumPostAck({
+        thread, starter
+    }, { ...postAckInput, visibility: "private" }));
+});
+
+test("private forum visibility is queried and bound to acknowledgements", async () => {
+    const privateThread = { ...thread, title: "Private", tags: ["bug"], visibility: "private" };
+    const privateList = { threads: [{ thread: privateThread, starter }], nextCursor: null };
+    const privatePostAck = { thread: privateThread, starter };
+    const { chat, requests } = await fixture(privateList, privatePostAck);
+
+    assert.deepEqual(await chat.forumList(address, example.origin, metadata.id, "help", { visibility: "private" }), privateList);
+    assert.equal(requests[0].path, paths.list + "?visibility=private");
+    assert.deepEqual(await chat.forumPost(address, example.origin, metadata.id, "help", {
+        nonce: "private-1", title: "Private", tags: ["bug"], content: "Details", visibility: "private"
+    }), privatePostAck);
+    assert.deepEqual(requests[1].write, {
+        method: "POST", body: { nonce: "private-1", title: "Private", tags: ["bug"], content: "Details", visibility: "private" }
+    });
+
+    const wrongVisibility = await fixture({ threads: [{ thread, starter }], nextCursor: null });
+    await assert.rejects(wrongVisibility.chat.forumList(address, example.origin, metadata.id, "help", { visibility: "private" }),
+        /Invalid forum page/);
+    const wrongPostAck = await fixture({ thread, starter });
+    await assert.rejects(wrongPostAck.chat.forumPost(address, example.origin, metadata.id, "help", {
+        nonce: "private-2", title: "Private", tags: ["bug"], content: "Details", visibility: "private"
+    }), /Invalid forum post response/);
 });
 
 test("member forum routes parse list, detail, post, reply and moderator updates", async () => {
@@ -244,6 +286,7 @@ test("forum parents reject direct messages and malformed or mismatched acknowled
     for (const [method, invalid] of [
         ["forumList", []],
         ["forumList", { threads: [{ thread: { ...thread, channelId: "other" }, starter }], nextCursor: null }],
+        ["forumList", { threads: [{ thread: { ...thread, visibility: "private" }, starter }], nextCursor: null }],
         ["forumList", { threads: [{ thread, starter: { ...starter, id: "fmsg-9" } }], nextCursor: null }],
         ["forumList", { threads: [{ thread, starter: { ...starter, authorId: otherMemberId } }], nextCursor: null }],
         ["forumList", { threads: [{ thread, starter: { ...starter, createdAt: "2026-01-02T03:04:06.000Z" } }], nextCursor: null }],
@@ -255,6 +298,7 @@ test("forum parents reject direct messages and malformed or mismatched acknowled
         ["forumPost", { thread, starter: { ...starter, content: "Changed" } }],
         ["forumPost", { thread, starter: { ...starter, authorId: otherMemberId } }],
         ["forumPost", { thread, starter: { ...starter, createdAt: "2026-01-02T03:04:06.000Z" } }],
+        ["forumPost", { thread: { ...thread, visibility: "private" }, starter }],
         ["forumReply", { thread, message: { ...reply, authorId: otherMemberId } }],
         ["forumUpdate", { thread: { ...thread, locked: true }, extra: true }]
     ]) {

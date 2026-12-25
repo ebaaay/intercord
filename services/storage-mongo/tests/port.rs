@@ -106,6 +106,14 @@ fn hash(seed: &str) -> String {
     hex::encode(Sha256::digest(seed.as_bytes()))
 }
 
+fn test_nonce() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!(
+        "test-nonce-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 fn canonical(member: &str) -> String {
     let digest = Sha256::digest(member.as_bytes());
     let raw = u64::from_be_bytes(digest[..8].try_into().unwrap());
@@ -213,6 +221,20 @@ fn forum_post(
         "tags":tags,"content":content,"nonce":nonce})
 }
 
+fn forum_post_visibility(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    title: &str,
+    tags: &[&str],
+    content: &str,
+    visibility: &str,
+) -> Value {
+    let mut body = forum_post(seed, channel, nonce, title, tags, content);
+    body["visibility"] = json!(visibility);
+    body
+}
+
 fn forum_list(seed: &str, channel: &str) -> Value {
     json!({"op":"forum_list","session":hash(seed),"channel":channel})
 }
@@ -238,6 +260,20 @@ fn forum_list_page(
     if let Some(cursor) = cursor {
         body["cursor"] = json!(cursor);
     }
+    body
+}
+
+fn forum_list_visibility(
+    seed: &str,
+    channel: &str,
+    visibility: &str,
+    tag: Option<&str>,
+    sort: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = forum_list_page(seed, channel, tag, sort, limit, cursor);
+    body["visibility"] = json!(visibility);
     body
 }
 
@@ -2185,6 +2221,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(first["thread"]["pinned"], false);
     assert_eq!(first["thread"]["locked"], false);
     assert_eq!(first["thread"]["archived"], false);
+    assert_eq!(first["thread"]["visibility"], "public");
     assert_eq!(first["starter"]["id"], "fmsg-2");
     assert_eq!(first["starter"]["authorId"], member);
     assert_eq!(first["starter"]["content"], "The bug details.");
@@ -2217,6 +2254,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .checked()
         .unwrap();
     assert_eq!(audit.get_str("starterId"), Ok("fmsg-2"));
+    assert_eq!(audit.get_str("visibility"), Ok("public"));
 
     // Exact retry returns the same receipt without new writes or fence moves.
     let retry = port.send(forum_post(
@@ -2500,6 +2538,24 @@ fn durable_forum_posts_replies_and_lifecycle() {
             expected
         );
     }
+
+    // Threads persisted before visibility was introduced remain public in
+    // public listings and exact reads.
+    db.collection::<Document>("forum_threads")
+        .update_one(
+            doc! {"_id.thread": "thread-9"},
+            doc! {"$unset": {"visibility": ""}},
+        )
+        .run()
+        .checked();
+    let legacy_list = port.send(forum_list("forum-member", "help"));
+    let legacy_item = legacy_list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["thread"]["id"] == "thread-9")
+        .expect("legacy public thread must remain listed");
+    assert_eq!(legacy_item["thread"]["visibility"], "public");
 }
 
 #[test]
@@ -2574,7 +2630,7 @@ fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle(
         forum_post(
             "mod-member",
             "help",
-            "member-restricted",
+            &test_nonce(),
             "Member post",
             &["bug", "verified"],
             "Body.",
@@ -2587,7 +2643,7 @@ fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle(
     let created = port.send(forum_post(
         "mod-moderator",
         "help",
-        "moderator-post",
+        &test_nonce(),
         "Moderator post",
         &["bug", "verified"],
         "Moderator body.",
@@ -2598,7 +2654,7 @@ fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle(
     let updated = port.send(forum_update(
         "mod-moderator",
         &thread,
-        "moderator-lifecycle",
+        &test_nonce(),
         Some(true),
         Some(true),
         Some(true),
@@ -2626,12 +2682,350 @@ fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle(
         forum_update(
             "mod-member",
             &thread,
-            "member-lifecycle",
+            &test_nonce(),
             Some(false),
             None,
             None,
         ),
         "denied",
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn forum_private_threads_are_author_and_moderator_only() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let author = format!("m_{}", "b".repeat(43));
+    let other = format!("m_{}", "c".repeat(43));
+    let moderator = format!("m_{}", "d".repeat(43));
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (&owner, "private-owner"),
+        (&author, "private-author"),
+        (&other, "private-other"),
+        (&moderator, "private-moderator"),
+    ] {
+        assert_eq!(
+            port.send(proof(id, seed, Some(0)))["revision"],
+            1,
+            "join {seed}"
+        );
+    }
+
+    // Grant only MODERATE_MEMBERS (bit 40); role names grant nothing.
+    let roles = json!({
+        "op":"replace_roles","session":hash("private-owner"),"revision":0,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"mod","name":"Moderator","position":1,"color":null,"hoist":false,"permissions":"1099511627776"}
+        ],
+        "assignments":[{"member":moderator,"generation":1,"roleIds":["mod"]}],
+        "channels":[{"id":"general","overwrites":[]}]
+    });
+    assert_eq!(port.send(roles), json!({"ok":true,"revision":1}));
+    let tags = forum_tags(&[("bug", "Bug", false, false), ("help", "Help", false, false)]);
+    assert_eq!(
+        port.send(replace_channels(
+            "private-owner",
+            1,
+            forum_channels("Private thread guidelines.", tags),
+        )),
+        json!({"ok":true,"revision":2})
+    );
+
+    // An ordinary member may create a private thread. Its starter, thread,
+    // nonce, audit and outbox rows commit together with the visibility field.
+    let private_post = test_nonce();
+    let created = port.send(forum_post_visibility(
+        "private-author",
+        "help",
+        &private_post,
+        "Private plan",
+        &["bug"],
+        "Only the author and moderators can read this.",
+        "private",
+    ));
+    assert_eq!(created["thread"]["id"], "thread-1");
+    assert_eq!(created["thread"]["starterId"], "fmsg-2");
+    assert_eq!(created["thread"]["visibility"], "private");
+    let t1 = "thread-1".to_owned();
+    let stored = fixture
+        .database()
+        .collection::<Document>("forum_threads")
+        .find_one(doc! {"_id.thread": &t1})
+        .run()
+        .checked()
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.get_str("visibility"), Ok("private"));
+    assert_eq!(counter_next(&fixture.database()), 2);
+
+    // Exact retry returns the private receipt; changing visibility under the
+    // same nonce conflicts and increments nothing.
+    let retry = port.send(forum_post_visibility(
+        "private-author",
+        "help",
+        &private_post,
+        "Private plan",
+        &["bug"],
+        "Only the author and moderators can read this.",
+        "private",
+    ));
+    assert_eq!(retry["replay"], true);
+    assert_eq!(retry["thread"], created["thread"]);
+    assert_eq!(retry["starter"], created["starter"]);
+    port.reject(
+        forum_post_visibility(
+            "private-author",
+            "help",
+            &private_post,
+            "Private plan",
+            &["bug"],
+            "Only the author and moderators can read this.",
+            "public",
+        ),
+        "conflict",
+    );
+    assert_eq!(counter_next(&fixture.database()), 2);
+
+    // A second member owns a separate private thread. Public lists never
+    // expose either one, and non-moderators only list their own private rows.
+    let other_created = port.send(forum_post_visibility(
+        "private-other",
+        "help",
+        &test_nonce(),
+        "Other private plan",
+        &["help"],
+        "A separate private thread.",
+        "private",
+    ));
+    assert_eq!(other_created["thread"]["id"], "thread-3");
+    assert_eq!(other_created["thread"]["visibility"], "private");
+    let t2 = "thread-3".to_owned();
+    assert_eq!(counter_next(&fixture.database()), 4);
+
+    assert!(port.send(forum_list("private-author", "help"))["threads"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(port.send(forum_list("private-other", "help"))["threads"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let author_private = port.send(forum_list_visibility(
+        "private-author",
+        "help",
+        "private",
+        None,
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(thread_ids(&author_private), vec![t1.clone()]);
+    assert_eq!(
+        author_private["threads"][0]["thread"]["visibility"],
+        "private"
+    );
+    let other_private = port.send(forum_list_visibility(
+        "private-other",
+        "help",
+        "private",
+        None,
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(thread_ids(&other_private), vec![t2.clone()]);
+
+    // Moderator private lists cover every private thread and paginate with
+    // cursors bound to visibility and archived state.
+    let first_page = port.send(forum_list_visibility(
+        "private-moderator",
+        "help",
+        "private",
+        None,
+        Some("created"),
+        Some(1),
+        None,
+    ));
+    assert_eq!(thread_ids(&first_page), vec![t2.clone()]);
+    let private_cursor = first_page["nextCursor"].as_str().unwrap().to_owned();
+    let second_page = port.send(forum_list_visibility(
+        "private-moderator",
+        "help",
+        "private",
+        None,
+        Some("created"),
+        Some(1),
+        Some(&private_cursor),
+    ));
+    assert_eq!(thread_ids(&second_page), vec![t1.clone()]);
+    assert_eq!(second_page["nextCursor"], Value::Null);
+    port.reject(
+        forum_list_visibility(
+            "private-moderator",
+            "help",
+            "public",
+            None,
+            Some("created"),
+            Some(1),
+            Some(&private_cursor),
+        ),
+        "invalid",
+    );
+
+    // Missing or private threads return not_found to other members while the
+    // author and moderator retain read, reply and moderation access.
+    port.reject(forum_thread("private-other", &t1), "not_found");
+    port.reject(
+        forum_reply("private-other", &t1, &test_nonce(), "Denied."),
+        "not_found",
+    );
+    port.reject(
+        forum_update("private-other", &t1, &test_nonce(), Some(true), None, None),
+        "not_found",
+    );
+    let author_detail = port.send(forum_thread("private-author", &t1));
+    assert_eq!(author_detail["thread"]["visibility"], "private");
+    assert_eq!(author_detail["messages"][0], created["starter"]);
+    let reply = port.send(forum_reply(
+        "private-author",
+        &t1,
+        &test_nonce(),
+        "Author follow-up.",
+    ));
+    assert_eq!(reply["thread"]["visibility"], "private");
+    assert_eq!(reply["message"]["id"], "fmsg-5");
+    let reply_audit = fixture
+        .database()
+        .collection::<Document>("audit")
+        .find_one(doc! {"event": "forum_reply_created", "thread": &t1})
+        .run()
+        .checked()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply_audit.get_str("visibility"), Ok("private"));
+    let moderator_detail = port.send(forum_thread("private-moderator", &t1));
+    assert_eq!(moderator_detail["thread"]["id"], t1);
+    assert_eq!(moderator_detail["messages"].as_array().unwrap().len(), 2);
+
+    // Malformed visibility commands fail closed without moving the fence.
+    let mut invalid_list =
+        forum_list_visibility("private-author", "help", "private", None, None, None, None);
+    invalid_list["visibility"] = json!("secret");
+    port.reject(invalid_list, "invalid");
+    let mut invalid_post = forum_post("private-other", "help", &test_nonce(), "Bad", &[], "Body");
+    invalid_post["visibility"] = json!(null);
+    port.reject(invalid_post, "invalid");
+    assert_eq!(counter_next(&fixture.database()), 5);
+
+    // Archived private threads are discoverable only by moderators, remain
+    // readable by their author by exact ID, and cannot cross list cursors.
+    let moderated = port.send(forum_update(
+        "private-moderator",
+        &t1,
+        &test_nonce(),
+        Some(true),
+        Some(true),
+        Some(true),
+    ));
+    assert_eq!(moderated["thread"]["visibility"], "private");
+    assert_eq!(moderated["thread"]["archived"], true);
+    let update_outbox = fixture
+        .database()
+        .collection::<Document>("outbox")
+        .find_one(doc! {"type": "forum_thread_updated", "thread": &t1})
+        .run()
+        .checked()
+        .unwrap()
+        .unwrap();
+    assert_eq!(update_outbox.get_str("visibility"), Ok("private"));
+    port.reject(
+        forum_reply("private-author", &t1, &test_nonce(), "Denied."),
+        "denied",
+    );
+    let mut author_archived =
+        forum_list_visibility("private-author", "help", "private", None, None, None, None);
+    author_archived["archived"] = json!(true);
+    port.reject(author_archived, "denied");
+    let mut archived_private = forum_list_visibility(
+        "private-moderator",
+        "help",
+        "private",
+        None,
+        None,
+        None,
+        None,
+    );
+    archived_private["archived"] = json!(true);
+    let archived_private = port.send(archived_private);
+    assert_eq!(thread_ids(&archived_private), vec![t1.clone()]);
+    assert_eq!(
+        archived_private["threads"][0]["thread"]["visibility"],
+        "private"
+    );
+    assert_eq!(archived_private["threads"][0]["thread"]["archived"], true);
+    let mut cross_cursor = forum_list_visibility(
+        "private-moderator",
+        "help",
+        "private",
+        None,
+        Some("created"),
+        Some(1),
+        Some(&private_cursor),
+    );
+    cross_cursor["archived"] = json!(true);
+    port.reject(cross_cursor, "invalid");
+    assert_eq!(
+        port.send(forum_thread("private-author", &t1))["thread"]["archived"],
+        true
+    );
+    port.reject(forum_thread("private-other", &t1), "not_found");
+    assert_eq!(counter_next(&fixture.database()), 6);
+
+    // Worker restart preserves visibility and the author/moderator boundary.
+    drop(port);
+    let mut port = Port::start(&fixture);
+    assert!(port.send(proof(&author, "private-author-restart", None))["active"] == true);
+    assert!(port.send(proof(&other, "private-other-restart", None))["active"] == true);
+    assert!(port.send(proof(&moderator, "private-moderator-restart", None))["active"] == true);
+    let recovered = port.send(forum_thread("private-author-restart", &t1));
+    assert_eq!(recovered["thread"]["visibility"], "private");
+    assert_eq!(recovered["messages"].as_array().unwrap().len(), 2);
+    port.reject(forum_thread("private-other-restart", &t1), "not_found");
+    let other_after_restart = port.send(forum_list_visibility(
+        "private-other-restart",
+        "help",
+        "private",
+        None,
+        None,
+        None,
+        None,
+    ));
+    assert_eq!(thread_ids(&other_after_restart), vec![t2.clone()]);
+    let mut archived_after_restart = forum_list_visibility(
+        "private-moderator-restart",
+        "help",
+        "private",
+        None,
+        None,
+        None,
+        None,
+    );
+    archived_after_restart["archived"] = json!(true);
+    assert_eq!(
+        thread_ids(&port.send(archived_after_restart)),
+        vec![t1.clone()]
+    );
+    assert_eq!(counter_next(&fixture.database()), 6);
+    assert_counts(
+        &fixture.database(),
+        &[
+            ("forum_threads", 2),
+            ("forum_messages", 3),
+            ("forum_nonces", 4),
+        ],
     );
 }
 
@@ -2970,7 +3364,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
     );
     port.reject(forum_list("forum-member", "general"), "denied");
     port.reject(forum_thread("forum-member", "thread-0"), "invalid");
-    port.reject(forum_thread("forum-member", "thread-999"), "denied");
+    port.reject(forum_thread("forum-member", "thread-999"), "not_found");
     assert_eq!(counter_next(&fixture.database()), 15);
 }
 

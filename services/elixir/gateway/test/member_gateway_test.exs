@@ -71,6 +71,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -130,10 +131,236 @@ defmodule Intercord.Gateway.MemberGatewayTest do
            }
   end
 
+  test "forum routes forward visibility and bind public and private responses" do
+    member = "m_" <> random()
+    token = random()
+    session = sha(token)
+
+    thread = %{
+      "id" => "thread-1",
+      "channelId" => "help",
+      "title" => "A bug",
+      "authorId" => member,
+      "tags" => ["bug"],
+      "starterId" => "fmsg-2",
+      "pinned" => false,
+      "locked" => false,
+      "archived" => false,
+      "visibility" => "public",
+      "createdAt" => "2026-01-02T03:04:05.000Z",
+      "activityAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    starter = %{
+      "id" => "fmsg-2",
+      "authorId" => member,
+      "content" => "Details",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    private_thread = %{thread | "visibility" => "private"}
+
+    for {visibility, response_thread} <- [{"public", thread}, {"private", private_thread}] do
+      nonce = "post-" <> visibility
+
+      post_task =
+        Task.async(fn ->
+          post(
+            auth(token),
+            @community <> "/forums/help/threads",
+            Jason.encode!(%{
+              nonce: nonce,
+              title: "A bug",
+              tags: ["bug"],
+              content: "Details",
+              visibility: visibility
+            })
+          )
+        end)
+
+      answer(%{"op" => "auth", "session" => session}, active(member))
+
+      answer(
+        %{
+          "op" => "forum_post",
+          "session" => session,
+          "channel" => "help",
+          "nonce" => nonce,
+          "title" => "A bug",
+          "tags" => ["bug"],
+          "content" => "Details",
+          "visibility" => visibility
+        },
+        %{thread: response_thread, starter: starter, replay: false}
+      )
+
+      assert Task.await(post_task) |> json_response(200) == %{
+               "thread" => response_thread,
+               "starter" => starter
+             }
+
+      list_task =
+        Task.async(fn ->
+          get(auth(token), @community <> "/forums/help/threads?visibility=" <> visibility)
+        end)
+
+      answer(
+        %{
+          "op" => "forum_list",
+          "session" => session,
+          "channel" => "help",
+          "visibility" => visibility
+        },
+        %{threads: [%{thread: response_thread, starter: starter}], nextCursor: nil, replay: false}
+      )
+
+      assert Task.await(list_task) |> json_response(200) == %{
+               "threads" => [%{"thread" => response_thread, "starter" => starter}],
+               "nextCursor" => nil
+             }
+    end
+
+    # An omitted visibility still defaults to public, so a private acknowledgement is rejected.
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          @community <> "/forums/help/threads",
+          Jason.encode!(%{nonce: "post-default", title: "A bug", tags: ["bug"], content: "Details"})
+        )
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_post",
+        "session" => session,
+        "channel" => "help",
+        "nonce" => "post-default",
+        "title" => "A bug",
+        "tags" => ["bug"],
+        "content" => "Details"
+      },
+      %{thread: private_thread, starter: starter, replay: false}
+    )
+
+    assert Task.await(task).status == 503
+
+    # A private list request never accepts a public entry.
+    task =
+      Task.async(fn ->
+        get(auth(token), @community <> "/forums/help/threads?visibility=private")
+      end)
+
+    answer(
+      %{"op" => "forum_list", "session" => session, "channel" => "help", "visibility" => "private"},
+      %{threads: [%{thread: thread, starter: starter}], nextCursor: nil, replay: false}
+    )
+
+    assert Task.await(task).status == 503
+
+    for body <- [
+          %{
+            nonce: "bad",
+            title: "A bug",
+            tags: ["bug"],
+            content: "Details",
+            visibility: "secret"
+          },
+          %{
+            nonce: "bad",
+            title: "A bug",
+            tags: ["bug"],
+            content: "Details",
+            visibility: nil
+          },
+          %{nonce: "bad", title: "A bug", tags: ["bug"], content: "Details", visibility: 1}
+        ] do
+      bad_task =
+        Task.async(fn ->
+          post(auth(token), @community <> "/forums/help/threads", Jason.encode!(body))
+        end)
+
+      answer(%{"op" => "auth", "session" => session}, active(member))
+      assert Task.await(bad_task).status == 422
+      refute_received {:"$gen_call", _, _}
+    end
+  end
+
+  test "forum thread not_found worker errors return 404" do
+    member = "m_" <> random()
+    token = random()
+    session = sha(token)
+
+    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+
+    answer(
+      %{"op" => "forum_thread", "session" => session, "thread" => "thread-1"},
+      %{ok: false, error: "not_found"}
+    )
+
+    assert Task.await(task).status == 404
+
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          @community <> "/threads/thread-1/messages",
+          Jason.encode!(%{nonce: "reply-1", content: "A reply"})
+        )
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
+    answer(
+      %{
+        "op" => "forum_reply",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "reply-1",
+        "content" => "A reply"
+      },
+      %{ok: false, error: "not_found"}
+    )
+
+    assert Task.await(task).status == 404
+
+    task =
+      Task.async(fn ->
+        patch(
+          auth(token),
+          @community <> "/threads/thread-1",
+          Jason.encode!(%{nonce: "update-1", locked: true})
+        )
+      end)
+
+    answer(
+      %{
+        "op" => "forum_update",
+        "session" => session,
+        "thread" => "thread-1",
+        "nonce" => "update-1",
+        "locked" => true
+      },
+      %{ok: false, error: "not_found"}
+    )
+
+    assert Task.await(task).status == 404
+  end
+
   test "forum routes reject malformed query and worker responses before returning data" do
     token = random()
 
-    assert get(auth(token), @community <> "/forums/help/threads?limit=0").status == 400
+    for query <- [
+          "limit=0",
+          "visibility=secret",
+          "visibility=",
+          "visibility=public&visibility=private"
+        ] do
+      assert get(auth(token), @community <> "/forums/help/threads?" <> query).status == 400
+    end
+
     refute_received { :"$gen_call", _, _ }
 
     task =
@@ -183,6 +410,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -221,6 +449,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_list.([%{thread: %{thread | "tags" => ["bug", "bug"]}, starter: starter}], nil)
     bad_list.([%{thread: %{thread | "activityAt" => "2026-01-02T03:04:04.000Z"}, starter: starter}], nil)
     bad_list.([%{thread: %{thread | "activityAt" => "2026-13-40T99:99:99.000Z"}, starter: starter}], nil)
+    bad_list.([%{thread: Map.delete(thread, "visibility"), starter: starter}], nil)
+    bad_list.([%{thread: %{thread | "visibility" => "secret"}, starter: starter}], nil)
+    bad_list.([%{thread: %{thread | "visibility" => "private"}, starter: starter}], nil)
     bad_list.([good_entry], "not-a-cursor")
     bad_list.([good_entry], "VFC1.abcd")
     bad_list.([good_entry], "vfc1." <> String.duplicate("a", 1024))
@@ -251,12 +482,25 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_detail.(%{thread: thread, messages: [starter, %{reply | "id" => "fmsg-1"}, reply]})
     bad_detail.(%{thread: thread, messages: [starter, reply, %{reply | "id" => "fmsg-3"}]})
     bad_detail.(%{thread: %{thread | "createdAt" => "2026-13-40T99:99:99.000Z"}, messages: [starter, reply]})
+    bad_detail.(%{thread: Map.delete(thread, "visibility"), messages: [starter, reply]})
+    bad_detail.(%{thread: %{thread | "visibility" => "secret"}, messages: [starter, reply]})
+    bad_detail.(%{thread: Map.put(thread, "extra", true), messages: [starter, reply]})
 
     task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
     answer(detail_command, %{thread: thread, messages: [starter, reply]})
 
     assert Task.await(task) |> json_response(200) == %{
              "thread" => thread,
+             "messages" => [starter, reply]
+           }
+
+    private_thread = %{thread | "visibility" => "private"}
+
+    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+    answer(detail_command, %{thread: private_thread, messages: [starter, reply]})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "thread" => private_thread,
              "messages" => [starter, reply]
            }
   end
@@ -275,6 +519,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -330,6 +575,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     minimum = forum_cursor("a", "thread-1")
     valid = forum_cursor("help", "thread-1")
+    private_archived = forum_cursor("help", "thread-1", archived: true, private: true)
 
     maximum =
       forum_cursor(String.duplicate("c", 128), "thread-9223372036854775807",
@@ -338,9 +584,10 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert byte_size(minimum) == 51
     assert byte_size(valid) == 57
+    assert byte_size(private_archived) == 57
     assert byte_size(maximum) == 597
 
-    for cursor <- [minimum, valid, maximum] do
+    for cursor <- [minimum, valid, private_archived, maximum] do
       task =
         Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
 
@@ -367,6 +614,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -470,6 +718,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -517,6 +766,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_post.(%{thread: thread, starter: %{starter | "content" => "Changed"}, replay: false})
     bad_post.(%{thread: %{thread | "authorId" => other}, starter: %{starter | "authorId" => other}, replay: false})
     bad_post.(%{thread: thread, starter: %{starter | "createdAt" => "2026-01-02T03:04:06.000Z"}, replay: false})
+    bad_post.(%{thread: Map.delete(thread, "visibility"), starter: starter, replay: false})
+    bad_post.(%{thread: %{thread | "visibility" => "private"}, starter: starter, replay: false})
+    bad_post.(%{thread: %{thread | "visibility" => "secret"}, starter: starter, replay: false})
 
     task =
       Task.async(fn ->
@@ -558,6 +810,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_reply.(%{thread: thread, message: %{reply | "content" => "Changed"}, replay: false})
     bad_reply.(%{thread: thread, message: %{reply | "id" => "fmsg-2"}, replay: false})
     bad_reply.(%{thread: thread, message: %{reply | "id" => "fmsg-1"}, replay: false})
+    bad_reply.(%{thread: Map.delete(thread, "visibility"), message: reply, replay: false})
 
     task =
       Task.async(fn ->
@@ -599,6 +852,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_update.(%{thread: %{thread | "id" => "thread-2", "locked" => true}, replay: false})
     bad_update.(%{thread: %{thread | "locked" => true, "activityAt" => "2026-01-02T03:04:04.000Z"}, replay: false})
     bad_update.(%{thread: %{thread | "locked" => true}, replay: false, extra: true})
+    bad_update.(%{thread: Map.delete(thread, "visibility"), replay: false})
 
     updated = %{thread | "locked" => true}
 
@@ -882,6 +1136,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "pinned" => false,
       "locked" => false,
       "archived" => false,
+      "visibility" => "public",
       "createdAt" => "2026-01-02T03:04:05.000Z",
       "activityAt" => "2026-01-02T03:04:05.000Z"
     }
@@ -3233,14 +3488,17 @@ test "moderation timeout routes forward exact commands, validate state and publi
     message
   end
 
-  # Mirrors the worker's vfc1 cursor layout: pinned, archived, big-endian order,
-  # channel, sort code and optional tag/thread bindings.
+  # Mirrors the worker's vfc1 cursor layout: pinned, archived/visibility flags,
+  # big-endian order, channel, sort code and optional tag/thread bindings.
   defp forum_cursor(channel, thread, options \\ []) do
     tag = Keyword.get(options, :tag, "")
     order = Keyword.get(options, :order, 1)
+    archived = if Keyword.get(options, :archived, false), do: 1, else: 0
+    private = if Keyword.get(options, :private, false), do: 2, else: 0
+    flags = archived + private
 
     payload =
-      <<0::8, 0::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
+      <<0::8, flags::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
         byte_size(tag)::8, tag::binary, byte_size(thread)::8, thread::binary>>
 
     "vfc1." <> Base.encode16(payload, case: :lower)

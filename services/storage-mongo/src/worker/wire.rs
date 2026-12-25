@@ -268,6 +268,8 @@ pub(super) enum Command {
         tags: Vec<String>,
         content: String,
         nonce: String,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        visibility: Option<String>,
     },
     #[serde(rename = "forum_list")]
     ForumList {
@@ -283,6 +285,8 @@ pub(super) enum Command {
         cursor: Option<String>,
         #[serde(default, deserialize_with = "optional_non_null")]
         archived: Option<bool>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        visibility: Option<String>,
     },
     #[serde(rename = "forum_thread")]
     ForumThread {
@@ -611,7 +615,20 @@ mod tests {
             "title":"Need help","tags":["bug"],"content":"Details","nonce":"n1"});
         assert!(matches!(
             serde_json::from_value::<Command>(post.clone()),
-            Ok(Command::ForumPost { tags, .. }) if tags == vec!["bug".to_owned()]
+            Ok(Command::ForumPost {
+                tags,
+                visibility: None,
+                ..
+            }) if tags == vec!["bug".to_owned()]
+        ));
+        let mut private_post = post.clone();
+        private_post["visibility"] = json!("private");
+        assert!(matches!(
+            serde_json::from_value::<Command>(private_post),
+            Ok(Command::ForumPost {
+                visibility: Some(visibility),
+                ..
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tags", json!("bug")),
@@ -619,6 +636,8 @@ mod tests {
             ("tags", Value::Null),
             ("title", json!(1)),
             ("nonce", Value::Null),
+            ("visibility", Value::Null),
+            ("visibility", json!(1)),
             ("extra", json!(true)),
         ] {
             let mut command = post.clone();
@@ -635,6 +654,7 @@ mod tests {
                 limit: None,
                 cursor: None,
                 archived: None,
+                visibility: None,
                 ..
             })
         ));
@@ -644,6 +664,7 @@ mod tests {
         full["limit"] = json!(50);
         full["cursor"] = json!("vfc1.00");
         full["archived"] = json!(true);
+        full["visibility"] = json!("private");
         assert!(matches!(
             serde_json::from_value::<Command>(full),
             Ok(Command::ForumList {
@@ -652,8 +673,9 @@ mod tests {
                 limit: Some(50),
                 cursor: Some(_),
                 archived: Some(true),
+                visibility: Some(visibility),
                 ..
-            })
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tag", Value::Null),
@@ -665,6 +687,8 @@ mod tests {
             ("cursor", Value::Null),
             ("archived", Value::Null),
             ("archived", json!("true")),
+            ("visibility", Value::Null),
+            ("visibility", json!(1)),
             ("extra", json!(true)),
         ] {
             let mut command = list.clone();

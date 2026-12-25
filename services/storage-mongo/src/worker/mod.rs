@@ -42,6 +42,7 @@ const MAX_PROOF_MS: i64 = 120_000;
 #[serde(rename_all = "snake_case")]
 enum Failure {
     Denied,
+    NotFound,
     Unauthorized,
     Conflict,
     RateLimited,
@@ -1245,7 +1246,11 @@ impl Worker<'_> {
                 tags,
                 content,
                 nonce,
+                visibility,
             } => {
+                let Some(visibility) = forum::Visibility::parse(visibility.as_deref()) else {
+                    return Err(Failure::Invalid);
+                };
                 if !valid_id(&channel)
                     || !valid_id(&nonce)
                     || !forum::valid_title(&title)
@@ -1273,6 +1278,7 @@ impl Worker<'_> {
                             title: &title,
                             tags: &tags,
                             content: &content,
+                            visibility,
                         },
                     )
                 })
@@ -1285,8 +1291,12 @@ impl Worker<'_> {
                 limit,
                 cursor,
                 archived,
+                visibility,
             } => {
                 let Some(sort) = forum::Sort::parse(sort.as_deref()) else {
+                    return Err(Failure::Invalid);
+                };
+                let Some(visibility) = forum::Visibility::parse(visibility.as_deref()) else {
                     return Err(Failure::Invalid);
                 };
                 let limit = limit
@@ -1318,6 +1328,7 @@ impl Worker<'_> {
                             limit,
                             cursor: cursor.as_deref(),
                             archived: archived.unwrap_or(false),
+                            visibility,
                         },
                     )
                 })

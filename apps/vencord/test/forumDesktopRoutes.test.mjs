@@ -4,7 +4,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { native, address, alice, aliceVisit, bobVisit, origin, id, first, base, fixture } from "./desktopFixture.mjs";
+import { native, address, alice, bob, aliceVisit, bobVisit, origin, id, first, base, fixture } from "./desktopFixture.mjs";
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -23,19 +23,27 @@ async function waitFor(event, visit, expected) {
     assert.fail("still pending");
 }
 
+async function joinVisitor(event, visit, account, member) {
+    assert.deepEqual(await native.observe(event, visit, account, address), first);
+    assert.deepEqual(await native.signIn(event, visit, origin, id), { state: "pending" });
+    await waitFor(event, visit, { state: "inactive", memberId: member });
+    assert.deepEqual(await native.join(event, visit, origin, id), { state: "pending" });
+    await waitFor(event, visit, { state: "active", memberId: member });
+    await native.community(event, address, visit);
+}
+
 async function signedIn(t, options = {}) {
-    const state = fixture(t, options);
+    const forumModerator = options.forum && typeof options.forum === "object" && options.forum.canModerate === true;
+    const state = fixture(t, forumModerator && !options.moderators && !options.admins
+        ? { ...options, moderators: [alice] }
+        : options);
     const event = { sender: new EventEmitter() };
-    assert.deepEqual(await native.observe(event, aliceVisit, "101", address), first);
-    assert.deepEqual(await native.signIn(event, aliceVisit, origin, id), { state: "pending" });
-    await waitFor(event, aliceVisit, { state: "inactive", memberId: alice });
-    assert.deepEqual(await native.join(event, aliceVisit, origin, id), { state: "pending" });
-    await waitFor(event, aliceVisit, { state: "active", memberId: alice });
-    await native.community(event, address, aliceVisit);
+    await joinVisitor(event, aliceVisit, "101", alice);
     return { state, event };
 }
 
 const validPost = { nonce: "post-1", title: "New thread", tags: ["bug"], content: "Post body" };
+const validPrivatePost = { ...validPost, nonce: "post-private", title: "Private thread", visibility: "private" };
 const validReply = { nonce: "reply-1", content: "Reply body" };
 const validUpdate = { nonce: "update-1", locked: true };
 
@@ -65,6 +73,14 @@ test("desktop membership forwards forum routes with credentials only after exact
     assert.equal(replied.message.content, validReply.content);
     const updated = await native.forumUpdate(event, address, origin, id, "help", "thread-1", validUpdate, aliceVisit);
     assert.equal(updated.thread.locked, true);
+    const privatePosted = await native.forumPost(event, address, origin, id, "help", validPrivatePost, aliceVisit);
+    assert.equal(privatePosted.thread.visibility, "private");
+    const privateDetail = await native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, aliceVisit);
+    assert.equal(privateDetail.thread.visibility, "private");
+    const privateList = await native.forumList(event, address, origin, id, "help", aliceVisit, { visibility: "private" });
+    assert.deepEqual(privateList.threads.map(entry => entry.thread.id), [privatePosted.thread.id]);
+    const publicList = await native.forumList(event, address, origin, id, "help", aliceVisit, { visibility: "public" });
+    assert.deepEqual(publicList.threads.map(entry => entry.thread.id), ["thread-1", posted.thread.id]);
 
     const used = requests.slice(before);
     assert.deepEqual(used.map(({ method, path }) => [method, path]), [
@@ -72,12 +88,33 @@ test("desktop membership forwards forum routes with credentials only after exact
         ["GET", base + "/threads/thread-1"],
         ["POST", base + "/forums/help/threads"],
         ["POST", base + "/threads/thread-1/messages"],
-        ["PATCH", base + "/threads/thread-1"]
+        ["PATCH", base + "/threads/thread-1"],
+        ["POST", base + "/forums/help/threads"],
+        ["GET", base + "/threads/" + privatePosted.thread.id],
+        ["GET", base + "/forums/help/threads?visibility=private"],
+        ["GET", base + "/forums/help/threads?visibility=public"]
     ]);
     assert.ok(used.every(({ auth }) => sessions.get(auth) === alice));
     assert.deepEqual(used[2].body, validPost);
     assert.deepEqual(used[3].body, validReply);
     assert.deepEqual(used[4].body, validUpdate);
+    assert.deepEqual(used[5].body, validPrivatePost);
+});
+
+test("private forum threads stay hidden from another member without revoking its session", async t => {
+    const { state, event } = await signedIn(t, { forum: true });
+    const privatePosted = await native.forumPost(event, address, origin, id, "help", validPrivatePost, aliceVisit);
+    await joinVisitor(event, bobVisit, "102", bob);
+    const before = state.requests.length;
+    await assert.rejects(native.forumThread(event, address, origin, id, "help", privatePosted.thread.id, bobVisit),
+        /Forum request failed/);
+    assert.equal(state.requests.length, before + 1);
+    assert.deepEqual(await native.status(event, bobVisit), { state: "active", memberId: bob });
+    assert.deepEqual(await native.forumList(event, address, origin, id, "help", bobVisit, { visibility: "private" }),
+        { threads: [], nextCursor: null });
+    const publicList = await native.forumList(event, address, origin, id, "help", bobVisit);
+    assert.deepEqual(publicList.threads.map(entry => entry.thread.id), ["thread-1"]);
+    assert.ok(state.requests.slice(before).every(({ auth }) => state.sessions.get(auth) === bob));
 });
 
 test("member route guard rejects arbitrary paths, wrong methods, malformed queries and invalid bodies", () => {
@@ -93,8 +130,11 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
         ["GET", forumList + "?tag=bug&sort=latest&limit=50", undefined],
         ["GET", forumList + "?archived=true", undefined],
         ["GET", forumList + "?tag=bug&archived=false", undefined],
+        ["GET", forumList + "?visibility=public", undefined],
+        ["GET", forumList + "?tag=bug&visibility=private&archived=false", undefined],
         ["GET", forumThread, undefined],
         ["POST", forumList, validPost],
+        ["POST", forumList, validPrivatePost],
         ["POST", forumReply, validReply],
         ["PATCH", forumThread, validUpdate]
     ]) {
@@ -113,6 +153,9 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
         ["GET", forumList + "?archived=yes", undefined],
         ["GET", forumList + "?archived=1", undefined],
         ["GET", forumList + "?archived=", undefined],
+        ["GET", forumList + "?visibility=secret", undefined],
+        ["GET", forumList + "?visibility=", undefined],
+        ["GET", forumList + "?visibility=public&visibility=private", undefined],
         ["GET", forumList + "#fragment", undefined],
         ["GET", forumThread + "?extra=1", undefined],
         ["GET", base + "/threads/thread-0", undefined],
@@ -123,6 +166,8 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
         ["POST", forumThread, validUpdate],
         ["POST", forumList, { ...validPost, extra: true }],
         ["POST", forumList, { ...validPost, nonce: "" }],
+        ["POST", forumList, { ...validPost, visibility: "secret" }],
+        ["POST", forumList, { ...validPost, visibility: null }],
         ["POST", forumReply, { ...validReply, extra: true }],
         ["PATCH", forumList, validUpdate],
         ["PATCH", forumThread, { nonce: "n" }],
@@ -154,10 +199,13 @@ test("invalid forum IPC arguments never consume a credential or touch the networ
         () => native.forumList(event, address, origin, id, "help", aliceVisit, { limit: 0 }),
         () => native.forumList(event, address, origin, id, "help", aliceVisit, { archived: "true" }),
         () => native.forumList(event, address, origin, id, "help", aliceVisit, { archived: 1 }),
+        () => native.forumList(event, address, origin, id, "help", aliceVisit, { visibility: "secret" }),
+        () => native.forumList(event, address, origin, id, "help", aliceVisit, { visibility: null }),
         () => native.forumList(event, address, origin, id, "help", aliceVisit, { extra: true }),
         () => native.forumThread(event, address, origin, id, "help", "thread-0", aliceVisit),
         () => native.forumThread(event, address, origin, id, "help", "thread-9223372036854775808", aliceVisit),
         () => native.forumPost(event, address, origin, id, "help", { ...validPost, extra: true }, aliceVisit),
+        () => native.forumPost(event, address, origin, id, "help", { ...validPost, visibility: "secret" }, aliceVisit),
         () => native.forumReply(event, address, origin, id, "help", "thread-1", { ...validReply, extra: true }, aliceVisit),
         () => native.forumUpdate(event, address, origin, id, "help", "thread-1", { nonce: "n" }, aliceVisit),
         () => native.forumUpdate(event, address, origin, id, "help", "thread-1", { nonce: "n", archived: "yes" }, aliceVisit),

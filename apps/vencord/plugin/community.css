@@ -316,7 +316,7 @@
     background: var(--background-surface-higher);
 }
 
-.ic-forum-post input,
+.ic-forum-post input:not([type="checkbox"]),
 .ic-forum-post textarea,
 .ic-forum-composer textarea {
     box-sizing: border-box;
@@ -328,6 +328,11 @@
     color: var(--text-default);
     font: inherit;
     resize: vertical;
+}
+
+.ic-forum-post input[type="checkbox"] {
+    width: auto;
+    padding: 0;
 }
 
 .ic-forum-tags,
