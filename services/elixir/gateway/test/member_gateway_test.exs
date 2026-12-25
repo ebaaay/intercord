@@ -3099,6 +3099,35 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
   end
 
+  test "attachment limits are additive and require message attachment support" do
+    limits = %{"version" => 1, "maxFileBytes" => 4096, "maxFilesPerMessage" => 2}
+    base = %{origin: @origin, communityId: @id, direct: true, historyPagination: 1}
+    capable = Map.put(base, :messageAttachments, 1)
+
+    for {ping, expected} <- [
+          {capable, nil},
+          {Map.put(capable, :attachmentLimits, limits), limits},
+          {Map.put(base, :attachmentLimits, limits), :invalid},
+          {Map.put(capable, :attachmentLimits, %{limits | "maxFileBytes" => 8_388_609}), :invalid},
+          {Map.put(capable, :attachmentLimits, %{limits | "maxFilesPerMessage" => 0}), :invalid},
+          {Map.put(capable, :attachmentLimits, %{limits | "maxFilesPerMessage" => 2.0}), :invalid},
+          {Map.put(capable, :attachmentLimits, Map.put(limits, "extra", 1)), :invalid}
+        ] do
+      task = Task.async(fn -> get(request(), @community) end)
+      answer(%{"op" => "ping"}, ping)
+
+      if expected == :invalid do
+        assert Task.await(task).status == 503
+        refute_received {:"$gen_call", _, _}
+      else
+        answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+        body = Task.await(task) |> json_response(200)
+        assert body["messageAttachments"] == %{"version" => 1}
+        assert body["attachmentLimits"] == expected
+      end
+    end
+  end
+
   @tag :tmp_dir
   test "partial, mixed guest or invalid profiles never fall back to the demo", %{tmp_dir: dir} do
     key = Path.join(dir, "key")

@@ -300,3 +300,21 @@ test("historyPagination metadata is additive, strict and requires membership", a
     await assert.rejects(resolveCommunity(address, lookup({ id: metadata.id, name: metadata.name, historyPagination: { version: 1 } })),
         /Unsupported history pagination/);
 });
+
+test("operator attachment limits are additive and stay within the protocol ceilings", async () => {
+    const lookup = metadataDoc => async (_host, path) => path === "/.well-known/communities" ? example : metadataDoc;
+    const capable = {
+        ...metadata, membership: { version: 1, direct: true },
+        historyPagination: { version: 1 }, messageAttachments: { version: 1 }
+    };
+    const limits = { maxFileBytes: 1024, maxFilesPerMessage: 2 };
+    const valid = { version: 1, ...limits };
+    assert.deepEqual((await resolveCommunity(address, lookup({ ...capable, attachmentLimits: valid }))).attachmentLimits, limits);
+    assert.equal((await resolveCommunity(address, lookup(capable))).attachmentLimits, undefined);
+    for (const invalid of [null, { ...valid, maxFileBytes: 8388609 }, { ...valid, maxFileBytes: 0 },
+        { ...valid, maxFilesPerMessage: 5 }, { ...valid, maxFilesPerMessage: 1.5 }, { ...valid, extra: true }]) {
+        await assert.rejects(resolveCommunity(address, lookup({ ...capable, attachmentLimits: invalid })), /Unsupported attachment limits/);
+    }
+    const { messageAttachments: _removed, ...incompatible } = capable;
+    await assert.rejects(resolveCommunity(address, lookup({ ...incompatible, attachmentLimits: valid })), /Unsupported attachment limits/);
+});

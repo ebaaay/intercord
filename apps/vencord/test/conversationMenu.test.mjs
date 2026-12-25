@@ -4,12 +4,12 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-import { changeDraft, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
+import { changeDraft, changeDraftAttachments, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
-function fixture(messages, requestAnimationFrame = assert.fail) {
+function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits) {
     const state = [messages];
     let cursor, input, menu, rows, row;
     const stub = () => {};
@@ -23,6 +23,7 @@ function fixture(messages, requestAnimationFrame = assert.fail) {
             return [state[index] ?? initial, value => { state[index] = value; }];
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
+        changeDraftAttachments, attachmentApi: {},
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey,
         ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
@@ -42,7 +43,7 @@ function fixture(messages, requestAnimationFrame = assert.fail) {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
         });
         const exports = {};
-        runInNewContext(outputText, { exports, React, requestAnimationFrame, require: () => host });
+        runInNewContext(outputText, { exports, React, crypto, requestAnimationFrame, require: () => host });
         return exports;
     }
     Object.assign(host, load("MessageMenu.tsx"));
@@ -53,7 +54,11 @@ function fixture(messages, requestAnimationFrame = assert.fail) {
     return (members, draft = { text: "" }, update) => {
         cursor = 0;
         rows = [];
-        const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general" } };
+        const room = { server: { members, canSend: !!update }, channel: { id: "general", name: "general", canSend: true } };
+        if (attachmentLimits) {
+            room.session = { memberLabel: "Member" };
+            Object.assign(room.server, { messageAttachments: { version: 1 }, attachmentLimits });
+        }
         const view = Conversation({ room, expanded: true, draft, update });
         const transcript = view.chat.children.find(child => child?.messages);
         transcript.type(transcript);
@@ -75,6 +80,28 @@ function fixture(messages, requestAnimationFrame = assert.fail) {
         return { select, composer, rows: rows.map(props => props.message.id), input, openReply, clear: () => transcript.find("") };
     };
 }
+
+test("the desktop file picker honors the host's byte and count limits", () => {
+    const render = fixture([], assert.fail, { maxFileBytes: 3, maxFilesPerMessage: 1 });
+    let draft = { text: "" };
+    const controls = () => render([], draft, change => { draft = change(draft); })
+        .composer().children.find(child => child?.className === "ic-attachment-controls");
+    function select(files) {
+        const currentTarget = { files, value: "selection" };
+        controls().children.find(child => child?.type === "input").onChange({ currentTarget });
+        assert.equal(currentTarget.value, "");
+    }
+    const within = new File(["bye"], "bye.txt");
+    select([new File(["hello"], "hello.txt")]);
+    assert.equal(draft.attachments, undefined);
+    assert.match(controls().children.find(child => child?.role === "alert").children.join(""), /1 nonempty file, each no larger than 3 bytes/);
+    select([within, within]);
+    assert.equal(draft.attachments, undefined);
+    select([within]);
+    assert.equal(draft.attachments.length, 1);
+    assert.equal(draft.attachments[0].file, within);
+    assert.equal(controls().children.find(child => child?.children?.[0] === "Attach files").disabled, true);
+});
 
 test("Messages by selects one member, not namesakes, partial names or mentions", () => {
     const members = ["Ren", "Ren", "Renato", "Mina", "Kit"].map((name, i) => ({ id: "user" + i, name }));

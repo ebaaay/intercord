@@ -1,10 +1,12 @@
-use super::digest;
+use super::{attachment, digest};
 use mongodb::{
     options::{ClientOptions, WriteConcern},
     sync::Client,
 };
 use std::{
-    env, fs,
+    env,
+    ffi::OsString,
+    fs,
     io::Read,
     path::{Path, PathBuf},
     time::Duration,
@@ -13,6 +15,37 @@ use zeroize::Zeroizing;
 
 const PREFIX: &str = "mongodb://intercord_app:";
 const SUFFIX: &str = "/intercord?authSource=intercord&replicaSet=intercord&directConnection=true";
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct AttachmentLimits {
+    pub(super) max_file_bytes: usize,
+    pub(super) max_files_per_message: usize,
+}
+
+impl AttachmentLimits {
+    pub(super) fn load() -> Option<Self> {
+        Self::from_env(|name| env::var_os(name))
+    }
+
+    fn from_env(env: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
+        Some(Self {
+            max_file_bytes: limit(env("INTERCORD_ATTACHMENT_MAX_BYTES"), attachment::MAX_BYTES)?,
+            max_files_per_message: limit(
+                env("INTERCORD_ATTACHMENT_MAX_FILES"),
+                attachment::MAX_REFERENCES,
+            )?,
+        })
+    }
+}
+
+fn limit(raw: Option<OsString>, ceiling: usize) -> Option<usize> {
+    let Some(raw) = raw else {
+        return Some(ceiling);
+    };
+    let raw = raw.into_string().ok()?;
+    let value = raw.parse::<usize>().ok()?;
+    ((1..=ceiling).contains(&value) && raw == value.to_string()).then_some(value)
+}
 
 // Accept only an authenticated, direct connection to a private Mongo socket.
 // No TCP, DNS, driver discovery, option injection or alternate database.
@@ -83,6 +116,52 @@ pub(super) fn connect() -> Option<Client> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operators_may_lower_each_limit_independently_using_canonical_decimal() {
+        assert_eq!(
+            AttachmentLimits::from_env(|_| None).unwrap(),
+            AttachmentLimits {
+                max_file_bytes: 8_388_608,
+                max_files_per_message: 4,
+            }
+        );
+        assert_eq!(
+            AttachmentLimits::from_env(|name| {
+                (name == "INTERCORD_ATTACHMENT_MAX_BYTES").then(|| "1".into())
+            })
+            .unwrap(),
+            AttachmentLimits {
+                max_file_bytes: 1,
+                max_files_per_message: 4
+            }
+        );
+        for invalid in [
+            "",
+            "0",
+            "01",
+            "+1",
+            "-1",
+            "1 ",
+            " 1",
+            "1.0",
+            "1KiB",
+            "5",
+            "9999999999999999999999",
+        ] {
+            assert!(
+                AttachmentLimits::from_env(|name| {
+                    (name == "INTERCORD_ATTACHMENT_MAX_FILES").then(|| invalid.into())
+                })
+                .is_none(),
+                "{invalid:?}"
+            );
+        }
+        assert!(AttachmentLimits::from_env(|name| {
+            (name == "INTERCORD_ATTACHMENT_MAX_BYTES").then(|| "8388609".into())
+        })
+        .is_none());
+    }
 
     #[cfg(unix)]
     #[test]

@@ -7,6 +7,25 @@ const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 export const ATTACHMENT_RESPONSE_LIMIT = 12 * 1024 * 1024;
 
+export const DEFAULT_ATTACHMENT_LIMITS = {
+    maxFileBytes: MAX_ATTACHMENT_BYTES,
+    maxFilesPerMessage: MAX_MESSAGE_ATTACHMENTS
+};
+
+export function parseAttachmentLimits(value: unknown) {
+    if (!record(value) || Object.keys(value).length !== 3 || value.version !== 1) {
+        throw new Error("Unsupported attachment limits");
+    }
+    const { maxFileBytes, maxFilesPerMessage } = value;
+    if (typeof maxFileBytes !== "number" || !Number.isSafeInteger(maxFileBytes) ||
+        maxFileBytes < 1 || maxFileBytes > MAX_ATTACHMENT_BYTES ||
+        typeof maxFilesPerMessage !== "number" || !Number.isSafeInteger(maxFilesPerMessage) ||
+        maxFilesPerMessage < 1 || maxFilesPerMessage > MAX_MESSAGE_ATTACHMENTS) {
+        throw new Error("Unsupported attachment limits");
+    }
+    return { maxFileBytes, maxFilesPerMessage };
+}
+
 export function validAttachmentId(value: unknown): value is string {
     return typeof value === "string" && value.length === 68 && /^att-[0-9a-f]{64}$/.test(value);
 }

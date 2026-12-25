@@ -45,6 +45,23 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The last is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index and the scoped canonical-member unique partial index were found. It never provisions or repairs a database.
 
+Operators can lower either attachment write limit by adding the corresponding
+setting to the gateway service environment. The supplied systemd unit reads
+`/etc/intercord/lab.env`. The private worker inherits that environment.
+
+| Setting | Default | Accepted range |
+| --- | --- | --- |
+| `INTERCORD_ATTACHMENT_MAX_BYTES` | 8388608 (8 MiB) | 1–8388608 decoded bytes per new upload |
+| `INTERCORD_ATTACHMENT_MAX_FILES` | 4 | 1–4 references per new text-channel message |
+
+Use unsigned decimal integers without whitespace or leading zeroes. Unset
+settings use their defaults independently. Invalid values prevent worker
+startup and fail `--check`. Run the check with the service environment and
+restart the gateway to apply changes. The gateway advertises the effective
+limits in `attachmentLimits` for compatible clients. A write over the limit
+returns HTTP 422. Previously stored files and messages remain accessible to
+authorized members, and already committed exact retries can still replay.
+
 The gateway verifies a versioned Intercord ID proof and the matching host-signed join offer before calling the worker. A canonical `icp2` proof carries the Discord user snowflake as `discord_id`, a positive uint64 decimal string, alongside the pairwise `m_...` member pseudonym in `sub`. A legacy `icp1` proof has no `discord_id` and retains its pre-canonical semantics; the gateway must never invent one. The worker validates a present `discord_id` strictly (ASCII digits only, no leading zero, signed values, whitespace, non-strings or values above `18446744073709551615`) and never authorizes from a client-supplied ID alone. The `m_...` value remains only the host-local membership and session key, not a second account.
 
 For a canonical proof the gateway submits the verified `discord_id`, the pairwise member pseudonym, the version-separated replay digest `SHA256([op, 0, "icp2", 0, jti])`, the verified expiry (at most 120 seconds remaining) and a fresh bearer digest. For a legacy proof it omits `discord_id` and sends the original digest `SHA256([op, 0, jti])`. The selected version and digest stay fixed across retries. An absent `discord_id` selects the legacy `recover`/`admit` paths, while a present value selects `recover_bound`/`admit_bound`; explicit `null`, malformed values and duplicate fields are rejected before dispatch. Legacy commands never invent or clear a canonical mapping, and legacy grants do not require one. Canonical commands bind a legacy row atomically on first verified use or verify the existing mapping, failing closed on conflict, cross-scope ownership or corruption. A proof is spent even when admission later fails. Resume never joins and, for a confirmed-absent member, does not insert a row. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, retains the canonical mapping, records the event and fences concurrent posts. Every authorized operation rechecks the current revision; a canonical grant also rechecks the persisted one-to-one canonical binding in its transaction.

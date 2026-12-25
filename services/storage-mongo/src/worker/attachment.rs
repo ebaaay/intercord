@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
 const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
@@ -313,6 +313,9 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
         }
         if receipt.is_some() {
             return Err(super::corrupt());
+        }
+        if bytes.len() > worker.attachment_limits.max_file_bytes {
+            return Ok(Err(Failure::Invalid));
         }
         let collection = worker.store.db.collection::<Document>("attachments");
         let now = DateTime::now();
