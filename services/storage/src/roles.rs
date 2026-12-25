@@ -12,6 +12,8 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
+pub const CONNECT: u64 = 1 << 20;
+pub const SPEAK: u64 = 1 << 21;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
@@ -81,6 +83,8 @@ pub struct Config {
 pub enum Action {
     History,
     Send,
+    Connect,
+    Speak,
 }
 
 fn valid_id(value: &str) -> bool {
@@ -286,6 +290,8 @@ pub fn permissions(
     let required = match action {
         Action::History => VIEW_CHANNEL | READ_MESSAGE_HISTORY,
         Action::Send => VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES,
+        Action::Connect => VIEW_CHANNEL | CONNECT,
+        Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
     };
     if member.is_some_and(|(id, _)| owner == Some(id)) || bits & ADMINISTRATOR != 0 {
         return Ok(required);
@@ -692,6 +698,50 @@ mod tests {
         assert_eq!(
             permissions(&config, Some((MEMBER, 1)), None, "general", Action::Send).unwrap(),
             read
+        );
+    }
+
+    #[test]
+    fn voice_actions_require_connect_and_speak_with_overwrites() {
+        let mut config = config();
+        config.roles[0].permissions = VIEW_CHANNEL | CONNECT;
+        config.roles[1].permissions = SPEAK;
+
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Connect).unwrap(),
+            VIEW_CHANNEL | CONNECT
+        );
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Speak).unwrap(),
+            VIEW_CHANNEL | CONNECT | SPEAK
+        );
+
+        config.channels[0].overwrites = vec![role_overwrite("member", 0, CONNECT)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Connect).unwrap(),
+            VIEW_CHANNEL
+        );
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Speak).unwrap(),
+            VIEW_CHANNEL | SPEAK
+        );
+
+        config.roles[0].permissions = VIEW_CHANNEL;
+        config.roles[1].permissions = 0;
+        config.channels[0].overwrites = vec![role_overwrite("member", CONNECT | SPEAK, 0)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Connect).unwrap(),
+            VIEW_CHANNEL | CONNECT
+        );
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Speak).unwrap(),
+            VIEW_CHANNEL | CONNECT | SPEAK
+        );
+
+        config.channels[0].overwrites = vec![member_overwrite(2, CONNECT | SPEAK, 0)];
+        assert_eq!(
+            permissions(&config, Some((MEMBER, 1)), None, "general", Action::Speak).unwrap(),
+            VIEW_CHANNEL
         );
     }
 
