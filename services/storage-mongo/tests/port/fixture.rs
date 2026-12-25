@@ -199,6 +199,7 @@ impl Fixture {
             "forum_messages",
             "forum_nonces",
             "outbox",
+            "attachments",
         ] {
             db.create_collection(name).run().checked();
         }
