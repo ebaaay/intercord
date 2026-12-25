@@ -912,6 +912,33 @@ function forumMemberName(members: Member[], id: string) {
     return members.find(member => member.id === id)?.name ?? "Member " + id.slice(2, 10);
 }
 
+function VoiceConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
+    room: Room;
+    expanded: boolean;
+    toggle: () => void;
+    restoreAdmissionFocus?: (title: HTMLElement | null) => void;
+}) {
+    const { channel, server, ids } = room;
+    const record = useChannelRecord(channel, ids);
+    const titleText = useRef<HTMLElement>(null);
+    useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
+    const header = <Header className={chat.title} aria-label={channel.name} toolbar={
+        <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+            aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+    }>
+        <Header.ChannelIcon icon={TextIcon} />
+        <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
+        {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
+    </Header>;
+    const admission = channel.canConnect === true
+        ? channel.canSpeak === true ? "You can join and publish audio when voice transport is available."
+            : "You can join and listen when voice transport is available."
+        : "You do not have permission to join this voice room.";
+    return <ChannelView record={record} header={header}
+        members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />}
+        chat={<main className={chat.chatContent}><div className="ic-status" role="status">{admission} Voice transport is not connected in this client yet.</div></main>} />;
+}
+
 function useForum(room: Room, tag: string, sort: "latest" | "created", visibility: ForumVisibility, archived: boolean) {
     const { address, server: { origin, id }, channel, session, revoked } = room;
     const currentTag = tag || undefined;
@@ -1483,6 +1510,23 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }))
                 }}
                     expanded={expanded} toggle={() => setExpanded(!expanded)}
+                    restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
+                        accountId, address, visit: session.visit, origin: server.origin, id: server.id
+                    }, channel, title))} />
+                : channel.type === "voice"
+                ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                    ownership, ownershipChanged: refreshOwnership,
+                    beginDelete: read.beginDelete,
+                    revoked: session?.disconnect ?? (() => setView(current => {
+                        if (!current || current.owners.get(draftKey) !== owner) return current;
+                        const channels = current.server.channels.filter(c => c.id !== channel.id);
+                        return {
+                            source: current.source, server: { ...current.server, channels },
+                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                            ...syncChannelDrafts(channels, current)
+                        };
+                    }))
+                }} expanded={expanded} toggle={() => setExpanded(!expanded)}
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />

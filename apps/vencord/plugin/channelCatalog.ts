@@ -1,7 +1,7 @@
 import { identifier, label, record } from "./validation";
 import { parseForumConfig, type ForumConfig } from "./forum";
 
-export type ChannelKind = "category" | "text" | "announcement" | "forum";
+export type ChannelKind = "category" | "text" | "announcement" | "forum" | "voice";
 
 export interface RawChannel {
     id: string;
@@ -59,7 +59,7 @@ function text(value: unknown, max: number, nullable: boolean): string | null {
 
 function parseRaw(value: unknown): RawChannel {
     if (!record(value) || (value.type !== "category" && value.type !== "text" &&
-        value.type !== "announcement" && value.type !== "forum")) {
+        value.type !== "announcement" && value.type !== "forum" && value.type !== "voice")) {
         throw new Error("Invalid owner channel");
     }
     const id = identifier(value.id);
@@ -71,6 +71,7 @@ function parseRaw(value: unknown): RawChannel {
     if (value.type === "category" && (parentId !== null || topic !== null || value.slowmode !== 0 || permissionsMode !== "custom")) {
         throw new Error("Invalid owner category");
     }
+    if (value.type === "voice" && value.slowmode !== 0) throw new Error("Invalid voice channel");
     if (permissionsMode === "category" && (parentId === null || value.overwrites.length !== 0)) {
         throw new Error("Invalid synchronized channel");
     }
@@ -112,13 +113,14 @@ export function serializeChannels(raw: RawChannel[], edits: EditableChannel[]) {
     const categories = new Set(edits.filter(channel => channel.type === "category").map(channel => channel.id));
     const next = edits.map(edit => {
         const old = existing.get(edit.id);
-        const types: ChannelKind[] = ["category", "text", "announcement", "forum"];
+        const types: ChannelKind[] = ["category", "text", "announcement", "forum", "voice"];
         if (!old || !types.includes(edit.type) || edit.type !== old.type) {
             throw new Error("Invalid channel edit");
         }
         const parentId = edit.parentId === null ? null : identifier(edit.parentId);
         const name = text(edit.name, 100, false);
         if (edit.type === "category" && (parentId !== null || edit.topic !== null || edit.slowmode !== 0)) throw new Error("Invalid category edit");
+        if (edit.type === "voice" && edit.slowmode !== 0) throw new Error("Invalid voice edit");
         if (edit.type !== "category" && parentId !== null && !categories.has(parentId)) throw new Error("Invalid channel parent");
         if (edit.id === "general" && edit.type !== "text") throw new Error("The general channel must remain text");
         const permissionsMode = old.permissionsMode;

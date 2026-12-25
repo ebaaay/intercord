@@ -1056,6 +1056,45 @@ defmodule Intercord.Gateway.MemberGatewayTest do
            }
   end
 
+  test "voice channel directory preserves separate connect and speak capabilities" do
+    token = random()
+    voice = %{
+      "id" => "voice",
+      "name" => "Voice",
+      "type" => "voice",
+      "parentId" => nil,
+      "position" => 0,
+      "topic" => "Audio room",
+      "slowmode" => 0,
+      "canSend" => false,
+      "canConnect" => true,
+      "canSpeak" => false
+    }
+
+    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    {from, params} = command()
+    assert params == %{"op" => "channels", "session" => sha(token)}
+    respond(from, %{revision: 4, channels: [voice]})
+
+    assert Task.await(task) |> json_response(200) == %{
+             "catalogRevision" => 4,
+             "channels" => [
+               %{
+                 "id" => "voice",
+                 "name" => "Voice",
+                 "category" => "Text channels",
+                 "topic" => "Audio room",
+                 "type" => "voice",
+                 "slowmode" => 0,
+                 "canSend" => false,
+                 "canConnect" => true,
+                 "canSpeak" => false
+               }
+             ],
+             "members" => []
+           }
+  end
+
   test "forum channel directory rejects malformed worker metadata" do
     token = random()
     tag = %{"id" => "bug", "name" => "Bug", "required" => false, "restricted" => false}

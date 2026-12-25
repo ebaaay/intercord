@@ -80,12 +80,13 @@ pub fn validate_metadata(channels: &[Channel]) -> Result<(), &'static str> {
                 }
                 categories.insert(channel.id.as_str());
             }
-            "text" | "announcement" => {
+            "text" | "announcement" | "voice" => {
                 if channel.forum.is_some()
                     || channel
                         .topic
                         .as_ref()
                         .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
+                    || channel.kind == "voice" && channel.slowmode_seconds != 0
                     || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
                     || channel.permissions_mode == "category" && channel.parent_id.is_none()
                 {
@@ -163,6 +164,26 @@ mod tests {
         value[1].kind = "announcement".into();
         value[1].topic = None;
         assert!(validate_metadata(&value).is_ok());
+    }
+
+    #[test]
+    fn accepts_audio_only_voice_channels_without_slowmode() {
+        let mut value = catalog();
+        value.push(Channel {
+            id: "voice".into(),
+            name: "Voice".into(),
+            kind: "voice".into(),
+            parent_id: Some("start".into()),
+            position: 2,
+            topic: Some("Audio room".into()),
+            slowmode_seconds: 0,
+            permissions_mode: "category".into(),
+            overwrites: vec![],
+            forum: None,
+        });
+        assert!(validate_metadata(&value).is_ok());
+        value[2].slowmode_seconds = 1;
+        assert!(validate_metadata(&value).is_err());
     }
 
     #[test]

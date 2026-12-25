@@ -766,7 +766,32 @@ impl Worker<'_> {
                     "slowmode": channel.slowmode_seconds,
                     "canSend": channel.kind == "text" && can_send(&config, grant, owner, &channel.id)
                 });
-                if channel.kind != "forum" {
+                if channel.kind == "voice" {
+                    let connect = roles::voice_permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(owner),
+                        &channel.id,
+                        roles::VoiceSeat::Listen,
+                    )
+                    .map_err(|_| corrupt())?;
+                    let speak = roles::voice_permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(owner),
+                        &channel.id,
+                        roles::VoiceSeat::Publish,
+                    )
+                    .map_err(|_| corrupt())?;
+                    value["canConnect"] = json!(
+                        connect & (roles::VIEW_CHANNEL | roles::CONNECT)
+                            == (roles::VIEW_CHANNEL | roles::CONNECT)
+                    );
+                    value["canSpeak"] = json!(
+                        speak & (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
+                            == (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
+                    );
+                } else if channel.kind != "forum" {
                     value["latestMessageId"] =
                         json!(self.store.latest_message_id(session, &channel.id)?);
                 } else {
@@ -1472,7 +1497,7 @@ impl Worker<'_> {
             let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
                 return Ok(Err(Failure::Denied));
             };
-            if matches!(entry.kind.as_str(), "category" | "forum") {
+            if matches!(entry.kind.as_str(), "category" | "forum" | "voice") {
                 return Ok(Err(Failure::Denied));
             }
             let permissions = roles::permissions(

@@ -590,7 +590,9 @@ test("preserves a safe catalog revision and rejects regressions", () => {
 
 test("bounds directory and message fields and discards unknown properties", () => {
     assert.deepEqual(parseChannels({ ...directory, channels: [{ ...text, extra: 1 }, news] }), directory);
-    for (const channel of [{ id: "../oops" }, { type: "voice" }, { topic: "x".repeat(1025) }, { name: "a\u202Eb" }]) {
+    const voice = { ...text, id: "voice", type: "voice", canSend: false, canConnect: true, canSpeak: false };
+    assert.deepEqual(parseChannels({ ...directory, channels: [text, news, voice] }).channels.at(-1), voice);
+    for (const channel of [{ id: "../oops" }, { topic: "x".repeat(1025) }, { name: "a\u202Eb" }]) {
         assert.throws(() => parseChannels({ ...directory, channels: [{ ...text, ...channel }] }));
     }
     assert.throws(() => parseChannels({ ...directory, channels: [text, text] }));

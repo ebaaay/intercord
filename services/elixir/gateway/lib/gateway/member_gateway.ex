@@ -1519,7 +1519,7 @@ defmodule Intercord.Gateway.MemberGateway do
          mode
        )
        when is_binary(id) and is_binary(name) and
-              type in ["category", "text", "announcement", "forum"] and
+              type in ["category", "text", "announcement", "forum", "voice"] and
               (is_nil(parent) or is_binary(parent)) and is_integer(position) and position >= 0 and
               (is_nil(topic) or is_binary(topic)) and is_integer(slowmode) and
               slowmode in 0..21_600 do
@@ -1535,6 +1535,11 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_catalog_capabilities?(channel, "forum", :response) do
     Map.get(channel, "canSend") == false and is_boolean(Map.get(channel, "canPost")) and
       is_boolean(Map.get(channel, "canModerate")) and not Map.has_key?(channel, "latestMessageId")
+  end
+
+  defp valid_catalog_capabilities?(channel, "voice", :response) do
+    Map.get(channel, "canSend") == false and is_boolean(Map.get(channel, "canConnect")) and
+      is_boolean(Map.get(channel, "canSpeak")) and not Map.has_key?(channel, "latestMessageId")
   end
 
   defp valid_catalog_capabilities?(channel, _type, _mode) do
@@ -1790,6 +1795,16 @@ defmodule Intercord.Gateway.MemberGateway do
             else: base
 
         base =
+          if channel["type"] == "voice" and is_boolean(channel["canConnect"]) and
+               is_boolean(channel["canSpeak"]) do
+            base
+            |> Map.put(:canConnect, channel["canConnect"])
+            |> Map.put(:canSpeak, channel["canSpeak"])
+          else
+            base
+          end
+
+        base =
           if channel["type"] == "forum" do
             forum = channel["forum"]
 
@@ -1810,7 +1825,7 @@ defmodule Intercord.Gateway.MemberGateway do
           end
 
         cond do
-          channel["type"] == "forum" ->
+          channel["type"] in ["forum", "voice"] ->
             base
 
           is_binary(channel["latestMessageId"]) ->
