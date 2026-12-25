@@ -1,0 +1,66 @@
+# Voice chat contract
+
+This document defines the first voice slice for Intercord. It is a control plane and deployment contract. It does not claim that Intercord has shipped a voice client, SFU or TURN service.
+
+## Privacy model
+
+The first slice is audio-only, self-hosted and forwarded through an SFU using DTLS-SRTP. The SFU terminates the media security context and can process the audio. This is transport encryption, not end-to-end encryption. Hosts must describe this to members before joining.
+
+Communities that require protection from the host need an MLS/DAVE-style end-to-end encryption design, including key membership, speaker authorization, moderation and recovery rules. The audio-only SFU slice must not advertise itself as E2EE.
+
+## Scope
+
+The first release supports one host, audio-only voice channels, an associated existing text channel and one isolated media service. It excludes camera, screen sharing, recording, stages, direct peer-to-peer media and arbitrary client-selected SFUs or TURN servers.
+
+The gateway remains the control plane. Caddy carries HTTPS and WSS signaling. The SFU and TURN service use their own explicitly configured media addresses and firewall rules. UDP media never passes through the Caddy HTTP listener.
+
+## Discovery
+
+A member-capable community may advertise this exact optional capability.
+
+```json
+{
+  "voiceChat": {
+    "version": 1,
+    "transport": "sfu",
+    "encryption": "dtls-srtp",
+    "audioOnly": true
+  }
+}
+```
+
+Unknown or malformed capability values are rejected by clients that inspect them. An older client can ignore an absent capability. A host must not expose voice routes solely because a public metadata document contains an identifier. Room and admission requests still require the member session.
+
+## Authorization and leases
+
+The gateway asks the private worker to admit a member to a voice channel. The worker evaluates the current membership generation, timeout, channel kind, channel visibility and permission mask in one transaction.
+
+- Listening requires `VIEW_CHANNEL | CONNECT`.
+- Publishing audio additionally requires `SPEAK`.
+- The owner bypasses channel denies only through the existing role resolver.
+- A member session digest, host-local ID or Discord-compatible public ID is never sufficient by itself.
+- The gateway issues a short-lived room grant bound to the community, voice channel, member generation, session and requested seat.
+- Listen and publish seats are separate. A mute control changes the local sender state and never grants `SPEAK`.
+- The grant has a hard expiry and must be renewed through the gateway. Renewal performs the same authorization transaction as admission.
+- Leave, timeout, role removal, channel removal and session revocation cancel the affected SFU seat before the gateway reports success. Lease expiry is the fail-closed backstop when a cancellation path or process crashes.
+- Reconnect performs fresh admission. A stale grant cannot authorize a new transport.
+
+The SFU receives only a short-lived audience-bound room grant. It never receives the member bearer, MongoDB URI, issuer key or host admission secret. It rejects a grant for another room, community, generation, seat or expiry.
+
+## Signaling
+
+The dedicated voice signaling endpoint is separate from `/v1/channels/{id}/live`. The existing channel socket remains content-free catalog invalidation and must not carry SDP, ICE, room controls or media secrets.
+
+The signaling codec is versioned and exact. A session opens a room request, receives one admission result, then exchanges bounded SDP and ICE messages with the gateway. The gateway forwards only validated messages to the SFU. Unknown fields, duplicate logical fields, oversized descriptions, arbitrary URLs and client-provided authorization decisions fail closed.
+
+The minimum control messages are `join`, `offer`, `answer`, `candidate`, `renew`, `leave`, `mute` and `error`. `mute` is a local sender-state hint and the SFU speaking indicator is derived from observed media activity. The protocol carries no message bodies or durable chat history.
+
+## Failure and recovery
+
+The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection, discards the grant and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media.
+
+An SFU restart invalidates its in-memory seats. Clients reconnect through the gateway and obtain new grants. A gateway restart invalidates its in-memory signaling state and requires fresh admission. Durable membership and role state remain the authority.
+
+## Acceptance boundary
+
+Before calling the voice milestone implemented, the project must run a real media acceptance harness with two networks and forced relay. It must cover audio join, mute, deafen, push-to-talk, speaking indicators, reconnect, SFU restart, lease expiry, concurrent revocation and denial after role or channel permission removal. Unit tests and mocked WebSockets cannot establish this milestone.

@@ -40,6 +40,11 @@ repair workers and asynchronous projections. The public API, authorization
 rules, IDs, nonce semantics, permission model and event identifiers stay the
 same.
 
+Voice room leases and SFU seats are control-plane state. They must use the
+same MongoDB authorization fences as membership, roles and channels before a
+future media service is advertised. RTP/DTLS state is ephemeral and is never
+a second durable membership authority.
+
 ## Cutover requirements
 
 A storage cutover requires an explicit export, dual-write validation, sampled

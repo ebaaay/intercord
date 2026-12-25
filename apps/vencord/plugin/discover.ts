@@ -1,5 +1,5 @@
 import { parseAttachmentLimits } from "./attachment";
-import { parseAddress, parseBranding, parseDiscovery, parseMetadata } from "./protocol";
+import { parseAddress, parseBranding, parseDiscovery, parseMetadata, parseVoiceChatCapability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
 
@@ -13,6 +13,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
     const guildSnapshot = parseSnapshotMetadata(metadata);
+    const voiceChat = parseVoiceChatCapability(metadata);
     let messageActions: { version: 1; } | undefined;
     if (record(metadata) && "messageActions" in metadata) {
         if (!record(metadata.messageActions) || metadata.messageActions.version !== 1) {
@@ -59,6 +60,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
+        ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };
 }
