@@ -55,6 +55,8 @@ The signaling codec is versioned and exact. A session opens a room request, rece
 
 The minimum control messages are `join`, `offer`, `answer`, `candidate`, `renew`, `leave`, `mute` and `error`. `mute` is a local sender-state hint and the SFU speaking indicator is derived from observed media activity. The protocol carries no message bodies or durable chat history.
 
+The shared `@intercord/protocol/voice` package provides the first versioned decoder for these messages. `join` carries only a channel ID and requested `listen` or `publish` seat. SDP and ICE text have fixed bounds, candidate data cannot contain URLs, and the decoder rejects unknown fields, duplicate JSON object keys, malformed versions, and client-provided grant or authorization fields. The decoder validates wire shape only. It does not admit a member, issue a lease or select an SFU.
+
 ## Failure and recovery
 
 The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection, discards the grant and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media.
