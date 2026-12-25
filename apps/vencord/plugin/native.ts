@@ -456,6 +456,20 @@ export async function forumUpdate(event: Event, address: string, origin: string,
     return client(event, visit, address).forumUpdate(address, origin, id, channelId, threadId, input);
 }
 
+export async function attachmentUpload(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {
+    if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
+        throw new Error("Invalid attachment upload request");
+    }
+    return client(event, visit, address).attachmentUpload(address, origin, id, channelId, input);
+}
+
+export async function attachmentGet(event: Event, address: string, origin: string, id: string, attachment: string, visit?: string) {
+    if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
+        throw new Error("Invalid attachment request");
+    }
+    return client(event, visit, address).attachmentGet(address, origin, id, attachment);
+}
+
 export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string) {
     if (visit !== undefined) throw new Error("Unsupported member action");
     return chat.edit(address, origin, id, channelId, messageId, content, messageDiscordId);
