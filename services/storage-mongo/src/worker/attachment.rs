@@ -79,14 +79,14 @@ fn channel_access(
     grant: &super::Grant,
     channel: &str,
     action: intercord_storage::roles::Action,
-) -> super::MongoResult<()> {
+) -> super::MongoResult<bool> {
     let config = worker.store.roles(session)?;
     let owner = worker.store.ownership_state(session)?.owner;
     let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
-        return Err(super::corrupt());
+        return Ok(false);
     };
     if entry.kind == "category" {
-        return Err(super::denied());
+        return Ok(false);
     }
     let permissions = intercord_storage::roles::permissions(
         &config,
@@ -106,10 +106,7 @@ fn channel_access(
             intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY
         }
     };
-    if permissions & required != required {
-        return Err(super::denied());
-    }
-    Ok(())
+    Ok(permissions & required == required)
 }
 
 pub(super) fn upload(
@@ -140,64 +137,71 @@ pub(super) fn upload(
     let hash = request_hash(&channel, &filename, &content_type, &encoded)
         .map_err(|_| Failure::Unavailable)?;
     worker.authorized(session, |s, grant| {
-        channel_access(
+        if !channel_access(
             worker,
             s,
             grant,
             &channel,
             intercord_storage::roles::Action::Send,
-        )?;
+        )? {
+            return Ok(Err(Failure::Denied));
+        }
         let nonces = worker.store.db.collection::<Document>("attachment_nonces");
-        if let Some(row) = nonces
-            .find_one(nonce_key(worker, &grant.member, &nonce))
-            .session(&mut *s)
-            .run()?
-        {
-            let (stored_id, stored_hash) = nonce_receipt(&row)?;
+        let nonce_id = nonce_key(worker, &grant.member, &nonce);
+        let write_receipt = |session: &mut super::ClientSession| {
+            nonces
+                .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
+                .session(session)
+                .run()
+        };
+        let receipt = worker
+            .store
+            .read(s, "attachment_nonces", nonce_id.clone())?;
+        if let Some(row) = &receipt {
+            let (stored_id, stored_hash) = nonce_receipt(row)?;
             if stored_hash != hash {
                 return Ok(Err(Failure::Conflict));
             }
-            let Some(row) = worker
-                .store
-                .db
-                .collection::<Document>("attachments")
-                .find_one(key(worker, &stored_id))
-                .session(&mut *s)
-                .run()?
-            else {
+            if stored_id != id {
                 return Err(super::corrupt());
-            };
+            }
+        }
+        let attachment_key = key(worker, &id);
+        if let Some(row) = worker
+            .store
+            .read(s, "attachments", attachment_key.clone())?
+        {
+            let identical = row.get_str("nonce") == Ok(nonce.as_str())
+                && row.get_str("channel") == Ok(channel.as_str())
+                && row.get_str("author") == Ok(grant.member.as_str())
+                && row.get_str("filename") == Ok(filename.as_str())
+                && row.get_str("contentType") == Ok(content_type.as_str())
+                && row.get_str("data") == Ok(encoded.as_str())
+                && row.get_str("sha256") == Ok(digest.as_str());
+            if !identical {
+                return if receipt.is_some() {
+                    Err(super::corrupt())
+                } else {
+                    Ok(Err(Failure::Conflict))
+                };
+            }
+            if row.get_bool("revoked").map_err(|_| super::corrupt())? {
+                return Ok(Err(Failure::Denied));
+            }
+            if receipt.is_none() {
+                write_receipt(s)?;
+            }
             return Ok(Ok(
-                json!({"ok":true,"attachment":attachment_value(&row)? ,"replay":true}),
+                json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true}),
             ));
         }
-        let collection = worker.store.db.collection::<Document>("attachments");
-        if let Some(row) = collection
-            .find_one(key(worker, &id))
-            .session(&mut *s)
-            .run()?
-        {
-            if row.get_str("nonce").ok() == Some(nonce.as_str())
-                && row.get_str("channel").ok() == Some(channel.as_str())
-                && row.get_str("author").ok() == Some(grant.member.as_str())
-            {
-                nonces
-                    .insert_one(doc! {
-                        "_id": nonce_key(worker, &grant.member, &nonce),
-                        "attachment": &id,
-                        "hash": &hash,
-                    })
-                    .session(&mut *s)
-                    .run()?;
-                return Ok(Ok(
-                    json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true}),
-                ));
-            }
-            return Ok(Err(Failure::Conflict));
+        if receipt.is_some() {
+            return Err(super::corrupt());
         }
+        let collection = worker.store.db.collection::<Document>("attachments");
         let now = DateTime::now();
         let row = doc! {
-            "_id": key(worker, &id),
+            "_id": attachment_key,
             "channel": &channel,
             "nonce": &nonce,
             "author": &grant.member,
@@ -205,19 +209,12 @@ pub(super) fn upload(
             "contentType": &content_type,
             "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
             "sha256": &digest,
-            "data": STANDARD.encode(&bytes),
+            "data": &encoded,
             "createdAt": now,
             "revoked": false
         };
         collection.insert_one(row.clone()).session(&mut *s).run()?;
-        nonces
-            .insert_one(doc! {
-                "_id": nonce_key(worker, &grant.member, &nonce),
-                "attachment": &id,
-                "hash": &hash,
-            })
-            .session(&mut *s)
-            .run()?;
+        write_receipt(s)?;
         Ok(Ok(
             json!({"ok":true,"attachment":attachment_value(&row)?,"replay":false}),
         ))
@@ -229,25 +226,22 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
         return Err(Failure::Invalid);
     }
     worker.authorized(session, |s, grant| {
-        let collection = worker.store.db.collection::<Document>("attachments");
-        let Some(row) = collection
-            .find_one(key(worker, &id))
-            .session(&mut *s)
-            .run()?
-        else {
+        let Some(row) = worker.store.read(s, "attachments", key(worker, &id))? else {
             return Ok(Err(Failure::Denied));
         };
         if row.get_bool("revoked").map_err(|_| super::corrupt())? {
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| super::corrupt())?;
-        channel_access(
+        if !channel_access(
             worker,
             s,
             grant,
             channel,
             intercord_storage::roles::Action::History,
-        )?;
+        )? {
+            return Ok(Err(Failure::Denied));
+        }
         Ok(Ok(json!({"ok":true,"attachment":attachment_value(&row)?})))
     })
 }
@@ -261,7 +255,7 @@ fn attachment_value(row: &Document) -> super::MongoResult<serde_json::Value> {
         "size": row.get_i64("size").map_err(|_| super::corrupt())?,
         "sha256": row.get_str("sha256").map_err(|_| super::corrupt())?,
         "data": row.get_str("data").map_err(|_| super::corrupt())?,
-        "createdAt": row.get_datetime("createdAt").map_err(|_| super::corrupt())?.to_string()
+        "createdAt": super::chat::timestamp(*row.get_datetime("createdAt").map_err(|_| super::corrupt())?)?
     }))
 }
 
@@ -316,7 +310,7 @@ mod tests {
     fn attachment_rows_emit_the_public_metadata_shape_and_reject_corruption() {
         let digest = "0123456789abcdef".repeat(4);
         let id = format!("att-{digest}");
-        let created = DateTime::now();
+        let created = DateTime::from_millis(1_767_323_045_123);
         let row = doc! {
             "_id": { "attachment": &id },
             "channel": "general",
@@ -339,7 +333,7 @@ mod tests {
                 "size": 5,
                 "sha256": &digest,
                 "data": "aGVsbG8=",
-                "createdAt": created.to_string()
+                "createdAt": "2026-01-02T03:04:05.123Z"
             })
         );
 

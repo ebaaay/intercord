@@ -1,3 +1,4 @@
+import { allowedAttachmentUpload, validAttachmentId } from "./attachment";
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, parseMemberHistoryPath, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
@@ -58,6 +59,11 @@ function validInvite(invite: unknown): invite is string {
 export function allowedMemberRequest(communityId: string, method: MemberRequest["method"], path: string, body?: unknown) {
     if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return false;
     const base = "/v1/communities/" + communityId;
+    const attachments = base + "/attachments";
+    if (path === attachments) return method === "POST" && allowedAttachmentUpload(body);
+    if (path.startsWith(attachments + "/")) {
+        return method === "GET" && body === undefined && validAttachmentId(path.slice(attachments.length + 1));
+    }
     if (method === "GET") {
         if (body !== undefined) return false;
         if (path === base + "/channels") return true;
@@ -177,6 +183,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         if (status().state !== "active") throw new Error();
                         return result;
                     } catch (error) {
+                        // Attachment denial can mean a missing file or a channel
+                        // permission change. Session failures use HTTP 401.
+                        if (error instanceof ForbiddenResponse &&
+                            (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");

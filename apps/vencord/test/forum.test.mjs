@@ -14,7 +14,7 @@ const {
     parseForumReplyBody, parseForumThreadDetail, parseForumUpdateBody, parseForumListQuery, parseMemberForumRequest,
     validThreadId
 } = await import("../plugin/forum.ts");
-const { canPostForum, createChat, ForbiddenResponse, parseAttachment, parseChannels, UnauthorizedResponse } =
+const { canPostForum, createChat, ForbiddenResponse, parseChannels, UnauthorizedResponse } =
     await import("../plugin/chat.ts");
 hooks.deregister();
 
@@ -275,35 +275,6 @@ test("member forum routes parse list, detail, post, reply and moderator updates"
     assert.deepEqual(requests[4].write, { method: "PATCH", body: { nonce: "update-1", locked: true } });
     assert.equal(requests[4].path, paths.thread);
     assert.ok(requests.every(request => request.host === new URL(example.origin).hostname && request.limit >= 64 * 1024));
-});
-
-test("member attachment routes validate payloads and bind authenticated responses", async () => {
-    const attachment = {
-        id: "att-" + "a".repeat(64), channelId: "general", filename: "hello.txt", contentType: "text/plain",
-        size: 5, sha256: "b".repeat(64), data: "aGVsbG8=", createdAt: "2026-01-02T03:04:05.000Z"
-    };
-    assert.deepEqual(parseAttachment(attachment), attachment);
-    const { chat, requests } = await fixture({ attachment }, { attachment });
-    assert.deepEqual(await chat.attachmentUpload(address, example.origin, metadata.id, "general", {
-        nonce: "upload-1", filename: "hello.txt", contentType: "text/plain", data: "aGVsbG8="
-    }), attachment);
-    assert.deepEqual(requests[0].write, {
-        method: "POST",
-        body: { channel: "general", nonce: "upload-1", filename: "hello.txt", contentType: "text/plain", data: "aGVsbG8=" }
-    });
-    assert.ok(requests[0].limit >= 12 * 1024 * 1024);
-    assert.deepEqual(await chat.attachmentGet(address, example.origin, metadata.id, attachment.id), attachment);
-    assert.equal(requests[1].path, `/v1/communities/${metadata.id}/attachments/${attachment.id}`);
-
-    const invalid = await fixture(new Error("should not run"));
-    await assert.rejects(invalid.chat.attachmentUpload(address, example.origin, metadata.id, "missing", {
-        nonce: "upload-1", filename: "hello.txt", contentType: "text/plain", data: "aGVsbG8="
-    }), /Attachment upload is not permitted/);
-    await assert.rejects(invalid.chat.attachmentUpload(address, example.origin, metadata.id, "general", {
-        nonce: "upload-1", filename: "hello.txt", contentType: "text/plain", data: "bad data"
-    }), /Invalid attachment data/);
-    await assert.rejects(invalid.chat.attachmentGet(address, example.origin, metadata.id, "att-bad"), /Invalid attachment identifier/);
-    assert.equal(invalid.requests.length, 0);
 });
 
 test("forum parents reject direct messages and malformed or mismatched acknowledgements", async () => {

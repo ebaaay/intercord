@@ -1,3 +1,4 @@
+import { ATTACHMENT_RESPONSE_LIMIT, attachmentSize, parseAttachmentUpload, validAttachmentId, verifyAttachmentDigest } from "./attachment";
 import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
 import { normalizeSnapshot } from "./snapshot";
@@ -262,36 +263,19 @@ function timestamp(value: unknown) {
     return value;
 }
 
-function attachmentId(value: unknown) {
-    if (typeof value !== "string" || !/^att-[0-9a-f]{64}$/.test(value)) throw new Error("Invalid attachment identifier");
-    return value;
-}
-
-function base64(value: unknown) {
-    if (typeof value !== "string" || value.length < 4 || value.length > 11_184_812 ||
-        !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error("Invalid attachment data");
-    return value;
-}
-
-export function parseAttachment(doc: unknown): Attachment {
-    if (!record(doc) || Object.keys(doc).length !== 8) throw new Error("Invalid attachment");
-    const id = attachmentId(doc.id);
+function parseAttachmentResponse(response: unknown): Attachment {
+    if (!record(response) || Object.keys(response).length !== 1) throw new Error("Invalid attachment response");
+    const doc = response.attachment;
+    if (!record(doc) || Object.keys(doc).length !== 8 || !validAttachmentId(doc.id) || typeof doc.data !== "string") {
+        throw new Error("Invalid attachment");
+    }
+    const { id, data, size, sha256 } = doc;
     const channelId = identifier(doc.channelId);
     const filename = label(doc.filename, 255);
     const contentType = label(doc.contentType, 128);
-    if (typeof doc.size !== "number" || !Number.isSafeInteger(doc.size) || doc.size < 1 || doc.size > 8_388_608) {
-        throw new Error("Invalid attachment size");
-    }
-    if (typeof doc.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(doc.sha256)) throw new Error("Invalid attachment digest");
-    return { id, channelId, filename, contentType, size: doc.size, sha256: doc.sha256, data: base64(doc.data), createdAt: timestamp(doc.createdAt) };
-}
-
-function parseAttachmentUpload(input: unknown) {
-    if (!record(input) || Object.keys(input).length !== 4) throw new Error("Invalid attachment upload");
-    return {
-        nonce: identifier(input.nonce), filename: label(input.filename, 255), contentType: label(input.contentType, 128),
-        data: base64(input.data)
-    };
+    if (size !== attachmentSize(data)) throw new Error("Invalid attachment size");
+    if (sha256 !== id.slice(4)) throw new Error("Invalid attachment digest");
+    return { id, channelId, filename, contentType, size, sha256, data, createdAt: timestamp(doc.createdAt) };
 }
 
 class UnknownAuthor extends Error {}
@@ -877,30 +861,36 @@ export function createChat(connect: (address: string) => Connection) {
         const directory = currentDirectory(session, saved.data);
         const host = new URL(directory.origin).hostname;
         const base = `/v1/communities/${id}`;
-        function current() {
-            if (!connection.member?.current()) throw new Error("No member session");
+        async function verify(attachment: Attachment) {
+            await verifyAttachmentDigest(attachment.data, attachment.sha256);
+            if (!currentDirectory(session, directory).channels.some(channel =>
+                channel.id === attachment.channelId && channel.type !== "category" && canRead(channel))) {
+                throw new Error("Invalid attachment channel");
+            }
+            return attachment;
         }
         return {
             async upload(channelId: string, input: unknown) {
-                current();
                 const channel = directory.channels.find(entry => entry.id === channelId);
-                if (!channel || channel.type === "category" || channel.canSend !== true || !canRead(channel)) {
+                if (!connection.canSend || !channel || channel.canSend !== true || !canPost(channel)) {
                     throw new Error("Attachment upload is not permitted");
                 }
                 const body = { channel: channelId, ...parseAttachmentUpload(input) };
-                const doc = await connection.request(host, `${base}/attachments`, 12 * 1024 * 1024,
-                    { method: "POST", body } as Write);
-                const attachment = parseAttachment(record(doc) ? doc.attachment : undefined);
-                if (attachment.channelId !== channelId) throw new Error("Invalid attachment channel");
-                return attachment;
+                const doc = await connection.request(host, `${base}/attachments`, ATTACHMENT_RESPONSE_LIMIT,
+                    { method: "POST", body });
+                const attachment = parseAttachmentResponse(doc);
+                if (attachment.channelId !== channelId || attachment.filename !== body.filename ||
+                    attachment.contentType !== body.contentType || attachment.data !== body.data) {
+                    throw new Error("Invalid attachment acknowledgement");
+                }
+                return verify(attachment);
             },
             async get(attachment: string) {
-                current();
-                const id = attachmentId(attachment);
-                const doc = await connection.request(host, `${base}/attachments/${id}`, 12 * 1024 * 1024);
-                const result = parseAttachment(record(doc) ? doc.attachment : undefined);
-                if (result.id !== id) throw new Error("Invalid attachment response");
-                return result;
+                if (!validAttachmentId(attachment)) throw new Error("Invalid attachment identifier");
+                const doc = await connection.request(host, `${base}/attachments/${attachment}`, ATTACHMENT_RESPONSE_LIMIT);
+                const result = parseAttachmentResponse(doc);
+                if (result.id !== attachment) throw new Error("Invalid attachment response");
+                return verify(result);
             }
         };
     }
