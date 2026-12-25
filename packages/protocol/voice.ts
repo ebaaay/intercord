@@ -39,9 +39,9 @@ function exact(value: Record<string, unknown>, keys: string[]): void {
 function boundedText(value: unknown, maximum: number): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= maximum &&
         !value.includes("\u0000") && ![...value].some(character => {
-            const code = character.codePointAt(0) ?? 0;
-            return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
-        });
+        const code = character.codePointAt(0) ?? 0;
+        return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
+    });
 }
 
 function validChannelId(value: unknown): value is string {
