@@ -114,6 +114,52 @@ fn test_nonce() -> String {
     )
 }
 
+fn legacy_forum_cursor(cursor: &str) -> String {
+    let bytes = hex::decode(cursor.strip_prefix("vfc1.").expect("vfc1 cursor")).unwrap();
+    assert!(bytes.len() >= 2);
+    let mut legacy = vec![bytes[0]];
+    legacy.extend_from_slice(&bytes[2..]);
+    format!("vfc1.{}", hex::encode(legacy))
+}
+
+fn legacy_post_hash(channel: &str, title: &str, tags: &[&str], content: &str) -> String {
+    let mut tags: Vec<&str> = tags.to_vec();
+    tags.sort();
+    let request = json!({
+        "channel": channel,
+        "content": content,
+        "tags": tags,
+        "title": title
+    });
+    hex::encode(Sha256::digest(serde_json::to_vec(&request).unwrap()))
+}
+
+fn downgrade_forum_receipt(db: &Database, nonce: &str, legacy_hash: Option<String>) {
+    let nonces = db.collection::<Document>("forum_nonces");
+    let row = nonces
+        .find_one(doc! {"_id.nonce": nonce})
+        .run()
+        .checked()
+        .unwrap();
+    let mut response: Value = serde_json::from_str(row.get_str("response").unwrap()).unwrap();
+    response
+        .get_mut("thread")
+        .and_then(Value::as_object_mut)
+        .expect("forum receipt thread")
+        .remove("visibility");
+    let mut set = doc! {"response": serde_json::to_string(&response).unwrap()};
+    if let Some(hash) = legacy_hash {
+        set.insert("hash", hash);
+    }
+    nonces
+        .update_one(
+            doc! {"_id": row.get_document("_id").unwrap().clone()},
+            doc! {"$set": set},
+        )
+        .run()
+        .checked();
+}
+
 fn canonical(member: &str) -> String {
     let digest = Sha256::digest(member.as_bytes());
     let raw = u64::from_be_bytes(digest[..8].try_into().unwrap());
@@ -2556,6 +2602,71 @@ fn durable_forum_posts_replies_and_lifecycle() {
         .find(|item| item["thread"]["id"] == "thread-9")
         .expect("legacy public thread must remain listed");
     assert_eq!(legacy_item["thread"]["visibility"], "public");
+
+    // Receipts persisted before visibility was introduced remain replayable
+    // for exact public retries and expose the new public visibility field.
+    db.collection::<Document>("forum_threads")
+        .update_one(
+            doc! {"_id.thread": "thread-1"},
+            doc! {"$unset": {"visibility": ""}},
+        )
+        .run()
+        .checked();
+    downgrade_forum_receipt(
+        &db,
+        "first-post",
+        Some(legacy_post_hash(
+            "help",
+            "How do I fix this?",
+            &["bug"],
+            "The bug details.",
+        )),
+    );
+    downgrade_forum_receipt(&db, "reply-1", None);
+    downgrade_forum_receipt(&db, "owner-pin", None);
+    let legacy_post = port.send(forum_post(
+        "forum-member",
+        "help",
+        "first-post",
+        "How do I fix this?",
+        &["bug"],
+        "The bug details.",
+    ));
+    assert_eq!(legacy_post["replay"], true);
+    assert_eq!(legacy_post["thread"], first["thread"]);
+    assert_eq!(legacy_post["starter"], first["starter"]);
+    port.reject(
+        forum_post_visibility(
+            "forum-member",
+            "help",
+            "first-post",
+            "How do I fix this?",
+            &["bug"],
+            "The bug details.",
+            "private",
+        ),
+        "conflict",
+    );
+    let legacy_reply = port.send(forum_reply(
+        "forum-member",
+        "thread-1",
+        "reply-1",
+        "First reply.",
+    ));
+    assert_eq!(legacy_reply["replay"], true);
+    assert_eq!(legacy_reply["thread"], reply["thread"]);
+    assert_eq!(legacy_reply["message"], reply["message"]);
+    let legacy_update = port.send(forum_update(
+        "forum-owner",
+        "thread-1",
+        "owner-pin",
+        Some(true),
+        None,
+        None,
+    ));
+    assert_eq!(legacy_update["replay"], true);
+    assert_eq!(legacy_update["thread"], pinned["thread"]);
+    assert_eq!(counter_next(&fixture.database()), 12);
 }
 
 #[test]
@@ -3354,9 +3465,33 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         Some(1),
         None,
     ));
-    let open_cursor = open_cursor["nextCursor"].as_str().unwrap();
+    let open_cursor = open_cursor["nextCursor"].as_str().unwrap().to_owned();
     port.reject(
-        forum_list_archived("forum-owner", "help", true, Some(1), Some(open_cursor)),
+        forum_list_archived("forum-owner", "help", true, Some(1), Some(&open_cursor)),
+        "invalid",
+    );
+    // Cursors issued before the flags byte are still accepted for open
+    // public lists and produce the same page as the current encoding.
+    let current_second = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        None,
+        None,
+        Some(1),
+        Some(&open_cursor),
+    ));
+    let legacy_open = legacy_forum_cursor(&open_cursor);
+    let legacy_second = port.send(forum_list_page(
+        "forum-member",
+        "help",
+        None,
+        None,
+        Some(1),
+        Some(&legacy_open),
+    ));
+    assert_eq!(legacy_second, current_second);
+    port.reject(
+        forum_list_archived("forum-owner", "help", true, Some(1), Some(&legacy_open)),
         "invalid",
     );
     port.reject(forum_list("forum-member", "general"), "denied");

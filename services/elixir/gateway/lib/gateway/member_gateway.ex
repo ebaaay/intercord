@@ -1153,9 +1153,11 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_forum_cursor?(nil), do: true
 
-  # The worker encodes vfc1.<hex> over a fixed 14-byte header plus a channel
-  # (1..128 bytes), optional tag (0..128 bytes) and thread ID (8..26 bytes).
-  defp valid_forum_cursor?("vfc1." <> payload) when byte_size(payload) in 46..592 do
+  # The current worker encodes vfc1.<hex> over a 14-byte header; legacy
+  # cursors omit the flags byte and use a 13-byte header. Both carry a channel
+  # (1..128 bytes), optional tag (0..128 bytes) and thread ID (8..26 bytes),
+  # so the payload is 22..296 bytes (44..592 hex characters).
+  defp valid_forum_cursor?("vfc1." <> payload) when byte_size(payload) in 44..592 do
     rem(byte_size(payload), 2) == 0 and Regex.match?(~r/\A[0-9a-f]+\z/, payload)
   end
 

@@ -559,12 +559,14 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     # A non-nil cursor requires a full page of `limit` entries.
     bad.([], "vfc1." <> String.duplicate("0", 46))
 
-    # Worker cursors are canonical vfc1 tokens: even-length lowercase hex over
-    # a 23..296 byte payload, i.e. 46..592 hex characters.
+    # Worker cursors are vfc1 tokens with even-length lowercase hex. Current
+    # cursors have a 14-byte header (46..592 payload hex characters); legacy
+    # cursors omit the flags byte and start at 44.
     for cursor <- [
           "not-a-cursor",
           "VFC1." <> String.duplicate("0", 46),
           "vfc1.0000",
+          "vfc1." <> String.duplicate("0", 42),
           "vfc1." <> String.duplicate("0", 45),
           "vfc1." <> String.duplicate("0", 47),
           "vfc1." <> String.duplicate("g", 46),
@@ -574,6 +576,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
 
     minimum = forum_cursor("a", "thread-1")
+    legacy_minimum = forum_cursor("a", "thread-1", legacy: true)
     valid = forum_cursor("help", "thread-1")
     private_archived = forum_cursor("help", "thread-1", archived: true, private: true)
 
@@ -583,11 +586,12 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       )
 
     assert byte_size(minimum) == 51
+    assert byte_size(legacy_minimum) == 49
     assert byte_size(valid) == 57
     assert byte_size(private_archived) == 57
     assert byte_size(maximum) == 597
 
-    for cursor <- [minimum, valid, private_archived, maximum] do
+    for cursor <- [minimum, legacy_minimum, valid, private_archived, maximum] do
       task =
         Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
 
@@ -3489,17 +3493,24 @@ test "moderation timeout routes forward exact commands, validate state and publi
   end
 
   # Mirrors the worker's vfc1 cursor layout: pinned, archived/visibility flags,
-  # big-endian order, channel, sort code and optional tag/thread bindings.
+  # big-endian order, channel, sort code and optional tag/thread bindings. The
+  # legacy layout omits the flags byte.
   defp forum_cursor(channel, thread, options \\ []) do
     tag = Keyword.get(options, :tag, "")
     order = Keyword.get(options, :order, 1)
     archived = if Keyword.get(options, :archived, false), do: 1, else: 0
     private = if Keyword.get(options, :private, false), do: 2, else: 0
     flags = archived + private
+    legacy = Keyword.get(options, :legacy, false)
 
     payload =
-      <<0::8, flags::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
-        byte_size(tag)::8, tag::binary, byte_size(thread)::8, thread::binary>>
+      if legacy do
+        <<0::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
+          byte_size(tag)::8, tag::binary, byte_size(thread)::8, thread::binary>>
+      else
+        <<0::8, flags::8, order::unsigned-big-64, byte_size(channel)::8, channel::binary, 0::8,
+          byte_size(tag)::8, tag::binary, byte_size(thread)::8, thread::binary>>
+      end
 
     "vfc1." <> Base.encode16(payload, case: :lower)
   end
