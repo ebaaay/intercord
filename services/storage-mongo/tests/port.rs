@@ -365,6 +365,24 @@ fn forum_update(
     body
 }
 
+fn attachment_upload(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    filename: &str,
+    content_type: &str,
+    data: &str,
+) -> Value {
+    json!({
+        "op":"attachment_upload","session":hash(seed),"channel":channel,"nonce":nonce,
+        "filename":filename,"contentType":content_type,"data":data
+    })
+}
+
+fn attachment_get(seed: &str, attachment: &str) -> Value {
+    json!({"op":"attachment_get","session":hash(seed),"attachment":attachment})
+}
+
 fn replace_channels(seed: &str, revision: i64, channels: Value) -> Value {
     json!({"op":"replace_channels","session":hash(seed),"revision":revision,
         "channels":channels})
@@ -2802,6 +2820,113 @@ fn forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle(
             None,
         ),
         "denied",
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn attachments_require_current_channel_access_and_replay_nonces() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let uploader = format!("m_{}", "b".repeat(43));
+    let other = format!("m_{}", "c".repeat(43));
+    let victim = format!("m_{}", "d".repeat(43));
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (&owner, "attachment-owner"),
+        (&uploader, "attachment-uploader"),
+        (&other, "attachment-other"),
+        (&victim, "attachment-victim"),
+    ] {
+        assert_eq!(
+            port.send(proof(id, seed, Some(0)))["revision"],
+            1,
+            "join {seed}"
+        );
+    }
+
+    let data = "aGVsbG8=";
+    let nonce = test_nonce();
+    let digest = hex::encode(Sha256::digest(b"hello"));
+    let attachment_id = format!("att-{digest}");
+    let created = port.send(attachment_upload(
+        "attachment-uploader",
+        "general",
+        &nonce,
+        "hello.txt",
+        "text/plain",
+        data,
+    ));
+    assert_eq!(created["attachment"]["id"], attachment_id);
+    assert_eq!(created["attachment"]["channelId"], "general");
+    assert_eq!(created["attachment"]["size"], 5);
+    assert_eq!(created["replay"], false);
+
+    let retry = port.send(attachment_upload(
+        "attachment-uploader",
+        "general",
+        &nonce,
+        "hello.txt",
+        "text/plain",
+        data,
+    ));
+    assert_eq!(retry["replay"], true);
+    assert_eq!(retry["attachment"], created["attachment"]);
+    port.reject(
+        attachment_upload(
+            "attachment-uploader",
+            "general",
+            &nonce,
+            "hello.txt",
+            "text/plain",
+            "d29ybGQ=",
+        ),
+        "conflict",
+    );
+
+    assert_eq!(
+        port.send(attachment_get("attachment-other", &attachment_id))["attachment"]["id"],
+        attachment_id
+    );
+
+    let channels = json!([{
+        "id":"general",
+        "overwrites":[{
+            "type":"member","id":&other,"generation":1,"allow":"0","deny":"1024"
+        }]
+    }]);
+    assert_eq!(
+        port.send(replace_channels("attachment-owner", 0, channels)),
+        json!({"ok":true,"revision":1})
+    );
+    port.reject(attachment_get("attachment-other", &attachment_id), "denied");
+
+    assert_eq!(
+        port.send(apply_timeout(
+            "attachment-owner",
+            &victim,
+            1,
+            60,
+            "attachment-timeout"
+        ))["ok"],
+        true
+    );
+    port.reject(
+        attachment_get("attachment-victim", &attachment_id),
+        "unauthorized",
+    );
+
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("attachment-uploader")}))["ok"],
+        true
+    );
+    port.reject(
+        attachment_get("attachment-uploader", &attachment_id),
+        "unauthorized",
+    );
+    assert_counts(
+        &fixture.database(),
+        &[("attachments", 1), ("attachment_nonces", 1)],
     );
 }
 
