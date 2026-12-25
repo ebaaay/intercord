@@ -4,6 +4,7 @@ import { parseOffer, type WireFormat } from "./identityWire";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
 import { parseOwnerChannels, serializeChannels, type EditableChannel, type OwnerChannelSnapshot, type RawChannel } from "./channelCatalog";
+import { parseMemberForumRequest } from "./forum";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 type Destination = CommunityLocation & { direct: boolean; };
@@ -33,7 +34,7 @@ type Chat = ReturnType<typeof createChat>;
 type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
 type MemberRequest = {
     path: string;
-    method: "GET" | "POST" | "PUT" | "DELETE";
+    method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
     body?: object;
     credential?: string;
     limit?: number;
@@ -52,6 +53,32 @@ export interface MemberLiveSocket {
 
 function validInvite(invite: unknown): invite is string {
     return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
+}
+
+export function allowedMemberRequest(communityId: string, method: MemberRequest["method"], path: string, body?: unknown) {
+    if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return false;
+    const base = "/v1/communities/" + communityId;
+    if (method === "GET") {
+        if (body !== undefined) return false;
+        if (path === base + "/channels") return true;
+        if (path.startsWith("/v1/channels/")) {
+            try {
+                parseMemberHistoryPath(path);
+                return true;
+            } catch {
+                return false;
+            }
+        }
+        const forum = parseMemberForumRequest(communityId, "GET", path);
+        return forum === "forum-list" || forum === "forum-thread";
+    }
+    if (path === base + "/channels") return false;
+    if (/^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path)) {
+        return method === "POST" && record(body) && !("replyTo" in body);
+    }
+    const forum = parseMemberForumRequest(communityId, method, path, body);
+    return (forum === "forum-post" || forum === "forum-reply") && method === "POST" ||
+        forum === "forum-update" && method === "PATCH";
 }
 
 interface Driver {
@@ -133,20 +160,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             throw error;
                         }
                     }
-                    const directoryPath = path === base + "/channels";
-                    const channelMessages = /^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path);
-                    let historyRead = false;
-                    if (!write && path.startsWith("/v1/channels/")) {
-                        // Validate the complete query shape and canonical cursor before any driver call.
-                        try {
-                            parseMemberHistoryPath(path);
-                            historyRead = true;
-                        } catch {
-                            // Reject below without consuming a credential.
-                        }
-                    }
-                    if (hostname !== host || (!directoryPath && !historyRead && !(write && channelMessages)) ||
-                        (write && (write.method !== "POST" || !channelMessages || "replyTo" in write.body))) {
+                    // Validate the complete route, query and body before any credential is consumed.
+                    if (hostname !== host || !allowedMemberRequest(id, write?.method ?? "GET", path, write?.body)) {
                         stop("disconnected");
                         throw new Error("Unsupported member request");
                     }

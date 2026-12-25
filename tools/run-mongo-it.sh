@@ -106,7 +106,9 @@ for test_name in \
     durable_member_timeouts \
     durable_forum_posts_replies_and_lifecycle \
     forum_listing_filters_sorts_and_binds_cursors \
-    forum_restart_generation_and_binding_enforcement; do
+    forum_restart_generation_and_binding_enforcement \
+    forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle \
+    forum_private_threads_are_author_and_moderator_only; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \

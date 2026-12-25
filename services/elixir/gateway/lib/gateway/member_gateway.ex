@@ -24,6 +24,8 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_revision 9_007_199_254_740_991
   @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
+  @max_attachment_body 12 * 1024 * 1024
+  @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   @impl true
   def init(opts), do: opts
@@ -139,7 +141,10 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, session} <- bearer(conn),
          {:ok, fields} <- forum_list_query(conn.query_string, channel),
          {:ok, response} <- MemberStore.request(Map.merge(fields, %{op: "forum_list", session: session})),
-         true <- valid_forum_list_response?(response) do
+         limit = Map.get(fields, :limit, 20),
+         archived = Map.get(fields, :archived, false),
+         visibility = Map.get(fields, :visibility, "public"),
+         true <- valid_forum_list_response?(response, channel, limit, archived, visibility) do
       {:ok, Map.drop(response, ["ok", "replay"])}
     else
       {:error, _} = error -> error
@@ -368,16 +373,12 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, _, "GET", path) do
-    case Regex.run(
-           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/,
-           path,
-           capture: :all_but_first
-         ) do
-      [thread] ->
+    case forum_thread_id(path) do
+      thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
              {:ok, response} <-
                MemberStore.request(%{op: "forum_thread", session: session, thread: thread}),
-             true <- valid_forum_thread_response?(response) do
+             true <- valid_forum_thread_response?(response, thread) do
           {:ok, Map.drop(response, ["ok"])}
         else
           {:error, _} = error -> error
@@ -422,7 +423,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(conn, _, "POST", @community <> "/attachments") do
     with {:ok, session} <- bearer(conn),
-         {:ok, fields} <- body(conn),
+         {:ok, fields} <- attachment_body(conn),
          {:ok, command} <- attachment_upload_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_attachment_response?(response) do
@@ -433,14 +434,17 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "POST", path) do
+  defp dispatch(conn, config, "POST", path) do
     case forum_post_route(path) do
       {:post, channel} ->
         with {:ok, session} <- bearer(conn),
+             {:ok, %{"active" => true, "member" => author}} <-
+               MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_post_command(fields, session, channel),
              {:ok, response} <- MemberStore.request(command),
-             true <- valid_forum_post_response?(response) do
+             true <- valid_forum_post_response?(response, command, author) do
+          LiveFeed.publish_catalog(config.origin, config.community)
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
@@ -449,10 +453,13 @@ defmodule Intercord.Gateway.MemberGateway do
 
       {:reply, thread} ->
         with {:ok, session} <- bearer(conn),
+             {:ok, %{"active" => true, "member" => author}} <-
+               MemberStore.request(%{op: "auth", session: session}),
              {:ok, fields} <- body(conn),
              {:ok, command} <- forum_reply_command(fields, session, thread),
              {:ok, response} <- MemberStore.request(command),
-             true <- valid_forum_reply_response?(response) do
+             true <- valid_forum_reply_response?(response, command, author) do
+          LiveFeed.publish_catalog(config.origin, config.community)
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
@@ -482,19 +489,23 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "PATCH", path) do
-    with [thread] <-
-           Regex.run(~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/, path,
-             capture: :all_but_first),
-         {:ok, session} <- bearer(conn),
-         {:ok, fields} <- body(conn),
-         {:ok, command} <- forum_update_command(fields, session, thread),
-         {:ok, response} <- MemberStore.request(command),
-         true <- valid_forum_update_response?(response) do
-      {:ok, Map.drop(response, ["ok", "replay"])}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
+  defp dispatch(conn, config, "PATCH", path) do
+    case forum_thread_id(path) do
+      thread when is_binary(thread) ->
+        with {:ok, session} <- bearer(conn),
+             {:ok, fields} <- body(conn),
+             {:ok, command} <- forum_update_command(fields, session, thread),
+             {:ok, response} <- MemberStore.request(command),
+             true <- valid_forum_update_response?(response, command) do
+          LiveFeed.publish_catalog(config.origin, config.community)
+          {:ok, Map.drop(response, ["ok", "replay"])}
+        else
+          {:error, _} = error -> error
+          _ -> {:error, 503}
+        end
+
+      nil ->
+        {:error, 404}
     end
   end
 
@@ -736,10 +747,18 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp body(conn) do
+    body(conn, @max_body)
+  end
+
+  defp attachment_body(conn) do
+    body(conn, @max_attachment_body)
+  end
+
+  defp body(conn, max_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case read_body(conn, length: @max_body, read_length: @max_body) do
-        {:ok, data, _} when byte_size(data) <= @max_body -> decode(data)
+      case read_body(conn, length: max_body, read_length: max_body) do
+        {:ok, data, _} when byte_size(data) <= max_body -> decode(data)
         {:error, _} -> {:error, 400}
         _ -> {:error, 413}
       end
@@ -749,28 +768,65 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp decode(data) do
-    with {:ok, %Jason.OrderedObject{values: pairs}} <-
+    with {:ok, %Jason.OrderedObject{} = document} <-
            Jason.decode(data, objects: :ordered_objects),
-         fields = Map.new(pairs),
-         true <- map_size(fields) == length(pairs) do
+         {:ok, %{} = fields} <- normalize_json(document) do
       {:ok, fields}
     else
       _ -> {:error, 400}
     end
   end
 
+  # Duplicate JSON keys are ambiguous at every nesting level, not only at the
+  # top-level command. Normalize ordered objects into plain maps only after
+  # every object has been checked so array elements and forum metadata receive
+  # the same treatment as the outer command.
+  defp normalize_json(%Jason.OrderedObject{values: pairs}) do
+    keys = Enum.map(pairs, &elem(&1, 0))
+
+    if length(keys) == length(Enum.uniq(keys)) do
+      Enum.reduce_while(pairs, {:ok, %{}}, fn {key, value}, {:ok, map} ->
+        case normalize_json(value) do
+          {:ok, normalized} -> {:cont, {:ok, Map.put(map, key, normalized)}}
+          :error -> {:halt, :error}
+        end
+      end)
+    else
+      :error
+    end
+  end
+
+  defp normalize_json(list) when is_list(list) do
+    Enum.reduce_while(list, {:ok, []}, fn value, {:ok, values} ->
+      case normalize_json(value) do
+        {:ok, normalized} -> {:cont, {:ok, [normalized | values]}}
+        :error -> {:halt, :error}
+      end
+    end)
+    |> case do
+      {:ok, values} -> {:ok, Enum.reverse(values)}
+      :error -> :error
+    end
+  end
+
+  defp normalize_json(value), do: {:ok, value}
+
   defp forum_list_query(query, channel) do
     with {:ok, fields} <- strict_query(query),
-         true <- Map.keys(fields) -- ["tag", "sort", "limit", "cursor"] == [],
+         true <- Map.keys(fields) -- ["tag", "sort", "limit", "archived", "visibility", "cursor"] == [],
          {:ok, tag} <- query_optional_id(fields, "tag"),
          {:ok, sort} <- query_optional_sort(fields),
          {:ok, limit} <- query_limit(fields),
+         {:ok, archived} <- query_optional_archived(fields),
+         {:ok, visibility} <- optional_visibility(fields, 400),
          {:ok, cursor} <- query_optional_cursor(fields) do
       {:ok,
        %{channel: channel}
        |> put_optional(:tag, tag)
        |> put_optional(:sort, sort)
        |> put_optional(:limit, limit)
+       |> put_optional(:archived, archived)
+       |> put_optional(:visibility, visibility)
        |> put_optional(:cursor, cursor)}
     else
       _ -> {:error, 400}
@@ -833,6 +889,23 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp query_optional_archived(fields) do
+    case Map.fetch(fields, "archived") do
+      :error -> {:ok, nil}
+      {:ok, "true"} -> {:ok, true}
+      {:ok, "false"} -> {:ok, false}
+      _ -> {:error, 400}
+    end
+  end
+
+  defp optional_visibility(fields, error) do
+    case Map.fetch(fields, "visibility") do
+      :error -> {:ok, nil}
+      {:ok, value} when value in ["public", "private"] -> {:ok, value}
+      _ -> {:error, error}
+    end
+  end
+
   defp query_optional_cursor(fields) do
     case Map.fetch(fields, "cursor") do
       :error -> {:ok, nil}
@@ -847,15 +920,20 @@ defmodule Intercord.Gateway.MemberGateway do
   defp put_optional(map, key, value), do: Map.put(map, key, value)
 
   defp forum_post_command(fields, session, channel)
-       when is_map(fields) and map_size(fields) == 4 do
+       when is_map(fields) and map_size(fields) in 4..5 do
     with %{"nonce" => nonce, "title" => title, "tags" => tags, "content" => content} <- fields,
+         true <-
+           Enum.all?(Map.keys(fields), &(&1 in ["nonce", "title", "tags", "content", "visibility"])),
+         {:ok, visibility} <- optional_visibility(fields, 422),
          true <- valid_id?(nonce),
          true <- valid_forum_title?(title),
          true <- is_list(tags) and length(tags) <= 20,
          true <- Enum.all?(tags, &valid_id?/1) and length(tags) == length(Enum.uniq(tags)),
          true <- valid_content?(content) do
-      {:ok, %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
-              tags: tags, content: content}}
+      {:ok,
+       %{op: "forum_post", session: session, channel: channel, nonce: nonce, title: title,
+         tags: tags, content: content}
+       |> put_optional(:visibility, visibility)}
     else
       _ -> {:error, 422}
     end
@@ -880,6 +958,7 @@ defmodule Intercord.Gateway.MemberGateway do
        when is_map(fields) and map_size(fields) in 2..4 do
     with %{"nonce" => nonce} <- fields,
          true <- valid_id?(nonce),
+         true <- Enum.all?(Map.keys(fields), &(&1 in ["nonce", "pinned", "locked", "archived"])),
          changes = Map.take(fields, ["pinned", "locked", "archived"]),
          true <- map_size(changes) in 1..3,
          true <- Enum.all?(changes, fn {_, value} -> is_boolean(value) end) do
@@ -945,68 +1024,220 @@ defmodule Intercord.Gateway.MemberGateway do
         {:post, channel}
 
       nil ->
-        case Regex.run(
-               ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\/messages\z/,
-               path,
-               capture: :all_but_first
-             ) do
-          [thread] -> {:reply, thread}
+        case forum_reply_thread_id(path) do
+          thread when is_binary(thread) -> {:reply, thread}
           nil -> :none
         end
     end
   end
 
-  defp valid_forum_post_response?(%{"thread" => thread, "starter" => starter, "replay" => replay} = response),
-    do: map_size(response) == 3 and is_boolean(replay) and valid_forum_thread?(thread) and valid_forum_message?(starter)
+  defp forum_thread_id(path) do
+    case Regex.run(
+           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/,
+           path,
+           capture: :all_but_first
+         ) do
+      [thread] -> if valid_thread_id?(thread), do: thread
+      nil -> nil
+    end
+  end
 
-  defp valid_forum_post_response?(_), do: false
+  defp forum_reply_thread_id(path) do
+    case Regex.run(
+           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\/messages\z/,
+           path,
+           capture: :all_but_first
+         ) do
+      [thread] -> if valid_thread_id?(thread), do: thread
+      nil -> nil
+    end
+  end
 
-  defp valid_forum_list_response?(%{"threads" => threads, "nextCursor" => cursor, "replay" => replay} = response),
-    do: map_size(response) == 3 and is_boolean(replay) and is_list(threads) and length(threads) <= 50 and
-      Enum.all?(threads, &valid_forum_thread_with_starter?/1) and (is_nil(cursor) or is_binary(cursor))
+  defp valid_forum_post_response?(
+         %{"thread" => thread, "starter" => starter, "replay" => replay} = response,
+         command,
+         author
+       ) do
+    map_size(response) == 3 and is_boolean(replay) and
+      valid_forum_thread?(thread) and valid_forum_message?(starter) and
+      thread["channelId"] == command.channel and thread["authorId"] == author and
+      thread["visibility"] == Map.get(command, :visibility, "public") and
+      starter["authorId"] == author and starter["id"] == thread["starterId"] and
+      starter["content"] == command.content and starter["createdAt"] == thread["createdAt"] and
+      thread["title"] == command.title and Enum.sort(thread["tags"]) == Enum.sort(command.tags)
+  end
 
-  defp valid_forum_list_response?(_), do: false
+  defp valid_forum_post_response?(_, _, _), do: false
 
-  defp valid_forum_thread_response?(%{"thread" => thread, "messages" => messages} = response),
-    do: map_size(response) == 2 and valid_forum_thread?(thread) and is_list(messages) and
-      length(messages) in 1..200 and Enum.all?(messages, &valid_forum_message?/1)
+  defp valid_forum_list_response?(
+         %{"threads" => threads, "nextCursor" => cursor, "replay" => replay} = response,
+         channel,
+         limit,
+         archived,
+         visibility
+       ) do
+    map_size(response) == 3 and is_boolean(replay) and is_list(threads) and
+      length(threads) <= limit and
+      Enum.all?(threads, &valid_forum_thread_with_starter?(&1, channel, archived, visibility)) and
+      unique_forum_threads?(threads) and valid_forum_cursor?(cursor) and
+      (is_nil(cursor) or length(threads) == limit)
+  end
 
-  defp valid_forum_thread_response?(_), do: false
+  defp valid_forum_list_response?(_, _, _, _, _), do: false
 
-  defp valid_forum_reply_response?(%{"thread" => thread, "message" => message, "replay" => replay} = response),
-    do: map_size(response) == 3 and is_boolean(replay) and valid_forum_thread?(thread) and valid_forum_message?(message)
+  defp valid_forum_thread_response?(
+         %{"thread" => thread, "messages" => messages} = response,
+         thread_id
+       ) do
+    map_size(response) == 2 and valid_forum_thread?(thread) and thread["id"] == thread_id and
+      is_list(messages) and length(messages) in 1..200 and
+      Enum.all?(messages, &valid_forum_message?/1) and
+      valid_forum_message_sequence?(messages) and valid_forum_detail_starter?(thread, hd(messages))
+  end
 
-  defp valid_forum_reply_response?(_), do: false
+  defp valid_forum_thread_response?(_, _), do: false
 
-  defp valid_forum_update_response?(%{"thread" => thread, "replay" => replay} = response),
-    do: map_size(response) == 2 and is_boolean(replay) and valid_forum_thread?(thread)
+  defp valid_forum_reply_response?(
+         %{"thread" => thread, "message" => message, "replay" => replay} = response,
+         command,
+         author
+       ) do
+    map_size(response) == 3 and is_boolean(replay) and
+      valid_forum_thread?(thread) and valid_forum_message?(message) and
+      thread["id"] == command.thread and message["authorId"] == author and
+      message["content"] == command.content and message["id"] != thread["starterId"] and
+      forum_message_number(message["id"]) > forum_message_number(thread["starterId"])
+  end
 
-  defp valid_forum_update_response?(_), do: false
+  defp valid_forum_reply_response?(_, _, _), do: false
 
-  defp valid_forum_thread_with_starter?(%{"thread" => thread, "starter" => starter} = value),
-    do: map_size(value) == 2 and valid_forum_thread?(thread) and valid_forum_message?(starter)
+  defp valid_forum_update_response?(
+         %{"thread" => thread, "replay" => replay} = response,
+         command
+       ) do
+    map_size(response) == 2 and is_boolean(replay) and valid_forum_thread?(thread) and
+      thread["id"] == command.thread and
+      Enum.all?(
+        [pinned: "pinned", locked: "locked", archived: "archived"],
+        fn {key, field} ->
+          not Map.has_key?(command, key) or Map.get(thread, field) == Map.get(command, key)
+        end
+      )
+  end
 
-  defp valid_forum_thread_with_starter?(_), do: false
+  defp valid_forum_update_response?(_, _), do: false
 
-  defp valid_forum_thread?(%{"id" => id, "channelId" => channel, "title" => title, "authorId" => author,
-                             "tags" => tags, "starterId" => starter, "pinned" => pinned,
-                             "locked" => locked, "archived" => archived, "createdAt" => created,
-                             "activityAt" => activity} = value),
-    do: map_size(value) == 11 and valid_thread_id?(id) and valid_id?(channel) and valid_forum_title?(title) and
-      MemberProof.member?(author) and is_list(tags) and length(tags) <= 20 and Enum.all?(tags, &valid_id?/1) and
-      valid_message_id?(starter) and is_boolean(pinned) and is_boolean(locked) and is_boolean(archived) and
-      valid_timestamp?(created) and valid_timestamp?(activity)
+  defp valid_forum_thread_with_starter?(
+         %{"thread" => thread, "starter" => starter} = value,
+         channel,
+         archived,
+         visibility
+       ) do
+    map_size(value) == 2 and valid_forum_thread?(thread) and valid_forum_message?(starter) and
+      thread["channelId"] == channel and thread["archived"] == archived and
+      thread["visibility"] == visibility and starter["id"] == thread["starterId"] and
+      starter["authorId"] == thread["authorId"] and starter["createdAt"] == thread["createdAt"]
+  end
+
+  defp valid_forum_thread_with_starter?(_, _, _, _), do: false
+
+  defp unique_forum_threads?(threads) do
+    ids = Enum.map(threads, & &1["thread"]["id"])
+    length(ids) == length(Enum.uniq(ids))
+  end
+
+  defp valid_forum_detail_starter?(thread, starter) do
+    starter["id"] == thread["starterId"] and starter["authorId"] == thread["authorId"] and
+      starter["createdAt"] == thread["createdAt"]
+  end
+
+  defp valid_forum_message_sequence?(messages) do
+    messages
+    |> Enum.map(&forum_message_number(&1["id"]))
+    |> strictly_increasing?()
+  end
+
+  defp forum_message_number(id),
+    do: id |> String.replace_prefix("fmsg-", "") |> String.to_integer()
+
+  defp valid_forum_cursor?(nil), do: true
+
+  # The current worker encodes vfc1.<hex> over a 14-byte header; legacy
+  # cursors omit the flags byte and use a 13-byte header. Both carry a channel
+  # (1..128 bytes), optional tag (0..128 bytes) and thread ID (8..26 bytes),
+  # so the payload is 22..296 bytes (44..592 hex characters).
+  defp valid_forum_cursor?("vfc1." <> payload) when byte_size(payload) in 44..592 do
+    rem(byte_size(payload), 2) == 0 and Regex.match?(~r/\A[0-9a-f]+\z/, payload)
+  end
+
+  defp valid_forum_cursor?(_), do: false
+
+  defp valid_forum_thread?(
+         %{
+           "id" => id,
+           "channelId" => channel,
+           "title" => title,
+           "authorId" => author,
+           "tags" => tags,
+           "starterId" => starter,
+           "pinned" => pinned,
+           "locked" => locked,
+           "archived" => archived,
+           "visibility" => visibility,
+           "createdAt" => created,
+           "activityAt" => activity
+         } = value
+       ) do
+    map_size(value) == 12 and valid_thread_id?(id) and valid_id?(channel) and
+      valid_forum_title?(title) and MemberProof.member?(author) and is_list(tags) and
+      length(tags) <= 20 and Enum.all?(tags, &valid_id?/1) and length(Enum.uniq(tags)) == length(tags) and
+      valid_message_id?(starter) and is_boolean(pinned) and is_boolean(locked) and
+      is_boolean(archived) and visibility in ["public", "private"] and
+      valid_forum_timestamp?(created) and
+      valid_forum_timestamp?(activity) and forum_timestamp_before_or_equal?(created, activity)
+  end
 
   defp valid_forum_thread?(_), do: false
 
-  defp valid_forum_message?(%{"id" => id, "authorId" => author, "content" => content, "createdAt" => created} = value),
-    do: map_size(value) == 4 and valid_message_id?(id) and MemberProof.member?(author) and valid_content?(content) and valid_timestamp?(created)
+  defp valid_forum_message?(
+         %{"id" => id, "authorId" => author, "content" => content, "createdAt" => created} =
+           value
+       ) do
+    map_size(value) == 4 and valid_message_id?(id) and MemberProof.member?(author) and
+      valid_content?(content) and valid_forum_timestamp?(created)
+  end
 
   defp valid_forum_message?(_), do: false
 
-  defp valid_thread_id?(value), do: is_binary(value) and Regex.match?(~r/\Athread-[1-9][0-9]{0,18}\z/, value)
-  defp valid_message_id?(value), do: is_binary(value) and Regex.match?(~r/\Afmsg-[1-9][0-9]{0,18}\z/, value)
-  defp valid_timestamp?(value), do: is_binary(value) and byte_size(value) in 20..40 and Regex.match?(~r/\A\d{4}-\d{2}-\d{2}T/, value)
+  defp valid_forum_timestamp?(value) when is_binary(value) do
+    Regex.match?(~r/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\z/, value) and
+      match?({:ok, _, 0}, DateTime.from_iso8601(value))
+  end
+
+  defp valid_forum_timestamp?(_), do: false
+
+  defp forum_timestamp_before_or_equal?(left, right) do
+    with {:ok, left, 0} <- DateTime.from_iso8601(left),
+         {:ok, right, 0} <- DateTime.from_iso8601(right) do
+      DateTime.compare(left, right) in [:eq, :lt]
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_thread_id?(value) when is_binary(value) do
+    Regex.match?(~r/\Athread-[1-9][0-9]{0,18}\z/, value) and
+      String.to_integer(String.replace_prefix(value, "thread-", "")) <= @max_sequence
+  end
+
+  defp valid_thread_id?(_), do: false
+
+  defp valid_message_id?(value) when is_binary(value) do
+    Regex.match?(~r/\Afmsg-[1-9][0-9]{0,18}\z/, value) and
+      String.to_integer(String.replace_prefix(value, "fmsg-", "")) <= @max_sequence
+  end
+
+  defp valid_message_id?(_), do: false
 
   defp post_command(%{"content" => content, "nonce" => nonce} = fields, session)
        when map_size(fields) == 2 and is_binary(nonce) do
@@ -1179,16 +1410,12 @@ defmodule Intercord.Gateway.MemberGateway do
        when is_binary(id) and is_list(overwrites),
        do: true
 
-  defp valid_role_channel_input?(%Jason.OrderedObject{values: pairs}),
-    do: valid_role_channel_input?(Map.new(pairs))
-
   defp valid_role_channel_input?(_), do: false
 
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and
               is_list(channels) and length(channels) in 1..200 do
     if Enum.all?(channels, &valid_catalog_channel?/1) do
-      channels = Enum.map(channels, &normalize_catalog_channel/1)
       {:ok, %{op: "replace_channels", session: session, revision: revision, channels: channels}}
     else
       {:error, 422}
@@ -1218,9 +1445,17 @@ defmodule Intercord.Gateway.MemberGateway do
   defp valid_channels_response?(revision, channels)
        when is_integer(revision) and revision in 0..@max_revision and is_list(channels) and
               length(channels) in 0..200,
-       do: Enum.all?(channels, &valid_catalog_channel?/1)
+       do: Enum.all?(channels, &valid_catalog_response_channel?/1)
 
   defp valid_channels_response?(_, _), do: false
+
+  # Owner replacement input may omit forum metadata (the worker preserves the
+  # existing forum when it is absent) and may carry permissionsMode/overwrites.
+  defp valid_catalog_channel?(channel), do: valid_catalog_channel?(channel, :input)
+
+  # Worker directory responses must carry complete forum metadata for forum
+  # channels and must never attach forum metadata to any other channel type.
+  defp valid_catalog_response_channel?(channel), do: valid_catalog_channel?(channel, :response)
 
   defp valid_catalog_channel?(
          %{
@@ -1231,24 +1466,94 @@ defmodule Intercord.Gateway.MemberGateway do
            "position" => position,
            "topic" => topic,
            "slowmode" => slowmode
-         } = channel
+         } = channel,
+         mode
        )
-       when is_binary(id) and is_binary(name) and type in ["category", "text", "announcement"] and
+       when is_binary(id) and is_binary(name) and
+              type in ["category", "text", "announcement", "forum"] and
               (is_nil(parent) or is_binary(parent)) and is_integer(position) and position >= 0 and
               (is_nil(topic) or is_binary(topic)) and is_integer(slowmode) and
-              slowmode in 0..21_600,
-       do: is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))
-
-  defp valid_catalog_channel?(%Jason.OrderedObject{values: pairs}),
-    do: valid_catalog_channel?(Map.new(pairs))
-
-  defp valid_catalog_channel?(_), do: false
-
-  defp normalize_catalog_channel(%Jason.OrderedObject{values: pairs}) do
-    Map.new(pairs)
+              slowmode in 0..21_600 do
+    valid_catalog_capabilities?(channel, type, mode) and
+      valid_catalog_forum?(channel, type, mode)
   end
 
-  defp normalize_catalog_channel(channel), do: channel
+  defp valid_catalog_channel?(_, _), do: false
+
+  # Forum directory rows must carry explicit worker-derived write and
+  # moderation capabilities. A missing boolean is malformed, not permission
+  # to fail open in the desktop client.
+  defp valid_catalog_capabilities?(channel, "forum", :response) do
+    Map.get(channel, "canSend") == false and is_boolean(Map.get(channel, "canPost")) and
+      is_boolean(Map.get(channel, "canModerate")) and not Map.has_key?(channel, "latestMessageId")
+  end
+
+  defp valid_catalog_capabilities?(channel, _type, _mode) do
+    (is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))) and
+      (is_nil(Map.get(channel, "canPost")) or is_boolean(Map.get(channel, "canPost"))) and
+      (is_nil(Map.get(channel, "canModerate")) or is_boolean(Map.get(channel, "canModerate")))
+  end
+
+  defp valid_catalog_forum?(channel, "forum", :response) do
+    case Map.fetch(channel, "forum") do
+      {:ok, forum} -> valid_forum?(forum)
+      :error -> false
+    end
+  end
+
+  defp valid_catalog_forum?(channel, "forum", :input) do
+    case Map.fetch(channel, "forum") do
+      :error -> true
+      {:ok, forum} -> valid_forum?(forum)
+    end
+  end
+
+  defp valid_catalog_forum?(channel, _type, _mode), do: not Map.has_key?(channel, "forum")
+
+  defp valid_forum?(%{"guidelines" => guidelines, "tags" => tags} = forum) when map_size(forum) == 2,
+    do: valid_forum_text?(guidelines, 2000) and valid_forum_tags?(tags)
+
+  defp valid_forum?(_), do: false
+
+  defp valid_forum_text?(value, max) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    length(String.to_charlist(trimmed)) in 1..max and
+      not Regex.match?(@invalid_forum_text, value)
+  end
+
+  defp valid_forum_text?(_, _), do: false
+
+  defp valid_forum_tags?(tags) when is_list(tags) and length(tags) in 1..20 do
+    parsed = Enum.map(tags, &forum_tag/1)
+
+    with true <- Enum.all?(parsed, &is_tuple/1) do
+      ids = Enum.map(parsed, &elem(&1, 0))
+
+      names =
+        Enum.map(parsed, fn {_id, name, _required, _restricted} ->
+          name |> String.trim() |> String.downcase()
+        end)
+
+      length(Enum.uniq(ids)) == length(ids) and length(Enum.uniq(names)) == length(names)
+    else
+      _ -> false
+    end
+  end
+
+  defp valid_forum_tags?(_), do: false
+
+  defp forum_tag(
+         %{"id" => id, "name" => name, "required" => required, "restricted" => restricted} =
+           tag
+       )
+       when map_size(tag) == 4 and is_boolean(required) and is_boolean(restricted) and
+              not (required and restricted) do
+    if valid_id?(id) and valid_forum_text?(name, 40),
+      do: {id, name, required, restricted}
+  end
+
+  defp forum_tag(_), do: nil
 
   defp valid_ownership_targets?(targets, owner) when length(targets) <= 256 do
     Enum.all?(targets, fn
@@ -1395,7 +1700,40 @@ defmodule Intercord.Gateway.MemberGateway do
             do: Map.put(base, :canSend, channel["canSend"]),
             else: base
 
+        base =
+          if is_boolean(channel["canPost"]),
+            do: Map.put(base, :canPost, channel["canPost"]),
+            else: base
+
+        base =
+          if channel["type"] == "forum" and is_boolean(channel["canModerate"]),
+            do: Map.put(base, :canModerate, channel["canModerate"]),
+            else: base
+
+        base =
+          if channel["type"] == "forum" do
+            forum = channel["forum"]
+
+            Map.put(base, :forum, %{
+              guidelines: forum["guidelines"],
+              tags:
+                Enum.map(forum["tags"], fn tag ->
+                  %{
+                    id: tag["id"],
+                    name: tag["name"],
+                    required: tag["required"],
+                    restricted: tag["restricted"]
+                  }
+                end)
+            })
+          else
+            base
+          end
+
         cond do
+          channel["type"] == "forum" ->
+            base
+
           is_binary(channel["latestMessageId"]) ->
             Map.put(base, :latestMessageId, channel["latestMessageId"])
 

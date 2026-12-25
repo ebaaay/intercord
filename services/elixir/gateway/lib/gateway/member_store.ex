@@ -9,10 +9,13 @@ defmodule Intercord.Gateway.MemberStore do
   @timeout 5_000
   @max_request 262_144
   @max_reply 1_048_576
+  @max_attachment_request 12 * 1024 * 1024
+  @max_attachment_reply 12 * 1024 * 1024
   @unavailable {:error, 503}
   @errors %{
     "unauthorized" => 401,
     "denied" => 403,
+    "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
     "rate_limited" => 429
@@ -21,13 +24,16 @@ defmodule Intercord.Gateway.MemberStore do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
   def request(command) do
+    max_request = request_limit(command)
+    max_reply = reply_limit(command)
+
     with {:ok, bytes} <- Jason.encode(command),
-         true <- byte_size(bytes) <= @max_request,
+         true <- byte_size(bytes) <= max_request,
          pid when is_pid(pid) <- Process.whereis(__MODULE__),
          {:message_queue_len, n} when n < 32 <- Process.info(pid, :message_queue_len) do
       deadline = System.monotonic_time(:millisecond) + @timeout
 
-      case GenServer.call(pid, {deadline, bytes}, @timeout + 500) do
+      case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 500) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         _ -> @unavailable
@@ -77,11 +83,11 @@ defmodule Intercord.Gateway.MemberStore do
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
-  def handle_call({deadline, bytes}, _from, state) do
+  def handle_call({deadline, bytes, max_reply}, _from, state) do
     remaining = deadline - System.monotonic_time(:millisecond)
 
     if state.port && remaining > 0 do
-      case exchange(state.port, bytes, remaining) do
+      case exchange(state.port, bytes, remaining, max_reply) do
         nil -> {:reply, nil, disconnect(state)}
         reply -> {:reply, reply, state}
       end
@@ -101,10 +107,10 @@ defmodule Intercord.Gateway.MemberStore do
     _ -> nil
   end
 
-  defp exchange(port, bytes, timeout) do
+  defp exchange(port, bytes, timeout, max_reply \\ @max_reply) do
     if Port.command(port, bytes, [:nosuspend]) do
       receive do
-        {^port, {:data, data}} when byte_size(data) <= @max_reply ->
+        {^port, {:data, data}} when byte_size(data) <= max_reply ->
           case Jason.decode(data) do
             {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> reply
             _ -> nil
@@ -122,6 +128,16 @@ defmodule Intercord.Gateway.MemberStore do
   rescue
     _ -> nil
   end
+
+  defp request_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
+    do: @max_attachment_request
+
+  defp request_limit(_), do: @max_request
+
+  defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
+    do: @max_attachment_reply
+
+  defp reply_limit(_), do: @max_reply
 
   defp disconnect(state) do
     if state.port && Port.info(state.port), do: Port.close(state.port)

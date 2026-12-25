@@ -44,6 +44,20 @@ function fixture(t, options = {}) {
     const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
     const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map();
     const timeouts = new Map(), timeoutReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
+    const forumEnabled = options.forum === true || typeof options.forum === "object" && options.forum !== null;
+    const forumThreads = new Map(), forumNonces = new Map();
+    const forumEpoch = Date.UTC(2026, 11, 1, 12, 0, 0);
+    const forumTime = sequence => new Date(forumEpoch + sequence * 1000).toISOString();
+    let forumNextThread = 2, forumNextMessage = 2;
+    if (forumEnabled) {
+        const starter = { id: "fmsg-1", authorId: alice, content: "Welcome to the forum.", createdAt: forumTime(1) };
+        const thread = {
+            id: "thread-1", channelId: "help", title: "Welcome", authorId: alice, tags: ["bug"],
+            starterId: starter.id, pinned: false, locked: false, archived: false, visibility: "public",
+            createdAt: starter.createdAt, activityAt: starter.createdAt
+        };
+        forumThreads.set(thread.id, { thread, messages: [starter] });
+    }
     let ownershipOwner = options.owner, ownershipRevision = options.ownershipRevision ?? 0, clock = options.clock ?? Date.now();
     const memberGenerations = new Map();
     const generation = member => memberGenerations.get(member) ?? 1;
@@ -249,10 +263,127 @@ function fixture(t, options = {}) {
             return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
         }
         if (path === base + "/channels") {
+            const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
+            if (forumEnabled) channels.push({
+                id: "help", name: "Help", category: "Text channels", topic: "Questions", type: "forum",
+                forum: {
+                    guidelines: "Read before posting.",
+                    tags: [
+                        { id: "bug", name: "Bug", required: false, restricted: false },
+                        { id: "help", name: "Help", required: false, restricted: false }
+                    ]
+                },
+                canPost: options.forum?.canPost ?? true,
+                canModerate: options.forum?.canModerate ?? false
+            });
             return [200, {
-                channels: [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }],
+                channels,
                 members: [...members].map(id => ({ id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE", ...options.member }))
             }];
+        }
+        if (forumEnabled) {
+            const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);
+            if (listPath && method === "GET") {
+                const query = new URLSearchParams(listPath[1] ?? "");
+                const archivedValue = query.get("archived");
+                if (archivedValue !== null && archivedValue !== "true" && archivedValue !== "false") return error(400);
+                const archived = archivedValue === "true";
+                const visibilityValue = query.get("visibility");
+                if (visibilityValue !== null && visibilityValue !== "public" && visibilityValue !== "private") return error(400);
+                const visibility = visibilityValue ?? "public";
+                const tag = query.get("tag");
+                const sort = query.get("sort");
+                let entries = [...forumThreads.values()].filter(entry =>
+                    entry.thread.archived === archived && entry.thread.visibility === visibility &&
+                    (visibility !== "private" || canModerate(member) || entry.thread.authorId === member) &&
+                    (tag === null || entry.thread.tags.includes(tag)));
+                entries.sort((left, right) => {
+                    if (left.thread.pinned !== right.thread.pinned) return left.thread.pinned ? -1 : 1;
+                    if (sort === "created") return left.thread.createdAt < right.thread.createdAt ? 1 : -1;
+                    return left.thread.activityAt < right.thread.activityAt ? 1 : -1;
+                });
+                const limit = query.get("limit");
+                if (limit !== null) entries = entries.slice(0, Number(limit));
+                return [200, {
+                    threads: entries.map(entry => ({ thread: entry.thread, starter: entry.messages[0] })),
+                    nextCursor: null
+                }];
+            }
+            const detailPath = /^\/v1\/communities\/retro\/threads\/(thread-[1-9][0-9]{0,18})$/.exec(path);
+            if (detailPath && method === "GET") {
+                const entry = forumThreads.get(detailPath[1]);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                return [200, { thread: entry.thread, messages: entry.messages }];
+            }
+            if (path === base + "/forums/help/threads" && method === "POST") {
+                const bodyKeys = Object.keys(body);
+                assert.ok(bodyKeys.every(key => ["content", "nonce", "tags", "title", "visibility"].includes(key)));
+                assert.ok(["content", "nonce", "tags", "title"].every(key => bodyKeys.includes(key)));
+                if ("visibility" in body) assert.ok(body.visibility === "public" || body.visibility === "private");
+                const visibility = body.visibility ?? "public";
+                const key = "post:" + member + ":" + body.nonce;
+                const existing = forumNonces.get(key);
+                if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);
+                const starter = { id: "fmsg-" + forumNextMessage, authorId: member, content: body.content, createdAt: forumTime(forumNextMessage) };
+                const thread = {
+                    id: "thread-" + forumNextThread, channelId: "help", title: body.title, authorId: member, tags: [...body.tags],
+                    starterId: starter.id, pinned: false, locked: false, archived: false, visibility,
+                    createdAt: starter.createdAt, activityAt: starter.createdAt
+                };
+                forumNextThread += 1;
+                forumNextMessage += 1;
+                forumThreads.set(thread.id, { thread, messages: [starter] });
+                const response = { thread, starter };
+                forumNonces.set(key, { body: JSON.stringify(body), response });
+                return [200, response];
+            }
+            const replyPath = /^\/v1\/communities\/retro\/threads\/(thread-[1-9][0-9]{0,18})\/messages$/.exec(path);
+            if (replyPath && method === "POST") {
+                assert.deepEqual(Object.keys(body).sort(), ["content", "nonce"]);
+                const entry = forumThreads.get(replyPath[1]);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                if (entry.thread.locked || entry.thread.archived) return error(403);
+                const key = "reply:" + replyPath[1] + ":" + member + ":" + body.nonce;
+                const existing = forumNonces.get(key);
+                if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);
+                const message = { id: "fmsg-" + forumNextMessage, authorId: member, content: body.content, createdAt: forumTime(forumNextMessage) };
+                forumNextMessage += 1;
+                entry.messages.push(message);
+                entry.thread.activityAt = message.createdAt;
+                const response = { thread: entry.thread, message };
+                forumNonces.set(key, { body: JSON.stringify(body), response });
+                return [200, response];
+            }
+            const updatePath = /^\/v1\/communities\/retro\/threads\/(thread-[1-9][0-9]{0,18})$/.exec(path);
+            if (updatePath && method === "PATCH") {
+                const keys = Object.keys(body);
+                assert.ok(keys.every(key => ["archived", "locked", "nonce", "pinned"].includes(key)));
+                assert.ok(keys.some(key => ["archived", "locked", "pinned"].includes(key)));
+                const entry = forumThreads.get(updatePath[1]);
+                if (!entry) return error(404);
+                if (entry.thread.visibility === "private" && entry.thread.authorId !== member && !canModerate(member)) {
+                    return error(404);
+                }
+                if (!canModerate(member)) return error(403);
+                const key = "update:" + updatePath[1] + ":" + member + ":" + body.nonce;
+                const existing = forumNonces.get(key);
+                if (existing) return existing.body === JSON.stringify(body) ? [200, existing.response] : error(409);
+                for (const field of ["pinned", "locked", "archived"]) {
+                    if (field in body) {
+                        assert.equal(typeof body[field], "boolean");
+                        entry.thread[field] = body[field];
+                    }
+                }
+                const response = { thread: entry.thread };
+                forumNonces.set(key, { body: JSON.stringify(body), response });
+                return [200, response];
+            }
         }
         const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
         if (options.historyPagination === true && historyPath && method === "GET") {

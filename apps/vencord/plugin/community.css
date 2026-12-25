@@ -288,3 +288,117 @@
         display: none;
     }
 }
+
+.ic-forum {
+    display: grid;
+    gap: 12px;
+    padding: 16px;
+    color: var(--text-default);
+    overflow-wrap: anywhere;
+}
+
+.ic-forum-guidelines {
+    margin: 0;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    color: var(--text-muted);
+    white-space: pre-wrap;
+}
+
+.ic-forum-post,
+.ic-forum-composer {
+    display: grid;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+}
+
+.ic-forum-post input:not([type="checkbox"]),
+.ic-forum-post textarea,
+.ic-forum-composer textarea {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm, 4px);
+    background: var(--background-base-lowest);
+    color: var(--text-default);
+    font: inherit;
+    resize: vertical;
+}
+
+.ic-forum-post input[type="checkbox"] {
+    width: auto;
+    padding: 0;
+}
+
+.ic-forum-tags,
+.ic-forum-meta,
+.ic-forum-actions,
+.ic-forum-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.ic-forum-threads,
+.ic-forum-messages {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-forum-thread {
+    display: grid;
+    gap: 4px;
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+    color: var(--text-default);
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-forum-title {
+    font-weight: 600;
+}
+
+.ic-forum-tag,
+.ic-forum-flag {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--background-base-lowest);
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-forum-sub,
+.ic-forum-time {
+    color: var(--text-muted);
+    font-size: 12px;
+}
+
+.ic-forum-preview {
+    color: var(--text-muted);
+    font-size: 14px;
+}
+
+.ic-forum-message {
+    padding: 12px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md, 8px);
+    background: var(--background-surface-higher);
+}
+
+.ic-forum-message p {
+    margin: 6px 0 0;
+    white-space: pre-wrap;
+}

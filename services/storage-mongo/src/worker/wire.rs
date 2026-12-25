@@ -4,6 +4,8 @@ use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 
+const MAX_FRAME: usize = 12 * 1024 * 1024;
+
 #[derive(Clone, Copy)]
 pub(super) struct Digest(pub [u8; 32]);
 
@@ -268,6 +270,8 @@ pub(super) enum Command {
         tags: Vec<String>,
         content: String,
         nonce: String,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        visibility: Option<String>,
     },
     #[serde(rename = "forum_list")]
     ForumList {
@@ -281,6 +285,10 @@ pub(super) enum Command {
         limit: Option<u32>,
         #[serde(default, deserialize_with = "optional_non_null")]
         cursor: Option<String>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        archived: Option<bool>,
+        #[serde(default, deserialize_with = "optional_non_null")]
+        visibility: Option<String>,
     },
     #[serde(rename = "forum_thread")]
     ForumThread {
@@ -321,7 +329,7 @@ pub(super) fn serve(
         }
         input.read_exact(&mut header[1..])?;
         let len = u32::from_be_bytes(header) as usize;
-        if !(1..=256 * 1024).contains(&len) {
+        if !(1..=MAX_FRAME).contains(&len) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut body = vec![0; len];
@@ -331,7 +339,7 @@ pub(super) fn serve(
             .and_then(&mut dispatch)
             .unwrap_or_else(|error| json!({"ok":false, "error":error}));
         let bytes = serde_json::to_vec(&result)?;
-        if bytes.len() > 1024 * 1024 {
+        if bytes.len() > MAX_FRAME {
             return Err(io::ErrorKind::InvalidData.into());
         }
         output.write_all(&(bytes.len() as u32).to_be_bytes())?;
@@ -609,7 +617,20 @@ mod tests {
             "title":"Need help","tags":["bug"],"content":"Details","nonce":"n1"});
         assert!(matches!(
             serde_json::from_value::<Command>(post.clone()),
-            Ok(Command::ForumPost { tags, .. }) if tags == vec!["bug".to_owned()]
+            Ok(Command::ForumPost {
+                tags,
+                visibility: None,
+                ..
+            }) if tags == vec!["bug".to_owned()]
+        ));
+        let mut private_post = post.clone();
+        private_post["visibility"] = json!("private");
+        assert!(matches!(
+            serde_json::from_value::<Command>(private_post),
+            Ok(Command::ForumPost {
+                visibility: Some(visibility),
+                ..
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tags", json!("bug")),
@@ -617,6 +638,8 @@ mod tests {
             ("tags", Value::Null),
             ("title", json!(1)),
             ("nonce", Value::Null),
+            ("visibility", Value::Null),
+            ("visibility", json!(1)),
             ("extra", json!(true)),
         ] {
             let mut command = post.clone();
@@ -632,6 +655,8 @@ mod tests {
                 sort: None,
                 limit: None,
                 cursor: None,
+                archived: None,
+                visibility: None,
                 ..
             })
         ));
@@ -640,6 +665,8 @@ mod tests {
         full["sort"] = json!("created");
         full["limit"] = json!(50);
         full["cursor"] = json!("vfc1.00");
+        full["archived"] = json!(true);
+        full["visibility"] = json!("private");
         assert!(matches!(
             serde_json::from_value::<Command>(full),
             Ok(Command::ForumList {
@@ -647,8 +674,10 @@ mod tests {
                 sort: Some(_),
                 limit: Some(50),
                 cursor: Some(_),
+                archived: Some(true),
+                visibility: Some(visibility),
                 ..
-            })
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tag", Value::Null),
@@ -658,6 +687,10 @@ mod tests {
             ("limit", json!(51)),
             ("limit", json!(-1)),
             ("cursor", Value::Null),
+            ("archived", Value::Null),
+            ("archived", json!("true")),
+            ("visibility", Value::Null),
+            ("visibility", json!(1)),
             ("extra", json!(true)),
         ] {
             let mut command = list.clone();

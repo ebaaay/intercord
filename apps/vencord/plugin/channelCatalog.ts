@@ -1,6 +1,7 @@
 import { identifier, label, record } from "./validation";
+import { parseForumConfig, type ForumConfig } from "./forum";
 
-export type ChannelKind = "category" | "text" | "announcement";
+export type ChannelKind = "category" | "text" | "announcement" | "forum";
 
 export interface RawChannel {
     id: string;
@@ -12,6 +13,7 @@ export interface RawChannel {
     slowmode: number;
     permissionsMode: "custom" | "category";
     overwrites: unknown[];
+    forum?: ForumConfig;
 }
 
 export interface OwnerChannel {
@@ -23,6 +25,7 @@ export interface OwnerChannel {
     topic: string | null;
     slowmode: number;
     permissionsMode: "custom" | "category";
+    forum?: ForumConfig;
 }
 
 export interface OwnerChannelSnapshot {
@@ -55,7 +58,8 @@ function text(value: unknown, max: number, nullable: boolean): string | null {
 }
 
 function parseRaw(value: unknown): RawChannel {
-    if (!record(value) || (value.type !== "category" && value.type !== "text" && value.type !== "announcement")) {
+    if (!record(value) || (value.type !== "category" && value.type !== "text" &&
+        value.type !== "announcement" && value.type !== "forum")) {
         throw new Error("Invalid owner channel");
     }
     const id = identifier(value.id);
@@ -70,9 +74,12 @@ function parseRaw(value: unknown): RawChannel {
     if (permissionsMode === "category" && (parentId === null || value.overwrites.length !== 0)) {
         throw new Error("Invalid synchronized channel");
     }
+    const forum = "forum" in value ? parseForumConfig(value.forum) : undefined;
+    if (value.type === "forum" ? !forum : forum !== undefined) throw new Error("Invalid owner forum metadata");
     return {
         id, name, type: value.type, parentId, position: integer(value.position, 199), topic,
-        slowmode: integer(value.slowmode, 21_600), permissionsMode, overwrites: value.overwrites
+        slowmode: integer(value.slowmode, 21_600), permissionsMode, overwrites: value.overwrites,
+        ...forum && { forum }
     };
 }
 
@@ -105,7 +112,8 @@ export function serializeChannels(raw: RawChannel[], edits: EditableChannel[]) {
     const categories = new Set(edits.filter(channel => channel.type === "category").map(channel => channel.id));
     const next = edits.map(edit => {
         const old = existing.get(edit.id);
-        if (!old || (edit.type !== "category" && edit.type !== "text" && edit.type !== "announcement") || edit.type !== old.type) {
+        const types: ChannelKind[] = ["category", "text", "announcement", "forum"];
+        if (!old || !types.includes(edit.type) || edit.type !== old.type) {
             throw new Error("Invalid channel edit");
         }
         const parentId = edit.parentId === null ? null : identifier(edit.parentId);
@@ -117,7 +125,8 @@ export function serializeChannels(raw: RawChannel[], edits: EditableChannel[]) {
         return {
             id: identifier(edit.id), name, type: edit.type, parentId: edit.type === "category" ? null : parentId,
             position: old.position, topic: edit.type === "category" ? null : text(edit.topic, 1024, true),
-            slowmode: integer(edit.slowmode, 21_600), permissionsMode
+            slowmode: integer(edit.slowmode, 21_600), permissionsMode,
+            ...old.forum && { forum: old.forum }
         };
     });
     return next;

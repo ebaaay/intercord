@@ -76,16 +76,16 @@ follow-up work in this increment.
 | Category | Groups channels and supplies synced permission defaults |
 | Text | Ordered messages, reactions, replies, pins and optional threads |
 | Announcement | Restrict publishing by role. Cross-host following is a later feature |
-| Forum | Searchable post list with guidelines, tags, sorting, pinned posts, locks and archiving |
+| Forum | Searchable public and private threads with guidelines, tags, sorting, pinned posts, locks and archiving |
 | Media | Same post model with an attachment-first gallery and previews |
 | Voice | Joinable real-time room with associated text chat |
 | Stage | Moderated voice with speakers, audience and requests to speak |
 
 Following [Discord threads](https://docs.discord.com/developers/topics/threads) and [channel fields](https://docs.discord.com/developers/resources/channel), forum and media parents contain posts. Each post is a thread with a title, starter message, applied tag IDs and replies. Keep allowed tags on the parent. Store reply count, latest activity and preview as rebuildable projections. Ordinary text threads can reference an existing message.
 
-- POST /v1/channels/{id}/posts accepts title, tags, starter content, attachments and nonce. Validate tag membership, required tags and create-post permission. Never show a post without its starter.
-- GET /v1/channels/{id}/posts supports tag filters, latest activity or creation order, and a cursor with an ID tie-breaker.
-- POST /v1/threads/{id}/messages requires reply permission and an accessible parent. Reject direct message sends to forum parents. Locked threads require moderation to reopen.
+- POST /v1/channels/{id}/posts accepts title, tags, starter content, attachments, optional visibility (`public` or `private`) and nonce. Validate tag membership, required tags and create-post permission. Never show a post without its starter. A private thread is visible only to its author and moderators.
+- GET /v1/channels/{id}/posts supports tag and visibility filters, latest activity or creation order, and a cursor with an ID tie-breaker. Public lists exclude private threads; private lists return only the caller's authored private threads to non-moderators and all private threads to moderators.
+- POST /v1/threads/{id}/messages requires reply permission and an accessible parent and thread. Reject direct message sends to forum parents. Missing or inaccessible private threads return not found without disclosing whether they exist. Locked threads require moderation to reopen.
 - PATCH /v1/threads/{id} checks each requested action separately. Only authorized moderators can pin, lock or apply restricted tags.
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
 
@@ -94,14 +94,19 @@ messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
 content-addressed `att-` identifier, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
-The authenticated member API exposes the first forum slice through
+The authenticated member API exposes forum threads through
 `/v1/communities/{community}/forums/{channel}/threads` for listing and creating
 posts, `/v1/communities/{community}/threads/{thread}` for a thread detail or
 moderator update, and `/v1/communities/{community}/threads/{thread}/messages`
-for replies. Every route requires the current host session. List cursors are
-opaque and bound to channel, tag and sort. Mutation responses carry the
-durable thread or message and the replay marker is consumed inside the gateway
-contract. Malformed query, request or worker data fails closed before any
-response is returned.
+for replies. Every route requires the current host session. Lists default to
+public threads; the optional visibility filter selects public or private
+threads. Private threads are readable and writable only by their author or a
+moderator, subject to the existing channel permissions. Lists exclude archived
+threads by default; the explicit archived filter is moderator-only. Opaque
+cursors are bound to channel, tag, sort, archived and visibility state. Missing
+or inaccessible private thread routes return 404 instead of a session-revoking
+403. Mutation responses carry the durable thread or message and the replay
+marker is consumed inside the gateway contract. Malformed query, request or
+worker data fails closed before any response is returned.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.
