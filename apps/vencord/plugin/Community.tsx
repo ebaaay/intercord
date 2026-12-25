@@ -23,7 +23,7 @@ import { canPost, type Channel, type Member, type Message } from "./chat";
 import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, type ForumThread, type ForumThreadDetail, type ForumVisibility } from "./forum";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
-import { AttachmentDownload, type LoadAttachment } from "./MessageAttachments";
+import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
 import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
@@ -403,11 +403,16 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
     const atEnd = useRef(true);
     const firstRow = useRef<HTMLDivElement>(null);
     const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
+    const [openGallery, setOpenGallery] = useState<string>();
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
     const needle = filter.trim().toLocaleLowerCase();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
         : needle ? messages.filter(m => [m.content, authors.get(m.authorId)?.name].some(s => s?.toLocaleLowerCase().includes(needle)))
             : messages;
+
+    useLayoutEffect(() => {
+        if (openGallery && !visible.some(message => message.id === openGallery)) setOpenGallery(undefined);
+    }, [openGallery, visible]);
 
     useLayoutEffect(() => {
         const anchor = prependAnchor.current;
@@ -470,9 +475,9 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent}
                         parentMember={parent && authors.get(parent.authorId)} />
-                    {loadAttachment && message.attachments && <ul className="ic-attachment-list" aria-label="Attachments">
-                        {message.attachments.map(file => <AttachmentDownload key={file.id} file={file} load={loadAttachment} />)}
-                    </ul>}
+                    {loadAttachment && message.attachments && <MessageAttachments files={message.attachments} load={loadAttachment}
+                        galleryOpen={openGallery === message.id}
+                        toggleGallery={() => setOpenGallery(open => open === message.id ? undefined : message.id)} />}
                 </div>;
             })}
             <div ref={tail} aria-hidden style={{ height: 1, flexShrink: 0 }} />
