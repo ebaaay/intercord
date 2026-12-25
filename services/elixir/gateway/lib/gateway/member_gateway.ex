@@ -25,6 +25,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  @max_attachment_bytes 8 * 1024 * 1024
   @max_message_attachments 4
   @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
@@ -160,24 +161,28 @@ defmodule Intercord.Gateway.MemberGateway do
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
 
   defp dispatch(_, config, "GET", @community) do
-    with {:ok, %{direct: direct, history_pagination: pagination, message_attachments: attachments}} <-
-           policy_state(config),
+    with {:ok, policy} <- policy_state(config),
          {:ok, settings} <- settings(config) do
       metadata = %{
         id: config.community,
         name: settings["name"],
         branding: settings["branding"],
-        membership: %{version: 1, direct: direct}
+        membership: %{version: 1, direct: policy.direct}
       }
 
       metadata =
-        if pagination,
+        if policy.history_pagination,
           do: Map.put(metadata, :historyPagination, %{version: 1}),
           else: metadata
 
       metadata =
-        if attachments,
+        if policy.message_attachments,
           do: Map.put(metadata, :messageAttachments, %{version: 1}),
+          else: metadata
+
+      metadata =
+        if policy.attachment_limits,
+          do: Map.put(metadata, :attachmentLimits, policy.attachment_limits),
           else: metadata
 
       {:ok, metadata}
@@ -577,17 +582,39 @@ defmodule Intercord.Gateway.MemberGateway do
         pagination = Map.get(reply, "historyPagination", 0)
         attachments = Map.get(reply, "messageAttachments", 0)
 
-        if (not Map.has_key?(reply, "historyPagination") or pagination === 1) and
-             (not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1)) do
-          {:ok, %{direct: direct, history_pagination: pagination === 1, message_attachments: attachments === 1}}
+        with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
+             true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
+             {:ok, limits} <- attachment_limits(reply, attachments === 1) do
+          {:ok,
+           %{
+             direct: direct,
+             history_pagination: pagination === 1,
+             message_attachments: attachments === 1,
+             attachment_limits: limits
+           }}
         else
-          {:error, 503}
+          _ -> {:error, 503}
         end
 
       _ ->
         {:error, 503}
     end
   end
+
+  defp attachment_limits(%{"attachmentLimits" => limits}, enabled) do
+    case limits do
+      %{"version" => 1, "maxFileBytes" => bytes, "maxFilesPerMessage" => files}
+      when enabled and map_size(limits) == 3 and
+             is_integer(bytes) and bytes in 1..@max_attachment_bytes and
+             is_integer(files) and files in 1..@max_message_attachments ->
+        {:ok, limits}
+
+      _ ->
+        {:error, 503}
+    end
+  end
+
+  defp attachment_limits(_, _), do: {:ok, nil}
 
   defp settings(_config) do
     case MemberStore.request(%{op: "settings"}) do
@@ -999,7 +1026,7 @@ defmodule Intercord.Gateway.MemberGateway do
       is_binary(attachment["id"]) and Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment["id"]) and
       valid_id?(attachment["channelId"]) and is_binary(attachment["filename"]) and
       is_binary(attachment["contentType"]) and is_integer(attachment["size"]) and
-      attachment["size"] in 1..8_388_608 and is_binary(attachment["sha256"]) and
+      attachment["size"] in 1..@max_attachment_bytes and is_binary(attachment["sha256"]) and
       Regex.match?(~r/\A[0-9a-f]{64}\z/, attachment["sha256"]) and
       is_binary(attachment["data"]) and byte_size(attachment["data"]) <= 11_184_812
   end
@@ -1703,7 +1730,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_attachment_reference?(
          %{"id" => id, "filename" => filename, "contentType" => type, "size" => size, "sha256" => digest} = reference
-       ) when map_size(reference) == 5 and is_integer(size) and size in 1..8_388_608 do
+       ) when map_size(reference) == 5 and is_integer(size) and size in 1..@max_attachment_bytes do
     valid_attachment_id?(id) and valid_attachment_text?(filename, 255) and valid_attachment_text?(type, 128) and
       is_binary(digest) and Regex.match?(~r/\A[0-9a-f]{64}\z/, digest)
   end

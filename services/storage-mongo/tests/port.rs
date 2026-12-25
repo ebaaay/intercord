@@ -33,9 +33,12 @@ fn check(host: &Fixture, expected: bool) {
 
 impl Port {
     fn start(host: &Fixture) -> Self {
+        Self::start_configured(command(host), 8_388_608, 4)
+    }
+
+    fn start_configured(mut cmd: Command, max_file_bytes: usize, max_files: usize) -> Self {
         let mut worker = Self(
-            command(host)
-                .stdin(Stdio::piped())
+            cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -45,7 +48,8 @@ impl Port {
             worker.send(json!({"op":"ping"}))
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1, "messageAttachments":1
+                    "historyPagination":1, "messageAttachments":1,
+                    "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );
         assert!(
@@ -2997,6 +3001,102 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
             ("attachment_nonces", 3),
             ("messages", 1),
             ("nonces", 1),
+        ],
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn attachment_limits_apply_to_new_writes_after_restart() {
+    let fixture = Fixture::create();
+    let member = format!("m_{}", "a".repeat(43));
+    for (name, value) in [
+        ("INTERCORD_ATTACHMENT_MAX_BYTES", "0"),
+        ("INTERCORD_ATTACHMENT_MAX_FILES", "5"),
+    ] {
+        let output = command(&fixture)
+            .env(name, value)
+            .arg("--check")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(output.stderr.is_empty() && output.stdout.is_empty());
+    }
+
+    let mut original = Port::start(&fixture);
+    let seed = "attachment-policy-original";
+    assert_eq!(original.send(proof(&member, seed, Some(0)))["active"], true);
+    let mut hello = attachment_upload(
+        seed,
+        "general",
+        &test_nonce(),
+        "hello.txt",
+        "text/plain",
+        "aGVsbG8=",
+    );
+    let mut bye = attachment_upload(
+        seed,
+        "general",
+        &test_nonce(),
+        "bye.txt",
+        "text/plain",
+        "Ynll",
+    );
+    hello["scoped"] = json!(true);
+    bye["scoped"] = json!(true);
+    let first = original.send(hello.clone());
+    let second = original.send(bye.clone());
+    let first_id = first["attachment"]["id"].as_str().unwrap();
+    let second_id = second["attachment"]["id"].as_str().unwrap();
+    let mut post_with_two = post(seed, "");
+    post_with_two["attachments"] = json!([first_id, second_id]);
+    let sent = original.send(post_with_two.clone());
+    assert_eq!(sent["replay"], false);
+    drop(original);
+
+    let mut restricted = command(&fixture);
+    restricted
+        .env("INTERCORD_ATTACHMENT_MAX_BYTES", "3")
+        .env("INTERCORD_ATTACHMENT_MAX_FILES", "1");
+    let mut restarted = Port::start_configured(restricted, 3, 1);
+    let seed = "attachment-policy-restarted";
+    assert_eq!(restarted.send(proof(&member, seed, None))["active"], true);
+
+    hello["session"] = json!(hash(seed));
+    let replay = restarted.send(hello.clone());
+    assert_eq!(replay["replay"], true);
+    assert_eq!(replay["attachment"], first["attachment"]);
+    hello["nonce"] = json!(test_nonce());
+    restarted.reject(hello, "invalid");
+    assert_eq!(
+        restarted.send(attachment_get(seed, first_id))["attachment"],
+        first["attachment"]
+    );
+
+    bye["session"] = json!(hash(seed));
+    bye["nonce"] = json!(test_nonce());
+    let boundary_upload = restarted.send(bye);
+    assert_eq!(boundary_upload["attachment"]["size"], 3);
+    assert_eq!(boundary_upload["replay"], false);
+
+    post_with_two["session"] = json!(hash(seed));
+    let replay = restarted.send(post_with_two.clone());
+    assert_eq!(replay["replay"], true);
+    assert_eq!(replay["message"], sent["message"]);
+    let history = restarted.send(history_page(seed, None));
+    assert_eq!(history["messages"], json!([sent["message"]]));
+
+    post_with_two["nonce"] = json!(test_nonce());
+    restarted.reject(post_with_two.clone(), "invalid");
+    post_with_two["attachments"] = json!([boundary_upload["attachment"]["id"]]);
+    assert_eq!(restarted.send(post_with_two)["message"]["id"], "msg-2");
+    assert_counts(
+        &fixture.database(),
+        &[
+            ("attachments", 3),
+            ("attachment_nonces", 3),
+            ("messages", 2),
+            ("nonces", 2),
         ],
     );
 }

@@ -24,7 +24,7 @@ import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, 
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { AttachmentDownload, type LoadAttachment } from "./MessageAttachments";
-import { MAX_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, readAttachmentFile } from "./attachment";
+import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import {
@@ -550,10 +550,18 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         else if (restore) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [sending, sentCount]);
     const canSend = server.canSend && canPost(channel);
-    const canAttach = canSend && !!session && !!server.messageAttachments && !!attachmentApi && channel.canSend === true;
+    const attachmentLimits = canSend && session && server.messageAttachments && attachmentApi && channel.canSend === true
+        ? server.attachmentLimits ?? DEFAULT_ATTACHMENT_LIMITS : undefined;
     const files = draft.attachments ?? [];
+    const fileSizeLimit = attachmentLimits?.maxFileBytes;
+    const fileSizeLabel = fileSizeLimit === undefined ? undefined : fileSizeLimit % (1024 * 1024) === 0
+        ? `${fileSizeLimit / (1024 * 1024)} MiB` : `${fileSizeLimit.toLocaleString()} bytes`;
+    const exceedsFileSize = (file: File) => file.size < 1 || (fileSizeLimit !== undefined && file.size > fileSizeLimit);
+    const draftExceedsLimits = !!attachmentLimits &&
+        (files.length > attachmentLimits.maxFilesPerMessage || files.some(({ file }) => exceedsFileSize(file)));
     const remaining = 2000 - Array.from(text).length;
-    const ready = canSend && (files.length ? canAttach : !!text.trim()) && remaining >= 0 && !sending;
+    const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
+        remaining >= 0 && !sending;
     async function submit() {
         if (!ready || busy.current) return false;
         busy.current = true;
@@ -696,13 +704,13 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
-        {canAttach && <div className="ic-attachment-controls">
+        {attachmentLimits && <div className="ic-attachment-controls">
             <input hidden type="file" multiple ref={picker} onChange={event => {
                 const selected = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = "";
                 if (busy.current || !selected.length) return;
-                if (files.length + selected.length > MAX_MESSAGE_ATTACHMENTS ||
-                    selected.some(file => file.size < 1 || file.size > MAX_ATTACHMENT_BYTES)) {
+                if (files.length + selected.length > attachmentLimits.maxFilesPerMessage ||
+                    selected.some(exceedsFileSize)) {
                     setFileError(true);
                     return;
                 }
@@ -710,10 +718,13 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
                 const additions = selected.map(file => ({ file, nonce: crypto.randomUUID() }));
                 update(current => changeDraftAttachments(current, [...(current.attachments ?? []), ...additions]));
             }} />
-            <Button size="small" variant="secondary" disabled={sending || files.length >= MAX_MESSAGE_ATTACHMENTS}
+            <Button size="small" variant="secondary" disabled={sending || files.length >= attachmentLimits.maxFilesPerMessage}
                 onClick={() => picker.current?.click()}>Attach files</Button>
             {files.length > 0 && <Button size="small" disabled={!ready} onClick={submit}>Send with attachments</Button>}
-            {fileError && <span role="alert">Choose up to four files, each between 1 byte and 8 MiB.</span>}
+            {(fileError || draftExceedsLimits) && <span role="alert">
+                Choose up to {attachmentLimits.maxFilesPerMessage} nonempty {attachmentLimits.maxFilesPerMessage === 1 ? "file" : "files"},
+                each no larger than {fileSizeLabel}.
+            </span>}
             {files.length > 0 && <ul className="ic-attachment-list" aria-label="Selected attachments">
                 {files.map(({ file, nonce }) => <li key={nonce}>
                     <bdi>{file.name}</bdi>

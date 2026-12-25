@@ -67,7 +67,14 @@ async function ready(route) {
         await delay(100, undefined, { signal });
         policy = await inspect(route, path);
     }
-    assert.deepEqual(policy, { id, name: "Retro Games", membership: { version: 1, direct: true } });
+    assert.deepEqual(policy, {
+        id, name: "Retro Games",
+        branding: { version: 1, description: "A community for classic games, hardware and high scores." },
+        membership: { version: 1, direct: true },
+        historyPagination: { version: 1 },
+        messageAttachments: { version: 1 },
+        attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
+    });
 }
 
 async function run() {

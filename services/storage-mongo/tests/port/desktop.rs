@@ -160,6 +160,8 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
             env!("CARGO_BIN_EXE_intercord-mongo"),
         )
         .env("INTERCORD_ID_ISSUER", "https://id.intercord.test")
+        .env("INTERCORD_ATTACHMENT_MAX_BYTES", "1048576")
+        .env("INTERCORD_ATTACHMENT_MAX_FILES", "2")
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
     host.configure(&mut cmd);

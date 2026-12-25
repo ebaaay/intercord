@@ -43,6 +43,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) nonce: &'a str,
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
+    pub(super) max_files: usize,
     pub(super) slowmode_seconds: u32,
     pub(super) bypass_slowmode: bool,
 }
@@ -423,6 +424,7 @@ impl Store<'_> {
             nonce,
             content,
             attachments,
+            max_files,
             slowmode_seconds,
             bypass_slowmode,
         } = request;
@@ -464,6 +466,9 @@ impl Store<'_> {
             return Ok(Ok(json!({"ok":true,"message":msg,"replay":true})));
         }
 
+        if attachments.len() > max_files {
+            return Ok(Err(Failure::Invalid));
+        }
         let now = DateTime::now();
         let mut recent = self.scope_filter();
         recent.insert("_id.channel", channel);

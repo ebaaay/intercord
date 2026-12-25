@@ -222,6 +222,7 @@ impl Grant {
 
 struct Worker<'a> {
     store: Store<'a>,
+    attachment_limits: config::AttachmentLimits,
     // Never persist sessions. A worker restart requires a fresh assertion.
     grants: HashMap<[u8; 32], Grant>,
     completed_transfers: HashMap<[u8; 32], TransferReceipt>,
@@ -250,11 +251,15 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     if !valid_member(Member { scope, id: "check" }) {
         return false;
     }
+    let Some(attachment_limits) = config::AttachmentLimits::load() else {
+        return false;
+    };
     let Some(client) = config::connect() else {
         return false;
     };
     let mut worker = Worker {
         store: Store::new(&client, "intercord", scope),
+        attachment_limits,
         grants: HashMap::new(),
         completed_transfers: HashMap::new(),
     };
@@ -876,7 +881,10 @@ impl Worker<'_> {
                 let direct = self.store.ready().map_err(|_| Failure::Unavailable)?;
                 Ok(json!({"ok":true, "origin":self.store.scope.origin,
                     "communityId":self.store.scope.community_id, "direct":direct,
-                    "historyPagination":1, "messageAttachments":1}))
+                    "historyPagination":1, "messageAttachments":1,
+                    "attachmentLimits":{"version":1,
+                        "maxFileBytes": self.attachment_limits.max_file_bytes,
+                        "maxFilesPerMessage": self.attachment_limits.max_files_per_message}}))
             }
             Command::Settings {} => {
                 let settings = self.store.settings()?;
@@ -1232,6 +1240,7 @@ impl Worker<'_> {
                             nonce: &nonce,
                             content: &content,
                             attachments: &attachments,
+                            max_files: self.attachment_limits.max_files_per_message,
                             slowmode_seconds: entry.slowmode_seconds,
                             bypass_slowmode: grant.member == owner
                                 || roles::administrator(&config, Some((&grant.member, grant.revision))),

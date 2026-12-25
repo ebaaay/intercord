@@ -1,3 +1,4 @@
+import { parseAttachmentLimits } from "./attachment";
 import { parseAddress, parseBranding, parseDiscovery, parseMetadata } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
@@ -49,9 +50,15 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
+    let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
+    if (record(metadata) && "attachmentLimits" in metadata) {
+        if (!messageAttachments) throw new Error("Unsupported attachment limits");
+        attachmentLimits = parseAttachmentLimits(metadata.attachmentLimits);
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
-        ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments }
+        ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
+        ...attachmentLimits && { attachmentLimits }
     };
 }
