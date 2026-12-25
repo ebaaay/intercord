@@ -42,7 +42,7 @@ validate its recorded digest and bound the decoded dimensions. Closing the
 gallery or leaving the conversation releases the preview. Other attachments
 remain available through the download control. Object storage, retention of
 unused uploads, a dedicated media gallery, server-generated thumbnails and
-embeds remain open.
+embeds remain open. The private object-directory backend is now available for new uploads when the operator configures `INTERCORD_ATTACHMENT_OBJECT_DIR`.
 
 ## Priority order
 

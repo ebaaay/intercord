@@ -1,14 +1,19 @@
-use super::{corrupt, valid_id, ClientSession, Failure, MongoResult, Reply, Store, Worker};
+use super::{
+    attachment_objects::AttachmentObjects, corrupt, valid_id, ClientSession, Failure, MongoResult,
+    Reply, Store, Worker,
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mongodb::bson::{doc, DateTime, Document};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
 const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
+const OBJECT_STORAGE: &str = "object-v1";
 
 pub(super) struct UploadRequest {
     pub(super) channel: String,
@@ -67,7 +72,7 @@ fn attachment_id(value: &str) -> bool {
     value.strip_prefix("att-").is_some_and(digest_text)
 }
 
-fn digest_text(value: &str) -> bool {
+pub(super) fn digest_text(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
@@ -287,14 +292,13 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
             .store
             .read(s, "attachments", attachment_key.clone())?
         {
-            let identical = row.get_str("nonce") == Ok(nonce.as_str())
+            let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
                 && row.get_str("channel") == Ok(channel.as_str())
                 && row.get_str("author") == Ok(grant.member.as_str())
                 && row.get_str("filename") == Ok(filename.as_str())
                 && row.get_str("contentType") == Ok(content_type.as_str())
-                && row.get_str("data") == Ok(encoded.as_str())
                 && row.get_str("sha256") == Ok(digest.as_str());
-            if !identical {
+            if !same_metadata {
                 return if receipt.is_some() {
                     Err(super::corrupt())
                 } else {
@@ -304,11 +308,19 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
             if row.get_bool("revoked").map_err(|_| super::corrupt())? {
                 return Ok(Err(Failure::Denied));
             }
+            let data = stored_data(&row, worker.attachment_objects.as_ref())?;
+            if data != encoded {
+                return if receipt.is_some() {
+                    Err(super::corrupt())
+                } else {
+                    Ok(Err(Failure::Conflict))
+                };
+            }
             if receipt.is_none() {
                 write_receipt(s)?;
             }
             return Ok(Ok(
-                json!({"ok":true,"attachment":attachment_value(&row)?,"replay":true}),
+                json!({"ok":true,"attachment":attachment_value(&row, &data)?,"replay":true}),
             ));
         }
         if receipt.is_some() {
@@ -319,7 +331,7 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
         }
         let collection = worker.store.db.collection::<Document>("attachments");
         let now = DateTime::now();
-        let row = doc! {
+        let mut row = doc! {
             "_id": attachment_key,
             "channel": &channel,
             "nonce": &nonce,
@@ -328,14 +340,19 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
             "contentType": &content_type,
             "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
             "sha256": &digest,
-            "data": &encoded,
             "createdAt": now,
             "revoked": false
         };
+        if let Some(objects) = &worker.attachment_objects {
+            objects.put(&digest, &bytes).map_err(object_unavailable)?;
+            row.insert("storage", OBJECT_STORAGE);
+        } else {
+            row.insert("data", &encoded);
+        }
         collection.insert_one(row.clone()).session(&mut *s).run()?;
         write_receipt(s)?;
         Ok(Ok(
-            json!({"ok":true,"attachment":attachment_value(&row)?,"replay":false}),
+            json!({"ok":true,"attachment":attachment_value(&row, &encoded)?,"replay":false}),
         ))
     })
 }
@@ -364,11 +381,39 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
         )? {
             return Ok(Err(Failure::Denied));
         }
-        Ok(Ok(json!({"ok":true,"attachment":attachment_value(&row)?})))
+        let data = stored_data(&row, worker.attachment_objects.as_ref())?;
+        Ok(Ok(
+            json!({"ok":true,"attachment":attachment_value(&row, &data)?}),
+        ))
     })
 }
 
-fn attachment_value(row: &Document) -> super::MongoResult<serde_json::Value> {
+fn object_unavailable(_: std::io::Error) -> super::Error {
+    super::Error::custom(super::StoreError::Unavailable)
+}
+
+fn stored_data<'a>(
+    row: &'a Document,
+    objects: Option<&AttachmentObjects>,
+) -> MongoResult<Cow<'a, str>> {
+    if !row.contains_key("storage") {
+        return row
+            .get_str("data")
+            .map(Cow::Borrowed)
+            .map_err(|_| corrupt());
+    }
+    if row.get_str("storage") != Ok(OBJECT_STORAGE) || row.contains_key("data") {
+        return Err(corrupt());
+    }
+    let digest = row.get_str("sha256").map_err(|_| corrupt())?;
+    let size =
+        usize::try_from(row.get_i64("size").map_err(|_| corrupt())?).map_err(|_| corrupt())?;
+    let store = objects.ok_or_else(|| super::Error::custom(super::StoreError::Unavailable))?;
+    let bytes = store.get(digest, size).map_err(object_unavailable)?;
+    Ok(Cow::Owned(STANDARD.encode(bytes)))
+}
+
+fn attachment_value(row: &Document, data: &str) -> super::MongoResult<serde_json::Value> {
     Ok(json!({
         "id": row.get_document("_id").map_err(|_| super::corrupt())?.get_str("attachment").map_err(|_| super::corrupt())?,
         "channelId": row.get_str("channel").map_err(|_| super::corrupt())?,
@@ -376,7 +421,7 @@ fn attachment_value(row: &Document) -> super::MongoResult<serde_json::Value> {
         "contentType": row.get_str("contentType").map_err(|_| super::corrupt())?,
         "size": row.get_i64("size").map_err(|_| super::corrupt())?,
         "sha256": row.get_str("sha256").map_err(|_| super::corrupt())?,
-        "data": row.get_str("data").map_err(|_| super::corrupt())?,
+        "data": data,
         "createdAt": super::chat::timestamp(*row.get_datetime("createdAt").map_err(|_| super::corrupt())?)?
     }))
 }
@@ -446,7 +491,7 @@ mod tests {
         };
 
         assert_eq!(
-            attachment_value(&row).unwrap(),
+            attachment_value(&row, &stored_data(&row, None).unwrap()).unwrap(),
             json!({
                 "id": &id,
                 "channelId": "general",
@@ -461,10 +506,10 @@ mod tests {
 
         let mut missing = row.clone();
         missing.remove("sha256");
-        assert!(attachment_value(&missing).is_err());
+        assert!(attachment_value(&missing, "aGVsbG8=").is_err());
 
         let mut wrong_type = row;
         wrong_type.insert("size", "five");
-        assert!(attachment_value(&wrong_type).is_err());
+        assert!(attachment_value(&wrong_type, "aGVsbG8=").is_err());
     }
 }

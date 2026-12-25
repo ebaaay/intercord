@@ -93,6 +93,10 @@ impl Fixture {
             server: None,
         };
         fs::create_dir(fixture.dir.join("data")).unwrap();
+        DirBuilder::new()
+            .mode(0o700)
+            .create(fixture.dir.join("objects"))
+            .unwrap();
         secret(&fixture.dir.join("key"), &random());
         fixture.start();
         fixture.initialize();
@@ -283,7 +287,8 @@ impl Fixture {
     pub fn configure(&self, cmd: &mut Command) {
         cmd.env("INTERCORD_MONGO_URI_FILE", self.dir.join("uri"))
             .env("INTERCORD_ORIGIN", ORIGIN)
-            .env("INTERCORD_COMMUNITY_ID", COMMUNITY);
+            .env("INTERCORD_COMMUNITY_ID", COMMUNITY)
+            .env("INTERCORD_ATTACHMENT_OBJECT_DIR", self.dir.join("objects"));
     }
 
     pub fn stop(&mut self) {
