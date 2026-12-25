@@ -402,3 +402,27 @@
     margin: 6px 0 0;
     white-space: pre-wrap;
 }
+
+.ic-attachment-controls,
+.ic-attachment-list li {
+    align-items: center;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-attachment-list {
+    display: grid;
+    gap: 4px;
+    list-style: none;
+    margin: 4px 0 8px;
+    padding: 0;
+}
+
+.ic-history .ic-attachment-list {
+    margin-inline-start: 72px;
+}
+
+.ic-attachment-list bdi {
+    overflow-wrap: anywhere;
+}

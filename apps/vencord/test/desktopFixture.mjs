@@ -70,7 +70,8 @@ function fixture(t, options = {}) {
         for (const [token, owner] of sessions) if (owner === member) sessions.delete(token);
     }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
-        ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination } };
+        ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
+        ...options.messageAttachments && { messageAttachments: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
     let counter = 16;
@@ -390,6 +391,7 @@ function fixture(t, options = {}) {
             }
         }
         const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
+        if (options.messageAttachments && historyPath && method === "POST") return options.messageAttachments(body, member);
         if (options.historyPagination === true && historyPath && method === "GET") {
             if (options.historyStatus) return error(options.historyStatus);
             if (!options.historyPage) return error(400);

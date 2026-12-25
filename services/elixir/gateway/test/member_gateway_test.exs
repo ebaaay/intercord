@@ -2648,6 +2648,75 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert Task.await(task).status == 503
   end
 
+  test "member message attachments are checked against the post and projected only to opted-in history" do
+    author = "m_" <> random()
+    token = encode(:crypto.strong_rand_bytes(32))
+    session = sha(token)
+    id = "att-" <> String.duplicate("a", 64)
+    meta = %{"id" => id, "filename" => "memo.txt", "contentType" => "text/plain", "size" => 5,
+             "sha256" => sha("hello")}
+    message = member_message(1, author, %{"content" => "", "attachments" => [meta]})
+    data = %{"attachments" => [id], "content" => "", "nonce" => "message-1"}
+
+    for {reply, expected} <- [
+          {message, 200},
+          {put_in(message["attachments"], [Map.put(meta, "data", "aGVsbG8=")]), 503},
+          {put_in(message["attachments"], [%{meta | "id" => "att-" <> String.duplicate("b", 64)}]), 503}
+        ] do
+      sent = Task.async(fn -> post(auth(token), @messages, Jason.encode!(data)) end)
+      answer(%{"op" => "auth", "session" => session}, active(author))
+      command = Map.merge(data, %{"op" => "post", "channel" => "general", "session" => session})
+      answer(command, %{message: reply, replay: false})
+      response = Task.await(sent)
+      assert response.status == expected
+      if expected == 200, do: assert(json_response(response, 200) == message)
+    end
+
+    duplicate = Task.async(fn ->
+      post(auth(token), @messages, Jason.encode!(%{data | "attachments" => [id, id]}))
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(author))
+    assert Task.await(duplicate).status == 422
+    refute_received {:"$gen_call", _, _}
+
+    upload_body = %{
+      "channel" => "general", "nonce" => "upload-1", "filename" => "memo.txt",
+      "contentType" => "text/plain", "data" => "aGVsbG8=", "scoped" => true
+    }
+
+    path = @community <> "/attachments"
+    assert post(auth(token), path, Jason.encode!(%{upload_body | "scoped" => false})).status == 422
+    refute_received {:"$gen_call", _, _}
+    pending = Task.async(fn -> post(auth(token), path, Jason.encode!(upload_body)) end)
+    upload_command = Map.merge(upload_body, %{"op" => "attachment_upload", "session" => session})
+    upload_response = Map.merge(meta, %{
+      "data" => "aGVsbG8=", "channelId" => "general",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    })
+    answer(upload_command, %{attachment: upload_response, replay: false})
+    assert Task.await(pending) |> json_response(200) == %{"attachment" => upload_response}
+
+    legacy = message |> Map.delete("attachments") |> Map.put("content", "[Attachment]")
+
+    for {suffix, expected} <- [{"?limit=50", legacy}, {"?limit=50&attachments=1", message}] do
+      pending = Task.async(fn -> get(auth(token), @messages <> suffix) end)
+
+      answer(%{"op" => "history_page", "session" => session, "channel" => "general"}, %{
+        members: [author],
+        authors: [author],
+        messages: [message],
+        nextBefore: nil
+      })
+
+      assert Task.await(pending) |> json_response(200) == %{
+               "messages" => [expected],
+               "authors" => [author],
+               "nextCursor" => nil
+             }
+    end
+  end
+
   test "member history pages are authenticated, cursor-bound and return page authors without the active roster",
        %{config: config} do
     alice = "m_" <> random()

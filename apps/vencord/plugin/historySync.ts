@@ -1,4 +1,12 @@
-import type { Message } from "./chat";
+import type { AttachmentReference, Message } from "./chat";
+
+function sameAttachments(previous: AttachmentReference[] = [], next: AttachmentReference[] = []) {
+    return previous.length === next.length && previous.every((item, index) => {
+        const other = next[index];
+        return item.id === other.id && item.filename === other.filename &&
+            item.contentType === other.contentType && item.size === other.size && item.sha256 === other.sha256;
+    });
+}
 
 // A page and a write acknowledgement may arrive in either order. A successful
 // page is authoritative, even when its contents are identical to the last one.
@@ -96,7 +104,8 @@ export function refreshHistory(old: Message[] | undefined, page: Message[], expa
         const next = rows[i];
         return m === next || m.id === next.id && m.discordId === next.discordId && m.authorId === next.authorId &&
             m.createdAt === next.createdAt && m.editedAt === next.editedAt &&
-            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content;
+            m.replyTo === next.replyTo && m.parentDeleted === next.parentDeleted && m.content === next.content &&
+            sameAttachments(m.attachments, next.attachments);
     }) ? old : rows;
 }
 

@@ -17,17 +17,19 @@ import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
 
-import { api as Native, directoryLive, forum as ForumApi, live, type OwnershipState } from "./api";
+import { api as Native, attachmentApi, directoryLive, forum as ForumApi, live, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import { canPost, type Channel, type Member, type Message } from "./chat";
 import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, type ForumThread, type ForumThreadDetail, type ForumVisibility } from "./forum";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
+import { AttachmentDownload, type LoadAttachment } from "./MessageAttachments";
+import { MAX_ATTACHMENT_BYTES, MAX_MESSAGE_ATTACHMENTS, readAttachmentFile } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import {
-    changeDraft, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
-    type ChannelDrafts, type Draft, type DraftChange, type SendDraft
+    changeDraft, changeDraftAttachments, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
+    uploadDraftAttachments, type ChannelDrafts, type Draft, type DraftAttachment, type DraftChange, type SendDraft
 } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
@@ -70,6 +72,7 @@ type Room = {
     ownershipChanged?: () => void;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<() => void>;
+    attachmentReceipts?: WeakMap<DraftAttachment, string>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
 
@@ -113,7 +116,8 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     items.at(next % items.length)?.focus();
 }
 
-function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory, beginDelete }: Room) {
+function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
+    attachmentReceipts, beginDelete }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
     const [older, setOlder] = useState<"idle" | "loading" | "failed" | "end">("idle");
@@ -314,10 +318,26 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
     function refresh() {
         pollNow.current();
     }
-    function send({ text, reply, failedNonce }: Draft, nonce: string) {
+    function send({ text, reply, failedNonce, attachments }: Draft, nonce: string) {
         return sync.write(
             async () => {
-                const saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
+                let saved: Message;
+                if (attachments?.length) {
+                    if (!attachmentApi || !session || !attachmentReceipts) throw new Error("Member visit required");
+                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
+                        const data = await readAttachmentFile(file);
+                        if (!viewOpen.current) throw new Error("Channel view is closed");
+                        const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
+                            data, nonce: uploadNonce, filename: file.name, contentType: file.type || "application/octet-stream"
+                        }, session.visit);
+                        return uploaded.id;
+                    });
+                    if (!viewOpen.current) throw new Error("Channel view is closed");
+                    saved = await attachmentApi.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
+                        undefined, undefined, session.visit, files);
+                } else {
+                    saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
+                }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();
                     throw new Error("Unexpected sender");
@@ -367,7 +387,7 @@ function groupingRecord(message: Message) {
     };
 }
 
-function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder }: {
+function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder, loadAttachment }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
     find: FindMessages;
     ids: ViewIds;
@@ -375,6 +395,7 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
     actions: ComponentProps<typeof DiscordMessage>["actions"];
     messages: Message[]; channel: Channel; people: Member[]; filter: string; authorId?: string;
     older: ReturnType<typeof useHistory>["older"]; loadOlder: ReturnType<typeof useHistory>["loadOlder"];
+    loadAttachment?: LoadAttachment;
 }) {
     const viewport = useRef<ScrollerBaseRef>(null);
     const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
@@ -449,6 +470,9 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent}
                         parentMember={parent && authors.get(parent.authorId)} />
+                    {loadAttachment && message.attachments && <ul className="ic-attachment-list" aria-label="Attachments">
+                        {message.attachments.map(file => <AttachmentDownload key={file.id} file={file} load={loadAttachment} />)}
+                    </ul>}
                 </div>;
             })}
             <div ref={tail} aria-hidden style={{ height: 1, flexShrink: 0 }} />
@@ -512,6 +536,8 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLElement>(null);
     const [sentCount, setSentCount] = useState(0);
+    const [fileError, setFileError] = useState(false);
+    const picker = useRef<HTMLInputElement>(null);
     const previous = useRef({ sending, sentCount });
     const busy = useRef(false);
     useLayoutEffect(() => {
@@ -524,11 +550,14 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         else if (restore) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [sending, sentCount]);
     const canSend = server.canSend && canPost(channel);
+    const canAttach = canSend && !!session && !!server.messageAttachments && !!attachmentApi && channel.canSend === true;
+    const files = draft.attachments ?? [];
     const remaining = 2000 - Array.from(text).length;
-    const ready = canSend && !!text.trim() && remaining >= 0 && !sending;
+    const ready = canSend && (files.length ? canAttach : !!text.trim()) && remaining >= 0 && !sending;
     async function submit() {
         if (!ready || busy.current) return false;
         busy.current = true;
+        setFileError(false);
         try {
             if (!await deliverDraft(draft, update, send)) return false;
             sent();
@@ -665,7 +694,35 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
-            Couldn’t confirm delivery. <Button size="small" onClick={submit}>Retry</Button>
+            Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
+        </div>}
+        {canAttach && <div className="ic-attachment-controls">
+            <input hidden type="file" multiple ref={picker} onChange={event => {
+                const selected = Array.from(event.currentTarget.files ?? []);
+                event.currentTarget.value = "";
+                if (busy.current || !selected.length) return;
+                if (files.length + selected.length > MAX_MESSAGE_ATTACHMENTS ||
+                    selected.some(file => file.size < 1 || file.size > MAX_ATTACHMENT_BYTES)) {
+                    setFileError(true);
+                    return;
+                }
+                setFileError(false);
+                const additions = selected.map(file => ({ file, nonce: crypto.randomUUID() }));
+                update(current => changeDraftAttachments(current, [...(current.attachments ?? []), ...additions]));
+            }} />
+            <Button size="small" variant="secondary" disabled={sending || files.length >= MAX_MESSAGE_ATTACHMENTS}
+                onClick={() => picker.current?.click()}>Attach files</Button>
+            {files.length > 0 && <Button size="small" disabled={!ready} onClick={submit}>Send with attachments</Button>}
+            {fileError && <span role="alert">Choose up to four files, each between 1 byte and 8 MiB.</span>}
+            {files.length > 0 && <ul className="ic-attachment-list" aria-label="Selected attachments">
+                {files.map(({ file, nonce }) => <li key={nonce}>
+                    <bdi>{file.name}</bdi>
+                    <Button size="small" variant="secondary" disabled={sending} aria-label={`Remove ${file.name}`} onClick={() => {
+                        setFileError(false);
+                        update(current => changeDraftAttachments(current, (current.attachments ?? []).filter(item => item.nonce !== nonce)));
+                    }}>Remove</Button>
+                </li>)}
+            </ul>}
         </div>}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div inert={sending}>
@@ -763,6 +820,16 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
     const retryFocusScope = useRef<string | undefined>(undefined);
     const scope = JSON.stringify([room.address, server.origin, server.id, channel.id, channel.discordId,
         room.session?.visit, room.session?.memberId]);
+    const loadAttachment: LoadAttachment | undefined = room.session && server.messageAttachments && attachmentApi ? async id => {
+        try {
+            const result = await attachmentApi.attachmentGet(room.address, server.origin, server.id, id, room.session?.visit);
+            if (result.channelId !== channel.id) throw new Error("Attachment is in a different channel");
+            return result;
+        } catch (error) {
+            room.session?.check();
+            throw error;
+        }
+    } : undefined;
     const bindHistoryAlert = useMemo(() => (node: HTMLDivElement | null) => {
         // Capture ownership while the old Retry is still attached.
         retryFocusScope.current = !node && historyAlert.current?.contains(document.activeElement) ? scope : undefined;
@@ -817,7 +884,7 @@ function Conversation({ markRead, room, draft, update, expanded, toggle, restore
                 </div>}
                 {messages ? <Transcript ids={ids} markRead={markRead} record={record} find={setFilter} actions={actions} messages={messages} channel={channel}
                     people={people} filter={filter} authorId={typeof query === "string" ? undefined : query.authorId}
-                    older={older} loadOlder={loadOlder} />
+                    older={older} loadOlder={loadOlder} loadAttachment={loadAttachment} />
                     : <div className="ic-loading" role="status">{!offline && "Loading messages…"}</div>}
                 <Composer room={room} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
@@ -1228,6 +1295,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const [ownership, setOwnership] = useState<OwnershipView>();
     const ownershipGeneration = useRef(0);
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
+    const attachmentReceipts = useMemo(() => new WeakMap<DraftAttachment, string>(), []);
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
@@ -1403,7 +1471,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership, ownershipChanged: refreshOwnership,
+                ownership, ownershipChanged: refreshOwnership, attachmentReceipts,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {
                     if (!current || current.owners.get(draftKey) !== owner) return current;

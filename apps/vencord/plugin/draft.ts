@@ -1,11 +1,17 @@
 import type { Channel, Message } from "./chat";
 
+export interface DraftAttachment {
+    file: File;
+    nonce: string;
+}
+
 export interface Draft {
     text: string;
     reply?: Message;
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
+    attachments?: DraftAttachment[];
 }
 
 export type DraftChange = Draft | ((current: Draft) => Draft);
@@ -47,7 +53,35 @@ export function updateChannelDraft(drafts: Map<string, Draft>, channel: string, 
 export function changeDraft(draft: Draft, text: string, reply?: Message): Draft {
     if (draft.sending || (text === draft.text && draft.reply?.id === reply?.id &&
         draft.reply?.discordId === reply?.discordId)) return draft;
-    return { text, reply, plain: draft.plain };
+    return { text, reply, plain: draft.plain, ...draft.attachments && { attachments: draft.attachments } };
+}
+
+export function changeDraftAttachments(draft: Draft, attachments: DraftAttachment[]): Draft {
+    if (draft.sending) return draft;
+    const next: Draft = { ...draft, attachments };
+    delete next.failedNonce;
+    if (!attachments.length) delete next.attachments;
+    return next;
+}
+
+export async function uploadDraftAttachments(
+    files: DraftAttachment[],
+    receipts: WeakMap<DraftAttachment, string>,
+    open: () => boolean,
+    upload: (entry: DraftAttachment) => Promise<string>
+) {
+    const ids: string[] = [];
+    for (const file of files) {
+        if (!open()) throw new Error("Channel view is closed");
+        let id = receipts.get(file);
+        if (id === undefined) {
+            id = await upload(file);
+            receipts.set(file, id);
+        }
+        ids.push(id);
+    }
+    if (!open()) throw new Error("Channel view is closed");
+    return ids;
 }
 
 // A failed native editor must keep its working textarea, not its sent payload.

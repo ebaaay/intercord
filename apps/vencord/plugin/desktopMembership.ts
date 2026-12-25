@@ -1,4 +1,4 @@
-import { allowedAttachmentUpload, validAttachmentId } from "./attachment";
+import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "./attachment";
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, parseMemberHistoryPath, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
@@ -80,7 +80,15 @@ export function allowedMemberRequest(communityId: string, method: MemberRequest[
     }
     if (path === base + "/channels") return false;
     if (/^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path)) {
-        return method === "POST" && record(body) && !("replyTo" in body);
+        if (method !== "POST" || !record(body) || "replyTo" in body) return false;
+        if (!("attachments" in body)) return true;
+        try {
+            parseAttachmentIds(body.attachments);
+            return Object.keys(body).length === 3 && typeof body.content === "string" &&
+                typeof body.nonce === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.nonce);
+        } catch {
+            return false;
+        }
     }
     const forum = parseMemberForumRequest(communityId, method, path, body);
     return (forum === "forum-post" || forum === "forum-reply") && method === "POST" ||

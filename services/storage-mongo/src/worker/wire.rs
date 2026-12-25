@@ -235,6 +235,8 @@ pub(super) enum Command {
         channel: String,
         nonce: String,
         content: String,
+        #[serde(default)]
+        attachments: Vec<String>,
     },
     History {
         session: Digest,
@@ -256,6 +258,8 @@ pub(super) enum Command {
         #[serde(rename = "contentType")]
         content_type: String,
         data: String,
+        #[serde(default)]
+        scoped: bool,
     },
     #[serde(rename = "attachment_get")]
     AttachmentGet {

@@ -1,12 +1,59 @@
-use super::{valid_id, Failure, Reply, Worker};
+use super::{corrupt, valid_id, ClientSession, Failure, MongoResult, Reply, Store, Worker};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mongodb::bson::{doc, DateTime, Document};
+use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
 const MAX_CONTENT_TYPE: usize = 128;
+pub(super) const MAX_REFERENCES: usize = 4;
+
+pub(super) struct UploadRequest {
+    pub(super) channel: String,
+    pub(super) nonce: String,
+    pub(super) filename: String,
+    pub(super) content_type: String,
+    pub(super) data: String,
+    pub(super) scoped: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Reference {
+    pub(super) id: String,
+    filename: String,
+    content_type: String,
+    size: i64,
+    sha256: String,
+}
+
+impl Reference {
+    pub(super) fn from_document(row: &Document) -> MongoResult<Self> {
+        let id = row.get_str("id").map_err(|_| corrupt())?;
+        let filename = row.get_str("filename").map_err(|_| corrupt())?;
+        let content_type = row.get_str("contentType").map_err(|_| corrupt())?;
+        let size = row.get_i64("size").map_err(|_| corrupt())?;
+        let sha256 = row.get_str("sha256").map_err(|_| corrupt())?;
+        if row.len() != 5
+            || !attachment_id(id)
+            || !digest_text(sha256)
+            || !valid_text(filename, MAX_FILENAME)
+            || !valid_text(content_type, MAX_CONTENT_TYPE)
+            || !(1..=MAX_BYTES as i64).contains(&size)
+        {
+            return Err(corrupt());
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            filename: filename.to_owned(),
+            content_type: content_type.to_owned(),
+            size,
+            sha256: sha256.to_owned(),
+        })
+    }
+}
 
 fn valid_text(value: &str, max: usize) -> bool {
     !value.is_empty()
@@ -17,17 +64,71 @@ fn valid_text(value: &str, max: usize) -> bool {
 }
 
 fn attachment_id(value: &str) -> bool {
-    value.len() == 68
-        && value.starts_with("att-")
-        && value[4..]
+    value.strip_prefix("att-").is_some_and(digest_text)
+}
+
+fn digest_text(value: &str) -> bool {
+    value.len() == 64
+        && value
             .bytes()
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn key(worker: &Worker<'_>, id: &str) -> Document {
-    let mut value = super::rows::key(worker.store.scope);
+pub(super) fn valid_references(ids: &[String]) -> bool {
+    ids.len() <= MAX_REFERENCES
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(index, id)| attachment_id(id) && !ids[..index].contains(id))
+}
+
+fn key(store: &Store<'_>, id: &str) -> Document {
+    let mut value = super::rows::key(store.scope);
     value.insert("attachment", id);
     value
+}
+
+impl Store<'_> {
+    pub(super) fn attachment_reference(
+        &self,
+        session: &mut ClientSession,
+        id: &str,
+        author: &str,
+        channel: &str,
+    ) -> MongoResult<Option<Document>> {
+        let key = key(self, id);
+        let Some(row) = self
+            .db
+            .collection::<Document>("attachments")
+            .find_one(doc! {"_id": &key})
+            .projection(doc! {
+                "author":1, "channel":1, "revoked":1, "filename":1, "contentType":1, "size":1, "sha256":1
+            })
+            .session(session)
+            .run()?
+        else {
+            return Ok(None);
+        };
+        if !row
+            .get_document("_id")
+            .is_ok_and(|found| found.iter().eq(&key))
+        {
+            return Err(corrupt());
+        }
+        if row.get_str("author").map_err(|_| corrupt())? != author
+            || row.get_str("channel").map_err(|_| corrupt())? != channel
+            || row.get_bool("revoked").map_err(|_| corrupt())?
+        {
+            return Ok(None);
+        }
+        Ok(Some(doc! {
+            "id": id,
+            "filename": row.get_str("filename").map_err(|_| corrupt())?,
+            "contentType": row.get_str("contentType").map_err(|_| corrupt())?,
+            "size": row.get_i64("size").map_err(|_| corrupt())?,
+            "sha256": row.get_str("sha256").map_err(|_| corrupt())?,
+        }))
+    }
 }
 
 fn nonce_key(worker: &Worker<'_>, member: &str, nonce: &str) -> Document {
@@ -42,13 +143,17 @@ fn request_hash(
     filename: &str,
     content_type: &str,
     encoded: &str,
+    scoped: bool,
 ) -> super::MongoResult<String> {
-    let value = serde_json::json!({
+    let mut value = serde_json::json!({
         "channel": channel,
         "filename": filename,
         "contentType": content_type,
         "data": encoded,
     });
+    if scoped {
+        value["scoped"] = json!(true);
+    }
     Ok(hex::encode(Sha256::digest(
         serde_json::to_vec(&value).map_err(|_| super::corrupt())?,
     )))
@@ -63,11 +168,7 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
         return Err(super::corrupt());
     }
     let hash = row.get_str("hash").map_err(|_| super::corrupt())?;
-    if hash.len() != 64
-        || hash
-            .bytes()
-            .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
-    {
+    if !digest_text(hash) {
         return Err(super::corrupt());
     }
     Ok((attachment.to_owned(), hash.to_owned()))
@@ -109,15 +210,15 @@ fn channel_access(
     Ok(permissions & required == required)
 }
 
-pub(super) fn upload(
-    worker: &mut Worker<'_>,
-    session: super::Digest,
-    channel: String,
-    nonce: String,
-    filename: String,
-    content_type: String,
-    encoded: String,
-) -> Reply {
+pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: UploadRequest) -> Reply {
+    let UploadRequest {
+        channel,
+        nonce,
+        filename,
+        content_type,
+        data: encoded,
+        scoped,
+    } = request;
     if !valid_id(&channel)
         || !valid_id(&nonce)
         || !valid_text(&filename, MAX_FILENAME)
@@ -133,8 +234,7 @@ pub(super) fn upload(
         return Err(Failure::Invalid);
     }
     let digest = hex::encode(Sha256::digest(&bytes));
-    let id = format!("att-{digest}");
-    let hash = request_hash(&channel, &filename, &content_type, &encoded)
+    let hash = request_hash(&channel, &filename, &content_type, &encoded, scoped)
         .map_err(|_| Failure::Unavailable)?;
     worker.authorized(session, |s, grant| {
         if !channel_access(
@@ -146,6 +246,22 @@ pub(super) fn upload(
         )? {
             return Ok(Err(Failure::Denied));
         }
+        let id = if scoped {
+            // An upload has its own identity even if another channel or member
+            // uses the same bytes. The content digest is still returned separately.
+            let scope = worker.store.scope;
+            let upload = serde_json::to_vec(&(
+                scope.origin,
+                scope.community_id,
+                &grant.member,
+                &nonce,
+                &hash,
+            ))
+            .map_err(|_| corrupt())?;
+            format!("att-{}", hex::encode(Sha256::digest(upload)))
+        } else {
+            format!("att-{digest}")
+        };
         let nonces = worker.store.db.collection::<Document>("attachment_nonces");
         let nonce_id = nonce_key(worker, &grant.member, &nonce);
         let write_receipt = |session: &mut super::ClientSession| {
@@ -166,7 +282,7 @@ pub(super) fn upload(
                 return Err(super::corrupt());
             }
         }
-        let attachment_key = key(worker, &id);
+        let attachment_key = key(&worker.store, &id);
         if let Some(row) = worker
             .store
             .read(s, "attachments", attachment_key.clone())?
@@ -226,7 +342,10 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
         return Err(Failure::Invalid);
     }
     worker.authorized(session, |s, grant| {
-        let Some(row) = worker.store.read(s, "attachments", key(worker, &id))? else {
+        let Some(row) = worker
+            .store
+            .read(s, "attachments", key(&worker.store, &id))?
+        else {
             return Ok(Err(Failure::Denied));
         };
         if row.get_bool("revoked").map_err(|_| super::corrupt())? {
