@@ -1,0 +1,16 @@
+{
+  "name": "intercord-voice-it",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "bash setup.sh",
+    "start": "bash run.sh",
+    "prove": "bash run.sh --prove",
+    "cleanup-test": "bash cleanup-test.sh",
+    "test": "node --test test/*.test.mjs"
+  }
+}
