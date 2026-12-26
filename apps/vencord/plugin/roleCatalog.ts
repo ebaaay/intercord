@@ -36,8 +36,8 @@ export interface RoleCatalog {
     channels: ChannelOverwrites[];
 }
 
-const MAX_ROLES = 250;
-const MAX_ASSIGNMENTS = 256;
+export const MAX_ROLES = 250;
+export const MAX_ASSIGNMENTS = 256;
 
 // Only what the host enforces today. A switch for anything else would promise
 // something that does not happen. Other stored bits are kept as they are.
@@ -51,7 +51,11 @@ export const rolePermissions = [
     { bit: 21n, channel: true, name: "Speak", detail: "Talk in voice channels." },
     { bit: 40n, channel: false, name: "Time Out Members", detail: "Time out members with a lower role, and moderate forums." },
     { bit: 1n, channel: false, name: "Kick Members", detail: "Remove members with a lower role. They can join again." },
-    { bit: 3n, channel: false, name: "Administrator", detail: "Every permission in every channel, private ones too. Give this only to people you trust." }
+    { bit: 5n, channel: false, name: "Manage Server", detail: "Change the name and description of the server, and who can join." },
+    {
+        bit: 3n, channel: false, name: "Administrator",
+        detail: "All of the above, in every channel, private ones too. Only the owner can manage roles and channels. Give this only to people you trust."
+    }
 ] as const;
 
 export function hasPermission(permissions: string, bit: bigint) {
@@ -74,49 +78,100 @@ export function sameRoles(a: RoleEdits, b: RoleEdits) {
     return plain(a) === plain(b);
 }
 
+// What a merge could not keep of the edits made here.
+export interface Dropped {
+    order: boolean;
+    // The names of deleted roles, and the IDs of members who left.
+    roles: string[];
+    members: string[];
+}
+
+function sameOrder(a: RoleEdits, b: RoleEdits) {
+    const shared = (one: RoleEdits, other: RoleEdits) => one.roles.map(role => role.id).filter(id => other.roles.some(role => role.id === id));
+    return shared(a, b).join() === shared(b, a).join();
+}
+
 // Someone else saved first. Put what was edited here on top of that. If both
 // changed one value, the edit here wins. A role that is gone stays gone.
-export function mergeRoles(before: RoleEdits, mine: RoleEdits, after: RoleEdits): RoleEdits {
-    const byId = (edits: RoleEdits) => new Map(edits.roles.map(role => [role.id, role]));
-    const [old, edited] = [byId(before), byId(mine)];
+// `earlier` has the roles that were read before the edits, then every save whose
+// answer was lost. A value that differs from any of them was edited here.
+export function mergeRoles(earlier: RoleEdits[], mine: RoleEdits, after: RoleEdits): { edits: RoleEdits; dropped: Dropped; } {
+    const versions = (id: string) => earlier.flatMap(edits => edits.roles.find(role => role.id === id) ?? []);
+    const edited = new Map(mine.roles.map(role => [role.id, role]));
     const merged = new Map<string, EditableRole>();
     for (const role of after.roles) {
-        const was = old.get(role.id), now = edited.get(role.id);
-        if (was && !now) continue;
-        if (!was || !now) {
+        const old = versions(role.id), now = edited.get(role.id);
+        // Without `now` it is either new, or it was deleted here.
+        if (!now && old.length) continue;
+        if (!now) {
             merged.set(role.id, role);
             continue;
         }
-        const pick = <K extends keyof EditableRole>(key: K) => now[key] === was[key] ? role[key] : now[key];
-        const flipped = BigInt(now.permissions) ^ BigInt(was.permissions);
+        const pick = <K extends keyof EditableRole>(key: K) => old.some(was => was[key] !== now[key]) ? now[key] : role[key];
+        const flipped = old.reduce((bits, was) => bits | BigInt(was.permissions) ^ BigInt(now.permissions), 0n);
         merged.set(role.id, {
             id: role.id, name: pick("name"), color: pick("color"), hoist: pick("hoist"),
             permissions: String(BigInt(role.permissions) & ~flipped | BigInt(now.permissions) & flipped)
         });
     }
-    const created = mine.roles.filter(role => !old.has(role.id) && !merged.has(role.id));
-    for (const role of created) merged.set(role.id, role);
-    // Keep the order made here only if nobody else added, removed or moved a role.
-    const ids = (edits: RoleEdits) => edits.roles.map(role => role.id);
-    const order = JSON.stringify(ids(before)) === JSON.stringify(ids(after)) ? ids(mine)
-        : [...ids(after).slice(0, -1), ...created.map(role => role.id), "everyone"];
-    const roles = order.flatMap(id => merged.get(id) ?? []);
+    const gone = mine.roles.filter(role => !merged.has(role.id) && earlier[0].roles.some(item => item.id === role.id));
+    for (const role of mine.roles) if (!merged.has(role.id) && !gone.includes(role)) merged.set(role.id, role);
+
+    // Keep the order made here, unless someone else changed the order too. A role
+    // that only the other list has goes below the role that it was below there.
+    const moved = earlier.some(edits => !sameOrder(edits, mine));
+    const theirs = !earlier.some(edits => sameOrder(edits, after));
+    const [first, second] = moved && !theirs ? [mine, after] : [after, mine];
+    const order = first.roles.map(role => role.id).filter(id => merged.has(id));
+    let previous = -1;
+    for (const { id } of second.roles) {
+        if (!merged.has(id)) continue;
+        const index = order.indexOf(id);
+        if (index < 0) order.splice(++previous, 0, id);
+        else previous = index;
+    }
 
     const held = (edits: RoleEdits, member: string) => edits.assignments.find(item => item.member === member);
+    const given = new Set<string>(), left: string[] = [];
     const members = new Set([...after.assignments, ...mine.assignments].map(item => item.member));
     const assignments = Array.from(members).flatMap(member => {
-        const was = held(before, member), now = held(mine, member), current = held(after, member);
+        const now = held(mine, member), current = held(after, member);
+        // Only the same membership. Nothing carries over to a later one.
+        const old = earlier.map(edits => {
+            const was = held(edits, member);
+            return was && was.generation === now?.generation ? was.roleIds : [];
+        });
+        const added = now?.roleIds.filter(id => old.some(ids => !ids.includes(id))) ?? [];
+        for (const id of added) given.add(id);
+        const start = current?.roleIds.filter(id => merged.has(id)) ?? [];
+        if (current && now?.generation !== current.generation) {
+            if (added.length) left.push(member);
+            return [{ ...current, roleIds: start }];
+        }
         const generation = current?.generation ?? now?.generation;
-        if (generation === undefined) return [];
-        const start = current?.roleIds ?? [];
-        // Edits for an earlier membership do not carry over to a new one.
-        const same = now && now.generation === generation;
-        const added = same ? now.roleIds.filter(id => !was?.roleIds.includes(id)) : [];
-        const taken = same ? (was?.roleIds ?? []).filter(id => !now.roleIds.includes(id)) : [];
+        if (!now || generation === undefined) return [];
+        const taken = old.flat().filter(id => !now.roleIds.includes(id));
         const roleIds = Array.from(new Set([...start, ...added])).filter(id => merged.has(id) && !taken.includes(id));
         return roleIds.length || current ? [{ member, generation, roleIds }] : [];
     });
-    return { roles, assignments };
+
+    const touched = (role: EditableRole) => given.has(role.id) || versions(role.id).some(was =>
+        was.name !== role.name || was.color !== role.color || was.hoist !== role.hoist || was.permissions !== role.permissions);
+    return {
+        edits: { roles: order.map(id => merged.get(id)!), assignments },
+        dropped: {
+            order: moved && !sameOrder(mine, { ...after, roles: order.map(id => merged.get(id)!) }),
+            roles: gone.filter(touched).map(role => role.name.trim()), members: left
+        }
+    };
+}
+
+// The entries that a save sends. The host refuses to drop the owner's own
+// entry, so that one stays without roles.
+export function sentAssignments(saved: RoleEdits, edits: RoleEdits, owner: string) {
+    const kept = saved.assignments.find(item => item.member === owner);
+    const list = edits.assignments.filter(item => item.roleIds.length);
+    return kept && !list.some(item => item.member === owner) ? [...list, { ...kept, roleIds: [] }] : list;
 }
 
 function invalid(): never {
@@ -181,8 +236,11 @@ export function serializeRoles({ snapshot, channels }: RoleCatalog, edits: unkno
     if (!record(edits)) return invalid();
     const list = items(edits.roles, MAX_ROLES).map(role => {
         if (typeof role.hoist !== "boolean" || typeof role.name !== "string") return invalid();
+        const id = identifier(role.id), name = role.name.trim();
+        // The host may hold a name that would be refused here. Only a new one is judged.
+        const stored = snapshot.roles.find(item => item.id === id)?.name;
         return {
-            id: identifier(role.id), name: label(role.name.trim()), hoist: role.hoist,
+            id, name: stored !== undefined && name === stored.trim() ? stored : label(name), hoist: role.hoist,
             color: role.color === null ? null : color(role.color), permissions: bits(role.permissions)
         };
     });
@@ -190,10 +248,7 @@ export function serializeRoles({ snapshot, channels }: RoleCatalog, edits: unkno
     if (roles.at(-1)?.id !== "everyone") invalid();
     const known = new Set(roles.map(role => role.id));
     const wanted = unique(items(edits.assignments, 5000).map(item => assignment(item, known)), item => item.member);
-    // The host refuses to drop the owner's own entry, so keep it without roles.
-    const kept = snapshot.assignments.find(item => item.member === actor);
-    if (kept && !wanted.some(item => item.member === actor)) wanted.push({ ...kept, roleIds: [] });
-    const assignments = wanted.filter(item => item.roleIds.length || item.member === actor && kept);
+    const assignments = sentAssignments(snapshot, { roles: [], assignments: wanted }, actor);
     if (assignments.length > MAX_ASSIGNMENTS) invalid();
 
     // An override for a deleted role would make the host refuse the change.

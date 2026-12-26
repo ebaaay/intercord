@@ -426,11 +426,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             },
             ownerRoles() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
-                return bridge.ownerRoles(visit);
+                return bridge.ownerRoles(visit).catch(reconcileSession);
             },
-            replaceRoles(revision: number, edits: RoleEdits) {
-                if (current !== screen) return Promise.resolve({ state: "unauthorized" } as const);
-                return bridge.replaceRoles(visit, revision, edits);
+            async replaceRoles(revision: number, edits: RoleEdits) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.replaceRoles(visit, revision, edits);
+                if (result.state === "unauthorized") check();
+                return result;
             },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));

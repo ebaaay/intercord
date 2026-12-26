@@ -448,6 +448,10 @@ test("the desktop client reads and saves through its own session", async t => {
     await native.observe(event, aliceVisit, "101", address);
     await assert.rejects(native.readSettings(event, aliceVisit), /No member session/);
     assert.deepEqual(await native.saveSettings(event, aliceVisit, 0, stored, "r"), { state: "unauthorized" });
+    assert.deepEqual(await native.replaceRoles(event, aliceVisit, 0, {}), { state: "unauthorized" });
+    for (const revision of [-1, 0.5, 2 ** 53, "0", undefined]) {
+        await assert.rejects(native.replaceRoles(event, aliceVisit, revision, {}), /Invalid role replacement request/);
+    }
     await native.signIn(event, aliceVisit, origin, id);
     await settled();
     await native.join(event, aliceVisit, origin, id);
