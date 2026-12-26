@@ -3,8 +3,8 @@
 use super::{
     apply_timeout, attachment_get, attachment_upload, canonical, command, forum_channels,
     forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_update, hash, kick, post,
-    proof, proof_with_discord, replace_channels, role_replace, Checked, Fixture, Port, COMMUNITY,
-    ORIGIN,
+    proof, proof_with_discord, replace_channels, role_replace, test_nonce, Checked, Fixture, Port,
+    COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -271,7 +271,7 @@ fn not_owner(port: &mut Port, seed: &str, revision: i64, target: &str, transfer_
 fn foreign_session(port: &mut Port, seed: &str) {
     for request in [
         read(seed, "general"),
-        say(seed, "general", "foreign", "foreign"),
+        say(seed, "general", &test_nonce(), "foreign"),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -293,6 +293,9 @@ fn communities_sharing_a_database_stay_separate() {
     seed_second(&db);
     seed_invite(&db, COMMUNITY, "invite-one");
     seed_invite(&db, SECOND, "invite-two");
+    // Named so both communities can use the same nonce.
+    let [n1, n2, n3, n4, n5, s1, s2, s3, o1, c1, t1, r1, u1, f1, f2] =
+        std::array::from_fn(|_| test_nonce());
     let mut one = Port::start(&fixture);
     let mut two = start_second(&fixture);
 
@@ -362,22 +365,22 @@ fn communities_sharing_a_database_stay_separate() {
 
     // The same author, channel and nonce in both: separate messages, sequences
     // and receipts.
-    posted(&mut one, say("ann-1", "general", "n1", "one a"), "msg-1");
-    posted(&mut one, say("bob-1", "general", "n1", "one b"), "msg-2");
-    posted(&mut one, say("ann-1", "general", "n2", "one c"), "msg-3");
-    posted(&mut two, say("ann-2", "general", "n1", "two a"), "msg-1");
-    posted(&mut one, say("ann-1", "general", "n3", "one d"), "msg-4");
-    posted(&mut two, say("bob-2", "general", "n1", "two b"), "msg-2");
-    posted(&mut two, say("ann-2", "news", "n1", "two news"), "msg-1");
+    posted(&mut one, say("ann-1", "general", &n1, "one a"), "msg-1");
+    posted(&mut one, say("bob-1", "general", &n1, "one b"), "msg-2");
+    posted(&mut one, say("ann-1", "general", &n2, "one c"), "msg-3");
+    posted(&mut two, say("ann-2", "general", &n1, "two a"), "msg-1");
+    posted(&mut one, say("ann-1", "general", &n3, "one d"), "msg-4");
+    posted(&mut two, say("bob-2", "general", &n1, "two b"), "msg-2");
+    posted(&mut two, say("ann-2", "news", &n1, "two news"), "msg-1");
     let receipts = |one: &mut Port, two: &mut Port, ann_one: &str, ann_two: &str| {
         for (port, seed, own, other) in [
             (one, ann_one, "one a", "two a"),
             (two, ann_two, "two a", "one a"),
         ] {
-            let reply = port.send(say(seed, "general", "n1", own));
+            let reply = port.send(say(seed, "general", &n1, own));
             assert_eq!(reply["replay"], true, "{reply}");
             assert_eq!(reply["message"]["id"], "msg-1");
-            port.reject(say(seed, "general", "n1", other), "conflict");
+            port.reject(say(seed, "general", &n1, other), "conflict");
         }
     };
     receipts(&mut one, &mut two, "ann-1", "ann-2");
@@ -390,15 +393,15 @@ fn communities_sharing_a_database_stay_separate() {
     contents(&mut two, "bob-2", "general", &["two a", "two b"]);
 
     // Bob's wait in one community does not hold up the other.
-    posted(&mut one, say("bob-1", "slow", "s1", "one slow"), "msg-1");
-    posted(&mut two, say("bob-2", "slow", "s1", "two slow"), "msg-1");
-    one.reject(say("bob-1", "slow", "s2", "again"), "rate_limited");
-    two.reject(say("bob-2", "slow", "s2", "again"), "rate_limited");
-    posted(&mut one, say("ann-1", "slow", "s1", "owner"), "msg-2");
+    posted(&mut one, say("bob-1", "slow", &s1, "one slow"), "msg-1");
+    posted(&mut two, say("bob-2", "slow", &s1, "two slow"), "msg-1");
+    one.reject(say("bob-1", "slow", &s2, "again"), "rate_limited");
+    two.reject(say("bob-2", "slow", &s2, "again"), "rate_limited");
+    posted(&mut one, say("ann-1", "slow", &s1, "owner"), "msg-2");
 
     // Forum threads and files can share IDs too.
     for (port, seed, title) in [(&mut one, "ann-1", "One"), (&mut two, "ann-2", "Two")] {
-        let reply = port.send(forum_post(seed, "help", "t1", title, &["bug"], title));
+        let reply = port.send(forum_post(seed, "help", &t1, title, &["bug"], title));
         assert_eq!(reply["ok"], true, "{reply}");
     }
     let threads = [
@@ -416,16 +419,16 @@ fn communities_sharing_a_database_stay_separate() {
     let upload = |seed, nonce, data| {
         attachment_upload(seed, "general", nonce, "hello.txt", "text/plain", data)
     };
-    let shared_file = one.send(upload("ann-1", "f1", "aGVsbG8="));
+    let shared_file = one.send(upload("ann-1", &f1, "aGVsbG8="));
     assert_eq!(
-        two.send(upload("ann-2", "f1", "aGVsbG8="))["attachment"]["id"],
+        two.send(upload("ann-2", &f1, "aGVsbG8="))["attachment"]["id"],
         shared_file["attachment"]["id"]
     );
-    let only_one = one.send(upload("ann-1", "f2", "b25lIG9ubHk="))["attachment"]["id"]
+    let only_one = one.send(upload("ann-1", &f2, "b25lIG9ubHk="))["attachment"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    let mut borrowed = say("ann-2", "general", "borrowed", "file");
+    let mut borrowed = say("ann-2", "general", &test_nonce(), "file");
     borrowed["attachments"] = json!([only_one]);
     two.reject(borrowed, "invalid");
     two.reject(attachment_get("ann-2", &only_one), "denied");
@@ -470,7 +473,7 @@ fn communities_sharing_a_database_stay_separate() {
     );
     assert_eq!(one.send(consent("cara-1", 1))["ok"], true);
     not_owner(&mut one, "ann-1", 1, &cara_one, 1);
-    one.reject(say("ann-1", "slow", "s3", "waits now"), "rate_limited");
+    one.reject(say("ann-1", "slow", &s3, "waits now"), "rate_limited");
 
     // Bob uses each owner-only action, and the first community changes in
     // every way the second could notice.
@@ -483,20 +486,20 @@ fn communities_sharing_a_database_stay_separate() {
         one.send(role_replace("bob-1", 1, writers, json!([]))),
         json!({"ok":true,"revision":2})
     );
-    one.reject(say("cara-1", "general", "c1", "no role"), "denied");
+    one.reject(say("cara-1", "general", &c1, "no role"), "denied");
     // Removing "news" and creating "old" is the reverse of the second.
     assert_eq!(
         one.send(replace_channels("bob-1", 2, catalog(0, &["old"]))),
         json!({"ok":true,"revision":3})
     );
-    posted(&mut one, say("ann-1", "slow", "s3", "no wait"), "msg-3");
-    posted(&mut one, say("bob-1", "old", "o1", "one old"), "msg-1");
-    let mut with_file = say("ann-1", "general", "n4", "one e");
+    posted(&mut one, say("ann-1", "slow", &s3, "no wait"), "msg-3");
+    posted(&mut one, say("bob-1", "old", &o1, "one old"), "msg-1");
+    let mut with_file = say("ann-1", "general", &n4, "one e");
     with_file["attachments"] = json!([only_one]);
     posted(&mut one, with_file, "msg-5");
     for request in [
-        forum_reply("ann-1", &thread_one, "r1", "reply"),
-        forum_update("bob-1", &thread_one, "u1", Some(true), Some(true), None),
+        forum_reply("ann-1", &thread_one, &r1, "reply"),
+        forum_update("bob-1", &thread_one, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
     ] {
@@ -549,7 +552,7 @@ fn communities_sharing_a_database_stay_separate() {
     not_owner(&mut two, "bob-4", 2, &cara_two, 0);
     assert_eq!(one.send(owned("roles", "bob-3"))["revision"], 3);
     receipts(&mut one, &mut two, "ann-3", "ann-4");
-    two.reject(say("bob-4", "slow", "s2", "again"), "rate_limited");
+    two.reject(say("bob-4", "slow", &s2, "again"), "rate_limited");
     two.reject(attachment_get("ann-4", &only_one), "denied");
     let mut seen = one.send(forum_thread("ann-3", &thread_one));
     assert_eq!(seen["thread"]["title"], "One", "{seen}");
@@ -560,8 +563,8 @@ fn communities_sharing_a_database_stay_separate() {
     // the first.
     keep_proofs(&db);
     let first = snapshot(&fixture, &db, COMMUNITY);
-    posted(&mut two, say("ann-4", "slow", "s3", "owner"), "msg-2");
-    posted(&mut two, say("cara-4", "general", "c1", "two c"), "msg-3");
+    posted(&mut two, say("ann-4", "slow", &s3, "owner"), "msg-2");
+    posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-3");
     assert_eq!(
         two.send(role_replace("ann-4", 2, json!([]), json!([]))),
         json!({"ok":true,"revision":3})
@@ -576,7 +579,7 @@ fn communities_sharing_a_database_stay_separate() {
 
     // The new owner of the first community can also pass it on.
     let second = snapshot(&fixture, &db, SECOND);
-    posted(&mut one, say("ann-3", "general", "n5", "one f"), "msg-6");
+    posted(&mut one, say("ann-3", "general", &n5, "one f"), "msg-6");
     assert_eq!(one.send(transfer("bob-3", &cara_one, 1))["revision"], 2);
     assert_eq!(one.send(consent("ann-3", 2))["ok"], true);
     not_owner(&mut one, "bob-3", 3, &ann, 2);
