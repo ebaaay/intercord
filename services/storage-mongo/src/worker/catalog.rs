@@ -134,7 +134,8 @@ pub(super) fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Chan
     .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
 }
 
-pub(super) fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+/// Whether a member may write in a forum.
+pub(super) fn can_post_forum(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),
@@ -151,7 +152,8 @@ pub(super) fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &st
 /// Whether a member may post messages in a channel. Both directories use this,
 /// and it must say what the `post` command does.
 pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
-    channel.kind == "text" && can_send(config, grant, owner, &channel.id)
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
 }
 
 /// Whether a voice seat may listen, and whether it may also speak.
@@ -355,7 +357,7 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
                 value["latestMessageId"] =
                     json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
             } else {
-                value["canPost"] = json!(can_send(&config, grant, owner, &channel.id));
+                value["canPost"] = json!(can_post_forum(&config, grant, owner, &channel.id));
                 value["canModerate"] = json!(can_moderate);
             }
             if let Some(forum) = &channel.forum {

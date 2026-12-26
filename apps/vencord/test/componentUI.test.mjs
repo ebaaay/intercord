@@ -249,6 +249,54 @@ test("recorded ownership consent only hides the action for its own revision", as
     assert.equal(ui.button("Consent to ownership"), undefined);
 });
 
+test("the composer in an announcement channel follows the host's answer", () => {
+    const { ui, room } = setup();
+    const { Composer } = ui.load("Composer.tsx", "Composer");
+    const show = channel => ui.render(Composer, {
+        room: room({ id: "news", name: "news", type: "announcement", ...channel }), people: [], draft: { text: "", plain: true },
+        update() {}, send() {}, sent() {}
+    });
+    show({ canSend: true });
+    assert.equal(ui.all(({ type }) => type === "textarea").length, 1);
+    assert.doesNotMatch(ui.text(), /You don’t have permission/);
+    for (const canSend of [false, undefined]) {
+        show({ canSend });
+        assert.equal(ui.all(({ type }) => type === "textarea").length, 0);
+        assert.match(ui.text(), /You don’t have permission to post announcements here/);
+    }
+    show({ type: "text", canSend: false });
+    assert.match(ui.text(), /You don’t have permission to send messages in this channel/);
+});
+
+test("a refused post reads the permissions again, but other failures do not", async () => {
+    for (const [status, reads] of [[403, 2], [503, 1]]) {
+        const { ui, session, directory } = setup();
+        session.ownership = async () => undefined;
+        const news = { id: "news", name: "news", category: "News", topic: "", type: "announcement" };
+        let communities = 0;
+        const { Session } = ui.load("Community.tsx", "Session", {
+            findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
+            directoryLive: undefined, live: undefined,
+            api: {
+                community: async () => directory({ ...news, canSend: ++communities === 1 }),
+                history: () => new Promise(() => {}),
+                // The error as it arrives through desktop IPC.
+                send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status " + status); }
+            }
+        });
+        ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+        await ui.settle();
+        const editor = () => ui.all(({ props }) => props.onSubmit)[0];
+        editor().props.onChange(undefined, "Release day");
+        await ui.settle();
+        await editor().props.onSubmit();
+        await ui.settle();
+        assert.equal(communities, reads);
+        assert.equal(!!ui.button("Retry"), status !== 403);
+        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), status === 403);
+    }
+});
+
 test("a live notice offers consent again after someone else becomes the owner", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
