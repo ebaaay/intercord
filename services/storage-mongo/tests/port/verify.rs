@@ -6,9 +6,9 @@ use intercord_storage_mongo::schema::collections;
 use mongodb::bson::{Bson, RawDocumentBuf};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::atomic};
 
-const CONTENT: &str = "a private message";
+pub const CONTENT: &str = "a private message";
 /// The least that `--verify` needs.
-const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
+pub const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
 
 fn member(letter: char) -> String {
     format!("m_{}", letter.to_string().repeat(43))

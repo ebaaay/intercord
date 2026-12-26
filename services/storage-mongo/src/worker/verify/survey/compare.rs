@@ -1,8 +1,11 @@
 //! Compare the rows with each other, once all have been read.
-use super::{Change, Details, ForumWrite, Hash, Name, State, Survey, Upload, NO_ROW, UNREADABLE};
+use super::{
+    Change, Details, ForumWrite, Hash, Name, Older, State, Survey, Upload, NO_ROW, OLDER,
+    UNREADABLE,
+};
 use crate::{
     rows::TimeoutReceipt,
-    worker::{attachment, attachment_objects::AttachmentObjects, MAX_MEMBERS},
+    worker::{attachment, MAX_MEMBERS},
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles;
@@ -19,9 +22,12 @@ const COUNTED: i64 = 1 << 53;
 type Problem = (&'static str, &'static str);
 
 impl Survey<'_> {
-    pub(in crate::worker::verify) fn compare(&mut self) {
-        for (collection, what) in self.older_data() {
-            self.note(collection, what);
+    pub(in crate::worker) fn compare(&mut self) {
+        self.older = self.older_data();
+        for ((collection, what, _), count) in OLDER.into_iter().zip(self.older.counts()) {
+            if count > 0 {
+                self.notes.insert((collection, what), count);
+            }
         }
         let problems = [
             self.single_rows(),
@@ -39,32 +45,26 @@ impl Survey<'_> {
 
     /// What workers from before 2026-12-26 stored differently, and the worker
     /// still accepts.
-    fn older_data(&self) -> Vec<Problem> {
-        let mut found = Vec::new();
-        for _ in self
-            .uploads_without_receipt()
-            .iter()
-            .filter(|older| **older)
-        {
-            found.push(("attachments", "older data, uploads without a receipt"));
+    fn older_data(&self) -> Older {
+        let receipts = self.timeouts_by_member();
+        let pairs = receipts.values().flat_map(|all| all.windows(2));
+        let uploads = self.uploads_without_receipt();
+        Older {
+            upload_receipts: uploads.iter().filter(|older| **older).count() as u64,
+            channel_records: self.channels_without_tombstone().len() as u64,
+            timeout_numbers: pairs.filter(|pair| restarted(pair[0], pair[1])).count() as u64,
         }
-        for _ in self.channels_without_tombstone() {
-            found.push((
-                "messages",
-                "older data, removed channels without a record of it",
-            ));
-        }
-        for receipts in self.timeouts_by_member().values() {
-            for pair in receipts.windows(2) {
-                if restarted(pair[0], pair[1]) {
-                    found.push((
-                        "member_timeouts",
-                        "older data, timeouts numbered from zero after joining again",
-                    ));
-                }
+    }
+
+    /// Nobody writes older data any more. So if there is more of it than in an
+    /// earlier backup, what looks like it was lost since.
+    pub(in crate::worker) fn compare_older(&mut self, before: &Older) {
+        let counts = self.older.counts().into_iter().zip(before.counts());
+        for ((collection, _, lost), (now, before)) in OLDER.into_iter().zip(counts) {
+            if now > before {
+                self.problems.insert((collection, lost), now - before);
             }
         }
-        found
     }
 
     fn add(&mut self, problems: impl IntoIterator<Item = Problem>) {
@@ -608,67 +608,68 @@ impl Survey<'_> {
         problems
     }
 
-    /// Read every attachment file, and compare the content of all uploads with
-    /// their rows and with the requests that made them.
-    pub(in crate::worker::verify) fn read_files(&mut self, objects: Option<&AttachmentObjects>) {
-        let mut problems = Vec::new();
-        // Uploads of the same content share a file.
-        let mut files: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
+    /// The attachment files that uploads need, as SHA-256 and size.
+    fn files(&self) -> BTreeMap<(String, i64), Vec<String>> {
+        let mut files: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (id, upload) in &self.uploads {
-            if upload.in_file && !upload.revoked {
-                let Details { sha256, size, .. } = &upload.details;
-                let uploads = files.entry((sha256.clone(), *size)).or_default();
+            // Uploads of the same content share a file.
+            for (digest, size) in upload.files().filter(|_| !upload.revoked) {
+                let uploads = files.entry((digest.to_owned(), size)).or_default();
                 uploads.push(id.clone());
             }
         }
-        match objects {
-            None => {
-                for _ in &files {
-                    self.unchecked(
-                        "attachments",
-                        "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
-                    );
-                }
-            }
-            Some(objects) => {
-                for ((digest, size), uploads) in &files {
-                    let bytes = match objects.get(digest, usize::try_from(*size).unwrap_or(0)) {
-                        Ok(bytes) => bytes,
-                        Err(error) => {
-                            let what = match error.kind() {
-                                io::ErrorKind::NotFound => "files that are missing",
-                                // The worker also refuses a file that others
-                                // can read.
-                                io::ErrorKind::InvalidData => {
-                                    "files that are damaged or not private"
-                                }
-                                // A bad disk, or a file of another user.
-                                _ => "files that cannot be opened or read",
-                            };
-                            problems.push(("attachments", what));
-                            continue;
-                        }
+        files
+    }
+
+    /// Read every attachment file, and compare the content of all uploads with
+    /// their rows and with the requests that made them. `read` must return only
+    /// content with this SHA-256 and size. Its outer error stops everything.
+    pub(in crate::worker) fn read_files<E>(
+        &mut self,
+        mut read: impl FnMut(&str, usize) -> Result<io::Result<Vec<u8>>, E>,
+    ) -> Result<(), E> {
+        let mut problems = Vec::new();
+        for ((digest, size), uploads) in self.files() {
+            let bytes = match read(&digest, usize::try_from(size).unwrap_or(0))? {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    let what = match error.kind() {
+                        io::ErrorKind::NotFound => "files that are missing",
+                        // The worker also refuses a file that others can read.
+                        io::ErrorKind::InvalidData => "files that are damaged or not private",
+                        // A bad disk, or a file of another user.
+                        _ => "files that cannot be opened or read",
                     };
-                    self.files += 1;
-                    let data = STANDARD.encode(bytes);
-                    for id in uploads {
-                        if let Some(upload) = self.uploads.get_mut(id) {
-                            upload.requests = upload.requests(&data).ok();
-                        }
-                    }
+                    problems.push(("attachments", what));
+                    continue;
                 }
-                let uploads = self.uploads.values();
-                let known: HashSet<_> = uploads.map(|u| u.details.sha256.as_str()).collect();
-                match objects.strays(|digest| known.contains(digest)) {
-                    Ok(strays) => {
-                        for _ in 0..strays {
-                            self.note("attachments", "files without an upload");
-                        }
-                    }
-                    Err(_) => self.unchecked("attachments", "whether files have an upload"),
+            };
+            self.files += 1;
+            let data = STANDARD.encode(bytes);
+            for id in uploads {
+                if let Some(upload) = self.uploads.get_mut(&id) {
+                    upload.requests = upload.requests(&data).ok();
                 }
             }
         }
+        self.add(problems);
+        self.compare_content();
+        Ok(())
+    }
+
+    /// For a worker without a directory for files.
+    pub(in crate::worker) fn skip_files(&mut self) {
+        for _ in self.files() {
+            self.unchecked(
+                "attachments",
+                "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
+            );
+        }
+        self.compare_content();
+    }
+
+    fn compare_content(&mut self) {
+        let mut problems = Vec::new();
         for receipt in &self.upload_receipts {
             let upload = self.uploads.get(&receipt.file);
             let Some((upload, [plain, scoped])) =
@@ -677,7 +678,7 @@ impl Survey<'_> {
                 continue;
             };
             let named = |hash| {
-                attachment::scoped_id(self.store.scope, &receipt.author, &receipt.nonce, hash)
+                attachment::scoped_id(self.layout.scope, &receipt.author, &receipt.nonce, hash)
             };
             let matches = if receipt.file == format!("att-{}", upload.details.sha256) {
                 receipt.hash == *plain
@@ -708,6 +709,14 @@ impl ForumWrite {
 }
 
 impl Upload {
+    /// The SHA-256 and size of every file that the row names. The check, the
+    /// backup and the search for files without an upload all start from this
+    /// list, so another kind of file only needs its line here.
+    pub(super) fn files(&self) -> impl Iterator<Item = (&str, i64)> {
+        let content = (self.details.sha256.as_str(), self.details.size);
+        self.in_file.then_some(content).into_iter()
+    }
+
     pub(super) fn requests(&self, data: &str) -> MongoResult<[String; 2]> {
         let Details {
             filename,

@@ -4,6 +4,7 @@
 mod access;
 mod announcements;
 mod attachments;
+mod backup;
 mod catalog;
 mod consent_race;
 mod deadlines;

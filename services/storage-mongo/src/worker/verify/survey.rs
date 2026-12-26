@@ -10,7 +10,7 @@ mod compare;
 pub(in crate::worker) mod read;
 
 use super::{
-    super::{schema::Collection, Store},
+    super::{attachment_objects::AttachmentObjects, schema::Collection, Layout},
     Verdict,
 };
 use crate::rows;
@@ -19,6 +19,7 @@ use mongodb::{
     bson::{Bson, DateTime, Document, RawDocument},
     error::Result as MongoResult,
 };
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{self, Write},
@@ -30,6 +31,45 @@ pub(in crate::worker) type Check = fn(&mut Survey<'_>, &Document) -> MongoResult
 
 const UNREADABLE: &str = "rows that the worker cannot read";
 const NO_ROW: &str = "the row is missing";
+
+/// How much data has a shape that only earlier workers wrote.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::worker) struct Older {
+    upload_receipts: u64,
+    channel_records: u64,
+    timeout_numbers: u64,
+}
+
+/// For each count above: the collection, the note, and the problem if there was
+/// less of it before.
+const OLDER: [(&str, &str, &str); 3] = [
+    (
+        "attachments",
+        "older data, uploads without a receipt",
+        "uploads that lost their receipt since an earlier backup",
+    ),
+    (
+        "messages",
+        "older data, removed channels without a record of it",
+        "removed channels whose record was lost since an earlier backup",
+    ),
+    (
+        "member_timeouts",
+        "older data, timeouts numbered from zero after joining again",
+        "timeouts that were lost since an earlier backup",
+    ),
+];
+
+impl Older {
+    fn counts(&self) -> [u64; 3] {
+        [
+            self.upload_receipts,
+            self.channel_records,
+            self.timeout_numbers,
+        ]
+    }
+}
 
 /// A member or a channel.
 type Name = u32;
@@ -187,9 +227,10 @@ struct Origin {
 }
 
 pub(in crate::worker) struct Survey<'a> {
-    store: &'a Store<'a>,
+    layout: Layout<'a>,
     problems: BTreeMap<(&'static str, &'static str), u64>,
     notes: BTreeMap<(&'static str, &'static str), u64>,
+    older: Older,
     /// What could not be looked at.
     unchecked: BTreeMap<(&'static str, &'static str), u64>,
     rows: u64,
@@ -243,11 +284,12 @@ pub(in crate::worker) struct Survey<'a> {
 }
 
 impl<'a> Survey<'a> {
-    pub(super) fn new(store: &'a Store<'a>) -> Self {
+    pub(in crate::worker) fn new(layout: Layout<'a>) -> Self {
         Self {
-            store,
+            layout,
             problems: BTreeMap::new(),
             notes: BTreeMap::new(),
+            older: Older::default(),
             unchecked: BTreeMap::new(),
             rows: 0,
             files: 0,
@@ -288,11 +330,11 @@ impl<'a> Survey<'a> {
         }
     }
 
-    pub(super) fn problem(&mut self, collection: &'static str, what: &'static str) {
+    pub(in crate::worker) fn problem(&mut self, collection: &'static str, what: &'static str) {
         *self.problems.entry((collection, what)).or_default() += 1;
     }
 
-    pub(super) fn note(&mut self, collection: &'static str, what: &'static str) {
+    pub(in crate::worker) fn note(&mut self, collection: &'static str, what: &'static str) {
         *self.notes.entry((collection, what)).or_default() += 1;
     }
 
@@ -300,19 +342,33 @@ impl<'a> Survey<'a> {
         *self.unchecked.entry((collection, what)).or_default() += 1;
     }
 
-    pub(super) fn unknown_collection(&mut self) {
+    pub(in crate::worker) fn note_strays(&mut self, objects: &AttachmentObjects) {
+        let uploads = self.uploads.values();
+        let files = uploads.flat_map(Upload::files);
+        let known: HashSet<_> = files.map(|(digest, _)| digest).collect();
+        match objects.strays(|digest| known.contains(digest)) {
+            Ok(strays) => {
+                for _ in 0..strays {
+                    self.note("attachments", "files without an upload");
+                }
+            }
+            Err(_) => self.unchecked("attachments", "whether files have an upload"),
+        }
+    }
+
+    pub(in crate::worker) fn unknown_collection(&mut self) {
         self.problem(
             "other collections",
             "collections with rows of this community that this version does not know",
         );
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::worker) fn is_empty(&self) -> bool {
         self.rows == 0
     }
 
     /// Damage is certain, also if something else could not be looked at.
-    pub(super) fn verdict(&self) -> Verdict {
+    pub(in crate::worker) fn verdict(&self) -> Verdict {
         if !self.problems.is_empty() {
             Verdict::Damaged
         } else if !self.unchecked.is_empty() {
@@ -322,11 +378,19 @@ impl<'a> Survey<'a> {
         }
     }
 
-    pub(super) fn rows(&self) -> u64 {
+    pub(in crate::worker) fn sound(&self) -> bool {
+        self.problems.is_empty()
+    }
+
+    pub(in crate::worker) fn older(&self) -> Older {
+        self.older
+    }
+
+    pub(in crate::worker) fn rows(&self) -> u64 {
         self.rows
     }
 
-    pub(super) fn read(&mut self, collection: &Collection, row: &RawDocument) {
+    pub(in crate::worker) fn read(&mut self, collection: &Collection, row: &RawDocument) {
         self.rows += 1;
         let read = Document::try_from(row).is_ok_and(|row| (collection.check)(self, &row).is_ok());
         if !read {
@@ -335,7 +399,7 @@ impl<'a> Survey<'a> {
     }
 
     /// Collections, problems and counts. Never a name, an ID or content.
-    pub(super) fn report(&self, out: &mut impl Write) -> io::Result<()> {
+    pub(in crate::worker) fn report(&self, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
             "Checked {} rows and {} attachment files.",
@@ -375,7 +439,7 @@ impl<'a> Survey<'a> {
     }
 
     fn key(&self, fields: &[(&str, Bson)]) -> Document {
-        let mut key = rows::key(self.store.scope);
+        let mut key = rows::key(self.layout.scope);
         for (name, value) in fields {
             key.insert(*name, value.clone());
         }

@@ -12,7 +12,6 @@ use crate::{
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
         invites, pairwise, valid_id, MAX_GENERATION,
     },
-    Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
@@ -193,7 +192,7 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
 }
 
 pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let (key, scope) = (id(row)?, survey.store.scope);
+    let (key, scope) = (id(row)?, survey.layout.scope);
     match text(row, "event")? {
         event @ ("joined" | "left" | "kicked") => {
             let member = text(key.get_document("member").map_err(|_| corrupt())?, "member")?;
@@ -292,7 +291,7 @@ fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoRe
     let max_uses = row.get_i32("maxUses").map_err(|_| corrupt())?;
     require(
         row.len() == 8
-            && invite == invites::requested_id(survey.store.scope, request)
+            && invite == invites::requested_id(survey.layout.scope, request)
             && (invites::MIN_AGE_SECONDS..=MAX_INVITE_MS / 1_000).contains(&max_age)
             && (1..=rows::MAX_INVITE_USES).contains(&max_uses),
     )?;
@@ -375,7 +374,7 @@ pub(in crate::worker) fn channel_tombstones(
     let channel = text(id(row)?, "channel")?;
     exact(
         row,
-        &rows::channel_tombstone_key(survey.store.scope, channel),
+        &rows::channel_tombstone_key(survey.layout.scope, channel),
     )?;
     let revision = number(row, "revision")?;
     require(row.len() == 2 && valid_id(channel) && revision >= 0)?;
@@ -385,7 +384,7 @@ pub(in crate::worker) fn channel_tombstones(
 }
 
 pub(in crate::worker) fn chat_counters(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    exact(row, &rows::key(survey.store.scope))?;
+    exact(row, &rows::key(survey.layout.scope))?;
     survey.counter = Some(chat::counter_values(row)?.0);
     Ok(())
 }
@@ -394,7 +393,7 @@ pub(in crate::worker) fn community_settings(
     survey: &mut Survey<'_>,
     row: &Document,
 ) -> MongoResult<()> {
-    rows::settings(survey.store.scope, row).map_err(Error::custom)?;
+    rows::settings(survey.layout.scope, row).map_err(Error::custom)?;
     survey.settings = true;
     Ok(())
 }
@@ -405,8 +404,8 @@ pub(in crate::worker) fn forum_messages(
 ) -> MongoResult<()> {
     let (thread, seq) = (text(id(row)?, "thread")?, number(id(row)?, "seq")?);
     let starter = row.get_bool("starter").map_err(|_| corrupt())?;
-    let message = survey.store.parse_message(row, thread, seq, starter)?;
-    let facts = facts(survey.store.message_value(&message)?)?;
+    let message = survey.layout.parse_message(row, thread, seq, starter)?;
+    let facts = facts(survey.layout.message_value(&message)?)?;
     let author = survey.name(&message.author);
     survey.forum_messages.push(ForumMessage {
         thread: local(thread, "thread-")?,
@@ -439,7 +438,7 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
     // The hashes of the requests that have this answer.
     let requests = match operation {
         "post" => {
-            Store::verify_receipt_shape(&response, &["thread", "starter"])?;
+            forum::verify_receipt_shape(&response, &["thread", "starter"])?;
             require(
                 answer("thread", "channelId")? == target
                     && answer("starter", "authorId")? == author,
@@ -455,7 +454,7 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
             }
         }
         "reply" => {
-            Store::verify_receipt_shape(&response, &["thread", "message"])?;
+            forum::verify_receipt_shape(&response, &["thread", "message"])?;
             require(name == target && answer("message", "authorId")? == author)?;
             let message = local(answer("message", "id")?, "fmsg-")?;
             let write = ForumWrite::Reply { thread, message };
@@ -463,7 +462,7 @@ pub(in crate::worker) fn forum_nonces(survey: &mut Survey<'_>, row: &Document) -
             vec![forum::reply_hash(target, answer("message", "content")?)?]
         }
         "update" => {
-            Store::verify_receipt_shape(&response, &["thread"])?;
+            forum::verify_receipt_shape(&response, &["thread"])?;
             require(name == target)?;
             let author = survey.name(author);
             let update = (thread, author, state);
@@ -498,10 +497,10 @@ fn answered(survey: &mut Survey<'_>, write: ForumWrite, message: &Value) -> Mong
 
 pub(in crate::worker) fn forum_threads(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let name = text(id(row)?, "thread")?;
-    let row = survey.store.parse_thread(row, name)?;
+    let row = survey.layout.parse_thread(row, name)?;
     let number = local(name, "thread-")?;
     require(row.created_order == number)?;
-    let (facts, state) = thread_facts(&survey.store.thread_value(&row)?)?;
+    let (facts, state) = thread_facts(&survey.layout.thread_value(&row)?)?;
     survey.upload_or_thread(row.created_at);
     let thread = Thread {
         channel: survey.name(&row.channel),
@@ -525,8 +524,8 @@ pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> Mon
         .get_binary_generic("digest")
         .map_err(|_| corrupt())?;
     let digest = InviteDigest(digest.as_slice().try_into().map_err(|_| corrupt())?);
-    exact(row, &rows::invite_key(survey.store.scope, digest))?;
-    rows::invite(survey.store.scope, digest, row).map_err(Error::custom)?;
+    exact(row, &rows::invite_key(survey.layout.scope, digest))?;
+    rows::invite(survey.layout.scope, digest, row).map_err(Error::custom)?;
     let expires = number(row, "expires")?;
     let invite = match rows::invite_origin(row).map_err(Error::custom)? {
         None => (invites::operator_id(digest), None),
@@ -548,7 +547,7 @@ pub(in crate::worker) fn member_timeouts(
     survey: &mut Survey<'_>,
     row: &Document,
 ) -> MongoResult<()> {
-    let record = rows::timeout_from_row(survey.store.scope, row).map_err(Error::custom)?;
+    let record = rows::timeout_from_row(survey.layout.scope, row).map_err(Error::custom)?;
     survey.timeouts.push(record);
     Ok(())
 }
@@ -556,7 +555,7 @@ pub(in crate::worker) fn member_timeouts(
 pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let name = text(id(row)?, "member")?;
     let member = Member {
-        scope: survey.store.scope,
+        scope: survey.layout.scope,
         id: name,
     };
     exact(row, &rows::member_key(member))?;
@@ -572,7 +571,7 @@ pub(in crate::worker) fn members(survey: &mut Survey<'_>, row: &Document) -> Mon
 
 pub(in crate::worker) fn messages(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
     let (channel, seq) = (text(id(row)?, "channel")?, number(id(row)?, "seq")?);
-    let message = survey.store.message(row, channel, seq)?;
+    let message = survey.layout.message(row, channel, seq)?;
     let created_at = time(row, "createdAt")?;
     let day = chat::bucket(created_at);
     let bucket = row.get("bucket");
@@ -646,7 +645,7 @@ pub(in crate::worker) fn outbox(survey: &mut Survey<'_>, row: &Document) -> Mong
 }
 
 pub(in crate::worker) fn ownership(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    let owner = rows::ownership(survey.store.scope, row).map_err(Error::custom)?;
+    let owner = rows::ownership(survey.layout.scope, row).map_err(Error::custom)?;
     survey.owner = Some(Owner {
         member: survey.name(owner.member.id),
         generation: owner.generation,
@@ -659,7 +658,7 @@ pub(in crate::worker) fn ownership_consents(
     survey: &mut Survey<'_>,
     row: &Document,
 ) -> MongoResult<()> {
-    let scope = survey.store.scope;
+    let scope = survey.layout.scope;
     let id = text(id(row)?, "member")?;
     let target = Member { scope, id };
     exact(row, &rows::consent_key(scope, target))?;
@@ -674,8 +673,8 @@ pub(in crate::worker) fn ownership_consents(
 }
 
 pub(in crate::worker) fn policies(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    exact(row, &rows::key(survey.store.scope))?;
-    let (_, joins) = rows::policy(survey.store.scope, row).map_err(Error::custom)?;
+    exact(row, &rows::key(survey.layout.scope))?;
+    let (_, joins) = rows::policy(survey.layout.scope, row).map_err(Error::custom)?;
     survey.joins = Some(joins);
     Ok(())
 }
@@ -689,6 +688,6 @@ pub(in crate::worker) fn proofs(survey: &mut Survey<'_>, row: &Document) -> Mong
 }
 
 pub(in crate::worker) fn role_config(survey: &mut Survey<'_>, row: &Document) -> MongoResult<()> {
-    survey.config = Some(rows::role_config(survey.store.scope, row).map_err(Error::custom)?);
+    survey.config = Some(rows::role_config(survey.layout.scope, row).map_err(Error::custom)?);
     Ok(())
 }

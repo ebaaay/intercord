@@ -2,7 +2,7 @@
 //! sequence number commit together. A retry never advances the counter.
 use super::{
     attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
-    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    Layout, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::Serialize;
@@ -263,7 +263,9 @@ impl Store<'_> {
         let current = self.counter(session)?;
         self.advance(session, current, doc! {"departures":1_i64})
     }
+}
 
+impl Layout<'_> {
     fn channel_key(&self, channel: &str) -> Document {
         let mut key = rows::key(self.scope);
         key.insert("channel", channel);
@@ -279,7 +281,9 @@ impl Store<'_> {
     fn message_bounds(&self, channel: &str) -> Document {
         doc! {"_id":{"$gte":self.message_key(channel, 1),"$lte":self.message_key(channel, i64::MAX)}}
     }
+}
 
+impl Store<'_> {
     /// The highest persisted sequence in this channel. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
     pub(super) fn channel_latest(
@@ -313,7 +317,9 @@ impl Store<'_> {
         let seq = key.get_i64("seq").map_err(|_| corrupt())?;
         Ok((seq, self.message(row, channel, seq)?))
     }
+}
 
+impl Layout<'_> {
     pub(super) fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
         exact_key(row, self.message_key(channel, seq))?;
         let message_id = seq.to_string();
@@ -340,7 +346,9 @@ impl Store<'_> {
             attachments,
         })
     }
+}
 
+impl Store<'_> {
     fn newest_messages(
         &self,
         session: &mut ClientSession,

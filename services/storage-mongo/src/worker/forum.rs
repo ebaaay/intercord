@@ -4,7 +4,7 @@
 use super::chat::{self, valid_content};
 use super::{
     changed, corrupt, pairwise, rows, Channel, ClientSession, Config, DateTime, Document, Failure,
-    MongoResult, Reply, Store,
+    Layout, MongoResult, Reply, Store,
 };
 use intercord_storage::roles::{self, Action};
 use mongodb::bson::{doc, Bson};
@@ -317,6 +317,18 @@ pub(super) fn parse_receipt(row: &Document) -> MongoResult<(String, String, Valu
     Ok((hash, stored, response))
 }
 
+pub(super) fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
+    let object = response.as_object().ok_or_else(corrupt)?;
+    if object.get("ok") != Some(&json!(true))
+        || object.contains_key("replay")
+        || object.len() != keys.len() + 1
+        || keys.iter().any(|key| !object.contains_key(*key))
+    {
+        return Err(corrupt());
+    }
+    Ok(())
+}
+
 fn request_hash(value: &Value) -> MongoResult<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| corrupt())?;
     Ok(hex::encode(Sha256::digest(bytes)))
@@ -619,7 +631,8 @@ fn keyset(cursor: &Cursor, sort: Sort) -> Document {
         result
     }
 }
-impl Store<'_> {
+
+impl Layout<'_> {
     fn forum_key(&self) -> Document {
         rows::key(self.scope)
     }
@@ -770,7 +783,9 @@ impl Store<'_> {
             "activityAt": timestamp(thread.activity_at)?
         }))
     }
+}
 
+impl Store<'_> {
     fn load_thread(
         &self,
         session: &mut ClientSession,
@@ -875,18 +890,6 @@ impl Store<'_> {
             return Ok(None);
         };
         parse_receipt(&row).map(Some)
-    }
-
-    pub(super) fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
-        let object = response.as_object().ok_or_else(corrupt)?;
-        if object.get("ok") != Some(&json!(true))
-            || object.contains_key("replay")
-            || object.len() != keys.len() + 1
-            || keys.iter().any(|key| !object.contains_key(*key))
-        {
-            return Err(corrupt());
-        }
-        Ok(())
     }
 
     fn write_nonce(
@@ -1068,7 +1071,7 @@ impl Store<'_> {
         if let Some((stored_hash, _stored, mut response)) =
             self.read_receipt(session, nonce_key.clone())?
         {
-            Self::verify_receipt_shape(&response, &["thread", "starter"])?;
+            verify_receipt_shape(&response, &["thread", "starter"])?;
             // Receipts written before visibility was introduced hashed the
             // same post without the visibility field. Only a public request
             // can match such a receipt.
@@ -1387,7 +1390,7 @@ impl Store<'_> {
         if let Some((stored_hash, _stored, mut response)) =
             self.read_receipt(session, nonce_key.clone())?
         {
-            Self::verify_receipt_shape(&response, &["thread", "message"])?;
+            verify_receipt_shape(&response, &["thread", "message"])?;
             if stored_hash != hash {
                 return Ok(Err(Failure::Conflict));
             }
@@ -1518,7 +1521,7 @@ impl Store<'_> {
         if let Some((stored_hash, _stored, mut response)) =
             self.read_receipt(session, nonce_key.clone())?
         {
-            Self::verify_receipt_shape(&response, &["thread"])?;
+            verify_receipt_shape(&response, &["thread"])?;
             if stored_hash != hash {
                 return Ok(Err(Failure::Conflict));
             }

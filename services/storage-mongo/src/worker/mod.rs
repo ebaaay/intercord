@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod backup;
 mod catalog;
 mod chat;
 mod chat_commands;
@@ -32,13 +33,14 @@ mod voice;
 mod wire;
 
 pub use access::Access;
+pub use backup::{run_backup, run_check_backup};
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};
 pub use owner_invite::run_owner_invite;
 pub use verify::{run_verify, Verdict};
 
-use super::{changed, rows, Store, StoreError};
+use super::{changed, rows, Layout, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
 use intercord_storage::roles::{Channel, Config};
 use mongodb::{

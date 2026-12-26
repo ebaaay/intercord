@@ -239,9 +239,47 @@ It cannot notice a loss that nothing else records:
 
 Sessions are never stored, so there are none to check.
 
-On a small virtual machine with three cores, 400,000 messages took 6 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count.
+On a small virtual machine with three cores, 400,000 messages took 6 seconds and 120 MB of memory. Each further message needs about 190 bytes. MongoDB keeps a consistent view for 300 seconds by default, which is enough for roughly 15 million messages on that machine. That many messages also need about 3 GB of memory. A community that needs longer ends with exit code 2, and the answer names the setting to change and a value for it. Attachment files are read afterwards and do not count.
 
 Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
+
+## Back up a community
+
+`intercord-mongo --backup` saves one community while it is in use, with the same settings and system user as the worker. It needs the same rights as `--verify` and never writes to the database. Make a directory that only this user can open, then run it:
+
+```sh
+install -d -m 0700 /var/backups/intercord
+intercord-mongo --backup /var/backups/intercord
+```
+
+It creates `intercord-<community>-<UTC time>` in that directory:
+
+| File | Content |
+| --- | --- |
+| `rows/<collection>.bson` | Every row of this community as MongoDB stores it, all from one moment. No other community's rows |
+| `files/<sha256>` | The attachment files |
+| `manifest.json` | Format, versions, community, time, finished upgrade steps, and the size and SHA-256 of every file |
+| `manifest.sha256` | The checksum of the manifest |
+
+A backup gets its name only once it is complete and on disk. An interrupted run leaves at most a directory that begins with `.partial-`, which the next run removes. An attachment file that the newest earlier backup already has is shared with it through a hard link, so it takes no more space. Each backup is still complete without the others.
+
+The command also makes the checks of `--verify` on what it saves, except that it does not reread the original of a shared attachment file:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Saved, no problems found |
+| 1 | Saved, but the community has the problems that stdout names. Keep the older backups |
+| 2 | No backup was made. Stderr says why |
+
+**It is not encrypted.** Whoever can read a backup can read all messages, Discord IDs and files of the community, including private threads. Directories have mode 0700 and files 0600. Encrypt every copy that leaves the machine. The checksums find damage, not a deliberate change.
+
+**It does not hold any key or password.** Save these separately: the member key and signing key of the ID service, the gateway's keys and settings, and the MongoDB password. Without the ID service's member key every member gets another host-local ID and is locked out of the restored community.
+
+**It notices losses that `--verify` can only note.** Nobody writes [older data](#check-a-communitys-data) any more. So if a community has more of it than in the newest backup without problems, something was lost since, and the backup says so with exit code 1. Every later backup says the same, until you restore, or move the earlier backups away because you accept the loss.
+
+`intercord-mongo --check-backup <backup>` compares every file with the manifest and repeats the checks of `--verify` on the content. It needs no settings and no database, so it also works on a copy on another machine. The exit codes are those of `--verify`. If the community already had problems when the backup was made, it says so.
+
+On a virtual machine with three cores, 1 million messages took 18 seconds, 734 MB of disk space and 250 MB of memory. While a backup of 800,000 messages ran, reading and signing in took about 10 percent longer than before, and one request waited 1.6 seconds.
 
 ## Running the private port
 

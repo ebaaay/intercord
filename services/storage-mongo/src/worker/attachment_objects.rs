@@ -62,6 +62,21 @@ impl AttachmentObjects {
         Ok(strays)
     }
 
+    /// Whether the file is there, private and of this size. The content is not
+    /// read.
+    pub(super) fn present(&self, digest: &str, size: usize) -> io::Result<()> {
+        let meta = fs::symlink_metadata(self.path(digest)?)?;
+        if private_file(&meta) && meta.len() == size as u64 {
+            Ok(())
+        } else {
+            Err(invalid_object())
+        }
+    }
+
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub(super) fn get(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
         if !(1..=attachment::MAX_BYTES).contains(&size) {
             return Err(invalid_object());
@@ -123,28 +138,28 @@ fn invalid_object() -> io::Error {
 }
 
 #[cfg(unix)]
-fn private_directory(meta: &fs::Metadata) -> bool {
+pub(super) fn private_directory(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.is_dir() && meta.mode() & 0o777 == 0o700
 }
 
 #[cfg(not(unix))]
-fn private_directory(_: &fs::Metadata) -> bool {
+pub(super) fn private_directory(_: &fs::Metadata) -> bool {
     false
 }
 
 #[cfg(unix)]
-fn private_file(meta: &fs::Metadata) -> bool {
+pub(super) fn private_file(meta: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.is_file() && meta.mode() & 0o077 == 0
 }
 
 #[cfg(not(unix))]
-fn private_file(_: &fs::Metadata) -> bool {
+pub(super) fn private_file(_: &fs::Metadata) -> bool {
     false
 }
 
-fn create_staging(path: &Path) -> io::Result<File> {
+pub(super) fn create_staging(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

@@ -7,8 +7,8 @@ mod rows;
 mod worker;
 
 pub use worker::{
-    commands, explain_usage, run_init, run_owner_invite, run_port, run_verify, schema, Access,
-    Command, Verdict,
+    commands, explain_usage, run_backup, run_check_backup, run_init, run_owner_invite, run_port,
+    run_verify, schema, Access, Command, Verdict,
 };
 
 use attempt::Attempt;
@@ -59,9 +59,24 @@ pub enum StoreError {
 pub struct Store<'a> {
     client: Client,
     db: Database,
-    scope: Scope<'a>,
+    layout: Layout<'a>,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
+}
+
+/// The keys and rows of one community. It needs no database, so a backup can be
+/// checked without one.
+#[derive(Clone, Copy)]
+pub struct Layout<'a> {
+    scope: Scope<'a>,
+}
+
+impl<'a> std::ops::Deref for Store<'a> {
+    type Target = Layout<'a>;
+
+    fn deref(&self) -> &Layout<'a> {
+        &self.layout
+    }
 }
 
 struct Snapshot<'a> {
@@ -224,7 +239,7 @@ impl<'a> Store<'a> {
         Self {
             client: client.clone(),
             db: client.database(database),
-            scope,
+            layout: Layout { scope },
             attempt: None,
         }
     }
@@ -234,7 +249,7 @@ impl<'a> Store<'a> {
         Self {
             client: self.client.clone(),
             db: self.db.clone(),
-            scope: self.scope,
+            layout: self.layout,
             attempt: Some(attempt.clone()),
         }
     }

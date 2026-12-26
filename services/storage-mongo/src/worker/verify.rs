@@ -15,7 +15,7 @@ use super::{
 };
 use crate::Store;
 use mongodb::{
-    bson::{doc, Document, RawDocumentBuf},
+    bson::{doc, Document, RawDocument, RawDocumentBuf},
     error::Error,
     sync::ClientSession,
 };
@@ -37,8 +37,24 @@ impl Store<'_> {
     /// come last. They never change once a row names them, so they need no
     /// snapshot, and reading them does not use up its time.
     fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
+        let mut survey = self.survey(&mut self.snapshot()?, |_, _| Ok(()))?;
+        let Some(objects) = objects else {
+            survey.skip_files();
+            return Ok(survey);
+        };
+        survey.read_files(|digest, size| Ok::<_, Refusal>(objects.get(digest, size)))?;
+        survey.note_strays(objects);
+        Ok(survey)
+    }
+
+    /// Read and compare all rows. `keep` gets each one as it is stored.
+    pub(super) fn survey(
+        &self,
+        session: &mut ClientSession,
+        mut keep: impl FnMut(&'static Collection, &RawDocument) -> Result<(), Refusal>,
+    ) -> Result<Survey<'_>, Refusal> {
         self.check_primary()?;
-        let mut survey = Survey::new(self);
+        let mut survey = Survey::new(self.layout);
         let names = self.db.list_collection_names().run()?;
         for collection in collections() {
             if !names.iter().any(|name| name == collection.name) {
@@ -60,7 +76,6 @@ impl Store<'_> {
             }
         }
 
-        let mut session = self.snapshot()?;
         let started = Instant::now();
         for collection in collections() {
             // Raw, because the driver gives up on text that is not UTF-8.
@@ -68,24 +83,27 @@ impl Store<'_> {
             let mut read = || {
                 let mut cursor = rows
                     .find(owned_by(self.scope))
-                    .session(&mut session)
+                    .session(&mut *session)
                     .run()?;
-                while let Some(row) = cursor.next(&mut session) {
-                    survey.read(collection, &row?);
+                while let Some(row) = cursor.next(session) {
+                    let row = row?;
+                    survey.read(collection, &row);
+                    keep(collection, &row).map_err(Error::custom)?;
                 }
                 Ok(())
             };
             read().map_err(|error| self.unread(error, started, survey.rows()))?;
         }
         for name in names.iter().filter(|name| {
-            !name.starts_with("system.") && collections().iter().all(|known| known.name != *name)
+            !name.starts_with("system.")
+                && collections().into_iter().all(|known| known.name != *name)
         }) {
             let row = self
                 .db
                 .collection::<Document>(name)
                 .find_one(owned_by(self.scope))
                 .projection(doc! { "_id": 1 })
-                .session(&mut session)
+                .session(&mut *session)
                 .run()
                 .map_err(|error| self.unread(error, started, survey.rows()))?;
             if row.is_some() {
@@ -96,7 +114,6 @@ impl Store<'_> {
             return Err(Refusal::NoCommunity);
         }
         survey.compare();
-        survey.read_files(objects);
         Ok(survey)
     }
 

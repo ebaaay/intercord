@@ -34,6 +34,8 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 [--description <text>]
        intercord-mongo --owner-invite
        intercord-mongo --verify
+       intercord-mongo --backup <directory>
+       intercord-mongo --check-backup <backup>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join

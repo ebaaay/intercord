@@ -1,9 +1,10 @@
-use intercord_storage_mongo::Verdict;
+use intercord_storage_mongo::{run_backup, run_check_backup, run_verify, Verdict};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
     // Neither private frames nor database errors may reach the parent logs.
     std::panic::set_hook(Box::new(|_| {}));
+    let (out, errors) = (|| io::stdout().lock(), || io::stderr().lock());
     let mut args = env::args_os().skip(1);
     let done = match args.next() {
         Some(flag) if flag == "--init" => {
@@ -15,9 +16,13 @@ fn main() -> ExitCode {
             io::stderr().lock(),
         ),
         Some(flag) if flag == "--verify" => {
-            let verdict =
-                intercord_storage_mongo::run_verify(args, io::stdout().lock(), io::stderr().lock());
-            return ExitCode::from(verdict as u8);
+            return ExitCode::from(run_verify(args, out(), errors()) as u8)
+        }
+        Some(flag) if flag == "--backup" => {
+            return ExitCode::from(run_backup(args, out(), errors()) as u8)
+        }
+        Some(flag) if flag == "--check-backup" => {
+            return ExitCode::from(run_check_backup(args, out(), errors()) as u8)
         }
         flag => {
             let check = match (flag, args.next()) {
