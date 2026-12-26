@@ -144,11 +144,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         return result;
                     } catch (error) {
                         // Attachment denial can mean a missing file or a channel
-                        // permission change. A forum write can race with a lock
-                        // or a role change. Session failures use HTTP 401.
+                        // permission change. A message or forum write can race
+                        // with a lock or a role change. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
                             (path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
-                                write && parseMemberForumRequest(id, write.method, path, write.body))) throw error;
+                                write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
+                                    parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
