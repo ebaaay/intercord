@@ -4,12 +4,14 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { request } from "node:http";
-import { createServer, get } from "node:https";
+import { createServer, get, request as secureRequest } from "node:https";
+import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import { createMessageAcceptance } from "../../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
 
@@ -79,6 +81,7 @@ function proxy(port, incoming, outgoing) {
         return;
     }
     record(incoming);
+    if (blocked.has(incoming.headers.authorization)) return outgoing.destroy();
     const headers = { host, "x-forwarded-proto": "https" };
     for (const name of ["authorization", "content-type", "content-length"]) {
         if (incoming.headers[name]) headers[name] = incoming.headers[name];
@@ -95,6 +98,52 @@ function proxy(port, incoming, outgoing) {
     outgoing.on("close", () => upstream.destroy());
     incoming.on("error", () => upstream.destroy());
     incoming.pipe(upstream);
+}
+
+// The live socket, one TCP stream to Phoenix with the same two proxy headers.
+const blocked = new Set(), sockets = new Map();
+function upgrade(port, incoming, socket, head) {
+    socket.on("error", () => socket.destroy());
+    if (!port || incoming.headers.host !== host || !incoming.url.startsWith("/")) return socket.destroy();
+    record(incoming);
+    const { authorization } = incoming.headers;
+    if (blocked.has(authorization)) return socket.destroy();
+    const names = ["authorization", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version"];
+    const lines = names.filter(name => incoming.headers[name]).map(name => name + ": " + incoming.headers[name]);
+    const upstream = connect(port, loopback, () => {
+        upstream.write(["GET " + incoming.url + " HTTP/1.1", "host: " + host, "x-forwarded-proto: https", ...lines, "", ""].join("\r\n"));
+        upstream.write(head);
+        socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on("error", () => socket.destroy());
+    upstream.on("close", () => socket.destroy());
+    socket.on("close", () => {
+        upstream.destroy();
+        sockets.delete(socket);
+    });
+    sockets.set(socket, authorization);
+}
+
+// What a scenario may do to the network between one client and the host.
+function network(port) {
+    return {
+        credentials,
+        block(authorization) {
+            blocked.add(authorization);
+            for (const [socket, owner] of sockets) if (owner === authorization) socket.destroy();
+        },
+        unblock: authorization => blocked.delete(authorization),
+        async request({ credential }, method, path, body) {
+            const req = secureRequest({
+                host: loopback, port, servername: host, agent: false, ca: network.ca, method, path,
+                headers: { host, authorization: credential, "content-type": "application/json" }, signal: AbortSignal.timeout(6000)
+            });
+            req.end(JSON.stringify(body));
+            const [response] = await once(req, "response");
+            response.resume();
+            return response.statusCode;
+        }
+    };
 }
 
 async function open(route, path, headers = {}) {
@@ -158,6 +207,7 @@ async function run() {
     const tls = ephemeralTls(host);
     let backend, issuer, desktop;
     const server = createServer(tls, (req, res) => proxy(backend, req, res));
+    server.on("upgrade", (req, socket, head) => upgrade(backend, req, socket, head));
     try {
         issuer = await startDiscordIssuer();
         const options = { flag: "wx", mode: 0o400 };
@@ -166,7 +216,14 @@ async function run() {
         server.listen(0, loopback);
         await once(server, "listening");
         const route = { gatewayCA: tls.ca, gatewayPort: server.address().port };
-        desktop = await createDesktopAcceptance({ ...route, issuer });
+        network.ca = tls.ca;
+        // The other scenario needs old messages, which only the database's owner
+        // can add. It asks for them once both members have joined.
+        desktop = process.argv[2] !== "messages" ? await createDesktopAcceptance({ ...route, issuer }) :
+            await createMessageAcceptance({ ...route, issuer, network: network(route.gatewayPort), async seed() {
+                process.stdout.write("joined\n");
+                assert.equal((await commands.next()).value, "seeded");
+            } });
         process.stdout.write("issuer\n");
 
         for (const phase of ["before", "after"]) {
