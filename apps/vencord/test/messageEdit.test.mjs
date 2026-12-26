@@ -126,3 +126,19 @@ test("finishing an old save cannot close or steal focus from a new editor", asyn
         assert.equal(row.focuses, transition === "rename" ? 1 : 0);
     }
 });
+
+test("members edit only their own messages, and only a manager removes the messages of others", () => {
+    const actions = { edit: assert.fail, remove: assert.fail, reply: assert.fail };
+    const controls = more => {
+        const { menu, toolbar } = fixture()({ ...actions, ...more });
+        assert.deepEqual([menu.edit, menu.remove, menu.reply].map(Boolean),
+            [toolbar.edit, toolbar.remove, toolbar.reply].map(Boolean));
+        return [menu.edit, menu.remove, menu.reply].map(Boolean);
+    };
+    // The row's author is "guest".
+    assert.deepEqual(controls({ self: "guest" }), [true, true, true]);
+    assert.deepEqual(controls({ self: "m_other" }), [false, false, true]);
+    assert.deepEqual(controls({ self: "m_other", removeOthers: true }), [false, true, true]);
+    // Where a member may no longer post, their own messages stay theirs.
+    assert.deepEqual(controls({ self: "guest", reply: undefined }), [true, true, false]);
+});

@@ -52,7 +52,7 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
-                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease)$/)))) {
+                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/)))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;

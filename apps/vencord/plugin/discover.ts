@@ -51,6 +51,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
+    let memberMessageActions: { version: 1; } | undefined;
+    if (record(metadata) && "memberMessageActions" in metadata) {
+        const capability = metadata.memberMessageActions;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !historyPagination) {
+            throw new Error("Unsupported member message actions");
+        }
+        memberMessageActions = { version: 1 };
+    }
     let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
     if (record(metadata) && "attachmentLimits" in metadata) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
@@ -60,7 +68,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
-        ...voiceChat && { voiceChat },
+        ...memberMessageActions && { memberMessageActions }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };
 }

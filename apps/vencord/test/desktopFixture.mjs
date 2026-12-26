@@ -75,6 +75,7 @@ function fixture(t, options = {}) {
     }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
+        ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
@@ -425,6 +426,9 @@ function fixture(t, options = {}) {
                 forumNonces.set(key, { body: JSON.stringify(body), response });
                 return [200, response];
             }
+        }
+        if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
+            return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });
         }
         const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
         if (options.messageAttachments && historyPath && method === "POST") return options.messageAttachments(body, member);

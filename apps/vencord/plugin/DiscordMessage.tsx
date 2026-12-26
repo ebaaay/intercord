@@ -59,7 +59,10 @@ interface Props {
     actions?: {
         edit: (message: Message, content: string) => Promise<void>;
         remove: (message: Message) => Promise<void>;
-        reply: (message: Message) => void;
+        reply?: (message: Message) => void;
+        // Whose messages these controls edit and remove. The lab has one guest.
+        self?: string;
+        removeOthers?: boolean;
     };
 }
 
@@ -87,7 +90,7 @@ function InlineEdit({ message, save, close }: {
     const [value, setValue] = useState(message.content);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
-    const valid = !!value.trim() && Array.from(value).length <= 2000;
+    const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(value).length <= 2000;
     // Saving disables the field, which drops focus. Escape still belongs to this
     // edit: it waits for a running save and cancels an idle or failed one.
     useLayoutEffect(() => escapeFirst("edit", () => { if (!busy) close(); }), [busy]);
@@ -236,7 +239,8 @@ function authorTarget(target: EventTarget) {
 
 export function DiscordMessage(props: Props) {
     const { message, member, actions, find } = props;
-    const own = actions && message.authorId === "guest";
+    const own = actions && message.authorId === (actions.self ?? "guest");
+    const removable = own || actions?.removeOthers;
     const [editRequested, setEditRequested] = useState(false);
     const editing = editRequested && !!own;
     // A readable row can outlive posting rights. Don't restart its editor on a later grant.
@@ -257,14 +261,14 @@ export function DiscordMessage(props: Props) {
     }
 
     function remove(event: MouseEvent | React.KeyboardEvent) {
-        if (!own) return;
+        if (!actions || !removable) return;
         if (event?.shiftKey) actions.remove(message).catch(errorToast);
         else openModal(modal => <DeleteConfirmation {...props} modal={modal} />);
     }
     const handlers: MenuActions = {
         edit: own ? () => setEditRequested(true) : undefined,
-        remove: own ? remove : undefined,
-        reply: actions ? () => actions.reply(message) : undefined,
+        remove: removable ? remove : undefined,
+        reply: actions?.reply && (() => actions.reply?.(message)),
         copy: () => copy(message.content),
         copyId: () => copy(message.id)
     };
@@ -291,7 +295,7 @@ export function DiscordMessage(props: Props) {
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
                 if (!authorTarget(e.target) && (e.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
-                if (own && !e.defaultPrevented && e.target instanceof Element && quickDelete(e.nativeEvent, e.target, editing)) {
+                if (removable && !e.defaultPrevented && e.target instanceof Element && quickDelete(e.nativeEvent, e.target, editing)) {
                     e.preventDefault();
                     e.stopPropagation();
                     remove(e);
