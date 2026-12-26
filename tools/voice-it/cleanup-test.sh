@@ -55,3 +55,34 @@ for signal in KILL TERM INT; do
     if [[ -n $(ls -A "$scratch/tmp") ]]; then echo "SIG$signal left files behind: $(ls -A "$scratch/tmp")" >&2; exit 1; fi
     echo "SIG$signal: ${#before[@]} processes and $count networks gone, no files left"
 done
+
+# Kill it again while it still downloads, with an empty cache. The next setup must also clear what is left there.
+export VOICE_IT_CACHE=$scratch/cache
+downloading() { # the process namespace in which a new setup is running curl
+    local pid
+    deadline=$((SECONDS + 30))
+    while true; do
+        for pid in $(pgrep -x curl); do
+            if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -Fq "$VOICE_IT_CACHE/setup."; then readlink "/proc/$pid/ns/pid" && return; fi
+        done
+        if (( SECONDS >= deadline )); then echo 'The setup did not start a download.' >&2; return 1; fi
+        sleep 0.05
+    done
+}
+for round in 1 2; do
+    TMPDIR=$scratch/tmp bash "$here/run.sh" >"$scratch/setup.log" 2>&1 &
+    launcher=$!
+    space=$(downloading)
+    [[ $space != "$(readlink /proc/self/ns/pid)" ]]
+    count=$(members "$space" | wc -l)
+    leftovers=("$VOICE_IT_CACHE"/setup.*)
+    kill -KILL "$launcher"
+    wait "$launcher" 2>/dev/null || true
+    deadline=$((SECONDS + 5))
+    while [[ -n $(members "$space") ]]; do
+        if (( SECONDS >= deadline )); then echo "SIGKILL during setup left processes behind: $(members "$space" | xargs)" >&2; exit 1; fi
+        sleep 0.1
+    done
+    if (( ${#leftovers[@]} != 1 )); then echo "Setup $round found ${#leftovers[@]} unfinished downloads." >&2; exit 1; fi
+    echo "SIGKILL during setup $round: $count processes gone, one unfinished download for the next setup to clear"
+done

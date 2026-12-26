@@ -2,7 +2,8 @@
 //! no grants, no expiry, no limits. Never deploy it.
 //!
 //! One JSON object per line. In: `{"id":1,"op":"admit","seat":"a-1","sdp":"..."}` or
-//! `{"id":2,"op":"remove","seat":"a-1"}`. Out: `{"id":1,"sdp":"..."}`, `{"id":2}` or `{"id":1,"error":"..."}`.
+//! `{"id":2,"op":"remove","seat":"a-1"}`. Out: `{"id":1,"sdp":"...","hears":[],"heard_by":[]}`, `{"id":2}` or
+//! `{"id":1,"error":"..."}`. Both lists hold `{"seat":"b-1","slot":0}`: whom the new seat hears, and who hears it.
 //! The reply to `remove` is written after the seat is gone.
 
 use std::{
@@ -24,11 +25,16 @@ use str0m::{
 
 type Error = Box<dyn std::error::Error>;
 
+/// `MAX_VOICE_SLOTS` in packages/protocol/voice.ts.
+const SLOTS: usize = 16;
+
 struct Seat {
     name: String,
     rtc: Rtc,
-    /// Outgoing audio lines, each with the seat it currently carries.
-    slots: Vec<(Mid, Option<String>)>,
+    /// Outgoing audio lines, in the order of the offer.
+    lines: Vec<Mid>,
+    /// The seat that each outgoing line carries.
+    slots: [Option<String>; SLOTS],
 }
 
 fn say(value: Value) -> Result<(), Error> {
@@ -46,22 +52,35 @@ fn admit(name: &str, sdp: &str, socket: &UdpSocket) -> Result<(Seat, String), Er
     let seat = Seat {
         name: name.to_owned(),
         rtc,
-        slots: vec![],
+        lines: vec![],
+        slots: Default::default(),
     };
     Ok((seat, answer.to_sdp_string()))
+}
+
+/// Give `from` a free slot at `seat`.
+fn assign(seat: &mut Seat, from: &str) -> Option<usize> {
+    let slot = seat.slots.iter().position(Option::is_none)?;
+    seat.slots[slot] = Some(from.to_owned());
+    Some(slot)
 }
 
 fn command(command: &Value, seats: &mut Vec<Seat>, socket: &UdpSocket) -> Result<Value, Error> {
     let name = command["seat"].as_str().ok_or("no seat")?;
     match command["op"].as_str() {
         Some("admit") => {
-            let (seat, sdp) = admit(name, command["sdp"].as_str().ok_or("no sdp")?, socket)?;
+            let (mut seat, sdp) = admit(name, command["sdp"].as_str().ok_or("no sdp")?, socket)?;
+            let (mut hears, mut heard_by) = (vec![], vec![]);
+            for other in seats.iter_mut() {
+                hears.push(json!({ "seat": other.name, "slot": assign(&mut seat, &other.name) }));
+                heard_by.push(json!({ "seat": other.name, "slot": assign(other, name) }));
+            }
             seats.push(seat);
-            Ok(json!({ "sdp": sdp }))
+            Ok(json!({ "sdp": sdp, "hears": hears, "heard_by": heard_by }))
         }
         Some("remove") => {
             seats.retain(|seat| seat.name != name);
-            for (_, source) in seats.iter_mut().flat_map(|seat| &mut seat.slots) {
+            for source in seats.iter_mut().flat_map(|seat| &mut seat.slots) {
                 if source.as_deref() == Some(name) {
                     *source = None;
                 }
@@ -87,7 +106,7 @@ fn poll(
             }
             Ok(Output::Event(Event::MediaAdded(media))) => {
                 if media.direction == Direction::SendOnly {
-                    seat.slots.push((media.mid, None));
+                    seat.lines.push(media.mid);
                 }
             }
             Ok(Output::Event(Event::MediaData(data))) => heard.push_back((seat.name.clone(), data)),
@@ -99,18 +118,13 @@ fn poll(
 }
 
 fn forward(from: &str, data: &MediaData, seats: &mut [Seat]) {
-    for seat in seats.iter_mut().filter(|seat| seat.name != from) {
-        let taken = seat
+    for seat in seats.iter_mut() {
+        let slot = seat
             .slots
             .iter()
-            .position(|slot| slot.1.as_deref() == Some(from));
-        let Some(index) = taken.or_else(|| seat.slots.iter().position(|slot| slot.1.is_none()))
-        else {
-            continue;
-        };
-        let slot = &mut seat.slots[index];
-        slot.1 = Some(from.to_owned());
-        if let Some(writer) = seat.rtc.writer(slot.0)
+            .position(|slot| slot.as_deref() == Some(from));
+        if let Some(line) = slot.and_then(|slot| seat.lines.get(slot))
+            && let Some(writer) = seat.rtc.writer(*line)
             && let Some(payload) = writer.match_params(data.params)
         {
             let _ = writer.write(payload, data.network_time, data.time, data.data.clone());

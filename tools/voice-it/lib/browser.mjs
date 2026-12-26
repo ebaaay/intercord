@@ -1,18 +1,53 @@
 // One real Chromium in one test network. It is driven over pipes, so no control traffic crosses the networks.
+/* global window */
 import { openSync } from "node:fs";
 import { spawnIn, kill } from "./net.mjs";
 import { deadline, until } from "./util.mjs";
 import { installProbe } from "./probe.mjs";
 
+// The page's side of the signaling connections. It behaves like a small WebSocket: the page opens a connection when it
+// wants one and is told when it closes. The returned object is for the harness only.
+function installWire() {
+    const wires = new Map();
+    let count = 0;
+    const tell = message => window.voiceWireCall(JSON.stringify(message));
+    window.voiceWire = {
+        open() {
+            const id = count += 1;
+            const wire = {
+                onmessage: null,
+                onclose: null,
+                send(text) { if (wires.has(id)) tell({ id, send: text }); },
+                close() { if (wires.delete(id)) tell({ id, close: true }); }
+            };
+            wires.set(id, wire);
+            tell({ id, open: true });
+            return wire;
+        }
+    };
+    return {
+        deliver(id, text) { wires.get(id)?.onmessage?.(text); },
+        closed(id) {
+            const wire = wires.get(id);
+            wires.delete(id);
+            wire?.onclose?.();
+        }
+    };
+}
+
 export class Browser {
     #next = 0;
     #pending = new Map();
     #session;
-    #wire = null;
-    #voiceWire;
+    #wires = new Map();
+    #latest = null;
+    #host;
 
-    constructor({ network, chrome, work, sound }) {
+    // connect({ send, closed }) opens one signaling connection and returns { receive, close }.
+    constructor({ network, chrome, work, sound, connect }) {
         this.network = network;
+        this.connect = connect;
+        // What the page sent on its latest connection.
         this.frames = [];
         this.process = spawnIn(network, chrome, [
             "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--disable-extensions",
@@ -39,9 +74,8 @@ export class Browser {
     }
 
     #receive(message) {
-        if (message.method === "Runtime.bindingCalled" && message.params.name === "voiceWireSend") {
-            this.frames.push(message.params.payload);
-            this.#wire?.receive(message.params.payload);
+        if (message.method === "Runtime.bindingCalled" && message.params.name === "voiceWireCall") {
+            this.#wireCall(JSON.parse(message.params.payload));
             return;
         }
         const waiter = this.#pending.get(message.id);
@@ -49,6 +83,37 @@ export class Browser {
         if (message.error) waiter?.reject(new Error(message.error.message));
         else waiter?.resolve(message.result);
     }
+
+    #wireCall({ id, open, send, close }) {
+        if (open) {
+            const wire = { held: false, ended: false };
+            // Frames and closes travel as data. They never become part of the code that runs in the page.
+            const tell = (method, ...values) => {
+                if (wire.held || wire.ended) return;
+                this.#send("Runtime.callFunctionOn", {
+                    functionDeclaration: `function (...values) { this.${method}(...values); }`,
+                    objectId: this.#host, arguments: [id, ...values].map(value => ({ value }))
+                }).catch(() => {});
+            };
+            this.frames = [];
+            this.#latest = wire;
+            this.#wires.set(id, wire);
+            wire.connection = this.connect({ send: text => tell("deliver", text), closed: () => { tell("closed"); wire.ended = true; } });
+        }
+        const wire = this.#wires.get(id);
+        if (send !== undefined) {
+            if (wire === this.#latest) this.frames.push(send);
+            wire.connection.receive(send);
+        }
+        if (close) {
+            wire.ended = true;
+            this.#wires.delete(id);
+            wire.connection.close();
+        }
+    }
+
+    // From now on the page learns nothing on its current connection, not even that it closed.
+    hold() { if (this.#latest) this.#latest.held = true; }
 
     #send(method, params = {}) {
         const id = this.#next += 1;
@@ -68,9 +133,9 @@ export class Browser {
         this.#session = (await this.#send("Target.attachToTarget", { targetId: target.targetId, flatten: true })).sessionId;
         await until("the page to load", 10_000, () => this.run("return document.readyState === 'complete' && Boolean(navigator.mediaDevices)"));
         await this.#send("Runtime.enable");
-        await this.#send("Runtime.addBinding", { name: "voiceWireSend" });
-        await this.run(`(${installProbe})(); window.voiceWire = { send: text => window.voiceWireSend(text), onmessage: null };`);
-        this.#voiceWire = (await this.#send("Runtime.evaluate", { expression: "window.voiceWire" })).result.objectId;
+        await this.#send("Runtime.addBinding", { name: "voiceWireCall" });
+        await this.run(`(${installProbe})();`);
+        this.#host = (await this.#send("Runtime.evaluate", { expression: `(${installWire})()` })).result.objectId;
         await this.run(voiceCode);
         if (await this.run("return ['join', 'setMuted', 'leave'].some(name => typeof window.voiceClient?.[name] !== 'function')")) {
             throw new Error("the page part did not define voiceClient.join, setMuted and leave");
@@ -83,19 +148,6 @@ export class Browser {
         });
         if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
         return result.value;
-    }
-
-    // Plug the page into a signaling connection. While held, nothing from the host reaches the page.
-    connect(open) {
-        this.#wire?.close();
-        this.held = false;
-        const wire = this.#wire = open(text => {
-            if (this.held || this.#wire !== wire) return;
-            // The frame travels as data. It never becomes part of the code that runs in the page.
-            this.#send("Runtime.callFunctionOn", {
-                functionDeclaration: "function (text) { this.onmessage?.(text); }", objectId: this.#voiceWire, arguments: [{ value: text }]
-            }).catch(() => {});
-        });
     }
 
     close() { return kill(this.process); }

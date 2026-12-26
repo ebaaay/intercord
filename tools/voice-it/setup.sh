@@ -13,7 +13,20 @@ done
 key=$(cat "$here"/{pins.txt,debian13-libs.txt,setup.sh} | sha256sum | cut -c1-16)
 ready=$cache/$key
 if [[ -f $ready/complete ]]; then echo "$ready"; exit 0; fi
+
+# Do the slow part in an own process namespace, so that killing this script also ends its downloads and compilers.
+if [[ ${1:-} != --inside ]]; then
+    exec setpriv --pdeathsig KILL unshare --user --map-current-user --mount --pid --fork --kill-child --mount-proc \
+        bash "$here/setup.sh" --inside
+fi
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 mkdir -p "$cache"
+# One setup at a time. Whoever holds the lock may remove what a killed one left behind.
+exec 9>"$cache/lock"
+flock 9
+if [[ -f $ready/complete ]]; then echo "$ready"; exit 0; fi
+rm -rf -- "$cache"/setup.*
 work=$(mktemp -d "$cache/setup.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 exec 3>&1 1>&2

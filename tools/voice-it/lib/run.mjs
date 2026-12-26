@@ -2,12 +2,12 @@
 import { spawn } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
-import { connect } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
 import { Browser } from "./browser.mjs";
-import { HOST, PEER, addCable, createNetworks, kill, spawnIn } from "./net.mjs";
+import { startCoturn } from "./coturn.mjs";
+import { PLACES, TURN_ADDRESS, addCable, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
 import { deadline, sleep, until } from "./util.mjs";
 
 const [mode, work] = process.argv.slice(2);
@@ -25,8 +25,9 @@ const REMOVAL_LIMIT = 1000;
 const PROBE_PORT = 40999;
 const CHANNEL = "voice-it";
 const TONE = { a: 440, b: 880 };
-const TURN = { a: `turn:${HOST.a}:3478?transport=udp`, b: `turn:${HOST.b}:3478?transport=tcp` };
-const turnSecret = randomBytes(24).toString("hex");
+// Broken things need no long wait. A proof also requires the reason, so impatience cannot pass for a catch.
+const PATIENCE = mode === "prove" ? { tone: 3000, join: 5000 } : { tone: 6000, join: 10_000 };
+const turnSecret = randomBytes(32).toString("hex");
 const faults = {};
 
 function fail(message) { throw new Error(message); }
@@ -50,29 +51,7 @@ function writeTone(file, hz) {
     writeFileSync(file, data);
 }
 
-// ---- coturn ----
-
-const coturn = {
-    child: null,
-    async start(extra = []) {
-        this.child = spawn(`${programs}/turnserver`, [
-            "-n", "--use-auth-secret", `--static-auth-secret=${turnSecret}`, "--realm=intercord.test",
-            `--listening-ip=${HOST.a}`, `--listening-ip=${HOST.b}`, `--relay-ip=${HOST.sfu}`,
-            "--min-port=49160", "--max-port=49200",
-            "--denied-peer-ip=0.0.0.0-255.255.255.255", `--allowed-peer-ip=${PEER.sfu}`, ...extra,
-            "--no-tcp-relay", "--no-tls", "--no-cli", "--no-multicast-peers",
-            "--log-file=stdout", "--simple-log", `--pidfile=${work}/turnserver.pid`
-        ], { stdio: ["ignore", log("coturn"), log("coturn")] });
-        for (const address of [HOST.a, HOST.b]) {
-            await until("coturn listening", 5000, () => new Promise(done => {
-                const socket = connect({ host: address, port: 3478 });
-                socket.on("connect", () => { socket.destroy(); done(true); }).on("error", () => done(false));
-            }));
-        }
-    },
-    kill() { return kill(this.child); }
-};
-
+// Runs a small script in a network and reads its one JSON answer. Whatever goes wrong rejects.
 function runNode(network, script, args) {
     const command = [here(script), ...args];
     const child = network ? spawnIn(network, process.execPath, command) : spawn(process.execPath, command);
@@ -80,10 +59,16 @@ function runNode(network, script, args) {
     let errors = "";
     child.stdout.on("data", chunk => { output += chunk; });
     child.stderr.on("data", chunk => { errors += chunk; });
-    return deadline(script, 15_000, new Promise((done, reject) => child.on("exit", code => {
-        if (code === 0) done(JSON.parse(output));
-        else reject(new Error(`${script} failed: ${errors.trim().split("\n").find(line => line.includes("Error")) ?? code}`));
-    })));
+    return deadline(script, 15_000, new Promise((done, reject) => {
+        child.on("error", reject);
+        // Not "exit": the output can still be on its way then.
+        child.on("close", code => {
+            try {
+                if (code !== 0) fail(errors.trim().split("\n").find(line => line.includes("Error")) ?? `exit code ${code}`);
+                done(JSON.parse(output));
+            } catch (error) { reject(new Error(`${script} failed: ${error.message}`)); }
+        });
+    }));
 }
 
 // ---- what a client hears ----
@@ -100,9 +85,11 @@ async function hearsOnly(browser, wanted) {
     if (exact) return true;
     return tracks.length === 0 ? "silence" : tracks.map(samples => `${samples.at(-1).hz} Hz at ${samples.at(-1).db} dB`).join(" and ");
 }
-const waitForTone = (name, wanted, ms = 6000) =>
+const waitForTone = (name, wanted, ms = PATIENCE.tone) =>
     until(`${name} hearing only ${wanted} Hz`, ms, () => hearsOnly(browsers[name], wanted));
 const waitForSilence = (name, ms = 4000) => until(`silence at ${name}`, ms, async () => {
+    // A client that closed its connection hears nothing either.
+    if ((await transport(name)).state === "none") return true;
     const tracks = await lastSamples(browsers[name]);
     if (tracks.length === 0 || tracks.some(samples => samples.length < 4)) return "no readings";
     return tracks.flat().every(sample => sample.db <= SILENT) || "still audible";
@@ -112,82 +99,86 @@ const transport = name => browsers[name].run("return window.voiceProbe.transport
 // ---- seats ----
 
 const browsers = {};
-let sfu, signaling;
+let sfu, signaling, turn;
 
-async function join(name) {
-    const browser = browsers[name];
-    browser.frames.length = 0;
-    browser.connect(send => signaling.connect({ user: name, turnUrl: faults.turnUrl?.[name] ?? TURN[name], send }));
-    await deadline(`${name} joining`, 10_000, browser.run(`await window.voiceClient.join(${JSON.stringify(CHANNEL)})`));
-}
+const join = name => deadline(`${name} joining`, PATIENCE.join,
+    browsers[name].run(`await window.voiceClient.join(${JSON.stringify(CHANNEL)})`));
 const joinBoth = () => Promise.all([join("a"), join("b")]);
 
 // ---- checks ----
 
 async function noPath(from, to) {
-    const [direct, listener, turn] = await Promise.all([
-        runNode(from, "reach.mjs", ["try", PEER[to], PROBE_PORT]),
-        runNode(null, "reach.mjs", ["try", PEER[to], PROBE_PORT]),
+    const [direct, listener, relay] = await Promise.all([
+        runNode(from.network, "reach.mjs", ["try", to.address, PROBE_PORT]),
+        // From inside, because the deployed relay keeps even its own host away from the SFU. The relay check shows that
+        // coturn gets through.
+        runNode(to.network, "reach.mjs", ["try", to.address, PROBE_PORT]),
         new Promise(done => {
-            const child = spawnIn(from, process.execPath, ["-e",
-                `require("net").connect(3478,"${HOST[from]}").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))`]);
+            const child = spawnIn(from.network, process.execPath, ["-e",
+                `require("net").connect(3478,"${TURN_ADDRESS}").on("connect",()=>process.exit(0)).on("error",()=>process.exit(1))`]);
             child.on("exit", code => done(code === 0));
         })
     ]);
-    if (!listener.udp || !listener.tcp) fail(`the listener in network ${to} does not answer, so silence proves nothing`);
-    if (!turn) fail(`client ${from} cannot reach coturn, so silence proves nothing`);
+    if (!listener.udp || !listener.tcp) fail(`the listener in network ${to.network} does not answer, so silence proves nothing`);
+    if (!relay) fail(`client ${from.network} cannot reach coturn, so silence proves nothing`);
     const open = Object.keys(direct).filter(kind => direct[kind]);
-    if (open.length) fail(`${from} reached ${to} directly over ${open.join(" and ")}`);
-    return `${from} to ${to}`;
+    if (open.length) fail(`${from.network} reached ${to.network} directly over ${open.join(" and ")}`);
+    return `${from.network} to ${to.network}`;
 }
+
+// The address after the SFU's, which nothing uses.
+const unusedNeighbor = address => address.replace(/\d+$/, last => Number(last) + 1);
 
 const checks = {
     async clients_cannot_reach_each_other_directly() {
-        const paths = await Promise.all([noPath("a", "b"), noPath("b", "a")]);
-        return `UDP and TCP blocked: ${paths.join(", ")}. The same listeners answer the TURN host`;
+        const paths = await Promise.all([noPath(PLACES.a, PLACES.b), noPath(PLACES.b, PLACES.a)]);
+        return `UDP and TCP blocked: ${paths.join(", ")}. The same listeners answer in their own network`;
     },
 
     async clients_cannot_reach_the_sfu_directly() {
-        const paths = await Promise.all([noPath("a", "sfu"), noPath("b", "sfu")]);
-        return `UDP and TCP blocked: ${paths.join(", ")}. The same listener answers the TURN host`;
+        const paths = await Promise.all([noPath(PLACES.a, turn.sfu), noPath(PLACES.b, turn.sfu)]);
+        return `UDP and TCP blocked: ${paths.join(", ")}. The same listener answers in its own network`;
     },
 
     async relay_to_another_peer_is_refused() {
-        const other = { a: "b", b: "a" };
-        await Promise.all(["a", "b"].map(async name => {
-            const username = `${Math.floor(Date.now() / 1000) + 60}:probe-${name}`;
+        const refused = [
+            ...Object.values(PLACES).flatMap(place => [place.address, place.host]), TURN_ADDRESS, turn.sfu.host, "127.0.0.1",
+            unusedNeighbor(turn.sfu.address), "1.1.1.1", "169.254.169.254"
+        ];
+        await Promise.all(Object.values(PLACES).map(async ({ network }) => {
+            const username = `${Math.floor(Date.now() / 1000) + 60}:probe-${network}`;
             const password = createHmac("sha1", turnSecret).update(username).digest("base64");
-            const refused = [PEER[other[name]], PEER[name], HOST.sfu, "127.0.0.1"];
-            const answers = await runNode(name, "turn-probe.mjs", [HOST[name], username, password, PROBE_PORT, PEER.sfu, ...refused]);
-            const allowed = answers[PEER.sfu];
+            const answers = await runNode(network, "turn-probe.mjs", [TURN_ADDRESS, username, password, PROBE_PORT, turn.sfu.address, ...refused]);
+            const allowed = answers[turn.sfu.address];
             if (allowed.permission !== 0 || allowed.channel !== 0 || !allowed.echoed) fail(`relay to the SFU does not work: ${JSON.stringify(allowed)}`);
             for (const peer of refused) {
                 const { permission, channel, echoed } = answers[peer];
-                if (permission !== 403 || channel !== 403 || echoed) fail(`relay from ${name} to ${peer} was not refused: ${JSON.stringify(answers[peer])}`);
+                if (permission !== 403 || channel !== 403 || echoed) fail(`relay from ${network} to ${peer} was not refused: ${JSON.stringify(answers[peer])}`);
             }
         }));
-        return "403 for the other client, itself, the TURN host and loopback. The SFU address is relayed";
+        return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, a public address and 169.254.169.254. The SFU is relayed`;
     },
 
     async offers_contain_only_relay_candidates() {
         const counts = [];
         for (const name of ["a", "b"]) {
             const { candidates, sdp } = await browsers[name].run("return window.voiceProbe.offered()");
-            const wire = browsers[name].frames.join("\n");
-            // What the browser gathered, what it put in the offer, and what really left the page.
-            for (const [where, text] of [["gathered", candidates.join("\n")], ["offer", sdp], ["wire", wire]]) {
+            // What the browser gathered, what its offer holds now, and what really left the page, in the offer or after it.
+            const places = { gathered: candidates.join("\n"), "the offer": sdp, "the signaling": browsers[name].frames.join("\n") };
+            for (const [where, text] of Object.entries(places)) {
                 const types = [...text.matchAll(/ typ (\w+)/g)].map(match => match[1]);
                 if (types.length === 0) fail(`${name}: no candidates in ${where}`);
                 const other = types.filter(type => type !== "relay");
                 if (other.length) fail(`${name}: ${where} contains ${[...new Set(other)].join(", ")} candidates`);
-                if (where === "offer") counts.push(`${name} ${types.length}`);
+                if (where === "the signaling") counts.push(`${name} ${types.length}`);
             }
         }
-        return `relay candidates per offer: ${counts.join(", ")}`;
+        return `relay candidates sent: ${counts.join(", ")}`;
     },
 
     a_hears_b_over_turn_udp: () => hearsOver("a", TONE.b, "udp"),
-    b_hears_a_over_turn_tcp: () => hearsOver("b", TONE.a, "tcp"),
+    // Both clients get the same addresses, UDP first. The network of b drops UDP, see joinWithoutUdp.
+    b_falls_back_to_turn_tcp_when_udp_is_blocked: () => hearsOver("b", TONE.a, "tcp"),
 
     async mute_silences_and_unmute_restores() {
         await waitForTone("b", TONE.a).catch(error => fail(`no level to mute: ${error.message}`));
@@ -209,11 +200,11 @@ const checks = {
         return `level at b: ${before.at(-1).db} dB, muted ${peak} dB after ${muted} ms, unmuted ${after.at(-1).db} dB after ${back} ms`;
     },
 
-    async removal_stops_media_at_the_sfu() {
+    async removal_stops_media_at_the_sfu_and_only_for_that_seat() {
         await Promise.all([waitForTone("a", TONE.b), waitForTone("b", TONE.a)]);
-        const before = await transport("a");
+        const [before, bystander] = await Promise.all([transport("a"), transport("b")]);
         // From here a is told nothing, so only the SFU can end the call. A modified client would behave the same.
-        browsers.a.held = true;
+        browsers.a.hold();
         await deadline("the removal", 5000, signaling.remove("a"));
         const acknowledged = Date.now();
         await sleep(3000);
@@ -221,6 +212,8 @@ const checks = {
         const [a, b, atA, atB] = await Promise.all([transport("a"), transport("b"),
             browsers.a.run("return window.voiceProbe.samples(0)"), browsers.b.run("return window.voiceProbe.samples(0)")]);
         if (a.sent - before.sent < 25) fail("a stopped sending by itself, so this shows nothing about the SFU");
+        if (b.peers !== bystander.peers) fail("b had to join again after the removal of a");
+        if (b.state === "none") fail("the call of b did not survive the removal of a: b closed its connection");
         const delays = { a: a.lastPacketAt - acknowledged, b: b.lastPacketAt - acknowledged };
         for (const [name, delay] of Object.entries(delays)) {
             // The clock check: a wrong timestamp base must not look like an early stop.
@@ -230,17 +223,30 @@ const checks = {
         const lastHeard = tracks => Math.max(...tracks.flat().filter(sample => sample.db > SILENT).map(sample => sample.at)) - acknowledged;
         const heard = Math.max(lastHeard(atA), lastHeard(atB));
         if (heard > REMOVAL_LIMIT) fail(`audio was still heard ${heard} ms after the acknowledgement`);
-        return `last packet at b ${Math.round(delays.b)} ms and at a ${Math.round(delays.a)} ms after the acknowledgement, last sound ${heard} ms. a kept sending`;
+        // The other seat must have survived, so a comes back alone.
+        await join("a").catch(error => fail(`a could not rejoin: ${error.message.split("\n")[0]}`));
+        const [back] = await Promise.all([waitForTone("a", TONE.b), waitForTone("b", TONE.a)])
+            .catch(error => fail(`the call of b did not survive the removal of a: ${error.message}`));
+        if ((await transport("b")).peers !== bystander.peers) fail("b had to join again after the removal of a");
+        return `last packet at b ${Math.round(delays.b)} ms and at a ${Math.round(delays.a)} ms after the acknowledgement, last sound ${heard} ms. a kept sending. b stayed, and both tones were back ${back} ms after a rejoined`;
     },
 
     media_returns_after_an_sfu_restart: () => survives("the SFU", sfu),
-    media_returns_after_a_coturn_restart: () => survives("coturn", {
-        kill: () => coturn.kill(), start: () => coturn.start(), get pid() { return coturn.child.pid; }
-    })
+    media_returns_after_a_coturn_restart: () => survives("coturn", turn),
+    media_returns_after_a_gateway_restart: () => survives("the gateway", signaling)
 };
+
+// Block UDP for b, and only for media: the checks before the first call need it to show what UDP cannot reach.
+let allowUdp = null;
+async function joinWithoutUdp() {
+    allowUdp ??= blockUdp(PLACES.b);
+    await joinBoth();
+}
 
 async function hearsOver(name, tone, protocol) {
     const wait = await waitForTone(name, tone);
+    // A browser may start on the first path that works and move to the preferred one.
+    await until("the expected path", 2000, async () => (await transport(name)).protocol === protocol).catch(() => {});
     const { type, protocol: used } = await transport(name);
     if (type !== "relay" || used !== protocol) fail(`${name} is connected through ${type} over ${used}, not relay over ${protocol}`);
     const { hz, db } = (await lastSamples(browsers[name])).flat().findLast(sample => sample.db > AUDIBLE);
@@ -273,20 +279,39 @@ const replaceMute = body => browsers.a.run(`window.realMute = window.voiceClient
 const restoreMute = () => browsers.a.run("window.voiceClient.setMuted = window.realMute");
 const replaceRemoval = remove => {
     const real = signaling.remove;
-    signaling.remove = name => remove(() => real.call(signaling, name));
+    const removeSeat = name => real.call(signaling, name);
+    signaling.remove = name => remove(() => removeSeat(name), removeSeat);
     return () => { signaling.remove = real; };
 };
 
-const proofs = [
+// Replace the relay by one that also allows other peers, whichever TURN part is in use.
+async function misconfigureRelay(peers) {
+    await turn.kill();
+    const open = await startCoturn({
+        program: `${programs}/turnserver`, listen: TURN_ADDRESS, relay: turn.sfu.host, secret: turnSecret, work, output: log("coturn"), peers
+    });
+    return async () => { await kill(open); await turn.start(); };
+}
+const staysDown = service => () => {
+    faults.keepDown = true;
+    return async () => { faults.keepDown = false; await service.start(); };
+};
+
+const RELAY = "relay_to_another_peer_is_refused";
+const MUTE = "mute_silences_and_unmute_restores";
+const REMOVAL = "removal_stops_media_at_the_sfu_and_only_for_that_seat";
+const FALLBACK = "b_falls_back_to_turn_tcp_when_udp_is_blocked";
+const proofs = () => [
     ["clients_cannot_reach_each_other_directly", "a cable between the two client networks",
-        () => addCable("a", "b"), /reached . directly over udp and tcp/],
+        () => addCable(PLACES.a, PLACES.b), /reached . directly over udp and tcp/],
     ["clients_cannot_reach_the_sfu_directly", "a cable from client b to the SFU",
-        () => addCable("b", "sfu"), /b reached sfu directly over udp and tcp/],
-    ["relay_to_another_peer_is_refused", "coturn also allows the client networks", async () => {
-        await coturn.kill();
-        await coturn.start([`--allowed-peer-ip=${PEER.a}`, `--allowed-peer-ip=${PEER.b}`]);
-        return async () => { await coturn.kill(); await coturn.start(); };
-    }, /was not refused/],
+        () => addCable(PLACES.b, turn.sfu), /b reached \S+ directly over udp and tcp/],
+    [RELAY, "coturn also allows the clients", () => misconfigureRelay([
+        "--denied-peer-ip=0.0.0.0-255.255.255.255", ...[turn.sfu, PLACES.a, PLACES.b].map(place => `--allowed-peer-ip=${place.address}`)
+    ]), /to 10\.77\.[12]\.2 was not refused/],
+    [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
+        `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
+    ]), new RegExp(`to ${unusedNeighbor(turn.sfu.address).replaceAll(".", "\\.")} was not refused`)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
@@ -297,76 +322,98 @@ const proofs = [
         await joinBoth();
         return () => mic("b", null);
     }, /last: 6[56]\d Hz/],
-    ["b_hears_a_over_turn_tcp", "b connects to TURN over UDP", async () => {
-        faults.turnUrl = { b: TURN.b.replace("tcp", "udp") };
+    [FALLBACK, "UDP is not blocked, so there is nothing to fall back from", async () => {
+        allowUdp();
+        allowUdp = null;
         await joinBoth();
-        return () => { faults.turnUrl = null; };
+        return () => { allowUdp = blockUdp(PLACES.b); };
     }, /relay over udp, not relay over tcp/],
-    ["b_hears_a_over_turn_tcp", "a sends silence, although packets still flow", async () => {
+    [FALLBACK, "the gateway names only the UDP address", async () => {
+        const { urls } = turn;
+        turnUrls.splice(0, turnUrls.length, ...urls.filter(url => url.endsWith("udp")));
+        await join("b").catch(() => {});
+        return () => { turnUrls.splice(0, turnUrls.length, ...urls); };
+    }, /last: silence/],
+    [FALLBACK, "a sends silence, although packets still flow", async () => {
         await mic("a", { hz: 440, gain: 0 });
         await joinBoth();
         return () => mic("a", null);
     }, /last: silence/],
-    ["mute_silences_and_unmute_restores", "the mute button does nothing", async () => {
+    [MUTE, "the mute button does nothing", async () => {
         await joinBoth();
         await replaceMute("async () => {}");
         return restoreMute;
     }, /mute did not silence a/],
-    ["mute_silences_and_unmute_restores", "unmute does nothing", async () => {
+    [MUTE, "unmute does nothing", async () => {
         await joinBoth();
         await replaceMute("async muted => { if (muted) await window.realMute(true); }");
         return restoreMute;
     }, /unmute did not restore a/],
-    ["mute_silences_and_unmute_restores", "a is silent before muting (the audit's false pass)", async () => {
+    [MUTE, "a is silent before muting (the audit's false pass)", async () => {
         await mic("a", { hz: 440, gain: 0 });
         await joinBoth();
         return () => mic("a", null);
     }, /no level to mute/],
-    ["removal_stops_media_at_the_sfu", "the removal is acknowledged but not done", async () => {
+    [REMOVAL, "the removal is acknowledged but not done", async () => {
         await joinBoth();
         return replaceRemoval(async () => {});
     }, /still received media/],
-    ["removal_stops_media_at_the_sfu", "the seat goes 1.5 s after the acknowledgement", async () => {
+    [REMOVAL, "the seat goes 1.5 s after the acknowledgement", async () => {
         await joinBoth();
         return replaceRemoval(async real => { setTimeout(() => void real().catch(() => {}), 1500); });
     }, /still received media 1[4-9]\d\d ms/],
-    ["media_returns_after_an_sfu_restart", "the SFU stays down", () => {
-        faults.keepDown = true;
-        return async () => { faults.keepDown = false; await sfu.start(); };
-    }, /could not rejoin/],
-    ["media_returns_after_a_coturn_restart", "coturn stays down", () => {
-        faults.keepDown = true;
-        return async () => { faults.keepDown = false; await coturn.start(); };
-    }, /could not rejoin/]
+    [REMOVAL, "removing a also throws b out", async () => {
+        await joinBoth();
+        return replaceRemoval(async (real, remove) => { await real(); await remove("b"); });
+    }, /the call of b did not survive/],
+    [REMOVAL, "removing a restarts the whole SFU", async () => {
+        await joinBoth();
+        return replaceRemoval(async () => { await sfu.kill(); await sfu.start(); });
+    }, /the call of b did not survive/],
+    [REMOVAL, "b joins again to get its call back", async () => {
+        await joinBoth();
+        return replaceRemoval(async (real, remove) => {
+            await real();
+            await remove("b");
+            await join("b");
+        });
+    }, /b had to join again/],
+    ["media_returns_after_an_sfu_restart", "the SFU stays down", staysDown(sfu), /could not rejoin/],
+    ["media_returns_after_a_coturn_restart", "coturn stays down", staysDown(turn), /could not rejoin/],
+    ["media_returns_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /could not rejoin/]
 ];
 
 async function prove() {
     const unproven = new Set(IMPLEMENTED);
+    const faultList = proofs();
     let bad = 0;
-    for (const [name, broken, apply, reason] of proofs) {
-        const restore = await apply();
-        let outcome = "PASSED";
-        try { await checks[name](); } catch (error) { outcome = error.message.split("\n")[0]; }
-        await restore();
-        const caught = reason.test(outcome);
+    for (const [name, broken, apply, reason] of faultList) {
+        // The network checks come first and need UDP everywhere. The first call blocks it for b.
+        if (!allowUdp && !/directly|refused/.test(name)) allowUdp = blockUdp(PLACES.b);
+        let outcome;
+        try {
+            const restore = await apply();
+            try { outcome = `PASSED: ${await checks[name]()}`; } catch (error) { outcome = error.message.split("\n")[0]; }
+            await restore();
+        } catch (error) { outcome = `COULD NOT BREAK OR REPAIR IT: ${error.message.split("\n")[0]}`; }
+        const caught = !/^(PASSED|COULD NOT)/.test(outcome) && reason.test(outcome);
         if (caught) unproven.delete(name);
         else bad += 1;
         say(`${caught ? "caught    " : "NOT CAUGHT"}  ${name}\n            broke: ${broken}\n            check: ${outcome}`);
     }
-    // The same checks must pass again once everything is repaired.
-    await joinBoth();
-    for (const name of ["a_hears_b_over_turn_udp", "b_hears_a_over_turn_tcp"]) say(`repaired    ${name}: ${await checks[name]()}`);
+    // Checks must pass again once everything is repaired.
+    await joinWithoutUdp();
+    for (const name of ["a_hears_b_over_turn_udp", FALLBACK]) say(`repaired    ${name}: ${await checks[name]()}`);
     for (const name of unproven) say(`NOT PROVEN  ${name}`);
     if (bad || unproven.size) process.exitCode = 1;
-    else say(`All ${proofs.length} breaks were caught, covering all ${IMPLEMENTED.length} implemented checks.`);
+    else say(`All ${faultList.length} breaks were caught, covering all ${IMPLEMENTED.length} implemented checks.`);
 }
 
 async function check() {
-    const joins = new Set(["offers_contain_only_relay_candidates", "media_returns_after_an_sfu_restart"]);
     for (const name of IMPLEMENTED) {
         let result;
         try {
-            if (joins.has(name) && name.startsWith("offers")) await joinBoth();
+            if (name === "offers_contain_only_relay_candidates") await joinWithoutUdp();
             result = { status: "pass", detail: await checks[name]() };
         } catch (error) {
             result = { status: "fail", detail: error.message.split("\n")[0] };
@@ -405,37 +452,42 @@ const load = async (kind, fallback) => {
     const module = await import(path ? pathToFileURL(resolve(path)).href : new URL(fallback, import.meta.url).href);
     return { create: module.default, info: { name: path ?? fallback.replace("../parts/", ""), stub: module.stub !== false } };
 };
-const [sfuPart, signalingPart, pagePart] = await Promise.all([
-    load("sfu", "../parts/stub-sfu.mjs"), load("signaling", "../parts/stub-signaling.mjs"), load("page", "../parts/stub-page.mjs")
-]);
-const parts = { sfu: sfuPart.info, signaling: signalingPart.info, page: pagePart.info };
+const [sfuPart, signalingPart, pagePart, turnPart] = await Promise.all(["sfu", "signaling", "page", "turn"].map(kind => load(kind, `../parts/stub-${kind}.mjs`)));
+const parts = { sfu: sfuPart.info, signaling: signalingPart.info, page: pagePart.info, turn: turnPart.info };
 report({ parts });
 say(`parts: ${Object.entries(parts).map(([kind, part]) => `${kind}=${part.name}${part.stub ? " (stub)" : ""}`).join(", ")}`);
 
 process.env.LD_LIBRARY_PATH = libraries;
 const idle = available();
-const env = { spawnIn, kill, log, work, address: PEER.sfu, turnSecret, turnRelayAddress: HOST.sfu };
+const turnUrls = [];
 try {
-    createNetworks();
+    createHost();
+    turn = turnPart.create({ program: `${programs}/turnserver`, listen: TURN_ADDRESS, secret: turnSecret, spawnIn, kill, log, work });
+    turnUrls.push(...turn.urls);
+    if (turnUrls.length < 1 || turnUrls.length > 4) fail("the TURN part must name one to four addresses");
+    await turn.createSfuNetwork();
+    const env = { sfu: turn.sfu, turnSecret, turnUrls, spawnIn, kill, log, work };
     for (const name of ["a", "b"]) writeTone(`${work}/${name}.wav`, TONE[name]);
     writeFileSync(`${work}/page.html`, "<!doctype html><title>voice-it</title>");
-    await Promise.all(["a", "b", "sfu"].map(network => {
-        const child = spawnIn(network, process.execPath, [here("reach.mjs"), "listen", PEER[network], PROBE_PORT]);
+    await Promise.all([PLACES.a, PLACES.b, turn.sfu].map(({ network, address }) => {
+        const child = spawnIn(network, process.execPath, [here("reach.mjs"), "listen", address, PROBE_PORT]);
         return deadline(`listener in ${network}`, 5000, new Promise(done => child.stdout.once("data", done)));
     }));
     sfu = sfuPart.create(env);
     signaling = signalingPart.create(env, sfu);
     const voiceCode = await pagePart.create(env);
-    for (const network of ["a", "b"]) {
-        browsers[network] = new Browser({ network, chrome: `${programs}/chrome-linux64/chrome`, work, sound: `${work}/${network}.wav` });
+    for (const user of ["a", "b"]) {
+        browsers[user] = new Browser({
+            network: PLACES[user].network, chrome: `${programs}/chrome-linux64/chrome`, work, sound: `${work}/${user}.wav`,
+            connect: ({ send, closed }) => signaling.connect({ user, send, closed })
+        });
     }
-    await Promise.all([coturn.start(), sfu.start().then(() => signaling.start()), ...Object.values(browsers).map(browser => browser.open(voiceCode))]);
+    await Promise.all([turn.start(), sfu.start().then(() => signaling.start()), ...Object.values(browsers).map(browser => browser.open(voiceCode))]);
     say("coturn, the SFU and both browsers are up");
     const sampler = setInterval(sampleMemory, 1000);
     await (mode === "prove" ? prove() : check());
     sampleMemory();
     clearInterval(sampler);
-    await signaling.stop();
     const mb = value => `${Math.round(value)} MB`;
     say(`peak memory ${mb(memory.peak)} (PSS; Chromium ${mb(memory.chrome)}, coturn ${mb(memory.coturn)}, SFU ${memory.sfu.toFixed(1)} MB), ` +
         `lowest available ${mb(memory.available)}, ${mb(idle)} before the start`);

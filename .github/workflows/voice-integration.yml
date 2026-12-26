@@ -1,5 +1,7 @@
 name: Voice integration
 
+# When a real part replaces a stub, add its source to both path lists: services/sfu, the gateway's voice files,
+# the plugin's voice files, and deploy/coturn.
 on:
   workflow_dispatch:
   pull_request:
@@ -19,6 +21,7 @@ permissions:
 
 jobs:
   two-networks:
+    name: Two networks (milestone 15 not accepted yet)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -47,7 +50,7 @@ jobs:
           cargo build --release --locked --manifest-path stub-sfu/Cargo.toml & sfu=$!
           bash setup.sh
           wait "$sfu"
-      - name: Run every implemented check
+      - name: Run the implemented checks. This does NOT accept milestone 15
         run: bash run.sh --allow-not-implemented
       - name: Break one thing per check
         run: bash run.sh --prove

@@ -4,7 +4,7 @@ import { deadline } from "../lib/util.mjs";
 
 export const stub = true;
 
-export default function createSfu({ spawnIn, kill, address, log }) {
+export default function createSfu({ spawnIn, kill, sfu, log }) {
     let child = null;
     let waiting = new Map();
     let next = 0;
@@ -20,7 +20,7 @@ export default function createSfu({ spawnIn, kill, address, log }) {
 
     return {
         async start() {
-            const started = child = spawnIn("sfu", process.env.VOICE_IT_STUB_SFU, [`${address}:40000`], { stdio: ["pipe", "pipe", log("sfu")] });
+            const started = child = spawnIn(sfu.network, process.env.VOICE_IT_STUB_SFU, [`${sfu.address}:40000`], { stdio: ["pipe", "pipe", log("sfu")] });
             started.stdin.on("error", () => {});
             started.on("exit", () => {
                 if (child === started) child = null;
@@ -39,9 +39,9 @@ export default function createSfu({ spawnIn, kill, address, log }) {
         },
         async kill() { if (child) await kill(child); },
         get pid() { return child?.pid ?? null; },
-        // Only the matching signaling part uses this.
+        // Only the matching signaling part uses this. "hears" and "heard_by" name slots, as in docs/sfu-protocol.md.
         control: {
-            admit: (seat, sdp) => ask({ op: "admit", seat, sdp }).then(reply => reply.sdp),
+            admit: (seat, sdp) => ask({ op: "admit", seat, sdp }),
             remove: seat => ask({ op: "remove", seat })
         }
     };

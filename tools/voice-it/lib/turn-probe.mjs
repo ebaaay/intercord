@@ -77,7 +77,8 @@ const challenge = await request(0x0003, [transport]);
 realm = challenge.reply?.attributes.get(0x0014);
 nonce = challenge.reply?.attributes.get(0x0015);
 if (challenge.code !== 401 || !realm || !nonce) throw new Error(`coturn did not ask for a password: ${challenge.code}`);
-// RFC 8489 fixes MD5 for this key and SHA-1 for the signature. Both are only ever used against the test server.
+// RFC 8489 uses MD5 for this key and SHA-1 for the signature unless both sides agree on its SHA-256 forms.
+// This probe offers only the first kind, and only ever talks to the test server.
 key = createHash("md5").update(`${username}:${realm}:${password}`).digest();
 const allocation = await request(0x0003, [transport]);
 if (allocation.code !== 0) throw new Error(`coturn refused the allocation: ${allocation.code}`);

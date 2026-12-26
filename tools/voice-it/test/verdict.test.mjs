@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { IMPLEMENTED, NOT_IMPLEMENTED } from "../lib/checks.mjs";
-import { EXIT, judge, parse } from "../lib/verdict.mjs";
+import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS } from "../lib/checks.mjs";
+import { EXIT, describe, judge, parse } from "../lib/verdict.mjs";
 
-const stubs = { sfu: { name: "stub", stub: true }, signaling: { name: "stub", stub: true }, page: { name: "stub", stub: true } };
+const partList = stub => Object.fromEntries(PARTS.map(kind => [kind, { name: "part.mjs", stub }]));
+const stubs = partList(true);
 const good = () => [
     { parts: stubs },
     ...IMPLEMENTED.map(name => ({ name, status: "pass" })),
@@ -52,8 +53,46 @@ test("a run that stops early, repeats itself or reports unknown names fails", ()
     assert.equal(partial(parse("{\"parts\":{}}\nnot json\n{\"end\":true}")).code, EXIT.failed);
 });
 
-test("the names are the agreed ones", () => {
-    assert.equal(new Set([...IMPLEMENTED, ...NOT_IMPLEMENTED]).size, 19);
+test("the run names exactly the four parts, exactly once", () => {
+    const real = { name: "part.mjs", stub: false };
+    const wrong = [
+        {}, null, [], "sfu", { sfu: real, signaling: real, page: real }, { ...partList(false), extra: real },
+        { ...partList(false), turn: { name: "part.mjs" } }, { ...partList(false), turn: { name: "", stub: false } },
+        { ...partList(false), turn: { name: "part.mjs", stub: "no" } }, { ...partList(false), turn: null }
+    ];
+    for (const parts of wrong) assert.equal(partial([{ parts }, ...good().slice(1)]).code, EXIT.failed, JSON.stringify(parts));
+    assert.equal(partial([{ parts: stubs }, ...good()]).code, EXIT.failed);
+    assert.equal(partial([{ parts: stubs }, { parts: partList(false) }, ...good().slice(1)]).code, EXIT.failed);
+});
+
+test("milestone 15 is accepted only with every check implemented and every part real", () => {
+    const lists = { implemented: ["one", "two"], notImplemented: [] };
+    const run = (parts, options) => judge([{ parts }, { name: "one", status: "pass" }, { name: "two", status: "pass" }, { end: true }], { ...lists, ...options });
+    const accepted = run(partList(false));
+    assert.equal(accepted.code, EXIT.ok);
+    assert.equal(accepted.accepted, true);
+    assert.doesNotMatch(describe(accepted).join(), /NOT accepted/);
+    for (const kind of PARTS) {
+        const verdict = run({ ...partList(false), [kind]: { name: "stub.mjs", stub: true } });
+        assert.equal(verdict.code, EXIT.notImplemented);
+        assert.match(describe(verdict).join(), new RegExp(`NOT accepted: 0 checks not implemented, stub parts: ${kind}\\.`));
+    }
+    const open = judge([{ parts: partList(false) }, { name: "one", status: "pass" }, { name: "two", status: "not implemented" }, { end: true }],
+        { implemented: ["one"], notImplemented: ["two"] });
+    assert.equal(open.code, EXIT.notImplemented);
+});
+
+test("nothing the voice contract and the audit require has left the list", () => {
+    const names = [...IMPLEMENTED, ...NOT_IMPLEMENTED];
+    assert.equal(new Set(names).size, names.length);
+    assert.equal(names.length, 43);
+    // One pattern per item of "Acceptance boundary" in docs/voice-chat.md and of the audit's list for this harness.
+    for (const item of [
+        /^a_hears_b/, /tcp_when_udp_is_blocked/, /^mute/, /^deafen/, /^push_to_talk/, /^speaking/, /sfu_restart/, /coturn_restart/, /gateway_restart/,
+        /^client_reconnects_by_itself/, /_new_grant/, /^role_loss_ends/, /^channel_deny_ends/, /^timeout_ends/, /^kick_ends/, /^leaving_the_call_ends/,
+        /^session_revoke_ends/, /^lease_expiry_ends.*gateway_stopped/, /^revocation_during_an_admission/, /^join_is_denied_after_role_loss/,
+        /^join_is_denied_after_channel_deny/, /^replayed_old_grant/, /^grant_for_another_room/, /direct_candidates/, /^removal.*only_for_that_seat/
+    ]) assert.ok(names.some(name => item.test(name)), String(item));
 });
 
 test("the program exits with the verdict", () => {
@@ -67,7 +106,7 @@ test("the program exits with the verdict", () => {
         };
         const ok = run(good(), "--allow-not-implemented");
         assert.equal(ok.status, 0);
-        assert.match(ok.stdout, /NOT accepted: 9 checks not implemented, stub parts: sfu, signaling, page/);
+        assert.match(ok.stdout, /NOT accepted: 32 checks not implemented, stub parts: sfu, signaling, page, turn/);
         assert.equal(run(good()).status, 3);
         const skipped = run(good().slice(0, -2), "--allow-not-implemented");
         assert.equal(skipped.status, 1);

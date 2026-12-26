@@ -20,30 +20,44 @@ if ! unshare --user --map-root-user --net --mount --pid --fork true 2>/dev/null;
     echo 'On a throwaway Ubuntu machine: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0' >&2
     exit 1
 fi
-VOICE_IT_DIR=$(bash "$here/setup.sh")
-cargo build --quiet --release --locked --manifest-path "$here/stub-sfu/Cargo.toml"
-VOICE_IT_STUB_SFU=${CARGO_TARGET_DIR:-$here/stub-sfu/target}/release/voice-it-stub-sfu
-export VOICE_IT_DIR VOICE_IT_STUB_SFU
 # Results go to an unlinked file: written through descriptor 3, read back through 4, and gone however this ends.
 results=$(mktemp)
 exec 3>"$results" 4<"$results"
 rm -- "$results"
 
-# Killing the first process of the process namespace kills everything in it, and the networks go with it.
-# It dies with unshare (--kill-child), and unshare dies with this script (--pdeathsig), whatever kills either.
-sandbox=
+# Everything slow runs as one child in its own process namespace. Killing the first process of a namespace kills
+# everything in it, and the networks go with it. That process dies with unshare (--kill-child), and unshare dies with
+# this script (--pdeathsig), whatever kills either.
+child=
 cleanup() {
-    [[ -z $sandbox ]] || { kill -KILL "$sandbox" 2>/dev/null || true; wait "$sandbox" 2>/dev/null || true; }
+    [[ -z $child ]] || { kill -KILL "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true; }
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
+finish() { # wait for the child and keep its exit status
+    local status=0
+    wait "$child" || status=$?
+    child=
+    return "$status"
+}
+
+bash "$here/setup.sh" </dev/null >/dev/null 3>&- 4<&- &
+child=$!
+finish
+setpriv --pdeathsig KILL unshare --user --map-current-user --mount --pid --fork --kill-child --mount-proc \
+    cargo build --quiet --release --locked --manifest-path "$here/stub-sfu/Cargo.toml" </dev/null 3>&- 4<&- &
+child=$!
+finish
+VOICE_IT_DIR=$(bash "$here/setup.sh")
+VOICE_IT_STUB_SFU=${CARGO_TARGET_DIR:-$here/stub-sfu/target}/release/voice-it-stub-sfu
+export VOICE_IT_DIR VOICE_IT_STUB_SFU
+
 setpriv --pdeathsig KILL unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc \
     timeout --kill-after=5s "${VOICE_IT_TIMEOUT:-240}" bash "$here/lib/init.sh" "$here/lib/run.mjs" "$mode" </dev/null 4<&- &
-sandbox=$!
+child=$!
 status=0
-wait "$sandbox" || status=$?
-sandbox=
+finish || status=$?
 exec 3>&-
 if [[ $mode == prove ]]; then exit "$status"; fi
 (( status == 0 )) || echo "The sandbox exited with $status." >&2
