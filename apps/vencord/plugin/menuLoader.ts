@@ -1,6 +1,6 @@
 // Discord can bind the renderer independently while a chunk is loading. Only
 // share the in-flight request, so a failed load never poisons future clicks.
-export function menuLoader(isBound: () => boolean, load: () => Promise<boolean>) {
+export function menuLoader(isBound: () => boolean, load: () => Promise<unknown>) {
     let pending: Promise<boolean> | undefined;
     return () => {
         if (isBound()) return Promise.resolve(true);

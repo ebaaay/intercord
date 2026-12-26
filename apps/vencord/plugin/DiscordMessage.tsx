@@ -15,7 +15,7 @@ import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
-import { handleSubmitKey, quickDelete } from "./messageKeys";
+import { escapeFirst, handleSubmitKey, quickDelete } from "./messageKeys";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -88,6 +88,9 @@ function InlineEdit({ message, save, close }: {
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     const valid = !!value.trim() && Array.from(value).length <= 2000;
+    // Saving disables the field, which drops focus. Escape still belongs to this
+    // edit: it waits for a running save and cancels an idle or failed one.
+    useLayoutEffect(() => escapeFirst("edit", () => { if (!busy) close(); }), [busy]);
     async function submit() {
         if (busy || !valid) return;
         if (value === message.content) return close();

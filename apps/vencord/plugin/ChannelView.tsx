@@ -15,10 +15,11 @@ export const channelExperimentPatch = {
 };
 
 type Render = () => ReactElement<{ children: ReactNode[] }>;
-let render: Render;
+let render: Render | undefined;
 export function bindChannelView(method: Render) {
     render = method;
 }
+export const channelViewBound = () => !!render;
 
 interface Props {
     record: ChannelRecord;
@@ -39,6 +40,7 @@ export function useChannelRecord(channel: Channel, ids: ViewIds): ChannelRecord 
 // Run Channel.render with local render callbacks. Never mount the connected
 // wrapper, the Discord upload target, call lifecycle, or route analytics.
 export function ChannelView({ record, header, chat, members }: Props) {
+    if (!render) throw new Error("Discord channel view renderer unavailable");
     const view = render.call({
         props: { channel: record, hasModalOpen: true, intercord: true },
         state: {},
