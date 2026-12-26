@@ -71,6 +71,9 @@ turn=$work/bin/intercord-turn.sh
 
 "$turn" link-up
 "$turn" link-up # Again, as after a crash.
+# The reverse path filter of the SFU's namespace may drop forwarded packets too.
+# Turn it off, so that the firewall alone has to stop them.
+ip netns exec intercord-sfu sh -c 'for file in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 0 >"$file"; done'
 
 # Each of these must stop before coturn starts.
 refuse() {
@@ -142,10 +145,11 @@ if grep -q -f "$work/secret" "$work/turn.log"; then fail 'the log contains the s
 if grep -q 'Bad configuration format\|CONFIG ERROR\|deprecated' "$work/turn.log"; then fail 'coturn rejected an option'; fi
 echo 'ok: the log holds no client address, member or secret'
 
-# The firewall is what blocks the direct way, not a missing route.
+# The firewall is what blocks the direct way, for forwarded and local packets.
 nft delete table inet intercord_turn
 ip netns exec client node -e 'require("dgram").createSocket("udp4").send("unguarded", 9000, "10.213.77.2", () => process.exit())'
 wait_for grep -q unguarded "$work/sfu.log"
+ask 10.213.77.2 || fail 'the SFU does not answer this host without the firewall'
 "$turn" firewall
 echo 'ok: without the firewall table the SFU is reachable, so the checks above can fail'
 
