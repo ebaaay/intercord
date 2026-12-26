@@ -3,6 +3,8 @@
 mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
+#[path = "port/forum_limits.rs"]
+mod forum_limits;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
