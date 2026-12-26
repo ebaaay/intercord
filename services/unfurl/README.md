@@ -1,0 +1,82 @@
+# Link preview fetcher
+
+`intercord-unfurl` turns one link into a title, a description, a site name and the bytes of a preview image. It is a separate process because it connects to sites that strangers choose. It has no database, secrets or member data. It learns the link and nothing about who posted it.
+
+**It is off, and nothing calls it yet.** The gateway will do so in a later change. With previews on, the host contacts every linked site and shows it the host's IP address.
+
+## What it refuses
+
+- **Links.** Only `https` on port 443, a name with a dot, and no username or password. IP addresses in links are refused, public ones too.
+- **Addresses.** It looks the name up once. If any answer is loopback, private, link-local, mapped, translated or otherwise [not public](src/address.rs), it refuses the link. It connects to the addresses it checked, so a later DNS change has no effect. IPv6-only hosts that rely on NAT64 cannot fetch IPv4 sites.
+- **Redirects.** Three at most. Each one passes every check again, with a new lookup and a new connection.
+- **Certificates.** Always verified against the bundled Mozilla roots. No setting adds a root or turns this off. Revocation is not checked.
+- **Bodies.** It asks for uncompressed answers and refuses compressed ones. It contains no decompressor.
+
+| Limit | Value |
+| --- | --- |
+| Everything together | 5 seconds |
+| Page | the first 1 MiB of HTML |
+| Image | 2 MiB, or no image |
+| Title, description, site name | 256, 512 and 100 characters |
+
+It sends no cookies, referrer or credentials, runs no scripts and ignores proxy variables. A failed image leaves the text.
+
+## Protocol, version 1
+
+The program reads one request from standard input, writes one answer to standard output and exits. Each frame is a length in four bytes, big endian, followed by that many bytes. Erlang calls this `{packet, 4}`.
+
+A request has at most 4096 bytes and exactly these two fields. The URL has at most 2048 bytes.
+
+```json
+{"version": 1, "url": "https://example.com/article"}
+```
+
+The answer is one JSON frame. Fields without a value are `null`. If `image` is present, a second frame carries exactly `length` bytes.
+
+```json
+{"version": 1, "status": "ok", "untrusted": {"title": "Article", "description": null, "siteName": "Example", "image": {"type": "image/png", "length": 48213}}}
+```
+
+```json
+{"version": 1, "status": "refused", "reason": "address_refused"}
+```
+
+The reasons are `invalid_request`, `url_refused`, `dns_failed`, `address_refused`, `connect_failed`, `tls_failed`, `too_many_redirects`, `http_status`, `response_refused`, `timeout` and `nothing_found`. Do not show them to members, because they say something about the host's network. An early end without a full frame is a failure.
+
+The caller must treat everything under `untrusted` and the image as hostile.
+
+- The text is one line without control or direction characters. It can still contain `<b>` or a lie. Show it as text.
+- The image type comes from the first bytes. Nobody has decoded the image. It can be broken, or huge once unpacked. Pass it through the thumbnail process before a client sees it.
+- There is no image URL in the answer. A client that loaded one would show the member's IP address to that site.
+
+## Install
+
+Build with `cargo build --locked --release` in this directory. aws-lc-rs needs a C compiler. Then run as root from the repository root:
+
+```sh
+install -D -m 755 services/unfurl/target/release/intercord-unfurl /usr/local/lib/intercord/intercord-unfurl
+install -m 644 deploy/intercord-unfurl.socket deploy/intercord-unfurl@.service /etc/systemd/system/
+install -d /etc/intercord-unfurl
+echo 'nameserver 192.0.2.53' > /etc/intercord-unfurl/resolv.conf
+systemctl daemon-reload
+```
+
+Replace `192.0.2.53` with a public DNS server you trust. It sees the names of linked sites. A local or private server does not work, because the unit blocks those addresses.
+
+`systemctl enable --now intercord-unfurl.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-unfurl.sock`. systemd starts one process for each request, four at most, under a user of its own.
+
+The [unit](../../deploy/intercord-unfurl@.service) blocks the same address ranges in the kernel. Some containers cannot do that. systemd then starts the service anyway and logs that the system "does not support BPF/cgroup firewalling". Do not turn previews on there without another firewall.
+
+A public address that belongs to the host itself is not special to this process. If a service on port 443 trusts connections from the host, add that address to `IPAddressDeny`.
+
+The same goes for other devices on your network with public IPv6 addresses, such as a router, a NAS or a printer. IPv6 has no NAT to hide them, so a link could reach their port 443 from inside your firewall. The certificate check stops devices with a self-signed certificate, but not one with a valid public certificate. Add your own IPv6 prefix to `IPAddressDeny`, for example with `systemctl edit intercord-unfurl@.service`.
+
+## Tests
+
+`cargo test` runs the fetcher against real TLS servers on loopback. The invented name lookup and trust root exist only under `#[cfg(test)]`, and `bash tests/release.sh` shows that they are missing from a release build. `tests/unit.py` runs the real unit on a disposable machine. CI does all three.
+
+## Known gaps
+
+- Text in encodings other than UTF-8 loses its non-ASCII characters.
+- Tags below the first 1 MiB are not seen. The milestone audit asked for 512 KiB. That was raised because YouTube video pages put theirs at about 830 KB in December 2026.
+- Links that lead straight to an image get no preview.
