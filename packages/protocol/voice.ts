@@ -1,10 +1,3 @@
-export interface VoiceChatCapability {
-    version: 1;
-    transport: "sfu";
-    encryption: "dtls-srtp";
-    audioOnly: true;
-}
-
 // docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
 // has the same limits, and voice-signal-vectors.json tests both decoders.
 // Limits count UTF-8 bytes.
@@ -187,19 +180,6 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         default:
             return false;
     }
-}
-
-export function parseVoiceChatCapability(value: unknown): VoiceChatCapability {
-    if (!record(value)) {
-        throw new Error("Unsupported voice chat capability");
-    }
-    const capability = value as Record<string, unknown>;
-    if (Object.keys(capability).length !== 4 || capability.version !== 1 ||
-        capability.transport !== "sfu" || capability.encryption !== "dtls-srtp" ||
-        capability.audioOnly !== true) {
-        throw new Error("Unsupported voice chat capability");
-    }
-    return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
 }
 
 function whitespace(value: string, index: number): number {
