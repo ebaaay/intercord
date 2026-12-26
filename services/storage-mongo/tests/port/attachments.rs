@@ -1,4 +1,5 @@
 //! Attachments: access, retries and limits.
+use super::attachment_permission::file_id;
 use super::*;
 
 #[test]
@@ -26,7 +27,6 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
     let data = "aGVsbG8=";
     let nonce = test_nonce();
     let digest = hex::encode(Sha256::digest(b"hello"));
-    let attachment_id = format!("att-{digest}");
     let created = port.send(attachment_upload(
         "attachment-uploader",
         "general",
@@ -35,7 +35,9 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "text/plain",
         data,
     ));
-    assert_eq!(created["attachment"]["id"], attachment_id);
+    // The ID does not follow from the bytes, so it cannot be guessed from them.
+    let attachment_id = file_id(&created);
+    assert_ne!(attachment_id, format!("att-{digest}"));
     assert_eq!(created["attachment"]["channelId"], "general");
     assert_eq!(created["attachment"]["size"], 5);
     assert_eq!(created["replay"], false);

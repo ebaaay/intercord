@@ -507,13 +507,15 @@ fn communities_sharing_a_database_stay_separate() {
     );
     posted(&mut two, say("bob-2", "news", &n2, "no burst"), "msg-2");
 
-    // The same upload gets the same file ID in both.
+    // The same upload gets an ID of its own in each.
     let upload = |seed, nonce, data| {
         attachment_upload(seed, "general", nonce, "hello.txt", "text/plain", data)
     };
     let shared_file = one.send(upload("ann-1", &f1, "aGVsbG8="));
-    assert_eq!(
-        two.send(upload("ann-2", &f1, "aGVsbG8="))["attachment"]["id"],
+    let own_file = two.send(upload("ann-2", &f1, "aGVsbG8="));
+    assert_eq!(own_file["ok"], true, "{own_file}");
+    assert_ne!(
+        own_file["attachment"]["id"],
         shared_file["attachment"]["id"]
     );
     let only_one = one.send(upload("ann-1", &f2, "b25lIG9ubHk="))["attachment"]["id"]

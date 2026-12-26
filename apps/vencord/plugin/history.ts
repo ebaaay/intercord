@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/
 import { api as Native, attachmentApi, live } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
-import { uploadDraftAttachments, type Draft } from "./draft";
+import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
@@ -260,8 +260,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             session?.check();
             // The host refused this post, so the directory's permissions are out of
             // date. Read them now instead of offering Retry until the next poll.
-            // Only the message of an error survives desktop IPC.
-            if (session && error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message)) refreshDirectory.current();
+            if (session && refusedByHost(error)) refreshDirectory.current();
             throw error;
         });
     }

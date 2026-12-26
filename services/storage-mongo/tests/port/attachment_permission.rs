@@ -87,14 +87,14 @@ fn files_need_their_own_permission() {
     ]);
     accepted(&mut port, replace_channels("owner", 0, channels));
 
-    let first = accepted(
-        &mut port,
-        upload_to("author", "general", "first", "aGVsbG8="),
-    );
-    let waiting = accepted(&mut port, upload_to("author", "general", "wait", "Ynll"));
+    let [upload_nonce, post_nonce] = [test_nonce(), test_nonce()];
+    let upload = upload_to("author", "general", &upload_nonce, "aGVsbG8=");
+    let first = accepted(&mut port, upload.clone());
+    let waiting = upload_to("author", "general", &test_nonce(), "Ynll");
+    let waiting = accepted(&mut port, waiting);
     let posted = accepted(
         &mut port,
-        post_with("author", "general", "posted", &file_id(&first)),
+        post_with("author", "general", &post_nonce, &file_id(&first)),
     );
 
     let none = json!([]);
@@ -128,8 +128,8 @@ fn files_need_their_own_permission() {
         let requests = [
             upload_to("author", "general", &test_nonce(), "bmV3"),
             // Exact retries need the permission as well.
-            upload_to("author", "general", "first", "aGVsbG8="),
-            post_with("author", "general", "posted", &file_id(&first)),
+            upload.clone(),
+            post_with("author", "general", &post_nonce, &file_id(&first)),
             post_with("author", "general", &test_nonce(), &file_id(&waiting)),
         ];
         for request in requests {
@@ -144,7 +144,7 @@ fn files_need_their_own_permission() {
     }
     let replay = accepted(
         &mut port,
-        post_with("author", "general", "posted", &file_id(&first)),
+        post_with("author", "general", &post_nonce, &file_id(&first)),
     );
     assert_eq!(replay["replay"], true);
     assert_eq!(replay["message"], posted["message"]);
@@ -195,7 +195,7 @@ fn unposted_files_belong_to_their_uploader() {
     resume(&mut two, &author, "author-2");
     resume(&mut two, &reader, "reader-2");
 
-    let request = upload_to("author", "general", "upload", "aGVsbG8=");
+    let request = upload_to("author", "general", &test_nonce(), "aGVsbG8=");
     let first = accepted(&mut one, request.clone());
     let file = file_id(&first);
     // Not even the owner, and not through another worker.
@@ -210,14 +210,15 @@ fn unposted_files_belong_to_their_uploader() {
     }
 
     // A refused post leaves the file as it was.
-    let mut wrong = post_with("author-2", "general", "wrong", &file);
+    let mut wrong = post_with("author-2", "general", &test_nonce(), &file);
     wrong["attachments"] = json!([file, missing]);
     two.reject(wrong, "invalid");
     two.reject(attachment_get("reader-2", &file), "denied");
 
     // Losing the permission between upload and post stops the post only.
     accepted(&mut one, everyone("owner", 0, READ | SEND, json!([])));
-    let message = |seed| post_with(seed, "general", "message", &file);
+    let nonce = test_nonce();
+    let message = |seed| post_with(seed, "general", &nonce, &file);
     two.reject(message("author-2"), "denied");
     two.reject(attachment_get("reader-2", &file), "denied");
     accepted(&mut two, attachment_get("author-2", &file));
@@ -245,13 +246,13 @@ fn unposted_files_belong_to_their_uploader() {
     // A kick between upload and post stops both the post and the file.
     let kept = file_id(&accepted(
         &mut one,
-        upload_to("author", "general", "kept", "a2VwdA=="),
+        upload_to("author", "general", &test_nonce(), "a2VwdA=="),
     ));
     accepted(&mut one, kick("owner", &author, 1, "kick"));
     for request in [
-        post_with("author-2", "general", "late", &kept),
+        post_with("author-2", "general", &test_nonce(), &kept),
         attachment_get("author-2", &kept),
-        upload_to("author-2", "general", "late", "bGF0ZQ=="),
+        upload_to("author-2", "general", &test_nonce(), "bGF0ZQ=="),
     ] {
         two.reject(request, "unauthorized");
     }
@@ -266,9 +267,183 @@ fn unposted_files_belong_to_their_uploader() {
         port.send(proof(&author, "author-3", Some(2)))["revision"],
         3
     );
-    let kept_post = post_with("author-3", "general", "after", &kept);
+    let kept_post = post_with("author-3", "general", &test_nonce(), &kept);
     accepted(&mut port, kept_post);
     accepted(&mut port, attachment_get("reader-3", &kept));
+}
+
+/// "files" follows the overwrites of its category.
+fn private_channel(kind: &str, denied: u64) -> Value {
+    let mut files = json!({"id":"files","name":"files","type":kind,"parentId":"private",
+        "position":2,"topic":null,"slowmode":0,"permissionsMode":"category"});
+    if kind == "forum" {
+        files["forum"] = json!({"guidelines":"Read first",
+            "tags":forum_tags(&[("bug", "Bug", false, false)])});
+    }
+    json!([
+        {"id":"general","name":"general","type":"text","parentId":null,
+         "position":0,"topic":null,"slowmode":0,"overwrites":[]},
+        {"id":"private","name":"Private","type":"category","parentId":null,
+         "position":1,"topic":null,"slowmode":0,"overwrites":[
+            {"type":"role","id":"everyone","generation":null,"allow":"0",
+             "deny":denied.to_string()}]},
+        files
+    ])
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_closed_channel_closes_its_files() {
+    const VIEW: u64 = 1 << 10;
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for (letter, seed) in [('a', "owner"), ('b', "author"), ('c', "reader")] {
+        join(&mut port, &member(letter), seed);
+    }
+    let mut revision = 0;
+    let mut change = |port: &mut Port, kind: &str, denied: u64| {
+        accepted(
+            port,
+            replace_channels("owner", revision, private_channel(kind, denied)),
+        );
+        revision += 1;
+    };
+    change(&mut port, "text", 0);
+    let mut upload = |data| {
+        file_id(&accepted(
+            &mut port,
+            upload_to("author", "files", &test_nonce(), data),
+        ))
+    };
+    let [posted, waiting] = [upload("aGVsbG8="), upload("Ynll")];
+    accepted(
+        &mut port,
+        post_with("author", "files", &test_nonce(), &posted),
+    );
+    let history = |seed: &str| json!({"op":"history_page","session":hash(seed),"channel":"files"});
+    // Who may read the posted file, the waiting one and the messages.
+    let check_reads = |port: &mut Port, readers: &[&str], open: bool| {
+        for seed in readers {
+            let mut requests = vec![attachment_get(seed, &posted), history(seed)];
+            if *seed == "author" {
+                requests.push(attachment_get(seed, &waiting));
+            }
+            for request in requests {
+                if open {
+                    accepted(port, request);
+                } else {
+                    port.reject(request, "denied");
+                }
+            }
+        }
+    };
+    check_reads(&mut port, &["owner", "author", "reader"], true);
+
+    // The category closes the channel to everyone but the owner, also to the
+    // member who uploaded the files.
+    change(&mut port, "text", VIEW);
+    check_reads(&mut port, &["owner"], true);
+    check_reads(&mut port, &["author", "reader"], false);
+    for request in [
+        upload_to("author", "files", &test_nonce(), "bmV3"),
+        post_with("author", "files", &test_nonce(), &waiting),
+    ] {
+        port.reject(request, "denied");
+    }
+
+    // Another kind of channel has no messages, so its old files are closed too.
+    for kind in ["voice", "forum"] {
+        change(&mut port, kind, 0);
+        check_reads(&mut port, &["owner", "author", "reader"], false);
+    }
+    change(&mut port, "text", 0);
+    check_reads(&mut port, &["owner", "author", "reader"], true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn revoked_files_cannot_be_read_or_posted() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    for (letter, seed) in [('a', "owner"), ('b', "author"), ('c', "reader")] {
+        join(&mut port, &member(letter), seed);
+    }
+    let uploads =
+        ["aGVsbG8=", "Ynll"].map(|data| upload_to("author", "general", &test_nonce(), data));
+    let files = uploads
+        .clone()
+        .map(|request| file_id(&accepted(&mut port, request)));
+    accepted(
+        &mut port,
+        post_with("author", "general", &test_nonce(), &files[0]),
+    );
+    accepted(&mut port, attachment_get("reader", &files[0]));
+
+    let rows = db.collection::<Document>("attachments");
+    let filter = |file: &str| doc! {"_id.attachment": file};
+    rows.update_one(filter(&files[0]), doc! {"$set":{"revoked":true}})
+        .run()
+        .checked();
+    // Deleting a file can also erase everything but the key.
+    let key = rows.find_one(filter(&files[1])).run().checked().unwrap();
+    let key = key.get_document("_id").unwrap().clone();
+    rows.replace_one(filter(&files[1]), doc! {"_id":key,"revoked":true})
+        .run()
+        .checked();
+    for (file, upload) in files.iter().zip(uploads) {
+        for seed in ["owner", "author", "reader"] {
+            port.reject(attachment_get(seed, file), "denied");
+        }
+        port.reject(
+            post_with("author", "general", &test_nonce(), file),
+            "invalid",
+        );
+        port.reject(upload, "denied");
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_upload_does_not_tell_whether_others_have_the_file() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    join(&mut port, &member('a'), "owner");
+    join(&mut port, &member('b'), "author");
+    let nonce = test_nonce();
+    // The old form, without `scoped`.
+    let request =
+        |seed: &str| attachment_upload(seed, "general", &nonce, "a.txt", "text/plain", "aGVsbG8=");
+    let from_bytes = format!("att-{}", hex::encode(Sha256::digest(b"hello")));
+    let first = file_id(&accepted(&mut port, request("author")));
+    let second = accepted(&mut port, request("owner"));
+    assert_eq!(second["replay"], false);
+    assert_ne!(file_id(&second), first);
+    assert!(![&first, &file_id(&second)].contains(&&from_bytes));
+
+    // A file from an older worker keeps the ID that its receipt names.
+    let rows = db.collection::<Document>("attachments");
+    let mut row = rows
+        .find_one_and_delete(doc! {"_id.attachment":&first})
+        .run()
+        .checked()
+        .unwrap();
+    let id = row.get_document_mut("_id").unwrap();
+    id.insert("attachment", &from_bytes);
+    rows.insert_one(row).run().checked();
+    db.collection::<Document>("attachment_nonces")
+        .update_one(
+            doc! {"attachment":&first},
+            doc! {"$set":{"attachment":&from_bytes}},
+        )
+        .run()
+        .checked();
+    let retry = accepted(&mut port, request("author"));
+    assert_eq!(
+        (&retry["replay"], file_id(&retry)),
+        (&json!(true), from_bytes)
+    );
 }
 
 /// Stops and resumes a worker. The shell's built-in `kill` starts no process,

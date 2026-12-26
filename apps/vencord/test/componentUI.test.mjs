@@ -269,7 +269,8 @@ test("the composer in an announcement channel follows the host's answer", () => 
 });
 
 test("a refused post reads the permissions again, but other failures do not", async () => {
-    for (const [status, reads] of [[403, 2], [503, 1]]) {
+    // The last refusal has another cause, so the member may still post.
+    for (const [status, reads, allowed] of [[403, 2, false], [503, 1, true], [403, 2, true]]) {
         const { ui, session, directory } = setup();
         session.ownership = async () => undefined;
         const news = { id: "news", name: "news", category: "News", topic: "", type: "announcement" };
@@ -278,7 +279,7 @@ test("a refused post reads the permissions again, but other failures do not", as
             findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
             directoryLive: undefined, live: undefined,
             api: {
-                community: async () => directory({ ...news, canSend: ++communities === 1 }),
+                community: async () => directory({ ...news, canSend: ++communities === 1 || allowed }),
                 history: () => new Promise(() => {}),
                 // The error as it arrives through desktop IPC.
                 send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status " + status); }
@@ -292,8 +293,10 @@ test("a refused post reads the permissions again, but other failures do not", as
         await editor().props.onSubmit();
         await ui.settle();
         assert.equal(communities, reads);
-        assert.equal(!!ui.button("Retry"), status !== 403);
-        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), status === 403);
+        assert.equal(!!ui.button("Retry"), allowed);
+        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), !allowed);
+        assert.equal(/Couldn’t confirm delivery/.test(ui.text()), status === 503);
+        assert.equal(/This message wasn’t sent\. The community refused it/.test(ui.text()), status === 403 && allowed);
     }
 });
 

@@ -3,11 +3,12 @@ use super::{
     Failure, MongoResult, Reply, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use intercord_storage::roles::Config;
 use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell};
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
@@ -124,9 +125,10 @@ impl Store<'_> {
         {
             return Err(corrupt());
         }
-        if row.get_str("author").map_err(|_| corrupt())? != author
+        // A revoked file may have lost its other fields.
+        if row.get_bool("revoked").map_err(|_| corrupt())?
+            || row.get_str("author").map_err(|_| corrupt())? != author
             || row.get_str("channel").map_err(|_| corrupt())? != channel
-            || row.get_bool("revoked").map_err(|_| corrupt())?
         {
             return Ok(None);
         }
@@ -162,7 +164,8 @@ impl Store<'_> {
     }
 
     /// Give a state to every file that was stored before states existed, from
-    /// the messages that use them. Safe to interrupt and to repeat.
+    /// the messages that use them. A revoked file needs none, because nobody
+    /// can read it. Safe to interrupt and to repeat.
     pub(super) fn backfill_attachment_states(&self) -> MongoResult<()> {
         let attachments = self.db.collection::<Document>("attachments");
         let messages = self
@@ -192,14 +195,15 @@ impl Store<'_> {
             attachments
                 .update_many(
                     doc! {"_id": {"$in": keys}, "author": author, "channel": channel,
-                    "state": {"$ne": ATTACHED}},
+                    "revoked": false, "state": {"$ne": ATTACHED}},
                     doc! {"$set": {"state": ATTACHED}},
                 )
                 .run()?;
         }
         attachments
             .update_many(
-                doc! {"_id": scope_range(self), "state": {"$exists": false}},
+                doc! {"_id": scope_range(self), "revoked": false,
+                "state": {"$exists": false}},
                 doc! {"$set": {"state": PENDING}},
             )
             .run()?;
@@ -270,14 +274,21 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     Ok((attachment.to_owned(), hash.to_owned()))
 }
 
-/// Uploading needs the same rights as posting a file in the channel.
-pub(super) fn can_upload(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
+/// One of the rules in `roles`, such as `can_read`.
+type Rule = fn(&Config, Option<(&str, i64)>, Option<&str>, &str) -> Result<bool, &'static str>;
+
+/// Whether the member has a right in the channel. False if it does not exist.
+pub(super) fn channel_allows(
+    ctx: &mut Context<'_>,
+    channel: &str,
+    rule: Rule,
+) -> super::MongoResult<bool> {
     let config = ctx.store.roles(ctx.session)?;
     let owner = ctx.store.ownership_state(ctx.session)?.owner;
     if !config.channels.iter().any(|entry| entry.id == channel) {
         return Ok(false);
     }
-    intercord_storage::roles::can_attach(
+    rule(
         &config,
         Some((&ctx.actor.member, ctx.actor.revision)),
         Some(&owner),
@@ -286,107 +297,94 @@ pub(super) fn can_upload(ctx: &mut Context<'_>, channel: &str) -> super::MongoRe
     .map_err(|_| corrupt())
 }
 
-pub(super) fn can_read(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
-    let grant = ctx.actor;
-    let config = ctx.store.roles(ctx.session)?;
-    let owner = ctx.store.ownership_state(ctx.session)?.owner;
-    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
-        return Ok(false);
-    };
-    if entry.kind == "category" {
-        return Ok(false);
-    }
-    let permissions = intercord_storage::roles::permissions(
-        &config,
-        Some((&grant.member, grant.revision)),
-        Some(&owner),
-        channel,
-        intercord_storage::roles::Action::History,
-    )
-    .map_err(|_| super::corrupt())?;
-    let required =
-        intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY;
-    Ok(permissions & required == required)
-}
-
-/// A checked upload. Decoding and hashing happen once, before the transaction.
+/// An upload with a valid shape. Its data is decoded only after the session and
+/// the permission have been checked, so that nobody else can keep the worker
+/// busy with it, and only once, however often the transaction runs.
 pub(super) struct Upload {
     request: UploadRequest,
+    file: OnceCell<Option<File>>,
+}
+
+struct File {
     bytes: Vec<u8>,
     digest: String,
-    hash: String,
 }
 
 impl Upload {
     pub(super) fn new(request: UploadRequest) -> Result<Self, Failure> {
-        let UploadRequest {
-            channel,
-            nonce,
-            filename,
-            content_type,
-            data: encoded,
-            scoped,
-        } = &request;
-        if !valid_id(channel)
-            || !valid_id(nonce)
-            || !valid_text(filename, MAX_FILENAME)
-            || !valid_text(content_type, MAX_CONTENT_TYPE)
-            || encoded.len() > (MAX_BYTES * 4 / 3) + 4
+        if !valid_id(&request.channel)
+            || !valid_id(&request.nonce)
+            || !valid_text(&request.filename, MAX_FILENAME)
+            || !valid_text(&request.content_type, MAX_CONTENT_TYPE)
+            || request.data.len() > (MAX_BYTES * 4 / 3) + 4
         {
             return Err(Failure::Invalid);
         }
-        let bytes = STANDARD
-            .decode(encoded.as_bytes())
-            .map_err(|_| Failure::Invalid)?;
-        if bytes.is_empty() || bytes.len() > MAX_BYTES {
-            return Err(Failure::Invalid);
-        }
-        let digest = hex::encode(Sha256::digest(&bytes));
-        let hash = request_hash(channel, filename, content_type, encoded, *scoped)
-            .map_err(|_| Failure::Unavailable)?;
         Ok(Self {
             request,
-            bytes,
-            digest,
-            hash,
+            file: OnceCell::new(),
         })
     }
 
     pub(super) fn channel(&self) -> &str {
         &self.request.channel
     }
+
+    /// Nothing if the data is empty, too large or not base64.
+    fn file(&self) -> Option<&File> {
+        self.file
+            .get_or_init(|| {
+                let bytes = STANDARD.decode(self.request.data.as_bytes()).ok()?;
+                (1..=MAX_BYTES).contains(&bytes.len()).then(|| File {
+                    digest: hex::encode(Sha256::digest(&bytes)),
+                    bytes,
+                })
+            })
+            .as_ref()
+    }
 }
 
-/// Store the file. The caller may post in the channel.
+/// Store the file. The caller may post files in the channel.
 pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Reply> {
-    let Upload {
-        request:
-            UploadRequest {
-                channel,
-                nonce,
-                filename,
-                content_type,
-                data: encoded,
-                scoped,
-            },
-        bytes,
-        digest,
-        hash,
-    } = upload;
-    let grant = ctx.actor;
-    let id = if *scoped {
-        // An upload has its own identity even if another channel or member
-        // uses the same bytes. The content digest is still returned separately.
-        let scope = ctx.store.scope;
-        let upload =
-            serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
-                .map_err(|_| corrupt())?;
-        format!("att-{}", hex::encode(Sha256::digest(upload)))
-    } else {
-        format!("att-{digest}")
+    let Some(File { bytes, digest }) = upload.file() else {
+        return Ok(Err(Failure::Invalid));
     };
+    let UploadRequest {
+        channel,
+        nonce,
+        filename,
+        content_type,
+        data: encoded,
+        scoped,
+    } = &upload.request;
+    let grant = ctx.actor;
+    let hash = &request_hash(channel, filename, content_type, encoded, *scoped)?;
+    // An upload has its own identity even if another channel or member uses the
+    // same bytes. An ID made from the bytes alone would tell whether somebody
+    // else has stored them. The digest is still returned separately.
+    let scope = ctx.store.scope;
+    let own = serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
+        .map_err(|_| corrupt())?;
+    let mut id = format!("att-{}", hex::encode(Sha256::digest(own)));
     let nonces = ctx.store.db.collection::<Document>("attachment_nonces");
     let nonce_id = nonce_key(ctx.store, &grant.member, nonce);
+    let receipt = ctx
+        .store
+        .read(ctx.session, "attachment_nonces", nonce_id.clone())?;
+    if let Some(row) = &receipt {
+        let (stored_id, stored_hash) = nonce_receipt(row)?;
+        if stored_hash != *hash {
+            return Ok(Err(Failure::Conflict));
+        }
+        // Uploads without `scoped` used to get an ID made from the bytes. Their
+        // exact retries still find the file.
+        if stored_id != id {
+            if *scoped || stored_id != format!("att-{digest}") {
+                return Err(super::corrupt());
+            }
+            id = stored_id;
+        }
+    }
     // Every path that writes ends here. The shared fence makes a kick or a
     // role change that commits during a long upload conflict with it, and the
     // retry then checks the member and the permission again.
@@ -397,23 +395,15 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
             .session(session)
             .run()
     };
-    let receipt = ctx
-        .store
-        .read(ctx.session, "attachment_nonces", nonce_id.clone())?;
-    if let Some(row) = &receipt {
-        let (stored_id, stored_hash) = nonce_receipt(row)?;
-        if stored_hash != *hash {
-            return Ok(Err(Failure::Conflict));
-        }
-        if stored_id != id {
-            return Err(super::corrupt());
-        }
-    }
     let attachment_key = key(ctx.store, &id);
     if let Some(row) = ctx
         .store
         .read(ctx.session, "attachments", attachment_key.clone())?
     {
+        // First, because a revoked file may have lost its other fields.
+        if row.get_bool("revoked").map_err(|_| super::corrupt())? {
+            return Ok(Err(Failure::Denied));
+        }
         let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
             && row.get_str("channel") == Ok(channel.as_str())
             && row.get_str("author") == Ok(grant.member.as_str())
@@ -426,9 +416,6 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
             } else {
                 Ok(Err(Failure::Conflict))
             };
-        }
-        if row.get_bool("revoked").map_err(|_| super::corrupt())? {
-            return Ok(Err(Failure::Denied));
         }
         let data = stored_data(&row, ctx.attachment_objects)?;
         if data != *encoded {

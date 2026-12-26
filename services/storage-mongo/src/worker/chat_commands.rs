@@ -8,7 +8,7 @@ use super::{
     wire::{request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{self, Action, Config};
+use intercord_storage::roles::{self, Config};
 use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
@@ -139,21 +139,12 @@ impl Policy for TextChannel {
             return Ok(Err(Failure::Denied));
         };
         let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let allowed = if self.write {
-            let rule = if self.files {
-                roles::can_attach
-            } else {
-                roles::can_post
-            };
-            rule(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
-        } else {
-            let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
-            !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
-                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
-                    .map_err(|_| corrupt())?
-                    & required
-                    == required
+        let rule = match (self.write, self.files) {
+            (false, _) => roles::can_read,
+            (true, false) => roles::can_post,
+            (true, true) => roles::can_attach,
         };
+        let allowed = rule(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?;
         if !allowed {
             return Ok(Err(Failure::Denied));
         }

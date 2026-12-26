@@ -48,7 +48,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     const { channel, server, session, ownership, ownershipChanged } = room;
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
-    const { text, failedNonce, reply, limited } = draft;
+    const { text, failedNonce, refused, reply, limited } = draft;
     const rules = limitRules(room);
     const waitSeconds = useSecondsLeft(limited, rules);
     const sending = !!draft.sending;
@@ -251,7 +251,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
-            Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
+            {refused ? "This message wasn’t sent. The community refused it." : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
         {canSend && (attachmentLimits || files.length > 0) && <div className="ic-attachment-controls">
             {attachmentLimits && <input hidden type="file" multiple ref={picker} onChange={event => {

@@ -185,17 +185,18 @@ fn upgrade_gives_old_files_a_state() {
         join(&mut port, id, seed);
     }
     let mut files = vec![];
+    let later = test_nonce();
     for (nonce, data) in [
-        ("posted", "aGVsbG8="),
-        ("unused", "Ynll"),
-        ("later", "b2s="),
+        (&test_nonce(), "aGVsbG8="),
+        (&test_nonce(), "Ynll"),
+        (&later, "b2s="),
     ] {
         let request = upload_to("author", "general", nonce, data);
         files.push(file_id(&accepted(&mut port, request)));
     }
     accepted(
         &mut port,
-        post_with("author", "general", "message", &files[0]),
+        post_with("author", "general", &test_nonce(), &files[0]),
     );
 
     // Rows from an older worker have no state, whether posted or not.
@@ -209,9 +210,12 @@ fn upgrade_gives_old_files_a_state() {
         accepted(&mut port, attachment_get("author", file));
     }
     // An exact retry and a new post work without a state, and a post sets it.
-    let retry = upload_to("author", "general", "later", "b2s=");
+    let retry = upload_to("author", "general", &later, "b2s=");
     assert_eq!(accepted(&mut port, retry)["replay"], true);
-    accepted(&mut port, post_with("author", "general", "new", &files[2]));
+    accepted(
+        &mut port,
+        post_with("author", "general", &test_nonce(), &files[2]),
+    );
     accepted(&mut port, attachment_get("reader", &files[2]));
 
     // The grant is already recorded. A rerun still repairs the files.
@@ -234,6 +238,15 @@ fn upgrade_gives_old_files_a_state() {
     }
     accepted(&mut port, attachment_get("reader", &files[0]));
     port.reject(attachment_get("reader", &files[1]), "denied");
+
+    // A file whose deletion erased its other fields needs no state.
+    let mut id = key();
+    id.insert("attachment", format!("att-{}", "d".repeat(64)));
+    let erased = doc! {"_id":id,"revoked":true};
+    attachments.insert_one(&erased).run().checked();
+    upgrade(&fixture, true);
+    let kept = attachments.find_one(doc! {"revoked":true}).run().checked();
+    assert_eq!(kept, Some(erased));
 
     // A collection that an incomplete restore left out is not made anew. That
     // would drop every timeout and look healthy.

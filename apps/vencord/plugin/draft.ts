@@ -12,6 +12,8 @@ export interface Draft {
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
+    // The host answered the last attempt with a refusal, so nothing was sent.
+    refused?: boolean;
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
     attachments?: DraftAttachment[];
@@ -66,6 +68,7 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     if (draft.sending) return draft;
     const next: Draft = { ...draft, attachments };
     delete next.failedNonce;
+    delete next.refused;
     if (!attachments.length) delete next.attachments;
     return next;
 }
@@ -100,19 +103,26 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
     return !!reply && !!messages?.some(message => message.id === reply.id);
 }
 
+// Only the message of an error survives desktop IPC.
+export function refusedByHost(error: unknown) {
+    return error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message);
+}
+
 // Settle only this attempt, even if the channel is removed and reopened.
 // The current draft may have switched to the textarea while we waited.
 export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: LimitRules) {
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
+    delete pending.refused;
     update(pending);
     try {
         await send(draft, attempt.nonce);
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...limited && { limited: { ...limited, rules } } } : current);
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...refusedByHost(error) && { refused: true },
+                ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }
     update(current => current.sending === attempt ? clearSentDraft(current) : current);

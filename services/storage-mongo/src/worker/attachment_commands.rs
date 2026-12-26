@@ -7,6 +7,7 @@ use super::{
     wire::{request, Digest},
     Failure, Reply,
 };
+use intercord_storage::roles;
 use mongodb::{bson::Document, error::Result as MongoResult};
 use serde::Deserialize;
 
@@ -60,11 +61,13 @@ impl Policy for UploadChannel {
     type Granted = ();
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
-        Ok(if attachment::can_upload(ctx, &self.0)? {
-            Ok(())
-        } else {
-            Err(Failure::Denied)
-        })
+        Ok(
+            if attachment::channel_allows(ctx, &self.0, roles::can_attach)? {
+                Ok(())
+            } else {
+                Err(Failure::Denied)
+            },
+        )
     }
 }
 
@@ -85,7 +88,7 @@ impl Policy for StoredAttachment {
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| corrupt())?;
-        if !attachment::can_read(ctx, channel)? {
+        if !attachment::channel_allows(ctx, channel, roles::can_read)? {
             return Ok(Err(Failure::Denied));
         }
         let author = row.get_str("author").map_err(|_| corrupt())?;
@@ -138,5 +141,30 @@ impl MemberCommand for AttachmentGet {
 
     fn run(_: &Self, ctx: &mut Context<'_>, row: Document) -> MongoResult<Reply> {
         attachment::get(ctx, &row)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::dispatch::{commands, offline};
+    use super::*;
+    use serde_json::json;
+
+    /// Decoding a large file takes long, so it must not happen for a caller
+    /// without a session.
+    #[test]
+    fn a_file_is_decoded_only_for_a_session() {
+        offline(|worker| {
+            let command = commands().find(|command| command.op == "attachment_upload");
+            let mut request = (command.unwrap().example)();
+            for (field, value, error) in [
+                ("data", "not base64", "unauthorized"),
+                ("filename", "", "invalid"),
+            ] {
+                request[field] = json!(value);
+                let reply = worker.dispatch("attachment_upload", request.to_string().as_bytes());
+                assert_eq!(reply.unwrap_or_else(Failure::reply)["error"], error);
+            }
+        });
     }
 }

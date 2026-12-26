@@ -398,6 +398,27 @@ pub fn can_attach(
     may_write(config, member, owner, channel, ATTACH_FILES)
 }
 
+/// Whether a member may read the messages of one channel and the files in them.
+/// Only text and announcement channels hold messages, so changing a channel's
+/// type closes both.
+pub fn can_read(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    let entry = config
+        .channels
+        .iter()
+        .find(|entry| entry.id == channel)
+        .ok_or("unknown channel")?;
+    if !matches!(entry.kind.as_str(), "text" | "announcement") {
+        return Ok(false);
+    }
+    let required = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+    Ok(channel_bits(config, member, owner, channel)? & required == required)
+}
+
 fn may_write(
     config: &Config,
     member: Option<(&str, i64)>,
@@ -910,6 +931,48 @@ mod tests {
     }
 
     #[test]
+    fn a_synced_channel_follows_its_category() {
+        let member = Some((MEMBER, 1));
+        let all = VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES | ATTACH_FILES;
+        let mut config = config();
+        config.roles[0].permissions = all;
+        config.channels[0].kind = "category".into();
+        config.channels[0].id = "private".into();
+        let mut channel = config.channels[0].clone();
+        channel.id = "secret".into();
+        channel.kind = "text".into();
+        channel.position = 1;
+        channel.parent_id = Some("private".into());
+        channel.permissions_mode = "category".into();
+        config.channels.push(channel);
+        let rights = |config: &Config| {
+            [can_read, can_post, can_attach].map(|rule| rule(config, member, None, "secret"))
+        };
+        assert_eq!(rights(&config), [Ok(true); 3]);
+        for (deny, expected) in [
+            (VIEW_CHANNEL, [Ok(false); 3]),
+            (READ_MESSAGE_HISTORY, [Ok(false); 3]),
+            (SEND_MESSAGES, [Ok(true), Ok(false), Ok(false)]),
+            (ATTACH_FILES, [Ok(true), Ok(true), Ok(false)]),
+        ] {
+            config.channels[0].overwrites = vec![role_overwrite("everyone", 0, deny)];
+            assert_eq!(rights(&config), expected, "{deny}");
+            let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+            assert_eq!(
+                permissions(&config, member, None, "secret", Action::History),
+                Ok(read & !deny)
+            );
+        }
+        // Once the channel has its own rules, the category's no longer apply.
+        config.channels[1].permissions_mode = "custom".into();
+        assert_eq!(rights(&config), [Ok(true); 3]);
+        // A category that is gone opens nothing.
+        config.channels[1].permissions_mode = "category".into();
+        config.channels[1].parent_id = Some("gone".into());
+        assert!(rights(&config).iter().all(Result::is_err));
+    }
+
+    #[test]
     fn only_text_and_announcement_channels_hold_messages() {
         let mut config = config();
         for (kind, expected) in [
@@ -920,11 +983,13 @@ mod tests {
             ("category", false),
         ] {
             config.channels[0].kind = kind.into();
-            assert_eq!(
-                can_post(&config, Some((MEMBER, 1)), Some(MEMBER), "general"),
-                Ok(expected),
-                "{kind}"
-            );
+            for rule in [can_read, can_post, can_attach] {
+                assert_eq!(
+                    rule(&config, Some((MEMBER, 1)), Some(MEMBER), "general"),
+                    Ok(expected),
+                    "{kind}"
+                );
+            }
         }
         assert!(can_post(&config, Some((MEMBER, 1)), None, "missing").is_err());
     }
