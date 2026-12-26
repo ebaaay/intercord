@@ -417,19 +417,22 @@ test("revocation: a stop prints the totals once, also when nothing failed or nob
     const line = (failed, unknown, revoked) => "intercord-id: Discord token revocations since start: " +
         failed + " failed, " + unknown + " unknown, " + revoked + " succeeded\n";
     t.mock.timers.enable({ apis: ["setInterval"] });
-    // What happened before the last minute report, and after it.
-    for (const [before, after, expected] of [
-        [[0, 0, 0], [0, 0, 0], [line(0, 0, 0)]],
-        [[0, 0, 2], [0, 0, 3], [line(0, 0, 3)]],
-        [[1, 0, 2], [1, 0, 2], [line(1, 0, 2)]],
-        [[1, 0, 2], [1, 0, 3], [line(1, 0, 2), line(1, 0, 3)]]
+    // The totals at each minute report, then at the stop, and what is printed.
+    for (const [steps, expected] of [
+        [[[0, 0, 0], [0, 0, 0]], [line(0, 0, 0)]],
+        [[[0, 0, 2], [0, 0, 3]], [line(0, 0, 3)]],
+        [[[1, 0, 2], [1, 0, 2]], [line(1, 0, 2)]],
+        [[[1, 0, 2], [1, 0, 3]], [line(1, 0, 2), line(1, 0, 3)]],
+        [[[0, 1, 0], [0, 1, 0]], [line(0, 1, 0)]],
+        // Successes after a problem wait for the stop. A new problem doesn't.
+        [[[1, 0, 2], [1, 0, 5], [1, 1, 5], [1, 1, 7]], [line(1, 0, 2), line(1, 1, 5), line(1, 1, 7)]]
     ]) {
-        let counts = before;
+        let counts;
         const lines = [], closed = Promise.withResolvers();
         const revocations = () => ({ failed: counts[0], unknown: counts[1], revoked: counts[2] });
         reportRevocations({ revocations, closed: closed.promise }, text => lines.push(text));
-        t.mock.timers.tick(60_000);
-        counts = after;
+        for (counts of steps.slice(0, -1)) t.mock.timers.tick(60_000);
+        counts = steps.at(-1);
         closed.resolve("closed");
         await closed.promise;
         await null;

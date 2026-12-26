@@ -65,9 +65,12 @@ jobs:
       - run: node --permission --no-addons --allow-fs-read=. --test-isolation=none --test test/*.test.mjs
       # The service refuses supplementary groups, which the runner's user has.
       - name: Start the real program with disposable keys and a simulated Discord
-        run: >-
-          sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups
-          "$(command -v node)" --test fixtures/issuer/checkStartup.mjs fixtures/issuer/checkOutput.mjs
+        run: |
+          # One at a time, because Node ignores a missing file beside an existing one.
+          for check in checkStartup checkOutput; do
+            sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+              "$(command -v node)" --test "fixtures/issuer/$check.mjs"
+          done
   gateway:
     runs-on: ubuntu-latest
     timeout-minutes: 15

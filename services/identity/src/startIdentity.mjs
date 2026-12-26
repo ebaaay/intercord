@@ -238,8 +238,9 @@ if (import.meta.main) {
             // Losing the log reader must not stop sign-in.
             process.stderr.on("error", () => {});
             reportRevocations(service, line => process.stderr.write(line));
-            process.once("SIGTERM", service.close);
-            process.once("SIGINT", service.close);
+            // Keep the handlers: a second signal, or closing the terminal, would
+            // otherwise cut off the last revocations.
+            for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, service.close);
             service.closed.then(status => { if (status !== "closed") process.exitCode = 1; });
         } finally {
             for (const data of Object.values(keys)) data.fill(0);

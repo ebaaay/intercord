@@ -27,7 +27,8 @@ async function reservePort() {
     return port;
 }
 
-// Discord signs Alice in and gives `revocation` as its answer to every one.
+// Discord signs Alice in and gives `revocation` as its answer to every one, after
+// a wait if it has a third value.
 // `minute` replaces the real reporting interval.
 const refusal = [401, { error: "invalid_client" }];
 const standIn = (minute, revocation) => `
@@ -38,7 +39,8 @@ const answers = {
     "/api/oauth2/token/revoke": ${JSON.stringify(revocation)}
 };
 globalThis.fetch = async url => {
-    const [status, body] = answers[url.slice(${discord.length})];
+    const [status, body, wait] = answers[url.slice(${discord.length})];
+    if (wait) await new Promise(done => setTimeout(done, wait));
     return Object.defineProperty(Response.json(body, { status }), "url", { value: url });
 };
 const every = setInterval;
@@ -131,6 +133,30 @@ test("program output: a clean stop prints the totals when every revocation succe
     await s.stop();
     await ended;
     assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 2) });
+});
+
+test("program output: more signals while stopping lose neither the last revocation nor the totals", { timeout: 30_000 }, async t => {
+    const s = await start(t, 60_000, [200, {}, 1000]);
+    await s.signIn();
+    const ended = once(s.child, "close");
+    const stopped = s.stop();
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGINT"]) {
+        await delay(100);
+        assert.equal(s.child.exitCode, null);
+        s.child.kill(signal);
+    }
+    await stopped;
+    await ended;
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 1) });
+});
+
+test("program output: closing the terminal is a clean stop too", { timeout: 30_000 }, async t => {
+    const s = await start(t, 60_000, [200, {}, 1000]);
+    await s.signIn();
+    const ended = once(s.child, "close");
+    s.child.kill("SIGHUP");
+    assert.deepEqual(await ended, [0, null]);
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 1) });
 });
 
 test("program output: a closed standard error does not stop the service", { timeout: 30_000 }, async t => {
