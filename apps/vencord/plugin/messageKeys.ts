@@ -31,6 +31,40 @@ export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (v
     }
 }
 
+type EscapeStep = { kind: "edit" | "reply"; run: () => void; };
+const escapeSteps: EscapeStep[] = [];
+
+// Work that Escape must finish before it may leave the community. Focus can be
+// anywhere in the community, so the control's own key handler is not enough.
+export function escapeFirst(kind: EscapeStep["kind"], run: () => void) {
+    const step = { kind, run };
+    escapeSteps.push(step);
+    return () => { escapeSteps.splice(escapeSteps.indexOf(step), 1); };
+}
+
+function consume(e: KeyboardEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+}
+
+// The key that closed the community can still be down. Discord would apply its
+// repeats to the restored conversation, for example by marking it read.
+function swallowHeldEscape(window: Window) {
+    const release = () => {
+        window.removeEventListener("keydown", keydown, true);
+        window.removeEventListener("keyup", keyup, true);
+        window.removeEventListener("blur", release);
+    };
+    const keydown = (e: KeyboardEvent) => {
+        if (!e.repeat) release();
+        else if (e.key === "Escape") consume(e);
+    };
+    const keyup = (e: KeyboardEvent) => { if (e.key === "Escape") release(); };
+    window.addEventListener("keydown", keydown, true);
+    window.addEventListener("keyup", keyup, true);
+    window.addEventListener("blur", release);
+}
+
 const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
 // Installs the Escape shortcut while a community is open and returns its cleanup.
@@ -50,18 +84,28 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
     // A popup can close before its Escape finishes bubbling, so look first.
     const before = () => { popup = !!document.querySelector(popups); };
     const escape = (e: KeyboardEvent) => {
-        // Holding Escape after clearing a search must not also discard the workspace.
-        if (e.key !== "Escape" || e.repeat || e.isComposing || e.defaultPrevented) return;
+        if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
         const path = e.composedPath();
         const slot = surface(path);
         const focus = document.activeElement;
         // Both the event and the current focus must still belong to the same
         // Intercord surface.
         if (slot ? !slot.contains(focus) : !touched || focus !== document.body || path[0] !== focus) return;
-        if (popup || document.querySelector(popups) || page.querySelector('.ic-composer[aria-busy="true"]')) return;
-        // Discord would also apply this key to the conversation being restored.
-        e.preventDefault();
-        e.stopPropagation();
+        if (popup || document.querySelector(popups)) return;
+        // Holding Escape after clearing a search must not also discard the workspace.
+        if (e.repeat) return consume(e);
+        // An open edit goes first, so an unsaved text never closes with the community.
+        const step = escapeSteps.findLast(({ kind }) => kind === "edit") ?? escapeSteps.at(-1);
+        if (step) {
+            consume(e);
+            return step.run();
+        }
+        if (page.querySelector('.ic-composer[aria-busy="true"]')) return;
+        // Discord would also apply this key to the conversation being restored. It
+        // would also decline an incoming call. Leaving the community first is
+        // intended: the call keeps ringing, and the next Escape declines it.
+        consume(e);
+        swallowHeldEscape(document.defaultView!);
         const pin = activePin();
         onClose();
         pin?.focus();
