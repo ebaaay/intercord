@@ -119,4 +119,11 @@ or inaccessible private thread routes return 404 instead of a session-revoking
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.
 
+A message, forum post or reply that the write limit or slowmode refuses
+answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.
+`retryAfterMs` is the exact wait in milliseconds, at most six hours, and
+`reason` is `slowmode` or `burst`, whichever ends later. `Retry-After` has the
+same wait in whole seconds, rounded up. Nothing is stored, and the same nonce
+may be sent again after the wait. Hosts from before this send only `error`.
+
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

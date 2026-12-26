@@ -12,6 +12,7 @@ import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import { parseAddress } from "./protocol";
+import { parseRateLimit, RateLimitedResponse, reportLimit } from "./rateLimit";
 import { record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 
@@ -92,6 +93,25 @@ function connect(address: string): Connection {
     };
 }
 
+// A refused write says how long to wait. Read no more than that needs.
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    let doc: unknown;
+    try {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of response) {
+            size += chunk.length;
+            if (size > 1024) throw new Error();
+            chunks.push(chunk);
+        }
+        doc = JSON.parse(Buffer.concat(chunks).toString());
+    } catch {
+        // The header alone may still answer.
+    }
+    const limit = parseRateLimit(doc, response.headers["retry-after"]);
+    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
+}
+
 function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
@@ -101,6 +121,10 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
                 (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease)$/)))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
+                return;
+            }
+            if (member && response.statusCode === 429) {
+                void limitedResponse(response).then(reject);
                 return;
             }
             if (response.statusCode !== 200) {
@@ -473,7 +497,7 @@ export async function send(event: Event, address: string, origin: string, id: st
     replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
     if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
-    return client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds);
+    return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
 }
 
 export async function forumList(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, options?: unknown) {
@@ -494,14 +518,14 @@ export async function forumPost(event: Event, address: string, origin: string, i
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum post request");
     }
-    return client(event, visit, address).forumPost(address, origin, id, channelId, input);
+    return reportLimit(client(event, visit, address).forumPost(address, origin, id, channelId, input));
 }
 
 export async function forumReply(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown, visit?: string) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum reply request");
     }
-    return client(event, visit, address).forumReply(address, origin, id, channelId, threadId, input);
+    return reportLimit(client(event, visit, address).forumReply(address, origin, id, channelId, threadId, input));
 }
 
 export async function forumUpdate(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown, visit?: string) {

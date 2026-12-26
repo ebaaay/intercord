@@ -21,6 +21,8 @@ mod forum_paging;
 mod messages;
 #[path = "port/moderation.rs"]
 mod moderation;
+#[path = "port/rate_limit_wait.rs"]
+mod rate_limit_wait;
 #[path = "port/roles.rs"]
 mod roles;
 #[path = "port/schema.rs"]

@@ -82,7 +82,25 @@ impl Port {
     }
 
     pub fn reject(&mut self, request: Value, expected: &str) {
+        if expected == "rate_limited" {
+            self.limited(request);
+            return;
+        }
         assert!(self.send(request) == json!({"ok":false,"error":expected}));
+    }
+
+    /// A refused write, with the wait in milliseconds and whether slowmode is
+    /// the reason. Nothing else may be in the reply.
+    pub fn limited(&mut self, request: Value) -> (i64, bool) {
+        let reply = self.send(request);
+        let wait = reply["retryAfterMs"].as_i64().unwrap();
+        let slowmode = reply["slowmode"].as_bool().unwrap();
+        assert!((1..=21_600_000).contains(&wait));
+        assert!(
+            reply
+                == json!({"ok":false,"error":"rate_limited","retryAfterMs":wait,"slowmode":slowmode})
+        );
+        (wait, slowmode)
     }
 }
 

@@ -317,6 +317,8 @@ function fixture(t, options = {}) {
         if (options.attachment && (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) {
             return options.attachment({ path, method, body });
         }
+        const refused = method === "POST" && options.refuse?.();
+        if (refused) return refused;
         if (forumEnabled) {
             const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);
             if (listPath && method === "GET") {

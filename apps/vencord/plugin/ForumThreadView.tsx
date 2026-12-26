@@ -5,6 +5,8 @@ import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { RateLimitNotice } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
 
@@ -15,7 +17,8 @@ function scrollerOf(element: HTMLElement) {
     }
 }
 
-export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }: {
+export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload, limited, waitSeconds = 0, setLimited }: {
+    limited?: ActiveLimit; waitSeconds?: number; setLimited?: (limit: ActiveLimit | undefined) => void;
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
     threadReload: React.MutableRefObject<(failedOnly?: boolean) => void>;
 }) {
@@ -112,7 +115,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     }
     async function sendReply(event: React.FormEvent) {
         event.preventDefault();
-        if (!canReply || busy) return;
+        if (!canReply || busy || waitSeconds) return;
         const text = reply;
         if (!text.trim()) return;
         const attempt = replyAttempt.current;
@@ -120,9 +123,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         replyAttempt.current = { key: text, nonce };
         setBusy(true);
         setError(undefined);
+        setLimited?.(undefined);
         try {
-            const result = await ForumApi!.forumReply(address, origin, id, channel.id, thread.id,
-                { nonce, content: text }, session!.visit);
+            const result = unlessLimited(await ForumApi!.forumReply(address, origin, id, channel.id, thread.id,
+                { nonce, content: text }, session!.visit));
             if (session && result.message.authorId !== session.memberId) {
                 session.disconnect();
                 throw new Error("Unexpected sender");
@@ -132,6 +136,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             reload.current();
         } catch (err) {
             if (err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof RateLimitedResponse) return setLimited?.(err.limited);
             session?.check();
             setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Reply failed" });
             reload.current();
@@ -211,7 +216,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
             <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
                 onChange={event => setReply(event.target.value)} disabled={busy} />
-            <Button size="small" disabled={busy || !reply.trim()} type="submit">Reply</Button>
+            <RateLimitNotice limit={limited} seconds={waitSeconds} />
+            <Button size="small" disabled={busy || waitSeconds > 0 || !reply.trim()} type="submit">Reply</Button>
         </form> : session && <div className="ic-status">
             {shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
         </div>}

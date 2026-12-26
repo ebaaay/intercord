@@ -95,6 +95,18 @@ defmodule Intercord.Gateway.MemberGateway do
           {:ok, data} ->
             json(conn, data)
 
+          {:error, {:rate_limited, wait, slowmode}} ->
+            # The header has whole seconds, so round up. Never invite a client
+            # back too early.
+            conn
+            |> put_resp_header("retry-after", Integer.to_string(div(wait + 999, 1000)))
+            |> put_status(429)
+            |> json(%{
+              error: Plug.Conn.Status.reason_phrase(429),
+              retryAfterMs: wait,
+              reason: if(slowmode, do: "slowmode", else: "burst")
+            })
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})

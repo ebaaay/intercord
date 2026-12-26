@@ -915,7 +915,7 @@ impl Store<'_> {
         access: &Access<'_>,
         entry: &Channel,
         now: DateTime,
-    ) -> MongoResult<bool> {
+    ) -> MongoResult<Option<chat::RateLimit>> {
         let written = doc! {
             "_id.origin": self.scope.origin,
             "_id.community": self.scope.community_id,
@@ -1068,8 +1068,8 @@ impl Store<'_> {
             Err(error) => return Ok(Err(error)),
         };
         let now = DateTime::now();
-        if self.forum_write_limited(session, access, entry, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
         let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
@@ -1401,8 +1401,8 @@ impl Store<'_> {
         // Compare against the real clock. `activity_at` can be ahead of it, and
         // would make this member's earlier writes look older than they are.
         let clock = DateTime::now();
-        if self.forum_write_limited(session, access, entry, clock)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, clock)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let seq = seen.checked_add(1).ok_or_else(corrupt)?;
         let previous_revision = thread.revision;

@@ -12,6 +12,7 @@ import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
@@ -46,7 +47,8 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     const { channel, server, session, ownership, ownershipChanged } = room;
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
-    const { text, failedNonce, reply } = draft;
+    const { text, failedNonce, reply, limited } = draft;
+    const waitSeconds = useSecondsLeft(limited);
     const sending = !!draft.sending;
     const [consentPanel, setConsentPanel] = useState(false);
     const [consentState, setConsentState] = useState<"confirm" | "submitting" | "failed" | "recorded">("confirm");
@@ -100,7 +102,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         (files.length > attachmentLimits.maxFilesPerMessage || files.some(({ file }) => exceedsFileSize(file)));
     const remaining = 2000 - Array.from(text).length;
     const ready = canSend && (files.length ? !!attachmentLimits && (!draftExceedsLimits || !!failedNonce) : !!text.trim()) &&
-        remaining >= 0 && !sending;
+        remaining >= 0 && !sending && !waitSeconds;
     async function submit() {
         if (!ready || busy.current) return false;
         busy.current = true;
@@ -245,7 +247,8 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         {canSend && reply && <ErrorBoundary fallback={fallback}>
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
-        {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
+        {canSend && !sending && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
+        {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
         {attachmentLimits && <div className="ic-attachment-controls">

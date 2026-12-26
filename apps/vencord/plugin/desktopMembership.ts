@@ -2,6 +2,7 @@ import { type Connection, createChat, ForbiddenResponse, NonceConflict, Unauthor
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import { parseAddress } from "./protocol";
+import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
@@ -145,7 +146,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
                         }
-                        if (error instanceof NonceConflict) throw error;
+                        if (error instanceof NonceConflict || error instanceof RateLimitedResponse) throw error;
                     }
                     throw new Error("Member request failed");
                 }
