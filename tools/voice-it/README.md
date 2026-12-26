@@ -29,9 +29,9 @@ The first run downloads Chrome for Testing 152 (the Chromium major in Discord de
 
 ## How a run is judged
 
-[lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, and a run that does not name its four parts exactly once. Milestone 15 counts as accepted only when no name is left in `NOT_IMPLEMENTED` and no part is a stub.
+[lib/checks.mjs](lib/checks.mjs) lists the exact names. [lib/verdict.mjs](lib/verdict.mjs) runs outside the sandbox and reads only the result lines. A name that is missing, repeated, skipped or unknown fails the run. So does a run that stops early, an unfinished check that claims a pass, a run that does not name its four parts exactly once, and an implemented check without an entry in `proofs`. Milestone 15 counts as accepted only when no name is left in `NOT_IMPLEMENTED` and no part is a stub. `stub = false` is only what a part says about itself, so the verdict also prints the file of each part. Check those before you accept a run.
 
-To implement an unfinished check, move its name to `IMPLEMENTED`, add its function to `checks` in [lib/run.mjs](lib/run.mjs) and add at least one entry to `proofs`. `--prove` fails if an implemented check has no proof.
+To implement an unfinished check, move its name to `IMPLEMENTED`, add its function to `checks` in [lib/run.mjs](lib/run.mjs) and add at least one entry to `proofs`. A normal run already fails if there is none, and `--prove` runs them.
 
 ## Replaceable parts
 
@@ -39,7 +39,7 @@ Set a variable to the path of a module to replace a stub. Each module exports a 
 
 | Variable | Default export | Must return |
 | --- | --- | --- |
-| `VOICE_IT_TURN` (15D) | `createTurn(env)` | `sfu`, `urls`, `createSfuNetwork()`, `start()`, `kill()`, `pid` |
+| `VOICE_IT_TURN` (15D) | `createTurn(env)` | `sfu`, `ports`, `urls`, `createSfuNetwork()`, `start()`, `kill()`, `pid` |
 | `VOICE_IT_SFU` (15C) | `createSfu(env)` | `start()`, `kill()`, `pid`, and `control` for the signaling part |
 | `VOICE_IT_SIGNALING` (15E) | `createSignaling(env, sfu)` | `start()`, `kill()`, `pid`, `connect({ user, send, closed })`, `remove(user)` |
 | `VOICE_IT_PAGE` (15F) | `createPage(env)` | JavaScript that defines `window.voiceClient`. It runs in an async function |
@@ -48,7 +48,7 @@ For all of them, `start()` resolves when the part is ready and works again after
 
 Every `env` has `spawnIn(network, command, args, options)`, `kill(child)`, `log(name)` (a file descriptor) and `work` (a directory in memory).
 
-**TURN.** `env` also has `program` (coturn), `listen` (the address clients use) and `secret` (64 hex digits). The part creates the network of the SFU itself, because the deployed relay sets up its own link. `sfu` names it: `network`, `host` (the relay's address on that link) and `address` (the SFU's). `urls` are the one to four addresses that the gateway gives to every client. **A part is real only if it runs the deployed configuration**, not settings of its own.
+**TURN.** `env` also has `program` (coturn), `listen` (the address clients use) and `secret` (64 hex digits). The part creates the network of the SFU itself, because the deployed relay sets up its own link. `sfu` names it: `network`, `host` (the relay's address on that link) and `address` (the SFU's). `ports` are the first and last port of its relays, which the faults reuse. `urls` are the one to four addresses that the gateway gives to every client. **A part is real only if it runs the deployed configuration**, not settings of its own.
 
 **SFU.** `env` also has `sfu` from the TURN part. The process must run in `sfu.network` through `spawnIn` and listen on `sfu.address`. `control` is private to the SFU and signaling parts.
 
@@ -66,5 +66,5 @@ The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code lo
 - Levels are read from the received track, before the page's own playback. Checks for deafen and slots must also look at what is played.
 - After a restart the harness calls `join` again. It does not show that a client reconnects by itself.
 - The stubs speak the real signaling format through its decoder, but admit every member and offer. Nothing here tests grants, seats, expiry or limits. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
-- coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check tries ten other addresses, not all of them. One of them, 169.254.169.254, is refused by coturn 4.19.2 itself, so no fault shows that this part of the check can fail.
+- coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check tries twelve other addresses, not all of them. One of them, 169.254.169.254, is refused by coturn 4.19.2 itself, so no fault shows that this part of the check can fail.
 - There is no IPv6, no TURN over TLS, no packet loss, no public network and no real microphone.

@@ -89,6 +89,9 @@ let sfu, signaling, turn;
 
 const join = name => deadline(`${name} joining`, PATIENCE.join,
     browsers[name].run(`await window.voiceClient.join(${JSON.stringify(CHANNEL)})`));
+const controls = {
+    mute: (name, muted) => browsers[name].run(`await window.voiceClient.setMuted(${muted})`)
+};
 const joinBoth = () => Promise.all([join("a"), join("b")]);
 
 // ---- checks ----
@@ -129,7 +132,7 @@ const checks = {
     async relay_to_another_peer_is_refused() {
         const refused = [
             ...Object.values(PLACES).flatMap(place => [place.address, place.host]), TURN_ADDRESS, turn.sfu.host, "127.0.0.1",
-            unusedNeighbor(turn.sfu.address), "1.1.1.1", "169.254.169.254"
+            unusedNeighbor(turn.sfu.address), "192.168.1.1", "172.16.0.1", "1.1.1.1", "169.254.169.254"
         ];
         await Promise.all(Object.values(PLACES).map(async ({ network }) => {
             const username = `${Math.floor(Date.now() / 1000) + 60}:probe-${network}`;
@@ -140,7 +143,7 @@ const checks = {
             const open = refused.filter(peer => answers[peer].permission !== 403 || answers[peer].channel !== 403 || answers[peer].echoed);
             if (open.length) fail(`coturn did not refuse client ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
         }));
-        return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, a public address and 169.254.169.254. The SFU is relayed`;
+        return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, other private networks, a public address and 169.254.169.254. The SFU is relayed`;
     },
 
     async offers_contain_only_relay_candidates() {
@@ -171,7 +174,8 @@ const checks = {
     async mute_silences_and_unmute_restores() {
         await waitForTone("b", TONE.a).catch(error => fail(`no level to mute: ${error.message}`));
         const before = (await lastSamples(browsers.b)).flat().filter(sample => sample.db > AUDIBLE);
-        await browsers.a.run("await window.voiceClient.setMuted(true)");
+        const calls = await Promise.all([transport("a"), transport("b")]);
+        await controls.mute("a", true);
         const muted = await waitForSilence("b").catch(error => fail(`mute did not silence a: ${error.message}`));
         const from = Date.now();
         await sleep(1200);
@@ -181,10 +185,15 @@ const checks = {
         if (peak > SILENT) fail(`a was audible while muted, at ${peak} dB`);
         const reverse = await hearsOnly(browsers.a, TONE.b);
         if (reverse !== true) fail(`a stopped hearing b while muted: ${reverse}`);
-        await browsers.a.run("await window.voiceClient.setMuted(false)");
+        await controls.mute("a", false);
         const back = await waitForTone("b", TONE.a, 3000).catch(error => fail(`unmute did not restore a: ${error.message}`));
         const after = (await lastSamples(browsers.b)).flat().filter(sample => sample.db > AUDIBLE);
         if (Math.abs(after.at(-1).db - before.at(-1).db) > 3) fail(`the level came back at ${after.at(-1).db} dB instead of ${before.at(-1).db} dB`);
+        // A call that drops and comes back at once is also silent for a moment.
+        for (const call of calls) {
+            const name = call === calls[0] ? "a" : "b";
+            if ((await transport(name)).peers !== call.peers) fail(`${name} lost its call and joined again during the mute`);
+        }
         return `level at b: ${before.at(-1).db} dB, muted ${peak} dB after ${muted} ms, unmuted ${after.at(-1).db} dB after ${back} ms`;
     },
 
@@ -276,7 +285,8 @@ const replaceRemoval = remove => {
 async function misconfigureRelay(peers) {
     await turn.kill();
     const open = await startCoturn({
-        program: `${programs}/turnserver`, listen: TURN_ADDRESS, relay: turn.sfu.host, secret: turnSecret, work, output: log("coturn"), peers
+        program: `${programs}/turnserver`, listen: TURN_ADDRESS, relay: turn.sfu.host, ports: turn.ports,
+        secret: turnSecret, work, output: log("coturn"), peers
     });
     return async () => { await kill(open); await turn.start(); };
 }
@@ -305,7 +315,7 @@ const proofs = () => [
     [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
         `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
         // coturn 4.19.2 always refuses 169.254.0.0/16, so no setting can open that one.
-    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 1.1.1.1:`)],
+    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 192.168.1.1, 172.16.0.1, 1.1.1.1:`)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
@@ -344,6 +354,17 @@ const proofs = () => [
         await joinBoth();
         return () => mic("a", null);
     }, /no level to mute/],
+    [MUTE, "muting also throws b out, which joins again at once", async () => {
+        await joinBoth();
+        const { mute } = controls;
+        controls.mute = async (name, muted) => {
+            await mute(name, muted);
+            if (!muted) return;
+            await signaling.remove("b");
+            await join("b");
+        };
+        return () => { controls.mute = mute; };
+    }, /b lost its call and joined again during the mute/],
     [REMOVAL, "the removal is acknowledged but not done", async () => {
         await joinBoth();
         return replaceRemoval(async () => {});
@@ -400,6 +421,8 @@ async function prove() {
 }
 
 async function check() {
+    // The verdict fails a check that no fault has ever been written for.
+    report({ faults: [...new Set(proofs().map(([name]) => name))] });
     for (const name of IMPLEMENTED) {
         let result;
         try {
@@ -439,13 +462,13 @@ function sampleMemory() {
 
 const load = async (kind, fallback) => {
     const path = process.env[`VOICE_IT_${kind.toUpperCase()}`];
-    const module = await import(path ? pathToFileURL(resolve(path)).href : new URL(fallback, import.meta.url).href);
-    return { create: module.default, info: { name: path ?? fallback.replace("../parts/", ""), stub: module.stub !== false } };
+    const file = path ? resolve(path) : here(fallback);
+    const module = await import(pathToFileURL(file).href);
+    return { create: module.default, info: { path: file, stub: module.stub !== false } };
 };
 const [sfuPart, signalingPart, pagePart, turnPart] = await Promise.all(["sfu", "signaling", "page", "turn"].map(kind => load(kind, `../parts/stub-${kind}.mjs`)));
 const parts = { sfu: sfuPart.info, signaling: signalingPart.info, page: pagePart.info, turn: turnPart.info };
 report({ parts });
-say(`parts: ${Object.entries(parts).map(([kind, part]) => `${kind}=${part.name}${part.stub ? " (stub)" : ""}`).join(", ")}`);
 
 process.env.LD_LIBRARY_PATH = libraries;
 const idle = available();
@@ -455,6 +478,7 @@ try {
     turn = turnPart.create({ program: `${programs}/turnserver`, listen: TURN_ADDRESS, secret: turnSecret, spawnIn, kill, log, work });
     turnUrls.push(...turn.urls);
     if (turnUrls.length < 1 || turnUrls.length > 4) fail("the TURN part must name one to four addresses");
+    if (turn.ports?.length !== 2 || !turn.ports.every(Number.isInteger)) fail("the TURN part must name the first and last port of its relays");
     await turn.createSfuNetwork();
     const env = { sfu: turn.sfu, turnSecret, turnUrls, spawnIn, kill, log, work };
     for (const name of ["a", "b"]) writeTone(`${work}/${name}.wav`, TONE[name]);

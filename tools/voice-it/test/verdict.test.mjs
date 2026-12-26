@@ -8,10 +8,11 @@ import { fileURLToPath } from "node:url";
 import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS } from "../lib/checks.mjs";
 import { EXIT, describe, judge, parse } from "../lib/verdict.mjs";
 
-const partList = stub => Object.fromEntries(PARTS.map(kind => [kind, { name: "part.mjs", stub }]));
+const partList = stub => Object.fromEntries(PARTS.map(kind => [kind, { path: "/parts/part.mjs", stub }]));
 const stubs = partList(true);
 const good = () => [
     { parts: stubs },
+    { faults: IMPLEMENTED },
     ...IMPLEMENTED.map(name => ({ name, status: "pass" })),
     ...NOT_IMPLEMENTED.map(name => ({ name, status: "not implemented" })),
     { end: true }
@@ -54,30 +55,51 @@ test("a run that stops early, repeats itself or reports unknown names fails", ()
 });
 
 test("the run names exactly the four parts, exactly once", () => {
-    const real = { name: "part.mjs", stub: false };
+    const real = { path: "/parts/part.mjs", stub: false };
     const wrong = [
         {}, null, [], "sfu", { sfu: real, signaling: real, page: real }, { ...partList(false), extra: real },
-        { ...partList(false), turn: { name: "part.mjs" } }, { ...partList(false), turn: { name: "", stub: false } },
-        { ...partList(false), turn: { name: "part.mjs", stub: "no" } }, { ...partList(false), turn: null }
+        { ...partList(false), turn: { path: "/parts/part.mjs" } }, { ...partList(false), turn: { path: "", stub: false } },
+        { ...partList(false), turn: { path: "/parts/part.mjs", stub: "no" } }, { ...partList(false), turn: null }
     ];
     for (const parts of wrong) assert.equal(partial([{ parts }, ...good().slice(1)]).code, EXIT.failed, JSON.stringify(parts));
     assert.equal(partial([{ parts: stubs }, ...good()]).code, EXIT.failed);
     assert.equal(partial([{ parts: stubs }, { parts: partList(false) }, ...good().slice(1)]).code, EXIT.failed);
 });
 
+test("every implemented check needs a fault that it catches", () => {
+    const withFaults = (...lines) => partial([{ parts: stubs }, ...lines, ...good().slice(2)]);
+    assert.equal(withFaults({ faults: IMPLEMENTED }).code, EXIT.ok);
+    for (const name of IMPLEMENTED) {
+        const { code, problems } = withFaults({ faults: IMPLEMENTED.filter(other => other !== name) });
+        assert.equal(code, EXIT.failed);
+        assert.deepEqual(problems, [`${name}: has no entry in proofs, so nothing shows that it can fail`]);
+    }
+    for (const lines of [[], [{ faults: null }], [{ faults: IMPLEMENTED.join() }], [{ faults: IMPLEMENTED }, { faults: IMPLEMENTED }]]) {
+        assert.equal(withFaults(...lines).code, EXIT.failed);
+    }
+});
+
+test("the verdict names the file of every part, also when the run failed", () => {
+    const parts = Object.fromEntries(PARTS.map(kind => [kind, { path: `/parts/${kind}.mjs`, stub: kind === "page" }]));
+    for (const lines of [good().slice(1), good().slice(1, -1)]) {
+        const text = describe(partial([{ parts }, ...lines])).join("\n");
+        for (const kind of PARTS) assert.match(text, new RegExp(`^${kind} +${kind === "page" ? "stub" : "says it is real"} +/parts/${kind}\\.mjs$`, "m"));
+    }
+});
+
 test("milestone 15 is accepted only with every check implemented and every part real", () => {
     const lists = { implemented: ["one", "two"], notImplemented: [] };
-    const run = (parts, options) => judge([{ parts }, { name: "one", status: "pass" }, { name: "two", status: "pass" }, { end: true }], { ...lists, ...options });
+    const run = (parts, options) => judge([{ parts }, { faults: ["one", "two"] }, { name: "one", status: "pass" }, { name: "two", status: "pass" }, { end: true }], { ...lists, ...options });
     const accepted = run(partList(false));
     assert.equal(accepted.code, EXIT.ok);
     assert.equal(accepted.accepted, true);
     assert.doesNotMatch(describe(accepted).join(), /NOT accepted/);
     for (const kind of PARTS) {
-        const verdict = run({ ...partList(false), [kind]: { name: "stub.mjs", stub: true } });
+        const verdict = run({ ...partList(false), [kind]: { path: "/parts/stub.mjs", stub: true } });
         assert.equal(verdict.code, EXIT.notImplemented);
         assert.match(describe(verdict).join(), new RegExp(`NOT accepted: 0 checks not implemented, stub parts: ${kind}\\.`));
     }
-    const open = judge([{ parts: partList(false) }, { name: "one", status: "pass" }, { name: "two", status: "not implemented" }, { end: true }],
+    const open = judge([{ parts: partList(false) }, { faults: ["one"] }, { name: "one", status: "pass" }, { name: "two", status: "not implemented" }, { end: true }],
         { implemented: ["one"], notImplemented: ["two"] });
     assert.equal(open.code, EXIT.notImplemented);
 });
