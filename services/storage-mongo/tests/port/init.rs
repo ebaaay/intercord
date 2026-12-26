@@ -11,6 +11,7 @@ use mongodb::{
 use std::{
     collections::BTreeMap,
     fs,
+    os::unix::fs::{symlink, PermissionsExt},
     process::{Child, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -89,12 +90,66 @@ fn index_names(db: &Database, collection: &str) -> Vec<String> {
     names
 }
 
-/// A refusal says why on stderr and nothing on stdout.
+/// The complete text of each refusal, before and after its one variable part.
+/// Driver errors can contain key material, so nothing else may appear.
+const REFUSALS: &[(&str, &str)] = &[
+    (
+        "",
+        "\nUsage: intercord-mongo --init --name <text> --join open|invite \
+         [--description <text>]\n  --join open    anyone can join\n  \
+         --join invite  nobody can join until a later version can create invites",
+    ),
+    (
+        "",
+        " is missing or not valid. Use the same settings as for the worker.",
+    ),
+    (
+        "MongoDB does not seem to be running: its socket ",
+        " does not exist. Nothing was changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
+    ),
+    (
+        "This community already has data in the collection ",
+        ". Nothing in it was changed.",
+    ),
+    (
+        "INTERCORD_ATTACHMENT_OBJECT_DIR already holds files of this community, but the database \
+         does not hold its data. Restore the database, or use another directory.",
+        "",
+    ),
+    (
+        "The collection ",
+        " exists in a form that the worker does not accept. No community was created.",
+    ),
+    (
+        "The database user lacks a right that --init needs. No community was created.",
+        "",
+    ),
+    (
+        "MongoDB is not available as a writable primary of the replica set intercord, or a request \
+         failed. No community was created. If MongoDB has just started, wait a few seconds. It is \
+         safe to run --init again.",
+        "",
+    ),
+];
+
+/// A refusal says why on stderr, and nothing else there or on stdout.
 #[track_caller]
 pub fn refused(output: Output, reason: &str) {
     assert!(!output.status.success() && output.stdout.is_empty());
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(errors.contains(reason), "{errors}");
+    let known = REFUSALS.iter().any(|(before, after)| {
+        let variable = errors
+            .strip_prefix(before)
+            .and_then(|rest| rest.strip_suffix('\n')?.strip_suffix(after));
+        variable.is_some_and(|text| {
+            text.len() <= 100
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || " _-./,".contains(c))
+        })
+    });
+    assert!(known, "not a complete known refusal: {errors}");
 }
 
 /// Everything in the database: collections, options, indexes and rows.
@@ -175,6 +230,16 @@ fn creates_what_the_worker_needs() {
     ] {
         let mut cmd = fixture.init_command(COMMUNITY, "A");
         refused(cmd.env(setting, value).output().unwrap(), setting);
+    }
+    // Another account could replace or read files in these.
+    let [link, shared] = ["link", "shared"].map(|name| fixture.dir.join(name));
+    symlink(fixture.dir.join("objects"), &link).unwrap();
+    fs::create_dir(&shared).unwrap();
+    fs::set_permissions(&shared, fs::Permissions::from_mode(0o750)).unwrap();
+    for directory in [link, shared] {
+        let mut cmd = fixture.init_command(COMMUNITY, "A");
+        cmd.env("INTERCORD_ATTACHMENT_OBJECT_DIR", directory);
+        refused(cmd.output().unwrap(), "INTERCORD_ATTACHMENT_OBJECT_DIR is");
     }
     assert!(contents(&fixture.database()).is_empty());
 
@@ -331,6 +396,16 @@ fn release(admin: &Database) {
         .checked();
 }
 
+/// Commands of the worker's account that the server is still working on, apart
+/// from this one. Killing a client does not stop a command that is held.
+fn unfinished(admin: &Database) -> usize {
+    let reply = admin
+        .run_command(doc! {"currentOp":1,"$ownOps":true,"active":true})
+        .run()
+        .checked();
+    reply.get_array("inprog").unwrap().len() - 1
+}
+
 /// Wait until a command is held. False if the process ended first.
 fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -370,6 +445,7 @@ fn interrupted_at_every_step() {
             .unwrap();
         let stopped = held(&admin, &mut child, count);
         if stopped {
+            assert!(unfinished(&admin) > 0, "the held command is not visible");
             child.kill().unwrap();
         }
         assert_eq!(child.wait().unwrap().success(), !stopped);
@@ -399,6 +475,13 @@ fn interrupted_at_every_step() {
         }
         if !stopped {
             break;
+        }
+        // Otherwise a held create could still run after the next line and save
+        // the next round one step.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while unfinished(&admin) > 0 {
+            assert!(Instant::now() < deadline, "a held command did not end");
+            thread::sleep(Duration::from_millis(20));
         }
         clear(&db);
         steps += 1;
