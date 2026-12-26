@@ -651,7 +651,8 @@ mod tests {
         config.channels[0].overwrites = vec![role_overwrite("everyone", !checked, 0)];
         assert_eq!(validate(&config, |_| Some(1)), Ok(()));
         let member = config.assignments[0].member.clone();
-        let member = Some((member.as_str(), config.assignments[0].generation));
+        let actor = (member.as_str(), config.assignments[0].generation);
+        let member = Some(actor);
         for action in [
             Action::History,
             Action::Send,
@@ -662,7 +663,12 @@ mod tests {
         }
         assert!(!administrator(&config, member));
         assert!(!can_moderate(&config, member, None));
-        assert!(!can_kick_members(&config, member, None));
+        for action in [MemberAction::Kick, MemberAction::TimeOut] {
+            assert_eq!(
+                decide_member_action(&config, action, actor, ("m_other", 1), ("m_owner", 1)),
+                MemberDecision::Denied
+            );
+        }
     }
 
     #[test]

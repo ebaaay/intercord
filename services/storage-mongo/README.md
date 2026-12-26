@@ -188,6 +188,7 @@ Each feature has its own file in [`src/worker`](src/worker). The commands of the
 
 - **Command.** In the feature's file, add a struct with `#[serde(deny_unknown_fields)]` and a `Worker` method that takes it. Add one variant to `Command` in [`wire.rs`](src/worker/wire.rs), one line to `dispatch` in [`mod.rs`](src/worker/mod.rs) and one example to [`wire/strict.rs`](src/worker/wire/strict.rs). A unit test fails until the example exists.
 - **Collection or index.** Add one entry to `COLLECTIONS` in [`schema.rs`](src/worker/schema.rs) and describe it below. Startup, `--check`, each ping and the test fixture read that table. Existing databases need a new required entry before the upgrade, so document the command that creates it.
+- **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). Add its full name, such as `voice::voice_admission_checks_one_snapshot`, to [`tests.txt`](tests/port/tests.txt) in sorted order. The integration workflow runs that list and fails if it differs from the ignored tests.
 
 ## Private data contract
 
