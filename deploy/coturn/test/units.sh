@@ -127,7 +127,10 @@ for (const url of [{ port: 3478, transport: "tcp" }, { port: 5349, transport: "t
 }
 setTimeout(() => process.exit(), 300);
 JS
-broken_clients() { journalctl --sync; journalctl -u intercord-turn --since "@$1" -o cat | grep -cE 'socket (error|event):' || true; }
+broken_clients() { # SINCE [TEXT]
+    journalctl --sync
+    journalctl -u intercord-turn --since "@$1" -o cat | grep -cE "${2:-socket (error|event):}" || true
+}
 since=$(date +%s)
 node "$work/reset.mjs"
 sleep 1
@@ -144,6 +147,21 @@ rm /run/systemd/system/intercord-turn.service.d/test.conf
 systemctl daemon-reload
 systemctl restart intercord-turn
 echo 'ok: the journal does not name a client whose connection broke'
+
+# Coturn starts without a listener it cannot open. The journal has to say so.
+ip address add 2001:db8:1::1/64 dev icpublic nodad
+sed -i 's/^INTERCORD_TURN_LISTEN=.*/INTERCORD_TURN_LISTEN="10.99.1.1 2001:db8:1::1"/' /etc/intercord-turn/turn.env
+printf '[Service]\nRestrictAddressFamilies=\nRestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK\n' >/run/systemd/system/intercord-turn.service.d/test.conf
+systemctl daemon-reload
+since=$(date +%s)
+systemctl restart intercord-turn
+sleep 1
+[[ $(broken_clients "$since" 'create_server_socket: socket error') != 0 ]] || fail 'the journal hides a listener that did not open'
+rm /run/systemd/system/intercord-turn.service.d/test.conf
+install -m 644 "$work/turn.env" /etc/intercord-turn/turn.env
+systemctl daemon-reload
+systemctl restart intercord-turn
+echo 'ok: the journal shows a listener that did not open'
 
 # Every way an operator can clear the nftables tables. Calls must go on, and
 # nobody else may reach the SFU, not even in between.

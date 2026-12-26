@@ -6,7 +6,7 @@ Voice traffic reaches the SFU only through a TURN relay on the same host. This p
 
 **You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
 
-> **Voice shows this host's real address to every member who may join a call.** Their app sends sound straight to it. A proxy or tunnel in front of your website, such as Cloudflare's, does not carry this traffic and does not hide the address. Once people know it, they can find your rough location and send unwanted traffic to your connection. If you host at home, or if you rely on the proxy for protection, do not run voice on that host. Rent a small server for the whole community instead: the relay, the SFU and the gateway have to run on the same machine.
+> **Voice makes this host's real address public.** Members' apps send sound straight to it, so the relay's DNS name has to point at it, and anyone who knows the name can look the address up. The name is easy to find: public CAs publish the name in every certificate they issue. A proxy or tunnel in front of your website, such as Cloudflare's, does not carry this traffic and does not hide the address. Once people know it, they can find your rough location and send unwanted traffic to your connection. If you host at home, or if you rely on the proxy for protection, do not run voice on that host. Rent a small server for the whole community instead: the relay, the SFU and the gateway have to run on the same machine.
 
 ```
  member ── 3478 or 5349 ──> coturn ── private link ──> SFU
@@ -79,7 +79,7 @@ These steps need root, except where noted. Run them from the root of an Intercor
    install -o intercord -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
    ```
 
-5. Add the [certificate](#certificate).
+5. Add the [certificate](#certificate). The DNS name does not point at this host before step 8, so ask your CA for a DNS-01 challenge. It proves control of the name with a TXT record and needs no open port.
 
 6. Set up your firewall for the [ports](#ports) and check that it is active. Keep the public ports closed for now.
 

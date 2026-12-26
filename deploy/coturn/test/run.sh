@@ -234,6 +234,11 @@ for kind in TCP TLS/TCP; do
 done
 grep -q 'socket event: .* remote 10\.99\.1\.2:' "$work/turn.log" || fail 'no log line of a client that sent nonsense to filter'
 grep -vEf "$work/filters" "$work/turn.log" >"$work/journal.log" || true
+# What coturn reports about itself has to stay. units.sh causes the first one.
+for line in 'create_server_socket: socket error: Address family not supported by protocol' \
+    'Cannot bind TLS/TCP listener socket to addr 10.99.1.1:5349' 'udp send: Network is unreachable'; do
+    grep -vqEf "$work/filters" <<<"ERROR $line" || fail "the unit hides: $line"
+done
 # What the operator can later read about a call.
 # A refused peer is an address the client asked for, here once its own.
 if grep -v 'A peer IP .* denied' "$work/journal.log" | grep -Eq '10\.99\.1\.[12][0-9]*|2001:db8:1::[2-4]|2001:db8:2:|m_member'; then fail 'the log names a client or member'; fi
