@@ -194,6 +194,24 @@ fn every_reply_of_a_long_thread_is_readable() {
     for before in [None, position] {
         port.reject(forum_thread_page("other", &secret, before), "not_found");
     }
+
+    // Nor is it one after the member lost the channel.
+    let position = page(&mut port, "other", &thread, None)["nextBefore"].as_i64();
+    assert!(position.is_some());
+    let open_channels = || forum_channels("Hi.", forum_tags(&[("bug", "Bug", false, false)]));
+    let mut closed = open_channels();
+    closed[1]["overwrites"] =
+        json!([{"type":"role","id":"everyone","generation":null,"allow":"0","deny":"65536"}]);
+    assert_eq!(port.send(replace_channels("owner", 1, closed))["ok"], true);
+    for before in [None, position] {
+        port.reject(forum_thread_page("other", &thread, before), "denied");
+        page(&mut port, "owner", &thread, before);
+    }
+    assert_eq!(
+        port.send(replace_channels("owner", 2, open_channels()))["ok"],
+        true
+    );
+
     assert_eq!(
         port.send(json!({"op":"leave","session":hash("gone")}))["ok"],
         true

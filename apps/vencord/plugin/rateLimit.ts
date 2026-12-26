@@ -17,16 +17,27 @@ export interface RateLimited {
 // The host may lift or change its rules before then. `rules` says which it had.
 export interface ActiveLimit extends RateLimit {
     until: number;
-    rules?: string;
+    rules?: LimitRules;
 }
 
-// Changes with every edit of a channel or role, and when this member becomes
-// the owner. Each can shorten or end a wait. The host has the last word, so a
-// wait that ends here too early only means one more refusal, with the new wait.
+// The revision changes with every edit of a channel or role. Each edit, and
+// becoming the owner, can shorten or end a wait. The host has the last word, so
+// a wait that ends here too early only means one more refusal, with the new wait.
+export interface LimitRules {
+    revision?: number;
+    // Unknown while the ownership is read again.
+    owner?: boolean;
+}
+
 export function limitRules({ server, session, ownership }: {
     server: { catalogRevision?: number; }; session?: { memberId: string; }; ownership?: { owner: string; };
-}) {
-    return `${server.catalogRevision}:${!!session && ownership?.owner === session.memberId}`;
+}): LimitRules {
+    return { revision: server.catalogRevision, owner: session && ownership ? ownership.owner === session.memberId : undefined };
+}
+
+function sameRules(made: LimitRules | undefined, now: LimitRules) {
+    return !!made && made.revision === now.revision &&
+        (made.owner === now.owner || made.owner === undefined || now.owner === undefined);
 }
 
 export class RateLimitedResponse extends Error {
@@ -69,7 +80,8 @@ export function unlessLimited<T>(result: T | RateLimited): T {
 }
 
 // Whole seconds left.
-export function secondsLeft(limit: ActiveLimit | undefined, now?: number) {
+export function secondsLeft(limit: ActiveLimit | undefined, now?: number, rules = limit?.rules) {
+    if (limit?.rules && !sameRules(limit.rules, rules!)) return 0;
     return limit ? Math.ceil(Math.max(limit.until - (now ?? performance.now()), 0) / 1000) : 0;
 }
 

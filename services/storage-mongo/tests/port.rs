@@ -19,6 +19,8 @@ mod forum_limits;
 mod forum_listing;
 #[path = "port/forum_paging.rs"]
 mod forum_paging;
+#[path = "port/hierarchy.rs"]
+mod hierarchy;
 #[path = "port/messages.rs"]
 mod messages;
 #[path = "port/moderation.rs"]

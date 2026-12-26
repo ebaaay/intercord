@@ -24,7 +24,8 @@ pub(super) struct RateLimit {
 
 /// `burst` is the time of the tenth newest write in the burst window, and
 /// `last` of the newest write under slowmode. The longer wait counts. A write
-/// stamped ahead of this clock never makes a wait longer than its limit.
+/// stamped ahead of this clock never makes a wait longer than its limit, so the
+/// wait can then be too short, and the next refusal names the rest.
 fn rate_limit(
     burst: Option<i64>,
     last: Option<i64>,
@@ -604,7 +605,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_wait_is_exact_and_never_longer_than_its_limit() {
+    fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {
         let limit = |wait_ms, slowmode| Some(RateLimit { wait_ms, slowmode });
         let now = 1_000_000;
         assert_eq!(rate_limit(None, None, 5, now), None);

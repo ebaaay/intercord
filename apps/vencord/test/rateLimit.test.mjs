@@ -298,6 +298,8 @@ test("a change of the host's rules ends the composer's wait, also while the chan
     assert.equal(first.locked(), true);
     first.change({ ownership: { owner: "someone else", revision: 2 } });
     assert.equal(first.locked(), true);
+    first.change({ ownership: undefined });
+    assert.equal(first.locked(), true, "the owner is only being read again");
     first.change({ ownership: { owner: alice, revision: 3 } });
     assert.equal(first.locked(), false, "an owner has no slowmode");
 

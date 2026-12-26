@@ -201,7 +201,10 @@ test("the thread opens on the newest replies and keeps the reader's place", asyn
     for (let page = 0; page < 3; page++) await view.press("Load older replies");
     assert.deepEqual(view.shown(), sequence(2, 210));
     assert.equal(view.top(158), place);
-    assert.equal(view.ui.button("Load older replies"), undefined);
+    assert.equal(view.ui.button("Load older replies").props.disabled, true, "it stays, as in text channels");
+    assert.match(view.ui.text(), /Beginning of thread/);
+    const short = await open(async () => serve(20));
+    assert.equal(short.ui.button("Load older replies"), undefined);
 });
 
 test("an older page that lost its place changes neither the replies nor the scroll position", async () => {

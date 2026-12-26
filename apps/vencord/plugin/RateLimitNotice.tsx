@@ -1,12 +1,12 @@
 import { useEffect, useState } from "@webpack/common";
 
-import { formatWait, secondsLeft, untilNextSecond, type ActiveLimit } from "./rateLimit";
+import { formatWait, secondsLeft, untilNextSecond, type ActiveLimit, type LimitRules } from "./rateLimit";
 
 // Counts down on the second, and renders nothing in between. A wait from other
 // rules than the current ones is over.
-export function useSecondsLeft(limit: ActiveLimit | undefined, rules: string) {
+export function useSecondsLeft(limit: ActiveLimit | undefined, rules: LimitRules) {
     const [, tick] = useState(0);
-    const seconds = limit?.rules === rules ? secondsLeft(limit) : 0;
+    const seconds = secondsLeft(limit, undefined, rules);
     useEffect(() => {
         if (!limit || !seconds) return;
         const timer = setTimeout(() => tick(count => count + 1), untilNextSecond(limit));

@@ -41,6 +41,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const anchor = useRef<{ row: HTMLElement; top: number; first?: string; } | undefined>(undefined);
     const view = useRef<{ open: boolean; }>({ open: true });
     const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
+    const [paged, setPaged] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const cursor = detail?.nextCursor ?? undefined;
@@ -102,6 +104,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     async function loadOlder() {
         if (!ForumApi || !session || cursor === undefined || olderState === "loading") return;
         const { current } = view;
+        setPaged(true);
         setOlder({ cursor, state: "loading" });
         try {
             const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
@@ -216,11 +219,12 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
         {detail ? <ol className="ic-forum-messages">
             {row(detail.starter)}
-            {cursor !== undefined && <li key="older" className="ic-status">
-                <Button size="small" variant="secondary" disabled={olderState === "loading"} onClick={() => void loadOlder()}>
+            {(cursor !== undefined || paged) && <li key="older" className="ic-status">
+                <Button size="small" variant="secondary" disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
                     {olderState === "failed" ? "Retry loading older replies" : "Load older replies"}
                 </Button>
-                <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies." : ""}</span>
+                <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies."
+                    : cursor === undefined ? "Beginning of thread" : ""}</span>
             </li>}
             {detail.replies.map((message, index) => row(message, index === 0))}
             {detail.truncated && <li key="truncated" className="ic-status">

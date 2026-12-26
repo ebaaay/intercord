@@ -1,5 +1,5 @@
 import type { Channel, Message } from "./chat";
-import type { ActiveLimit, RateLimitedResponse } from "./rateLimit";
+import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
 export interface DraftAttachment {
     file: File;
@@ -102,7 +102,7 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
 
 // Settle only this attempt, even if the channel is removed and reopened.
 // The current draft may have switched to the textarea while we waited.
-export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: string) {
+export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: LimitRules) {
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
