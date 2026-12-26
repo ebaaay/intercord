@@ -2,6 +2,7 @@
 use super::{
     access::OwnerOnly,
     catalog::{forum_from_wire, forum_value, ChannelInput},
+    chat::exact_key,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     rows,
@@ -21,7 +22,7 @@ use mongodb::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,46 +93,73 @@ pub(super) struct OverwriteInput {
     pub deny: String,
 }
 
-/// Validate against the members' current generations. A failed read is not a
-/// verdict on the configuration: return it as it is, so that the driver sees
-/// its labels and can retry the transaction.
-fn validate_with(
-    config: &Config,
-    mut generation: impl FnMut(&str) -> MongoResult<Option<i64>>,
-) -> MongoResult<Result<(), &'static str>> {
-    let mut failed = None;
-    let verdict = roles::validate(config, |id| {
-        if failed.is_some() {
-            return None;
-        }
-        generation(id).unwrap_or_else(|error| {
-            failed = Some(error);
-            None
-        })
-    });
-    match failed {
-        Some(error) => Err(error),
-        None => Ok(verdict),
-    }
-}
+/// Members read in one query when a configuration is checked.
+const CHECKED: usize = 1_000;
 
 impl Store<'_> {
+    /// The generation of each active member that a configuration names, in as
+    /// few queries as possible: every command that needs a permission does this.
+    fn active_generations(
+        &self,
+        session: &mut ClientSession,
+        config: &Config,
+    ) -> MongoResult<HashMap<String, i64>> {
+        let named = config
+            .assignments
+            .iter()
+            .map(|assignment| assignment.member.as_str())
+            .chain(config.channels.iter().flat_map(|channel| {
+                channel
+                    .overwrites
+                    .iter()
+                    .filter(|overwrite| overwrite.kind == "member")
+                    .map(|overwrite| overwrite.id.as_str())
+            }))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut active = HashMap::new();
+        for ids in named.chunks(CHECKED) {
+            let scope = self.scope;
+            let keys = ids
+                .iter()
+                .map(|id| rows::member_key(Member { scope, id }))
+                .collect::<Vec<_>>();
+            let mut cursor = self
+                .db
+                .collection::<Document>("members")
+                .find(doc! {"_id": {"$in": keys}})
+                .session(&mut *session)
+                .run()?;
+            for row in cursor.iter(session) {
+                let row = row?;
+                let id = row
+                    .get_document("_id")
+                    .and_then(|key| key.get_str("member"))
+                    .map_err(|_| corrupt())?;
+                let member = Member { scope, id };
+                exact_key(&row, rows::member_key(member))?;
+                // A damaged row is not an active member.
+                if let Ok(Membership::Active { generation, .. }) =
+                    rows::membership(member, Some(&row))
+                {
+                    active.insert(id.to_owned(), generation);
+                }
+            }
+        }
+        Ok(active)
+    }
+
+    /// Validate against the members' current generations. A failed read is not a
+    /// verdict on the configuration: return it as it is, so that the driver sees
+    /// its labels and can retry the transaction.
     fn validate_roles(
         &self,
         session: &mut ClientSession,
         config: &Config,
     ) -> MongoResult<Result<(), &'static str>> {
-        validate_with(config, |id| {
-            let member = Member {
-                scope: self.scope,
-                id,
-            };
-            let row = self.read(session, "members", rows::member_key(member))?;
-            Ok(match rows::membership(member, row.as_ref()) {
-                Ok(Membership::Active { generation, .. }) => Some(generation),
-                _ => None,
-            })
-        })
+        let active = self.active_generations(session, config)?;
+        Ok(roles::validate(config, |id| active.get(id).copied()))
     }
 
     pub(super) fn roles(&self, session: &mut ClientSession) -> MongoResult<Config> {
