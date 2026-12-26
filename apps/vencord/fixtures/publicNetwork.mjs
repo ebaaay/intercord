@@ -54,7 +54,7 @@ export async function releaseDesktop(origin, pair = () => {}, lab) {
             seen.dialogs.push(options);
             seen.parents.push(args[0]);
             if (held) await once(options.signal, "abort");
-            return { response: held ? held.answer ?? options.cancelId : typeof press === "function" ? press(options) : press };
+            return { response: held ? held.answer ?? options.cancelId : typeof press === "function" ? await press(options) : press };
         } },
         clipboard: {
             readText: () => clipboard,
