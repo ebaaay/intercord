@@ -61,7 +61,7 @@ The private gateway has the same strict decoder boundary in `Intercord.Gateway.V
 
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
-The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. These routes issue no media endpoint or SFU credential yet.
+The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. An authenticated lease can be exchanged at `/voice/grant` for a short-lived Ed25519-signed room grant addressed to `intercord-sfu`. The grant contains no member bearer or host admission secret.
 
 Any authenticated catalog invalidation synchronously revokes every voice lease in that community before the invalidation is published. This fail-closed boundary covers role, timeout, channel and membership changes until a dedicated SFU seat registry is connected.
 

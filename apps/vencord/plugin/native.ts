@@ -6,7 +6,7 @@ import WebSocket from "ws";
 
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
-import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender, type VoiceLease } from "./desktopMembership";
+import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender, type VoiceGrant, type VoiceLease } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
@@ -312,6 +312,16 @@ export async function voiceRenew(event: Event, visit: string, lease: VoiceLease)
         throw new Error("Invalid voice lease");
     }
     return membership.voiceRenew(event.sender, visit, lease);
+}
+
+export async function voiceGrant(event: Event, visit: string, lease: VoiceLease): Promise<VoiceGrant> {
+    if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        !record(lease) || typeof lease.lease !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) {
+        throw new Error("Invalid voice lease");
+    }
+    return membership.voiceGrant(event.sender, visit, lease);
 }
 
 export async function voiceLeave(event: Event, visit: string, lease: VoiceLease) {

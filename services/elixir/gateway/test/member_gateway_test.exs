@@ -10,6 +10,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     MemberHistory,
     MemberProof,
     MemberStore,
+    VoiceGrant,
     VoiceLeases
   }
 
@@ -28,7 +29,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       community: @id,
       issuer: @issuer,
       public: public,
-      key: :crypto.strong_rand_bytes(32)
+      key: private
     }
 
     Process.register(self(), MemberStore)
@@ -110,6 +111,19 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert response["seat"] == "publish"
     assert is_binary(response["lease"])
     assert is_integer(response["expires_at"])
+
+    grant =
+      post(
+        auth(token),
+        @community <> "/voice/grant",
+        Jason.encode!(%{lease: response["lease"]})
+      )
+      |> json_response(200)
+
+    assert grant["channel_id"] == "voice"
+    assert grant["seat"] == "publish"
+    assert {:ok, verified} = VoiceGrant.verify(public, grant["grant"])
+    assert verified["member"] == member
 
     renew =
       Task.async(fn ->
