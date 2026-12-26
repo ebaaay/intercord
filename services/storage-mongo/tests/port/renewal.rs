@@ -153,24 +153,23 @@ fn a_kick_and_a_renewal_leave_no_session_in_either_order() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_renewal_during_an_outage_changes_nothing_and_can_be_repeated() {
-    let mut fixture = Fixture::create();
+    let fixture = Fixture::create();
     let mut port = Port::start(&fixture);
     assert_eq!(port.send(proof(&name('a'), "one", Some(0)))["revision"], 1);
     let before = port.send(auth("one"));
-    fixture.stop();
-    port.reject(renew("one", "two"), "unavailable");
-    fixture.start();
-    fixture.database();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let renewed = loop {
-        let reply = port.send(renew("one", "two"));
-        if reply["ok"] == true {
-            break reply;
-        }
-        assert_eq!(reply["error"], "unavailable");
-        assert!(Instant::now() < deadline, "the worker did not recover");
-        thread::sleep(Duration::from_millis(200));
-    };
+    // Every read of the members fails, as when the server steps down for good.
+    fixture.fail_commands(
+        "alwaysOn",
+        doc! {"failCommands": ["find"], "namespace": "intercord.members", "errorCode": 8000},
+    );
+    for _ in 0..2 {
+        port.reject(renew("one", "two"), "unavailable");
+    }
+    fixture.fail_commands("off", doc! {});
+    // The old bearer was not replaced, so it still renews with any new one.
+    port.reject(auth("two"), ENDED);
+    assert_eq!(port.send(auth("one"))["active"], true);
+    let renewed = port.send(renew("one", "two"));
     assert_eq!(renewed["sign_in"], before["sign_in"]);
     assert_eq!(port.send(auth("two"))["active"], true);
     // A restarted worker knows no bearer at all.
