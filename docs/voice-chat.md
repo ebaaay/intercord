@@ -29,7 +29,11 @@ A member-capable community may advertise this exact optional capability.
 }
 ```
 
-Unknown or malformed capability values are rejected by clients that inspect them. An older client can ignore an absent capability. A host must not expose voice routes solely because a public metadata document contains an identifier. Room and admission requests still require the member session.
+A client offers voice only when `voiceChat` has exactly this value. Any other value means that the community has no voice for this client. It does not affect the rest of the community or the member session.
+
+`voiceChat` always describes version 1. A later version is advertised under its own key beside it, for example `voiceChatV2`, so a host can offer both and each client uses the newest key it knows. A host must not put another version under `voiceChat`, because clients released before this rule fail the whole community lookup when they see one.
+
+A host must not expose voice routes solely because a public metadata document contains an identifier. Room and admission requests still require the member session.
 
 ## Authorization and leases
 

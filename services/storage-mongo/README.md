@@ -20,15 +20,33 @@ TMPDIR=/tmp INTERCORD_TEST_MONGOD=/absolute/path/to/mongod \
   --test port -- --ignored --exact desktop::two_members
 ```
 
-Require one passing test. This is separate from the adapter CI command. Run
-only the Cargo entry point. It owns a private replica set, keys and child
-processes. The test keeps the synthetic issuer, native clients and loopback
-TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
+Require one passing test. The [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml)
+runs it and `desktop::forced_cleanup` when the adapter, gateway, ID service or the
+client's `.ts` modules change. Run only the Cargo entry point. It owns a private replica set,
+keys and child processes. The test keeps the ID service, native clients and
+loopback TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
 and recovery. It checks direct admission, author-scoped retries and conflicts,
 stale sessions, fresh sign-in without rejoining and both histories. Two messages
-and two nonce records must survive the crash. After Alice signs out, Bob's
-next post must increase both counts to three while the join count stays at two.
-It does not exercise Electron or Discord. Failures report the expected
+and two nonce records must survive the crash. After Alice signs out, the host
+must refuse Alice's old session. Bob's next post must increase both counts to
+three while the join count stays at two.
+
+Each sign-in runs the ID service's [Discord code](../identity/src/discordIdentity.mjs)
+in a fresh browser: `/sign-in`, the S256 authorization redirect, the callback,
+`/pair`, consent and native redemption. Only `discord.com` is a local
+[double](../identity/test/productPeer.mjs). Every sign-in first cancels at Discord,
+then checks that another browser cannot use the callback and that a used state
+or code is refused. The proxy records everything the clients send to Phoenix.
+The test fails if a Discord token, code, state, browser cookie or a PKCE
+verifier that was sent to Discord appears there as plain text, hex, or inside up
+to two layers of base64url, such as a signed proof. It does not find other
+encodings or partial values, and it does not check what the native client
+receives. The
+[fixture](../identity/fixtures/issuer/discordAcceptance.mjs) mounts the request
+handler itself because `startIdentity` refuses `.test` names. The
+[identity suite](../identity/test/discordIdentity.test.mjs) covers that entry point.
+
+The test does not exercise Electron or live Discord. Failures report the expected
 phase without relaying child logs.
 
 Each gateway binds loopback port zero. The test requires Phoenix 1.8.18
@@ -118,13 +136,13 @@ This increment stores a bounded ordered channel set in the durable role aggregat
 
 Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. A member cannot time out themselves or the current owner. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
 
-The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The `timeouts` command returns all active member generations and only unexpired timeouts for the exact active generation, sorted by member.
+The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Each timeout is reported under the member's current generation, which is the one to use when changing it.
 
-An active exact-generation timeout immediately retires matching local worker grants, denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Timeout rows are not deleted on expiry or generation replacement, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent.
+An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. An unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. There is no separate lift command: a moderator ends a timeout early by replacing it with a one-second one. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. This version applies that timeout to the owner too, and nobody can end it early. Before upgrading, check that the current owner has no unexpired `member_timeouts` row.
 
 The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. A non-owner also needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. Nobody can kick themselves or the current owner. An absent target is denied. An inactive target or another generation conflicts.
 
-A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A timed-out member can be kicked and their timeout row is retained. A kick is not a ban, so the member may rejoin when the admission policy allows it, and the old timeout does not apply to the new generation. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
+A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a ban, so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
 
 ## Public and private forum projection
 
