@@ -13,6 +13,7 @@
     "test": "node --test apps/vencord/test/*.test.mjs",
     "check:sidebar": "node tools/check-sidebar.mjs",
     "typecheck": "tsc --noEmit",
+    "typecheck:plugin": "node tools/plugin-types/check.mjs",
     "lint": "eslint --max-warnings 0 apps packages services tools",
     "format:check": "eslint --config eslint.format.mjs --max-warnings 0 apps packages services tools"
   },

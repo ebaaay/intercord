@@ -118,7 +118,12 @@ const REFUSALS: &[(&str, &str)] = &[
     ),
     (
         "The collection ",
-        " exists in a form that the worker does not accept. No community was created.",
+        ". No community was created.",
+    ),
+    (
+        "MongoDB refused to sign in. Check the user and password in the file that \
+         INTERCORD_MONGO_URI_FILE names, and that the user exists. Nothing was changed.",
+        "",
     ),
     (
         "The database user lacks a right that --init needs. No community was created.",
@@ -143,10 +148,10 @@ pub fn refused(output: Output, reason: &str) {
             .strip_prefix(before)
             .and_then(|rest| rest.strip_suffix('\n')?.strip_suffix(after));
         variable.is_some_and(|text| {
-            text.len() <= 100
+            text.len() <= 180
                 && text
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " _-./,".contains(c))
+                    .all(|c| c.is_ascii_alphanumeric() || " _-./,:".contains(c))
         })
     });
     assert!(known, "not a complete known refusal: {errors}");
@@ -231,6 +236,14 @@ fn creates_what_the_worker_needs() {
         let mut cmd = fixture.init_command(COMMUNITY, "A");
         refused(cmd.env(setting, value).output().unwrap(), setting);
     }
+    let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
+    let password = uri.split([':', '@']).nth(2).unwrap();
+    let wrong = fixture.dir.join("wrong");
+    fs::write(&wrong, uri.replace(password, &"0".repeat(64))).unwrap();
+    fs::set_permissions(&wrong, fs::Permissions::from_mode(0o400)).unwrap();
+    let mut cmd = fixture.init_command(COMMUNITY, "A");
+    cmd.env("INTERCORD_MONGO_URI_FILE", wrong);
+    refused(cmd.output().unwrap(), "Check the user and password");
     // Another account could replace or read files in these.
     let [link, shared] = ["link", "shared"].map(|name| fixture.dir.join(name));
     symlink(fixture.dir.join("objects"), &link).unwrap();
@@ -304,6 +317,35 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_worker_requires_all_but_three_entries() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    for (name, indexes) in EXPECTED {
+        // The first join creates the ownership collection.
+        fixture.rename(name, "elsewhere");
+        check(&fixture, name == "ownership");
+        fixture.rename("elsewhere", name);
+        // Without the two on messages, queries are only slower.
+        for index in indexes {
+            let index = index.split(' ').next().unwrap();
+            let rows = db.collection::<Document>(name);
+            let model = rows
+                .list_indexes()
+                .run()
+                .checked()
+                .map(|found| found.checked())
+                .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
+                .unwrap();
+            rows.drop_index(index).run().checked();
+            check(&fixture, name == "messages");
+            rows.create_index(model).run().checked();
+        }
+    }
+    check(&fixture, true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn refuses_collections_the_worker_cannot_use() {
     let fixture = Fixture::empty(&[]);
     let db = fixture.database();
@@ -314,24 +356,41 @@ fn refuses_collections_the_worker_cannot_use() {
     };
     let row = |name: &str| doc! {"insert":name,"documents":[{"_id":"another community"}]};
     let discord = doc! {"partialFilterExpression":{"discord_id":{"$type":"string"}},"unique":true};
-    for (name, commands) in [
-        ("nonces", vec![doc! {"create":"nonces","viewOn":"other"}]),
+    let (kind, options, wrong) = (
+        "it is a view or another special kind",
+        "it has options, such as a validator",
+        "a required index is missing although it holds data, or an index",
+    );
+    for (name, cause, commands) in [
+        (
+            "nonces",
+            kind,
+            vec![doc! {"create":"nonces","viewOn":"other"}],
+        ),
         (
             "outbox",
+            options,
             vec![doc! {"create":"outbox","capped":true,"size":4096}],
         ),
         (
             "messages",
+            options,
             vec![doc! {"create":"messages","validator":{"x":1}}],
         ),
         (
             "invites",
+            options,
             vec![doc! {"create":"invites","collation":{"locale":"en","strength":2}}],
         ),
         // The right fields, but kept forever.
-        ("proofs", vec![index("proofs", doc! {"expires":1}, doc! {})]),
+        (
+            "proofs",
+            wrong,
+            vec![index("proofs", doc! {"expires":1}, doc! {})],
+        ),
         (
             "audit",
+            wrong,
             vec![index(
                 "audit",
                 doc! {"_id.origin":1,"_id.community":1,"channel":1,"actor":1,"event":1,"createdAt":-1},
@@ -341,6 +400,7 @@ fn refuses_collections_the_worker_cannot_use() {
         // The right options, with the keys in another order.
         (
             "members",
+            wrong,
             vec![index(
                 "members",
                 doc! {"discord_id":1,"_id.community":1,"_id.origin":1},
@@ -348,7 +408,7 @@ fn refuses_collections_the_worker_cannot_use() {
             )],
         ),
         // In use without a required index: an upgrade is the operator's task.
-        ("audit", vec![row("audit")]),
+        ("audit", wrong, vec![row("audit")]),
     ] {
         for command in commands {
             db.run_command(command).run().checked();
@@ -356,7 +416,7 @@ fn refuses_collections_the_worker_cannot_use() {
         let before = contents(&db);
         refused(
             fixture.init(COMMUNITY, "A"),
-            &format!("The collection {name} exists in a form"),
+            &format!("The collection {name} cannot be used for a new community: {cause}"),
         );
         assert!(before == contents(&db), "{name} changed");
         clear(&db);

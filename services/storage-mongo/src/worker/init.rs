@@ -36,6 +36,12 @@ const INDEX_OPTIONS_CONFLICT: i32 = 85;
 const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
 const DUPLICATE_KEY: i32 = 11000;
 
+/// Why a collection cannot be used.
+const NOT_A_COLLECTION: &str = "it is a view or another special kind";
+const HAS_OPTIONS: &str = "it has options, such as a validator, a collation or a size limit";
+const WRONG_INDEX: &str =
+    "a required index is missing although it holds data, or an index over the same fields is wrong";
+
 /// Why no community was created. Never holds a driver error, because those can
 /// contain key material.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +52,10 @@ enum Refusal {
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
-    /// The named collection exists, but not as the worker needs it.
-    Unfit(&'static str),
+    /// The named collection cannot be used, and why.
+    Unfit(&'static str, &'static str),
+    /// The server refused the user or password.
+    SignIn,
     Unauthorized,
     Unavailable,
     /// The answer to the commit was lost.
@@ -80,10 +88,15 @@ impl fmt::Display for Refusal {
                 "INTERCORD_ATTACHMENT_OBJECT_DIR already holds files of this community, but the \
                  database does not hold its data. Restore the database, or use another directory."
             ),
-            Self::Unfit(collection) => write!(
+            Self::Unfit(collection, cause) => write!(
                 out,
-                "The collection {collection} exists in a form that the worker does not accept. \
-                 No community was created."
+                "The collection {collection} cannot be used for a new community: {cause}. No \
+                 community was created."
+            ),
+            Self::SignIn => write!(
+                out,
+                "MongoDB refused to sign in. Check the user and password in the file that \
+                 INTERCORD_MONGO_URI_FILE names, and that the user exists. Nothing was changed."
             ),
             Self::Unauthorized => write!(
                 out,
@@ -127,6 +140,7 @@ impl From<Error> for Refusal {
         }
         match error.kind.as_ref() {
             ErrorKind::Command(command) if command.code == UNAUTHORIZED => Self::Unauthorized,
+            ErrorKind::Authentication { .. } => Self::SignIn,
             _ => Self::Unavailable,
         }
     }
@@ -273,7 +287,8 @@ fn displayable(value: &str, max: usize) -> bool {
             )
     };
     value == value.trim()
-        && value.chars().count() <= max
+        // The client's saved list of communities counts these, not characters.
+        && value.encode_utf16().count() <= max
         && !value.chars().any(hidden)
         && value.chars().any(|c| !blank(c))
 }
@@ -309,19 +324,24 @@ impl Store<'_> {
             .run()?
         {
             let entry = entry?;
-            // A view, a capped collection or one with a validator or collation
-            // accepts the worker's reads, but not all of its writes.
-            let plain = entry.get_str("type") == Ok("collection")
-                && entry.get_document("options").is_ok_and(Document::is_empty);
+            // The worker reads through these, but not all of its writes would
+            // work, and `--check` does not look for them.
+            let problem = if entry.get_str("type") != Ok("collection") {
+                Some(NOT_A_COLLECTION)
+            } else if !entry.get_document("options").is_ok_and(Document::is_empty) {
+                Some(HAS_OPTIONS)
+            } else {
+                None
+            };
             let name = entry.get_str("name").map_err(|_| Refusal::Unavailable)?;
-            existing.insert(name.to_owned(), plain);
+            existing.insert(name.to_owned(), problem);
         }
         let mut steps = Vec::new();
         for collection in COLLECTIONS {
             let (create, indexes) = match existing.get(collection.name) {
                 None => (true, collection.indexes.iter().collect()),
-                Some(true) => (false, self.missing_indexes(collection)?),
-                Some(false) => return Err(Refusal::Unfit(collection.name)),
+                Some(None) => (false, self.missing_indexes(collection)?),
+                Some(Some(problem)) => return Err(Refusal::Unfit(collection.name, problem)),
             };
             steps.push((collection, create, indexes));
         }
@@ -340,7 +360,7 @@ impl Store<'_> {
         }
         // Another process may have created something else in the meantime.
         if let Some(name) = self.unfit()? {
-            return Err(Refusal::Unfit(name));
+            return Err(Refusal::Unfit(name, WRONG_INDEX));
         }
 
         session
@@ -381,7 +401,9 @@ impl Store<'_> {
             match self.index_state(collection.name, index)? {
                 IndexState::Accepted => {}
                 IndexState::Missing => missing.push(index),
-                IndexState::Wrong if index.required => return Err(Refusal::Unfit(collection.name)),
+                IndexState::Wrong if index.required => {
+                    return Err(Refusal::Unfit(collection.name, WRONG_INDEX))
+                }
                 IndexState::Wrong => {}
             }
         }
@@ -397,7 +419,7 @@ impl Store<'_> {
         match used {
             false => Ok(missing),
             true if missing.iter().any(|index| index.required) => {
-                Err(Refusal::Unfit(collection.name))
+                Err(Refusal::Unfit(collection.name, WRONG_INDEX))
             }
             true => Ok(Vec::new()),
         }
@@ -437,7 +459,7 @@ impl Store<'_> {
             .map(|_| ())
             .map_err(|error| match code(&error) {
                 Some(INDEX_OPTIONS_CONFLICT | INDEX_KEY_SPECS_CONFLICT) => {
-                    Refusal::Unfit(collection.name)
+                    Refusal::Unfit(collection.name, WRONG_INDEX)
                 }
                 _ => error.into(),
             })
@@ -542,10 +564,12 @@ mod tests {
     #[test]
     fn names_that_a_client_or_reader_cannot_show_are_refused() {
         let exact = "é".repeat(100);
+        assert!(displayable(&"🟢".repeat(50), MAX_NAME));
         for good in ["A", "Retro Games", "日本語", "👩‍🚀 crew ❤️", "a·b", &exact] {
             assert!(displayable(good, MAX_NAME), "{good:?}");
         }
         let long = "a".repeat(101);
+        let emoji = "🟢".repeat(51);
         for bad in [
             "",
             " ",
@@ -574,6 +598,7 @@ mod tests {
             "a\u{1bca0}",
             "a\u{e0041}",
             &long,
+            &emoji,
         ] {
             assert!(!displayable(bad, MAX_NAME), "{bad:?}");
         }
