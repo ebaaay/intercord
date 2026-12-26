@@ -1,6 +1,8 @@
 // Runs inside the client network of run.sh, against the shipped configuration.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createSocket } from "node:dgram";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import net from "node:net";
@@ -170,7 +172,28 @@ test("all members together open at most 800 relays", async () => {
     assert.equal(code, 0);
 });
 
-test("a relay carries at most about 2 Mbit/s", async () => {
+test("a full room at 96 kbit/s fits while one member floods 24 relays", async () => {
+    // The most that the SFU lets 16 speakers send, with 50 bytes of headers.
+    const limit = Number(/^max-bps=(\d+)$/m.exec(readFileSync(`${dir}/bin/turnserver.conf`, "utf8"))[1]);
+    assert.ok(limit >= 16 * (12000 + 200 * 50));
+
+    const listener = await client();
+    assert.equal((await listener.allocate(credentials.valid)).code, 0);
+    assert.equal(await listener.permit(SFU), 0);
+    const flood = spawn(process.execPath, [`${import.meta.dirname}/flood.mjs`, dir, "10.99.1.150"], { stdio: ["ignore", "pipe", "inherit"] });
+    try {
+        assert.equal(`${(await once(flood.stdout, "data"))[0]}`, "flooding\n");
+        listener.send(SFU, PORT, "room");
+        let heard = 0;
+        while (await listener.receive(1000) !== null) heard++;
+        assert.equal(flood.exitCode, null);
+        assert.equal(heard, 16 * 50 * 3);
+    } finally {
+        flood.kill();
+    }
+});
+
+test("a relay carries at most about 2.9 Mbit/s", async () => {
     const turn = await client();
     assert.equal((await turn.allocate(credentials.valid)).code, 0);
     assert.equal(await turn.permit(SFU), 0);
@@ -181,8 +204,8 @@ test("a relay carries at most about 2 Mbit/s", async () => {
     }
     await sleep(300);
     const arrived = log("sfu").filter(entry => entry.text?.startsWith("bulk")).length;
-    // 250 KB for each of the one or two seconds that this touches.
-    assert.ok(arrived >= 100 && arrived <= 520, `${arrived} of 1200 packets arrived`);
+    // 360 KB for each of the one or two seconds that this touches.
+    assert.ok(arrived >= 100 && arrived <= 750, `${arrived} of 1200 packets arrived`);
 });
 
 test("strangers get few replies and no STUN service", async () => {

@@ -222,7 +222,7 @@ fi
 
 ip netns exec client node --test-reporter=spec "$here/acceptance.mjs" "$work" | tee "$work/result.txt"
 # A test that silently disappeared must not pass.
-grep -Eq '^ℹ pass 25$' "$work/result.txt" || fail 'expected 25 passing tests'
+grep -Eq '^ℹ pass 26$' "$work/result.txt" || fail 'expected 26 passing tests'
 
 # The unit's own filters decide what reaches the journal. Here grep applies them.
 sed -n 's/^LogFilterPatterns=~//p' "$root/deploy/intercord-turn.service" >"$work/filters"
