@@ -37,7 +37,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
     on_exit(fn -> Application.delete_env(:gateway, :membership) end)
-    %{private: private, config: config}
+    %{private: private, public: public, config: config}
   end
 
   defp request do
@@ -67,7 +67,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  test "voice admission binds a short lease to the authenticated session and seat" do
+  test "voice admission binds a short lease to the authenticated session and seat", %{config: config} do
     token = random()
     session = sha(token)
     member = "m_" <> random()
@@ -122,7 +122,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert grant["channel_id"] == "voice"
     assert grant["seat"] == "publish"
-    assert {:ok, verified} = VoiceGrant.verify(public, grant["grant"])
+    assert {:ok, verified} = VoiceGrant.verify(config.public, grant["grant"])
     assert verified["member"] == member
 
     renew =

@@ -10,7 +10,8 @@ defmodule Intercord.Gateway.VoiceGrantTest do
 
   test "issues an audience-bound signed grant and verifies it", %{public: public, private: private} do
     config = %{origin: "https://intercord.test", community: "community", key: private}
-    lease = %{member: "m_" <> String.duplicate("a", 43), channel: "voice", seat: "publish", expires_at: 60_000}
+    member = "m_" <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    lease = %{member: member, channel: "voice", seat: "publish", expires_at: 60_000}
 
     assert {:ok, response} = VoiceGrant.issue(config, lease, 1_000)
     assert response.version == 1
@@ -23,7 +24,8 @@ defmodule Intercord.Gateway.VoiceGrantTest do
 
   test "rejects tampering, wrong keys and expiry", %{public: public, private: private} do
     config = %{origin: "https://intercord.test", community: "community", key: private}
-    lease = %{member: "m_" <> String.duplicate("b", 43), channel: "voice", seat: "listen", expires_at: 60_000}
+    member = "m_" <> Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+    lease = %{member: member, channel: "voice", seat: "listen", expires_at: 60_000}
     assert {:ok, response} = VoiceGrant.issue(config, lease, 1_000)
     [prefix, rest] = String.split(response.grant, ".", parts: 2)
     <<first, tail::binary>> = rest
