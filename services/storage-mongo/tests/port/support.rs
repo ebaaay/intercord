@@ -1,0 +1,434 @@
+//! The worker process, request builders and checks that several tests share.
+use super::fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
+use mongodb::{
+    bson::{doc, DateTime, Document},
+    sync::Database,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+};
+
+pub struct Port(pub Child);
+
+pub fn command(host: &Fixture) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+    cmd.env_clear();
+    host.configure(&mut cmd);
+    cmd
+}
+
+pub fn check(host: &Fixture, expected: bool) {
+    let output = command(host).arg("--check").output().unwrap();
+    assert_eq!(output.status.success(), expected);
+    assert!(output.stderr.is_empty() && output.stdout.is_empty());
+}
+
+impl Port {
+    pub fn start(host: &Fixture) -> Self {
+        Self::start_configured(command(host), 8_388_608, 4)
+    }
+
+    pub fn start_configured(mut cmd: Command, max_file_bytes: usize, max_files: usize) -> Self {
+        let mut worker = Self(
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(
+            worker.send(json!({"op":"ping"}))
+                == json!({
+                    "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
+                    "historyPagination":1, "messageAttachments":1,
+                    "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
+                })
+        );
+        assert!(
+            worker.send(json!({"op":"settings"}))
+                == json!({
+                    "ok":true,
+                    "name":"Retro Games",
+                    "branding": {
+                        "version":1,
+                        "description":"A community for classic games, hardware and high scores."
+                    }
+                })
+        );
+        worker
+    }
+
+    pub fn send_bytes(&mut self, body: &[u8]) -> Value {
+        let input = self.0.stdin.as_mut().unwrap();
+        input.write_all(&(body.len() as u32).to_be_bytes()).unwrap();
+        input.write_all(body).unwrap();
+        input.flush().unwrap();
+        let output = self.0.stdout.as_mut().unwrap();
+        let mut header = [0; 4];
+        output.read_exact(&mut header).unwrap();
+        let n = u32::from_be_bytes(header);
+        assert!((1..=1024 * 1024).contains(&n));
+        let mut bytes = vec![0; n as usize];
+        output.read_exact(&mut bytes).unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    pub fn send(&mut self, message: Value) -> Value {
+        let body = serde_json::to_vec(&message).unwrap();
+        self.send_bytes(&body)
+    }
+
+    pub fn reject(&mut self, request: Value, expected: &str) {
+        assert!(self.send(request) == json!({"ok":false,"error":expected}));
+    }
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+        let mut errors = vec![];
+        self.0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut errors)
+            .unwrap();
+        assert!(errors.is_empty(), "unexpected stderr from storage child");
+    }
+}
+
+pub fn hash(seed: &str) -> String {
+    hex::encode(Sha256::digest(seed.as_bytes()))
+}
+
+pub fn test_nonce() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    format!(
+        "test-nonce-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
+pub fn canonical(member: &str) -> String {
+    let digest = Sha256::digest(member.as_bytes());
+    let raw = u64::from_be_bytes(digest[..8].try_into().unwrap());
+    if raw == 0 {
+        "1".to_owned()
+    } else {
+        raw.to_string()
+    }
+}
+
+pub fn proof(member: &str, seed: &str, revision: Option<i64>) -> Value {
+    proof_with_discord(member, seed, revision, &canonical(member))
+}
+
+pub fn proof_with_discord(
+    member: &str,
+    seed: &str,
+    revision: Option<i64>,
+    discord_id: &str,
+) -> Value {
+    let mut body = json!({"op":"resume","member":member,"discord_id":discord_id,
+        "proof":hash(&format!("proof.{seed}")),
+        "expires":DateTime::now().timestamp_millis()+115_000,"session":hash(seed)});
+    if let Some(generation) = revision {
+        body["op"] = json!("join");
+        body["revision"] = json!(generation);
+    }
+    body
+}
+
+pub fn member_key(member: &str) -> Document {
+    let mut id = key();
+    id.insert("member", member);
+    id
+}
+
+pub fn post(seed: &str, content: &str) -> Value {
+    json!({"op":"post","session":hash(seed),"channel":"general","nonce":"shared","content":content})
+}
+
+pub fn history(seed: &str) -> Value {
+    json!({"op":"history","session":hash(seed),"channel":"general"})
+}
+
+pub fn apply_timeout(
+    seed: &str,
+    target: &str,
+    target_generation: i64,
+    duration_seconds: i64,
+    request_id: &str,
+) -> Value {
+    json!({
+        "op": "apply_timeout",
+        "session": hash(seed),
+        "target": target,
+        "target_generation": target_generation,
+        "duration_seconds": duration_seconds,
+        "request_id": request_id
+    })
+}
+
+pub fn kick(seed: &str, target: &str, target_generation: i64, request_id: &str) -> Value {
+    json!({
+        "op": "kick",
+        "session": hash(seed),
+        "target": target,
+        "target_generation": target_generation,
+        "request_id": request_id
+    })
+}
+
+pub fn observe_timeouts(seed: &str) -> Value {
+    json!({"op": "timeouts", "session": hash(seed)})
+}
+
+pub fn history_page(seed: &str, before: Option<i64>) -> Value {
+    let mut body = json!({"op":"history_page","session":hash(seed),"channel":"general"});
+    if let Some(before) = before {
+        body["before"] = json!(before);
+    }
+    body
+}
+
+pub fn forum_post(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    title: &str,
+    tags: &[&str],
+    content: &str,
+) -> Value {
+    json!({"op":"forum_post","session":hash(seed),"channel":channel,"title":title,
+        "tags":tags,"content":content,"nonce":nonce})
+}
+
+pub fn forum_post_visibility(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    title: &str,
+    tags: &[&str],
+    content: &str,
+    visibility: &str,
+) -> Value {
+    let mut body = forum_post(seed, channel, nonce, title, tags, content);
+    body["visibility"] = json!(visibility);
+    body
+}
+
+pub fn forum_list(seed: &str, channel: &str) -> Value {
+    json!({"op":"forum_list","session":hash(seed),"channel":channel})
+}
+
+pub fn forum_list_page(
+    seed: &str,
+    channel: &str,
+    tag: Option<&str>,
+    sort: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = json!({"op":"forum_list","session":hash(seed),"channel":channel});
+    if let Some(tag) = tag {
+        body["tag"] = json!(tag);
+    }
+    if let Some(sort) = sort {
+        body["sort"] = json!(sort);
+    }
+    if let Some(limit) = limit {
+        body["limit"] = json!(limit);
+    }
+    if let Some(cursor) = cursor {
+        body["cursor"] = json!(cursor);
+    }
+    body
+}
+
+pub fn forum_list_visibility(
+    seed: &str,
+    channel: &str,
+    visibility: &str,
+    tag: Option<&str>,
+    sort: Option<&str>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = forum_list_page(seed, channel, tag, sort, limit, cursor);
+    body["visibility"] = json!(visibility);
+    body
+}
+
+pub fn forum_list_archived(
+    seed: &str,
+    channel: &str,
+    archived: bool,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+) -> Value {
+    let mut body = forum_list_page(seed, channel, None, None, limit, cursor);
+    body["archived"] = json!(archived);
+    body
+}
+
+pub fn forum_thread(seed: &str, thread: &str) -> Value {
+    json!({"op":"forum_thread","session":hash(seed),"thread":thread})
+}
+
+pub fn forum_reply(seed: &str, thread: &str, nonce: &str, content: &str) -> Value {
+    json!({"op":"forum_reply","session":hash(seed),"thread":thread,"nonce":nonce,
+        "content":content})
+}
+
+pub fn forum_update(
+    seed: &str,
+    thread: &str,
+    nonce: &str,
+    pinned: Option<bool>,
+    locked: Option<bool>,
+    archived: Option<bool>,
+) -> Value {
+    let mut body = json!({"op":"forum_update","session":hash(seed),"thread":thread,"nonce":nonce});
+    if let Some(value) = pinned {
+        body["pinned"] = json!(value);
+    }
+    if let Some(value) = locked {
+        body["locked"] = json!(value);
+    }
+    if let Some(value) = archived {
+        body["archived"] = json!(value);
+    }
+    body
+}
+
+pub fn attachment_upload(
+    seed: &str,
+    channel: &str,
+    nonce: &str,
+    filename: &str,
+    content_type: &str,
+    data: &str,
+) -> Value {
+    json!({
+        "op":"attachment_upload","session":hash(seed),"channel":channel,"nonce":nonce,
+        "filename":filename,"contentType":content_type,"data":data
+    })
+}
+
+pub fn attachment_get(seed: &str, attachment: &str) -> Value {
+    json!({"op":"attachment_get","session":hash(seed),"attachment":attachment})
+}
+
+pub fn replace_channels(seed: &str, revision: i64, channels: Value) -> Value {
+    json!({"op":"replace_channels","session":hash(seed),"revision":revision,
+        "channels":channels})
+}
+
+pub fn forum_tags(entries: &[(&str, &str, bool, bool)]) -> Value {
+    Value::Array(
+        entries
+            .iter()
+            .map(|(id, name, required, restricted)| {
+                json!({"id":id,"name":name,"required":required,"restricted":restricted})
+            })
+            .collect(),
+    )
+}
+
+pub fn forum_channels(guidelines: &str, tags: Value) -> Value {
+    json!([
+        {"id":"general","name":"general","type":"text","parentId":null,
+         "position":0,"topic":"Community chat","slowmode":0,"overwrites":[]},
+        {"id":"help","name":"Help","type":"forum","parentId":null,
+         "position":1,"topic":"Questions","slowmode":0,"overwrites":[],
+         "forum":{"guidelines":guidelines,"tags":tags}}
+    ])
+}
+
+pub fn thread_ids(list: &Value) -> Vec<String> {
+    list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["thread"]["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+pub fn counter_next(db: &Database) -> i64 {
+    db.collection::<Document>("chat_counters")
+        .find_one(doc! {"_id": key()})
+        .run()
+        .checked()
+        .unwrap()
+        .get_i64("next")
+        .unwrap()
+}
+
+pub fn assert_counts(db: &Database, expected: &[(&str, u64)]) {
+    for (name, count) in expected {
+        assert_eq!(
+            db.collection::<Document>(name)
+                .count_documents(doc! {})
+                .run()
+                .checked(),
+            *count,
+            "collection {name}"
+        );
+    }
+}
+
+pub fn persisted(db: &Database, posts: u64) {
+    for (name, n) in [
+        ("messages", posts),
+        ("nonces", posts),
+        ("members", 2),
+        ("audit", 2),
+    ] {
+        assert_eq!(
+            db.collection::<Document>(name)
+                .count_documents(doc! {})
+                .run()
+                .checked(),
+            n
+        );
+    }
+    let policy = db
+        .collection::<Document>("policies")
+        .find_one(doc! {"_id":key()})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(policy.get_i64("joins"), Ok(2));
+    if posts > 0 {
+        let message = db
+            .collection::<Document>("messages")
+            .find_one(doc! {"_id.channel":"general"})
+            .run()
+            .checked()
+            .unwrap();
+        assert!(message.get_str("messageId").is_ok());
+        assert!(message.get_i64("bucket").is_ok());
+        let nonce = db
+            .collection::<Document>("nonces")
+            .find_one(doc! {"_id.channel":"general"})
+            .run()
+            .checked()
+            .unwrap();
+        assert!(nonce.get_str("messageId").is_ok());
+        assert!(nonce.get_i64("bucket").is_ok());
+    }
+}
+
+pub fn role_replace(session: &str, revision: i64, assignments: Value, overwrites: Value) -> Value {
+    json!({"op":"replace_roles","session":hash(session),"revision":revision,
+        "roles":[
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
+        "assignments":assignments,
+        "channels":[{"id":"general","overwrites":overwrites}]})
+}
