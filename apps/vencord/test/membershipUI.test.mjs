@@ -67,8 +67,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         clearTimeout(timer) { timers.delete(timer); }
     } });
     const { openVisit, MembershipPrompt } = load("Membership.tsx", "openVisit, MembershipPrompt");
-    const { loadDirectory, Conversation, ownershipSummary, ownershipView } =
-        load("Community.tsx", "loadDirectory, Conversation, ownershipSummary, ownershipView");
+    const { loadDirectory, ownershipSummary, ownershipView } = load("Community.tsx", "loadDirectory");
+    const { Conversation } = load("Conversation.tsx");
     let screen, close, unmountConversation, draftState;
     function display(next) {
         // Membership renders its child only while active. Model that unmount

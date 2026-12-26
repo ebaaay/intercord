@@ -40,7 +40,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
     host.bindMessageMenu("menu", handlers => handlers);
     const { DiscordMessage } = load("DiscordMessage.tsx");
     const { openMemberMenu } = load("MemberRoles.tsx");
-    const { Conversation } = load("Community.tsx", "Conversation");
+    const { Conversation } = load("Conversation.tsx", "Conversation");
     return (members, draft = { text: "" }, update) => {
         cursor = 0;
         rows = [];
