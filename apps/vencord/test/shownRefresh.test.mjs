@@ -88,6 +88,21 @@ test("switching quickly checks once at once and once more after the wait", async
     assert.deepEqual(view.taken(), { history: 1, directory: 1 });
 });
 
+test("every burst of shows gets its own late check", async () => {
+    const view = await openCommunity();
+    for (const burst of ["first", "second"]) {
+        for (let i = 0; i < 5; i++) {
+            await view.show(false);
+            await view.show(true);
+        }
+        assert.deepEqual(view.taken(), { history: 1, directory: 1 }, `${burst} burst, at once`);
+        await view.pass(5000);
+        assert.deepEqual(view.taken(), { history: 1, directory: 1 }, `${burst} burst, after the wait`);
+        await view.pass(15_000);
+        assert.deepEqual(view.taken(), { history: 0, directory: 0 });
+    }
+});
+
 test("switching without a pause still checks every five seconds", async () => {
     const view = await openCommunity();
     for (let i = 0; i < 120; i++) {
