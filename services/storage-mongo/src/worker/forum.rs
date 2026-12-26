@@ -17,6 +17,8 @@ pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
 const MAX_CURSOR_CHARS: usize = 1024;
 const MAX_TITLE_CHARS: usize = 100;
+const POST_CREATED: &str = "forum_post_created";
+const REPLY_CREATED: &str = "forum_reply_created";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sort {
@@ -102,6 +104,12 @@ impl Access<'_> {
             Some((self.member, self.generation)),
             Some((self.owner, self.owner_generation)),
         )
+    }
+
+    /// The same members as in text channels: the owner and administrators.
+    fn bypasses_slowmode(&self) -> bool {
+        self.member == self.owner
+            || roles::administrator(self.config, Some((self.member, self.generation)))
     }
 }
 
@@ -841,6 +849,9 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// `clock` is the real time and `now` the event time, which is never before
+    /// the thread's last activity. The write limits read the audit row, so a
+    /// thread stamped by a fast clock must not carry its time into it.
     #[allow(clippy::too_many_arguments)]
     fn write_audit_outbox(
         &self,
@@ -853,6 +864,7 @@ impl Store<'_> {
         channel: &str,
         thread: &str,
         detail: Document,
+        clock: DateTime,
         now: DateTime,
     ) -> MongoResult<()> {
         let mut audit = doc! {
@@ -862,7 +874,7 @@ impl Store<'_> {
             "actorGeneration": generation,
             "channel": channel,
             "thread": thread,
-            "createdAt": now
+            "createdAt": clock
         };
         let mut outbox = doc! {
             "_id": &id,
@@ -889,6 +901,32 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         Ok(())
+    }
+
+    /// Posts and replies in one forum channel share one allowance per member.
+    /// A stored forum message does not name its channel, but the audit row
+    /// committed with every accepted write does. Lifecycle updates and exact
+    /// retries never count.
+    fn forum_write_limited(
+        &self,
+        session: &mut ClientSession,
+        access: &Access<'_>,
+        entry: &Channel,
+        now: DateTime,
+    ) -> MongoResult<bool> {
+        let written = doc! {
+            "_id.origin": self.scope.origin,
+            "_id.community": self.scope.community_id,
+            "channel": &entry.id,
+            "actor": access.member,
+            "event": {"$in": [POST_CREATED, REPLY_CREATED]}
+        };
+        let slowmode_seconds = if access.bypasses_slowmode() {
+            0
+        } else {
+            entry.slowmode_seconds
+        };
+        self.write_limited(session, "audit", &written, slowmode_seconds, now)
     }
 
     fn normalize_tags(
@@ -1027,10 +1065,13 @@ impl Store<'_> {
             Ok(tags) => tags,
             Err(error) => return Ok(Err(error)),
         };
+        let now = DateTime::now();
+        if self.forum_write_limited(session, access, entry, now)? {
+            return Ok(Err(Failure::RateLimited));
+        }
         let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
         let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
         let thread_id = format!("thread-{created_order}");
-        let now = DateTime::now();
         let starter = MessageRow {
             id: format!("fmsg-{starter_seq}"),
             author: access.member.to_owned(),
@@ -1077,18 +1118,19 @@ impl Store<'_> {
             .run()?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
         let mut audit_id = self.forum_key();
-        audit_id.insert("event", "forum_post_created");
+        audit_id.insert("event", POST_CREATED);
         audit_id.insert("thread", &thread_id);
         self.write_audit_outbox(
             session,
             audit_id,
-            "forum_post_created",
+            POST_CREATED,
             created_order,
             access.member,
             access.generation,
             &entry.id,
             &thread_id,
             doc! {"starterId": &starter.id, "visibility": request.visibility.as_str()},
+            now,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -1354,10 +1396,16 @@ impl Store<'_> {
         if thread.locked || thread.archived {
             return Ok(Err(Failure::Denied));
         }
+        // Compare against the real clock. `activity_at` can be ahead of it, and
+        // would make this member's earlier writes look older than they are.
+        let clock = DateTime::now();
+        if self.forum_write_limited(session, access, entry, clock)? {
+            return Ok(Err(Failure::RateLimited));
+        }
         let seq = seen.checked_add(1).ok_or_else(corrupt)?;
         let previous_revision = thread.revision;
         let now = DateTime::from_millis(
-            DateTime::now()
+            clock
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
@@ -1401,19 +1449,20 @@ impl Store<'_> {
             .run()?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
         let mut audit_id = self.forum_key();
-        audit_id.insert("event", "forum_reply_created");
+        audit_id.insert("event", REPLY_CREATED);
         audit_id.insert("thread", &thread.id);
         audit_id.insert("message", &message.id);
         self.write_audit_outbox(
             session,
             audit_id,
-            "forum_reply_created",
+            REPLY_CREATED,
             seq,
             access.member,
             access.generation,
             &entry.id,
             &thread.id,
             doc! {"messageId": &message.id, "visibility": thread.visibility.as_str()},
+            clock,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -1499,8 +1548,9 @@ impl Store<'_> {
         }
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let order = seen.checked_add(1).ok_or_else(corrupt)?;
+        let clock = DateTime::now();
         let now = DateTime::from_millis(
-            DateTime::now()
+            clock
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
@@ -1540,6 +1590,7 @@ impl Store<'_> {
                 "archived": thread.archived,
                 "visibility": thread.visibility.as_str()
             },
+            clock,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))

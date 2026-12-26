@@ -175,6 +175,10 @@ function fixture(t, options = {}) {
             memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return [204];
         }
+        if (path === base + "/voice/grant") {
+            assert.equal(method, "POST");
+            return [200, options.voiceGrant];
+        }
         if (path === base + "/voice/lease") {
             assert.equal(method, "DELETE");
             return [204];

@@ -1,0 +1,104 @@
+// One valid example of every request in memberRequests, and requests that differ
+// from it in one way. Add an example here for every new rule.
+const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { lease: "a".repeat(43) };
+const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
+const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
+
+export const communityId = "retro";
+export const methods = ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "get"];
+
+// [feature, method, path, body]
+export const requests = [
+    ["chat", "GET", base + "/channels"],
+    ["chat", "GET", messages],
+    ["chat", "GET", messages + "?limit=50"],
+    ["chat", "GET", messages + "?limit=50&attachments=1"],
+    ["chat", "POST", messages, { content: "hi", nonce: "n" }],
+    ["chat", "POST", messages, { content: "", nonce: "n", attachments: [file] }],
+    ["attachments", "POST", base + "/attachments", upload],
+    ["attachments", "POST", base + "/attachments", { ...upload, scoped: true }],
+    ["attachments", "GET", base + "/attachments/" + file],
+    ["forum", "GET", base + "/forums/help/threads"],
+    ["forum", "GET", base + "/forums/help/threads?tag=bug&sort=latest&limit=50"],
+    ["forum", "GET", base + "/threads/thread-1"],
+    ["forum", "POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: ["bug"], content: "c" }],
+    ["forum", "POST", base + "/threads/thread-1/messages", { nonce: "n", content: "c" }],
+    ["forum", "PATCH", base + "/threads/thread-1", { nonce: "n", locked: true }],
+    ["voice", "POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
+    ["voice", "POST", base + "/voice/grant", lease],
+    ["voice", "POST", base + "/voice/renew", lease],
+    ["voice", "DELETE", base + "/voice/lease", lease],
+    ["channels", "GET", base + "/roles"],
+    ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
+    ["moderation", "GET", base + "/moderation/timeouts"],
+    ["moderation", "POST", base + "/moderation/timeouts",
+        { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
+    ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
+    ["ownership", "GET", base + "/ownership"],
+    ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],
+    ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]
+];
+
+const live = base + "/channels/live";
+export const refusedLivePaths = [
+    "/v1/communities/other/channels/live", "/v1/communities/other/channels/live?epoch=e&seq=1",
+    "/v1/communities/Retro/channels/live", "/v1/communities/retro2/channels/live",
+    "/v1/communities/%72etro/channels/live", "/v1/communities/retro%2Fchannels/live", base + "/channels%2Flive",
+    base + "/channels/liv%65", live + "%2F..", live + "%3Fepoch=e&seq=1", live + "%00",
+    live + "/", live + "/extra", live + "/../../../other/channels/live", base + "/../other/channels/live",
+    base + "/x/channels/live", "/x" + live, "/" + live, base + "//channels/live", base + "/./channels/live",
+    base + "/channels", base + "/ownership", "/v1/channels/general/live",
+    live + "?", live + "?epoch=e", live + "?seq=1", live + "?seq=1&epoch=e", live + "?epoch=e&seq=1&extra=1",
+    live + "?epoch=e&seq=-1", live + "?epoch=e&seq=01", live + "?epoch=a/b&seq=1", live + "?epoch=e%26&seq=1",
+    live + "?epoch=" + "e".repeat(129) + "&seq=1", live + "#x", live + "\n", live + " ", live + "\\..",
+    "https://intercord.test" + live, "@evil.test" + live, "", undefined, null, [live]
+];
+
+// The chat client checks the fields of a plain message before it sends one, so
+// its rule accepts any object without "replyTo" or "attachments".
+const plainMessage = (method, path, body) => method === "POST" && path === messages && !("attachments" in body);
+
+// [label, community ID, method, path, body, allowed]
+export function* nearMisses([, method, path, body]) {
+    const [plain, query] = path.split("?");
+    const withQuery = value => value + (query === undefined ? "" : "?" + query);
+    const last = plain.lastIndexOf("/");
+    for (const other of methods) if (other !== method) yield ["method " + other, communityId, other, path, body, false];
+    for (const [label, changed] of [
+        ["extra segment", withQuery(plain + "/extra")],
+        ["trailing slash", withQuery(plain + "/")],
+        ["encoded slash", withQuery(plain.slice(0, last) + "%2F" + plain.slice(last + 1))],
+        ["encoded slash inside a segment", withQuery(plain + "%2fextra")],
+        ["double slash", withQuery(plain.slice(0, last) + "/" + plain.slice(last))],
+        ["dot segment", withQuery(plain.slice(0, last) + "/." + plain.slice(last))],
+        ["parent segment", withQuery(plain + "/../channels")],
+        ["leading segment", "/x" + path],
+        ["unknown query", path + (query === undefined ? "?" : "&") + "extra=1"],
+        ["fragment", path + "#x"],
+        ["newline", path + "\n"],
+        ["absolute URL", "https://intercord.test" + path],
+        ["other API version", path.replace("/v1/", "/v2/")],
+        ["not text", { toString: () => path }]
+    ]) yield [label, communityId, method, changed, body, false];
+    if (path.startsWith(base)) {
+        yield ["other community in the path", communityId, method, path.replace("/retro/", "/other/"), body, false];
+        yield ["other community", "other", method, path, body, false];
+    }
+    for (const id of ["", "retro/../retro", "retro%2F", "r".repeat(129), undefined]) {
+        yield ["community ID " + id, id, method, path, body, false];
+    }
+    if (body === undefined) {
+        for (const value of [{}, null, "", { extra: true }]) yield ["unexpected body", communityId, method, path, value, false];
+        return;
+    }
+    const loose = plainMessage(method, path, body);
+    yield ["extra field", communityId, method, path, { ...body, extra: true }, loose];
+    if (loose) yield ["reply field", communityId, method, path, { ...body, replyTo: "m-1" }, false];
+    for (const name of Object.keys(body)) {
+        if (name === "scoped") continue;
+        const { [name]: _removed, ...rest } = body;
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments"];
+        yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] }, loose || name === "attachments"];
+    }
+    for (const value of [undefined, null, [], "body", [body]]) yield ["body is not an object", communityId, method, path, value, false];
+}

@@ -1,0 +1,71 @@
+[Unit]
+Description=Intercord link preview
+Documentation=https://github.com/ebaaay/intercord/blob/main/services/unfurl/README.md
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/lib/intercord/intercord-unfurl
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+
+# Its own user, which exists only while it runs and owns no files.
+DynamicUser=yes
+User=intercord-unfurl
+
+# The program refuses these ranges itself. This holds if it is wrong.
+# A test compares the list with services/unfurl/src/address.rs.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 168.63.129.16/32 169.254.0.0/16
+IPAddressDeny=172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.31.196.0/24 192.52.193.0/24
+IPAddressDeny=192.88.99.0/24 192.168.0.0/16 192.175.48.0/24 198.18.0.0/15 198.51.100.0/24
+IPAddressDeny=203.0.113.0/24 224.0.0.0/3
+IPAddressDeny=::/3 4000::/2 8000::/1 2001::/23 2001:db8::/32 2002::/16 2620:4f:8000::/48 3fff::/20
+RestrictAddressFamilies=AF_INET AF_INET6
+# A local or private DNS server is out of reach too, so this file must name a public one.
+# Without the file the service does not start.
+BindReadOnlyPaths=/etc/intercord-unfurl/resolv.conf:/etc/resolv.conf
+
+RuntimeMaxSec=15
+TimeoutStopSec=1
+MemoryMax=64M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=8
+LimitCPU=5
+LimitNOFILE=32
+LimitFSIZE=0
+LimitCORE=0
+OOMPolicy=kill
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# It only makes outgoing connections, so it never binds or listens.
+# io_uring, part of @aio, would do all of that without the calls checked here.
+SystemCallFilter=~@privileged @resources @aio bind listen accept accept4
+SystemCallErrorNumber=EPERM
+UMask=0777
+InaccessiblePaths=-/etc/intercord -/etc/ssh -/run/dbus -/var/lib -/var/log
+NoExecPaths=/
+ExecPaths=/usr/local/lib/intercord /usr/lib -/usr/lib64
