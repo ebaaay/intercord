@@ -21,7 +21,7 @@ export async function withGateway(env, check) {
     "run", "--no-compile", "--no-deps-check", "-e", 'IO.puts("actions-ready"); IO.read(:line)'
   ], {env, stdio: ["pipe", "pipe", "inherit"]});
   const stopped = new Promise(resolve => child.once("close", resolve));
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
+  let timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
   try {
     const output = createInterface({input: child.stdout});
     await new Promise((resolve, reject) => {
@@ -29,10 +29,14 @@ export async function withGateway(env, check) {
       output.on("line", line => {
         if (line === "actions-ready") resolve();
       });
-      output.once("close", () => reject(new Error("Gateway exited before startup")));
+      output.once("close", () => reject(new Error("Gateway stopped or took over 60 seconds before startup")));
     });
+    // The check has its own time limits. On a busy machine it may take longer.
+    clearTimeout(timeout);
     return await check();
   } finally {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
     child.stdin.end();
     await stopped;
     clearTimeout(timeout);
