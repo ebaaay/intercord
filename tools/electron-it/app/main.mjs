@@ -116,8 +116,9 @@ async function open(origin, {bare = false} = {}) {
     const picker = bed.standIn.picker();
     const selector = `[data-source="${source}"]`;
     const click = scripted
+      // Click after the answer is sent, because a picker that wrongly accepts it closes at once.
       ? () => picker.executeJavaScript(`(button => {
-          button?.click();
+          if (button) setTimeout(() => button.click(), 0);
           return Boolean(button);
         })(document.querySelector(${JSON.stringify(selector)}))`)
       : () => press(picker, selector);
