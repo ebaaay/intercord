@@ -139,7 +139,7 @@ fn post_hash(content: &str, ids: &[&str]) -> MongoResult<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
-fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
+pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
     if row
         .get_document("_id")
         .is_ok_and(|found| found.iter().eq(&key))
