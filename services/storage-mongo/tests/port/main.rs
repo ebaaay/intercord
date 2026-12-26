@@ -4,6 +4,7 @@
 mod access;
 mod attachments;
 mod catalog;
+mod compare;
 mod desktop;
 mod faults;
 mod fixture;

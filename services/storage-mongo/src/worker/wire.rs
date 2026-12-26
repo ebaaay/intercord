@@ -159,6 +159,10 @@ pub(super) mod testing {
 }
 
 #[cfg(test)]
+mod compare;
+#[cfg(test)]
+mod legacy;
+#[cfg(test)]
 mod strict;
 
 #[cfg(test)]
