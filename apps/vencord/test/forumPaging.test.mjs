@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
+import { createRuntime, modules } from "./componentRuntime.mjs";
+
+const { createChat, UnauthorizedResponse } = modules["./chat"];
+const { parseForumThreadPage, parseMemberForumRequest } = modules["./forum"];
+const { prependReplies, refreshThread } = modules["./forumThreadPages"];
+
+const alice = "m_" + "A".repeat(43), at = "2026-01-02T03:04:05.000Z";
+const id = example.communities.retro, address = "games.example/retro", path = `/v1/communities/${id}/threads/thread-1`;
+const cursor = sequence => {
+    const payload = Buffer.alloc(8);
+    payload.writeBigUInt64BE(BigInt(sequence));
+    return "ftc1." + payload.toString("base64url") + "." + "A".repeat(43);
+};
+const thread = {
+    id: "thread-1", channelId: "help", title: "Long", authorId: alice, tags: [], starterId: "fmsg-2",
+    pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at
+};
+const message = number => ({ id: "fmsg-" + number, authorId: alice, content: "Text " + number, createdAt: at });
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, index) => message(from + index));
+
+// The host's side: the newest 50 below `before`, from replies 3 to `last`.
+function serve(last, before = last + 1) {
+    const from = Math.max(3, before - 50);
+    return { thread, starter: message(2), messages: range(from, before - 1), nextCursor: from > 3 ? cursor(from) : null };
+}
+const legacy = last => ({ thread, messages: range(2, last) });
+const numbers = state => state.replies.map(reply => Number(reply.id.slice(5)));
+const sequence = (from, to) => range(from, to).map(reply => Number(reply.id.slice(5)));
+const below = token => Number(Buffer.from(token.split(".")[1], "base64url").readBigUInt64BE());
+
+test("pages join without gaps or doubles while replies arrive", () => {
+    let last = 207, state = refreshThread(undefined, serve(last));
+    while (state.nextCursor) {
+        const { nextCursor } = state;
+        const page = serve(last, below(nextCursor));
+        last += 7;
+        state = refreshThread(state, serve(last)); // a live notice before the older page is used
+        state = prependReplies(state, nextCursor, page);
+        const shown = numbers(state);
+        assert.deepEqual(shown, sequence(shown[0], last));
+    }
+    assert.deepEqual(numbers(state), sequence(3, last));
+    assert.deepEqual(refreshThread(state, serve(last)), state);
+});
+
+test("a refresh that skipped replies starts again instead of hiding a gap", () => {
+    const old = prependReplies(refreshThread(undefined, serve(200)), cursor(151), serve(200, 151));
+    assert.deepEqual(numbers(old), sequence(101, 200));
+    const reset = refreshThread(old, serve(251));
+    assert.deepEqual(numbers(reset), sequence(202, 251));
+    assert.equal(reset.nextCursor, cursor(202));
+    // An older page that was asked for before the reset no longer fits.
+    assert.equal(prependReplies(reset, old.nextCursor, serve(200, 101)), reset);
+    assert.deepEqual(numbers(refreshThread(old, serve(250))), sequence(201, 250), "touching is not proof of an unbroken run");
+    assert.deepEqual(numbers(refreshThread(old, serve(249))), sequence(101, 249));
+});
+
+test("a host without pages keeps the first messages and says when there may be more", () => {
+    assert.deepEqual([refreshThread(undefined, legacy(200)).truncated, refreshThread(undefined, legacy(201)).truncated], [false, true]);
+    const state = refreshThread(undefined, legacy(4));
+    assert.deepEqual([state.starter, numbers(state), state.nextCursor], [message(2), [3, 4], null]);
+});
+
+test("a page that could hide, repeat or reorder replies is refused", () => {
+    const good = serve(100);
+    assert.deepEqual(parseForumThreadPage(good), good);
+    assert.deepEqual(parseForumThreadPage(serve(2)).messages, []);
+    assert.deepEqual(parseForumThreadPage(serve(100, 51), 51), serve(100, 51));
+    for (const [page, before] of [
+        [{ ...good, nextCursor: cursor(50) }], [{ ...good, nextCursor: "mhc1" + cursor(51).slice(4) }],
+        [{ ...good, nextCursor: cursor(51) + "A" }], [{ ...good, nextCursor: undefined }], [{ ...good, extra: 1 }],
+        [{ ...good, messages: good.messages.slice(1), nextCursor: cursor(52) }],
+        [{ ...good, messages: range(50, 100) }], [{ ...good, messages: good.messages.toReversed(), nextCursor: null }],
+        [{ ...good, starter: message(3) }], [{ ...good, messages: range(2, 5), nextCursor: null }],
+        [{ thread, messages: good.messages, nextCursor: null }], [legacy(5)], [good, 100n]
+    ]) assert.throws(() => parseForumThreadPage(page, before));
+});
+
+test("only exact page requests may carry the bearer", () => {
+    const allowed = query => parseMemberForumRequest(id, "GET", path + query) === "forum-thread";
+    for (const query of ["", "?limit=50", "?limit=50&cursor=" + cursor(51)]) assert.ok(allowed(query), query);
+    for (const query of ["?", "?limit=51", "?cursor=" + cursor(51), "?limit=50&cursor=", "?limit=50&cursor=51",
+        "?limit=50&cursor=" + cursor(0), "?limit=50&cursor=mhc1" + cursor(51).slice(4), "?limit=50&limit=50",
+        "?limit=50&cursor=" + cursor(51) + "&x=1", "?limit=50&cursor=" + cursor(51) + "#x"]) assert.ok(!allowed(query), query);
+});
+
+async function client(capability, ...replies) {
+    const paths = [];
+    const queue = [example, { id, name: "Retro", membership: { version: 1, direct: true }, ...capability }, {
+        members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }],
+        channels: [{ id: "help", name: "Help", category: "Text", topic: "", type: "forum", canSend: false, canPost: true, canModerate: false,
+            forum: { guidelines: "Read.", tags: [{ id: "bug", name: "Bug", required: false, restricted: false }] } }]
+    }, ...replies];
+    const chat = createChat(() => ({
+        canSend: true,
+        member: { domain: "games.example", origin: example.origin, id, memberId: alice, current: () => true, invalidate() {} },
+        async request(_host, requested) { paths.push(requested); return queue.shift(); }
+    }));
+    await chat.community(address);
+    paths.length = 0;
+    return { paths, read: token => chat.forumThread(address, example.origin, id, "help", "thread-1", token) };
+}
+
+test("the client asks for pages only from a host that names them", async () => {
+    const pages = await client({ forumPagination: { version: 1 } }, serve(100), serve(100, 51), serve(100));
+    assert.deepEqual(await pages.read(), serve(100));
+    assert.deepEqual(await pages.read(cursor(51)), serve(100, 51));
+    await assert.rejects(pages.read(cursor(51)), /Invalid forum thread page/, "the newest page is not the older one");
+    await assert.rejects(pages.read("51"), /Invalid forum thread cursor/);
+    assert.deepEqual(pages.paths, ["?limit=50", "?limit=50&cursor=" + cursor(51), "?limit=50&cursor=" + cursor(51)].map(query => path + query));
+
+    const old = await client({}, legacy(4));
+    assert.deepEqual(await old.read(), legacy(4));
+    await assert.rejects(old.read(cursor(51)), /Forum pages unavailable/);
+    assert.deepEqual(old.paths, [path]);
+    await assert.rejects(client({ forumPagination: { version: 2 } }), /Unsupported forum pagination/);
+});
+
+// Rows are 100 high. The scroller holds them after a 40 high header and button.
+function layout() {
+    const scroller = { overflowY: "auto", scrollTop: 0 };
+    const rows = new Map();
+    const place = (_tree, all) => {
+        const shown = all(({ props }) => props.className === "ic-forum-message");
+        const live = new Set(shown.map(node => node.key));
+        for (const [key, row] of rows) if (!live.has(key)) { row.isConnected = false; rows.delete(key); }
+        shown.forEach((node, index) => {
+            if (!rows.has(node.key)) rows.set(node.key, { isConnected: true, parentElement: { overflowY: "visible", parentElement: scroller },
+                getBoundingClientRect() { return { top: 40 + this.index * 100 - scroller.scrollTop }; } });
+            const row = rows.get(node.key);
+            row.index = index;
+            if (node.props.ref) node.props.ref.current = row;
+        });
+    };
+    return { scroller, place, top: number => rows.get("fmsg-" + number).getBoundingClientRect().top };
+}
+
+async function open(read) {
+    const { scroller, place, top } = layout();
+    const ui = createRuntime({ commit: place, globals: { getComputedStyle: element => element } });
+    const { ForumThreadView } = ui.load("ForumThreadView.tsx", "ForumThreadView", { forum: { forumThread: read } });
+    const ended = [], reload = { current() {} };
+    const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
+    const channel = { id: "help", canPost: true, canModerate: false };
+    ui.render(ForumThreadView, {
+        room: { address, server: { origin: example.origin, id, members: [], canSend: true }, channel, session, revoked: () => ended.push(true) },
+        thread, tags: [], onBack() {}, onUpdated() {}, threadReload: reload
+    });
+    await ui.settle();
+    return {
+        ui, scroller, top, ended,
+        shown: () => ui.all(({ props }) => props.className === "ic-forum-message").map(node => Number(node.key.slice(5))),
+        async press(label) { ui.button(label).props.onClick(); await ui.settle(); },
+        async refresh() { reload.current(); await ui.settle(); }
+    };
+}
+
+test("the thread opens on the newest replies and keeps the reader's place", async () => {
+    let last = 207;
+    const view = await open(async (...args) => serve(last, args[6] && below(args[6])));
+    assert.deepEqual(view.shown(), [2, ...sequence(158, 207)]);
+    view.scroller.scrollTop = 130;
+    const place = view.top(158);
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), [2, ...sequence(108, 207)]);
+    assert.equal(view.top(158), place);
+    last = 210;
+    await view.refresh();
+    assert.equal(view.top(158), place, "new replies at the end move nothing");
+    for (let page = 0; page < 3; page++) await view.press("Load older replies");
+    assert.deepEqual(view.shown(), sequence(2, 210));
+    assert.equal(view.top(158), place);
+    assert.equal(view.ui.button("Load older replies"), undefined);
+});
+
+test("an older page that lost its place changes neither the replies nor the scroll position", async () => {
+    let last = 207;
+    const pending = Promise.withResolvers();
+    const view = await open((...args) => args[6] ? pending.promise : Promise.resolve(serve(last)));
+    await view.press("Load older replies");
+    assert.equal(view.ui.button("Load older replies").props.disabled, true);
+    last = 300;
+    await view.refresh();
+    pending.resolve(serve(207, 158));
+    await view.ui.settle();
+    assert.deepEqual(view.shown(), [2, ...sequence(251, 300)]);
+    assert.equal(view.ui.button("Load older replies").props.disabled, false);
+    view.scroller.scrollTop = 900;
+    last = 301;
+    await view.refresh();
+    assert.equal(view.scroller.scrollTop, 900);
+});
+
+test("a failed older page can be retried and a revoked one ends the view", async () => {
+    const answers = [async () => serve(100), async () => { throw new Error("offline"); }, async () => serve(100, 51),
+        async () => { throw new UnauthorizedResponse("401"); }];
+    const view = await open(() => answers.shift()());
+    await view.press("Load older replies");
+    assert.match(view.ui.text(), /Couldn’t load older replies/);
+    assert.deepEqual(view.shown(), [2, ...sequence(51, 100)]);
+    await view.press("Retry loading older replies");
+    assert.deepEqual(view.shown(), sequence(2, 100));
+    assert.deepEqual(view.ended, []);
+
+    const revoked = await open((...args) => args[6] ? answers[0]() : Promise.resolve(serve(100)));
+    await revoked.press("Load older replies");
+    assert.deepEqual(revoked.ended, [true]);
+});
+
+test("an old host's cut-off thread says so", async () => {
+    const view = await open(async () => legacy(201));
+    assert.match(view.ui.text(), /can only show the first 200 messages/);
+    assert.equal(view.ui.button("Load older replies"), undefined);
+});

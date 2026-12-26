@@ -12,6 +12,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+mod page;
+
 pub(super) const DEFAULT_LIMIT: usize = 20;
 pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
@@ -1275,6 +1277,8 @@ impl Store<'_> {
         )?))
     }
 
+    /// The first messages of a thread, for clients from before pages. Longer
+    /// threads need `forum_thread_page`.
     pub(super) fn forum_thread(
         &self,
         session: &mut ClientSession,
@@ -1293,13 +1297,11 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>("forum_messages")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "_id.thread": thread_id,
-                "_id.seq": {"$gte": 1_i64}
-            })
-            .sort(doc! {"_id.seq": 1})
+            .find(doc! {"_id": {
+                "$gte": self.forum_message_key(thread_id, 1),
+                "$lte": self.forum_message_key(thread_id, i64::MAX)
+            }})
+            .sort(doc! {"_id": 1})
             .limit(DETAIL_MESSAGES)
             .session(&mut *session)
             .run()?;

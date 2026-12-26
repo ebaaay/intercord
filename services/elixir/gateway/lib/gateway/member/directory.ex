@@ -56,6 +56,11 @@ defmodule Intercord.Gateway.Member.Directory do
           do: Map.put(metadata, :attachmentLimits, policy.attachment_limits),
           else: metadata
 
+      metadata =
+        if policy.forum_pagination,
+          do: Map.put(metadata, :forumPagination, %{version: 1}),
+          else: metadata
+
       {:ok, metadata}
     end
   end
@@ -126,12 +131,14 @@ defmodule Intercord.Gateway.Member.Directory do
 
         with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
+             true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
            %{
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             forum_pagination: Map.has_key?(reply, "forumPagination"),
              attachment_limits: limits
            }}
         else

@@ -72,6 +72,7 @@ pub const COLLECTIONS: &[Collection] = &[
     collection("channel_tombstones"),
     collection("chat_counters"),
     collection("community_settings"),
+    // Threads are read as a range of whole keys, which the `_id` index serves.
     collection("forum_messages"),
     collection("forum_nonces"),
     collection("forum_threads"),

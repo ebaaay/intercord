@@ -483,11 +483,11 @@ export async function forumList(event: Event, address: string, origin: string, i
     return client(event, visit, address).forumList(address, origin, id, channelId, options);
 }
 
-export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string) {
+export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string, cursor?: unknown) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum thread request");
     }
-    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId);
+    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor);
 }
 
 export async function forumPost(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {

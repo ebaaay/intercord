@@ -56,10 +56,19 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
         attachmentLimits = parseAttachmentLimits(metadata.attachmentLimits);
     }
+    let forumPagination: { version: 1; } | undefined;
+    if (record(metadata) && "forumPagination" in metadata) {
+        const capability = metadata.forumPagination;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !membership) {
+            throw new Error("Unsupported forum pagination");
+        }
+        forumPagination = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
+        ...forumPagination && { forumPagination },
         ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };

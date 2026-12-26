@@ -71,6 +71,8 @@ pub(super) enum Command {
     ForumList(forum_commands::ForumList),
     #[serde(rename = "forum_thread")]
     ForumThread(forum_commands::ForumThread),
+    #[serde(rename = "forum_thread_page")]
+    ForumThreadPage(forum_commands::ForumThreadPage),
     #[serde(rename = "forum_reply")]
     ForumReply(forum_commands::ForumReply),
     #[serde(rename = "forum_update")]

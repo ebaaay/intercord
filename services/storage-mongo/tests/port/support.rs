@@ -43,7 +43,7 @@ impl Port {
             worker.send(json!({"op":"ping"}))
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1, "messageAttachments":1,
+                    "historyPagination":1, "messageAttachments":1, "forumPagination":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );
@@ -278,6 +278,14 @@ pub fn forum_list_archived(
 
 pub fn forum_thread(seed: &str, thread: &str) -> Value {
     json!({"op":"forum_thread","session":hash(seed),"thread":thread})
+}
+
+pub fn forum_thread_page(seed: &str, thread: &str, before: Option<i64>) -> Value {
+    let mut body = json!({"op":"forum_thread_page","session":hash(seed),"thread":thread});
+    if let Some(before) = before {
+        body["before"] = json!(before);
+    }
+    body
 }
 
 pub fn forum_reply(seed: &str, thread: &str, nonce: &str, content: &str) -> Value {

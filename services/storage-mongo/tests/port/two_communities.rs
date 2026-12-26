@@ -2,9 +2,9 @@
 //! row and every credential must stay on its side.
 use super::{
     apply_timeout, attachment_get, attachment_upload, canonical, command, forum_channels,
-    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_update, hash, kick, post,
-    proof, proof_with_discord, replace_channels, role_replace, test_nonce, Checked, Fixture, Port,
-    COMMUNITY, ORIGIN,
+    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_thread_page, forum_update,
+    hash, kick, post, proof, proof_with_discord, replace_channels, role_replace, test_nonce,
+    Checked, Fixture, Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -453,6 +453,12 @@ fn communities_sharing_a_database_stay_separate() {
                 .map(|message| message["content"].as_str().unwrap())
                 .collect();
             assert_eq!(found, expected);
+            let page = port.send(forum_thread_page(seed, &thread, None));
+            assert_eq!(page["starter"], reply["messages"][0]);
+            assert_eq!(
+                page["messages"].as_array().unwrap()[..],
+                reply["messages"].as_array().unwrap()[1..]
+            );
             let list = port.send(forum_list(seed, "help"));
             assert_eq!(list["threads"].as_array().unwrap().len(), 1);
         }
