@@ -1,7 +1,7 @@
 import "./community.css";
 
 import { Button } from "@components/Button";
-import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, UserStore, useState } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
@@ -16,6 +16,7 @@ import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
+import { withKnownNames } from "./knownNames";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
 import { VoiceConversation } from "./VoiceConversation";
@@ -83,6 +84,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const source = view?.source;
     const server = view?.server;
     const channel = view?.channel;
+    // For display only. Signed-in members have real account IDs, the guest lab does not.
+    const shown = useMemo(() => session && server ? withKnownNames(server, id => UserStore.getUser(id)) : server, [session, server]);
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
     const read = useReadState(session ? null : accountId, address, server);
@@ -171,11 +174,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     // The server menu and an open settings window get the newest directory here.
     const settings = useRef<ReturnType<typeof createSettingsSource> | undefined>(undefined);
-    useEffect(() => { if (server) settings.current?.update(server); }, [server]);
+    useEffect(() => { if (shown) settings.current?.update(shown); }, [shown]);
     const loaded = !!server;
     useEffect(() => {
         if (!session || !visible.current) return;
-        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
+        const source = settings.current = createSettingsSource(session, withKnownNames(visible.current, id => UserStore.getUser(id)), () => refreshDirectory.current());
         const withdraw = offerSettings(address, source);
         return () => {
             withdraw();
@@ -273,7 +276,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }
     }}>
             {view && server && channel && draftKey && owner ? channel.type === "forum"
-                ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                ? <ForumConversation key={draftKey} room={{ ids, server: shown!, address, channel, session, refreshDirectory,
                     forumRefresh,
                     ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
@@ -292,7 +295,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : channel.type === "voice"
-                ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                ? <VoiceConversation key={draftKey} room={{ ids, server: shown!, address, channel, session, refreshDirectory,
                     ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? (() => setView(current => {
@@ -308,7 +311,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server: shown!, address, channel, session, refreshDirectory,
                 ownership, ownershipChanged: refreshOwnership, attachmentReceipts,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {

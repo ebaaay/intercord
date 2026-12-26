@@ -63,6 +63,9 @@ export interface Member {
     roleId?: string;
     // Only for members who may act on this exact membership.
     generation?: number;
+    // Added by knownNames.ts for display, never sent by a host.
+    account?: string;
+    hostName?: string;
 }
 
 export interface Directory {

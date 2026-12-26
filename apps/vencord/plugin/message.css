@@ -25,6 +25,12 @@
     gap: var(--space-sm);
 }
 
+.ic-member-account {
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+    user-select: text;
+}
+
 .ic-inline-edit {
     padding-block: 4px;
 }
