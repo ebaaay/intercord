@@ -5,19 +5,19 @@ defmodule Intercord.Gateway.Member.Ownership do
 
   alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore}
   alias Intercord.Gateway.Member.Fields
-  import MemberGateway, only: [authority_changed: 2, bearer: 1, body: 1]
+  import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
 
   @impl true
-  def dispatch(conn, config, "POST", {:community, "/ownership/transfer"}) do
+  def dispatch(conn, _, "POST", {:community, "/ownership/transfer"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- transfer_command(fields, session),
          {:ok, %{"member" => member, "revision" => revision, "retry" => retry}}
          when is_binary(member) and is_integer(revision) and is_boolean(retry) <-
            MemberStore.request(command) do
-      authority_changed(config, %{member_id: member, revision: revision, retry: retry})
+      {:ok, %{member_id: member, revision: revision, retry: retry}}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}

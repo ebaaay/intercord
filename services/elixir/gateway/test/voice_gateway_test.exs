@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberProof, MemberStore, VoiceGrant, VoiceLeases}
+  alias Intercord.Gateway.{LiveFeed, MemberProof, MemberStore, VoiceGrant, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -543,6 +543,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
   test "a lease process that does not answer gives 503 and no false success", context do
     {lease, _} = join(context)
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
     :sys.suspend(VoiceLeases)
     [{method, path, body, reply} | _] = authority_changes()
 
@@ -550,9 +551,16 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     {from, _} = command()
     respond(from, reply)
 
-    logout = call(:delete, context.token, "/membership/session", nil)
-    {from, _} = command()
-    respond(from, %{})
+    [leave, logout] =
+      for {token, path} <- [
+            {MemberProof.mint(), "/membership"},
+            {context.token, "/membership/session"}
+          ] do
+        task = call(:delete, token, path, nil)
+        {from, _} = command()
+        respond(from, %{})
+        task
+      end
 
     others =
       for {method, path, body} <- [
@@ -563,8 +571,11 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
           ],
           do: voice(method, context.token, path, body)
 
-    for task <- [kick, logout | others], do: assert(Task.await(task, 15_000).status == 503)
+    for task <- [kick, leave, logout | others], do: assert(Task.await(task, 15_000).status == 503)
     refute_received {:"$gen_call", _, _}
+
+    # The kick and the departure were saved, so clients still reload.
+    for _ <- 1..2, do: assert_receive({:live, %{kind: "update"}})
 
     # The queued revocations still take effect.
     :sys.resume(VoiceLeases)
