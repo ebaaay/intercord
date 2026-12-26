@@ -24,7 +24,7 @@ import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, 
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
-import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile } from "./attachment";
+import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile, uploadName } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import {
@@ -328,7 +328,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
                         const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
-                            data, nonce: uploadNonce, filename: file.name, contentType: file.type || "application/octet-stream"
+                            data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
                         }, session.visit);
                         return uploaded.id;
                     });

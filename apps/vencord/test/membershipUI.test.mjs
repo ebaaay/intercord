@@ -6,12 +6,13 @@ import { setImmediate } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-import { deliverDraft, hasReplyTarget } from "../plugin/draft.ts";
+import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/draft.ts";
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
+const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
 
@@ -830,7 +831,7 @@ test("member history UI renders departed page authors without adding them to the
 function memberHistoryHarness() {
     const code = compile("Community.tsx", "useHistory");
     const calls = [], slots = [], stub = () => {};
-    let position = 0, history, sent;
+    let position = 0, history, sent, upload;
     const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
     function useRef(initial) {
         const i = position++;
@@ -853,6 +854,8 @@ function memberHistoryHarness() {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findComponentByCodeLazy: stub, findExportedComponentLazy: stub,
         createHistorySync, refreshHistory, mergeHistoryPages, memberHistoryRefreshHasGap, guardHistoryWrite,
+        ...attachments, uploadDraftAttachments,
+        attachmentApi: { attachmentUpload: async (...args) => upload(args[4]), send: async () => sent },
         get api() { return { history: async (...args) => { calls.push(args); return history(args[5]); }, send: async () => sent }; },
         useState(initial) {
             const i = position++;
@@ -871,7 +874,8 @@ function memberHistoryHarness() {
         address, session: { visit: "visit", memberId: alice, check: stub, disconnect: stub },
         server: { origin, id, members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }] },
         channel: { id: "general", name: "general", type: "text" },
-        revoked: stub, refreshDirectory: { current: stub }, beginDelete: () => stub
+        revoked: stub, refreshDirectory: { current: stub }, beginDelete: () => stub,
+        attachmentReceipts: new WeakMap()
     };
     function render() {
         position = 0;
@@ -881,6 +885,7 @@ function memberHistoryHarness() {
         calls, room,
         setHistory(handler) { history = handler; },
         setSent(message) { sent = message; },
+        setUpload(handler) { upload = handler; },
         render,
         unmount() { for (const slot of slots) slot?.cleanup?.(); }
     };
@@ -1160,5 +1165,34 @@ test("loading older member history right after a send leaves no gap", async () =
     assert.equal(harness.calls.at(-1)[5], historyCursor(101));
     assert.deepEqual(Array.from(harness.render().messages, message => message.id),
         Array.from({ length: 101 }, (_, index) => "msg-" + (51 + index)));
+    harness.unmount();
+});
+
+test("file names are cleaned the same way on every upload attempt", async () => {
+    const harness = memberHistoryHarness();
+    harness.setHistory(() => historyPage(1, 1, null));
+    harness.setSent(historyRow(2));
+    harness.render();
+    await setImmediate();
+    const { send } = harness.render();
+    for (const [name, expected] of [
+        ["\u200eWhatsApp Image 2026.jpg", "WhatsApp Image 2026.jpg"],
+        ["\u202ea\u0007b\u2028c\u2029d.txt ", "abcd.txt"],
+        ["\u200f \u2066", "attachment"],
+        ["😀".repeat(254) + " long", "😀".repeat(254)]
+    ]) {
+        const uploads = [];
+        harness.setUpload(input => {
+            const { filename, nonce } = attachments.parseAttachmentUpload({ ...input });
+            uploads.push({ filename, nonce });
+            if (uploads.length === 1) throw new Error("offline");
+            return { id: "att-" + "a".repeat(64) };
+        });
+        const draft = { text: "", attachments: [{ file: new File(["hello"], name, { type: "text/plain" }), nonce: "upload" }] };
+        await assert.rejects(send(draft, "message"), /offline/);
+        await send({ ...draft, failedNonce: "message" }, "message");
+        assert.deepEqual(uploads, Array(2).fill({ filename: expected, nonce: "upload" }));
+    }
+    assert.equal(attachments.uploadName("a\ud800b"), "ab");
     harness.unmount();
 });
