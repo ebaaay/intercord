@@ -179,12 +179,32 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     Ok((attachment.to_owned(), hash.to_owned()))
 }
 
-fn channel_access(
+/// Uploading needs the same right as posting in the channel.
+fn can_upload(
     worker: &Worker<'_>,
     session: &mut super::ClientSession,
     grant: &super::Grant,
     channel: &str,
-    action: intercord_storage::roles::Action,
+) -> super::MongoResult<bool> {
+    let config = worker.store.roles(session)?;
+    let owner = worker.store.ownership_state(session)?.owner;
+    if !config.channels.iter().any(|entry| entry.id == channel) {
+        return Ok(false);
+    }
+    intercord_storage::roles::can_post(
+        &config,
+        Some((&grant.member, grant.revision)),
+        Some(&owner),
+        channel,
+    )
+    .map_err(|_| corrupt())
+}
+
+fn can_read(
+    worker: &Worker<'_>,
+    session: &mut super::ClientSession,
+    grant: &super::Grant,
+    channel: &str,
 ) -> super::MongoResult<bool> {
     let config = worker.store.roles(session)?;
     let owner = worker.store.ownership_state(session)?.owner;
@@ -199,19 +219,11 @@ fn channel_access(
         Some((&grant.member, grant.revision)),
         Some(&owner),
         channel,
-        action,
+        intercord_storage::roles::Action::History,
     )
     .map_err(|_| super::corrupt())?;
-    let required = match action {
-        intercord_storage::roles::Action::Send => {
-            intercord_storage::roles::VIEW_CHANNEL
-                | intercord_storage::roles::READ_MESSAGE_HISTORY
-                | intercord_storage::roles::SEND_MESSAGES
-        }
-        _ => {
-            intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY
-        }
-    };
+    let required =
+        intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY;
     Ok(permissions & required == required)
 }
 
@@ -242,13 +254,7 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
     let hash = request_hash(&channel, &filename, &content_type, &encoded, scoped)
         .map_err(|_| Failure::Unavailable)?;
     worker.authorized(session, |s, grant| {
-        if !channel_access(
-            worker,
-            s,
-            grant,
-            &channel,
-            intercord_storage::roles::Action::Send,
-        )? {
+        if !can_upload(worker, s, grant, &channel)? {
             return Ok(Err(Failure::Denied));
         }
         let id = if scoped {
@@ -372,13 +378,7 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| super::corrupt())?;
-        if !channel_access(
-            worker,
-            s,
-            grant,
-            channel,
-            intercord_storage::roles::Action::History,
-        )? {
+        if !can_read(worker, s, grant, channel)? {
             return Ok(Err(Failure::Denied));
         }
         let data = stored_data(&row, worker.attachment_objects.as_ref())?;

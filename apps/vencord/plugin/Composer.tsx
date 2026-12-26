@@ -302,7 +302,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                         </Button>}
                     </Tooltip>
                 </> : <span>{!server.canSend ? "This community is read-only."
-                    : channel.type === "announcement" ? "Only people who can manage messages can post announcements here."
+                    : channel.type === "announcement" ? "You don’t have permission to post announcements here."
                         : "You don’t have permission to send messages in this channel."}</span>}
             </div>
         </div>}

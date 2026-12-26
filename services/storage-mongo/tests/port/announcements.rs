@@ -53,15 +53,19 @@ fn can_send(port: &mut Port, seed: &str) -> Option<bool> {
         .map(|channel| channel["canSend"].as_bool().unwrap())
 }
 
-/// The directory and the write path must agree.
+/// The directory, posts and uploads must agree.
 fn expect(port: &mut Port, seed: &str, listed: Option<bool>) {
     assert_eq!(can_send(port, seed), listed, "{seed}");
-    let request = announce(seed, &test_nonce());
-    if listed == Some(true) {
-        let sent = port.send(request);
-        assert_eq!(sent["replay"], false, "{seed}: {sent}");
-    } else {
-        port.reject(request, "denied");
+    let nonce = test_nonce();
+    let mut upload = attachment_upload(seed, "news", &nonce, "a.txt", "text/plain", "aGVsbG8=");
+    upload["scoped"] = json!(true);
+    for request in [announce(seed, &nonce), upload] {
+        if listed == Some(true) {
+            let sent = port.send(request);
+            assert_eq!(sent["replay"], false, "{seed}: {sent}");
+        } else {
+            port.reject(request, "denied");
+        }
     }
 }
 
@@ -135,17 +139,18 @@ fn announcements_follow_role_changes_retries_and_limits() {
     let assigned = [(editor.as_str(), "editor")];
     assert_eq!(port.send(roles(1, &assigned, json!([])))["ok"], true);
 
-    let sent = port.send(announce("editor", "first"));
+    let first = test_nonce();
+    let sent = port.send(announce("editor", &first));
     assert_eq!(sent["replay"], false);
     // An exact retry, here through the second worker, returns the message.
-    let replay = other.send(announce("editor-2", "first"));
+    let replay = other.send(announce("editor-2", &first));
     assert_eq!(replay["replay"], true);
     assert_eq!(replay["message"], sent["message"]);
-    let mut changed = announce("editor", "first");
+    let mut changed = announce("editor", &first);
     changed["content"] = json!("Something else");
     port.reject(changed, "conflict");
     // MANAGE_MESSAGES does not skip slowmode, in either worker.
-    other.reject(announce("editor-2", "second"), "rate_limited");
+    other.reject(announce("editor-2", &test_nonce()), "rate_limited");
     // The owner skips slowmode, but not the burst limit.
     for _ in 0..10 {
         assert_eq!(port.send(announce("owner", &test_nonce()))["ok"], true);
@@ -159,7 +164,7 @@ fn announcements_follow_role_changes_retries_and_limits() {
     );
     assert_eq!(port.send(roles(3, &[], json!([])))["ok"], true);
     expect(&mut other, "editor-2", Some(false));
-    other.reject(announce("editor-2", "first"), "denied");
+    other.reject(announce("editor-2", &first), "denied");
     assert_eq!(port.send(roles(4, &assigned, json!([])))["ok"], true);
     expect(&mut other, "editor-2", Some(true));
 
@@ -169,7 +174,7 @@ fn announcements_follow_role_changes_retries_and_limits() {
     for (id, seed) in [(&owner, "owner-3"), (&editor, "editor-3")] {
         assert_eq!(port.send(proof(id, seed, None))["active"], true);
     }
-    assert_eq!(port.send(announce("editor-3", "first"))["replay"], true);
+    assert_eq!(port.send(announce("editor-3", &first))["replay"], true);
     expect(&mut port, "editor-3", Some(true));
 
     // A kick takes the roles with it, so rejoining does not bring them back.
