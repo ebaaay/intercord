@@ -18,17 +18,19 @@ export type SettingsResult =
 
 export const settingsRequests = requestTable(
     route("GET", "/settings", noBody),
-    route("PUT", "/settings", fields("revision", "name", "description", "direct", "request_id"))
+    route("PUT", "/settings", fields("revision", "from", "name", "description", "direct", "request_id"))
 );
 
 // The stored text may be older than the rules for saving. The editor shows it
 // and says what is wrong with it.
+function validSettings(doc: unknown): doc is CommunitySettings {
+    return record(doc) && Object.keys(doc).length === 4 && validRevision(doc.revision) && typeof doc.direct === "boolean" &&
+        typeof doc.name === "string" && doc.name.length <= 1024 &&
+        (doc.description === null || typeof doc.description === "string" && doc.description.length <= 1024);
+}
+
 function parseSettings(doc: unknown): CommunitySettings {
-    if (!record(doc) || Object.keys(doc).length !== 4 || !validRevision(doc.revision) || typeof doc.direct !== "boolean" ||
-        typeof doc.name !== "string" || doc.name.length > 1024 ||
-        doc.description !== null && (typeof doc.description !== "string" || doc.description.length > 1024)) {
-        throw new Error("Invalid community settings");
-    }
+    if (!validSettings(doc)) throw new Error("Invalid community settings");
     return { revision: doc.revision, name: doc.name, description: doc.description, direct: doc.direct };
 }
 
@@ -58,16 +60,18 @@ export function createSettings({ base, status, stop, currentMember, send }: Feat
         }
     }
 
-    // After "indeterminate", the same values with the same request ID are safe
-    // to send again: the host answers for the first attempt if it was saved.
-    async function saveSettings(memberId: string, revision: unknown, values: unknown, requestId: unknown): Promise<SettingsResult> {
+    // `before` is what readSettings returned. The host refuses the save if it has
+    // other values now. After "indeterminate", the same call is safe to repeat:
+    // the host answers for the first attempt if that was saved.
+    async function saveSettings(memberId: string, before: unknown, values: unknown, requestId: unknown): Promise<SettingsResult> {
         if (!currentMember(memberId)) return { state: "unauthorized" };
-        if (!validRevision(revision) || !validValues(values) || !validRequestId(requestId)) return { state: "invalid" };
+        if (!validSettings(before) || !validValues(values) || !validRequestId(requestId)) return { state: "invalid" };
         const { name, description, direct } = values;
+        const { revision, ...from } = before;
         try {
             const response = send({
                 path: base + "/settings", method: "PUT", limit: 16 * 1024,
-                body: { revision, name, description, direct, request_id: requestId }
+                body: { revision, from, name, description, direct, request_id: requestId }
             });
             if (!response) {
                 stop("expired");

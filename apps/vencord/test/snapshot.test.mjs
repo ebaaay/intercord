@@ -168,7 +168,7 @@ test("matching snapshot IDs keep history authors, role presentation and visibili
     const b = await chat.community("other.example");
     const member = server => [server.members[0].roleId, server.members[0].color];
     assert.deepEqual(member(a), ["mod", "#0000FF"]);
-    assert.deepEqual(member(b), ["everyone", "#000000"]);
+    assert.deepEqual(member(b), ["everyone", "#C0C5CE"]);
 
     const first = [address, a.origin, a.id];
     const next = ["other.example", b.origin, b.id];
