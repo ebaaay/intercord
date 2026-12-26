@@ -1,21 +1,15 @@
 // From the repository root on Linux, run MIX_ENV=prod mix compile, then
 // node tools/check-actions.mjs. The check owns its gateway and temporary store.
 import assert from "node:assert/strict";
-import {spawn} from "node:child_process";
 import {randomBytes} from "node:crypto";
 import {on, once} from "node:events";
 import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {registerHooks} from "node:module";
-import {createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {createInterface} from "node:readline";
+import {freePort, withGateway} from "./lab-gateway.mjs";
 
-const probe = createServer().listen(0, "127.0.0.1");
-await once(probe, "listening");
-const {port} = probe.address();
-probe.close();
-await once(probe, "close");
+const port = await freePort();
 
 const dir = await mkdtemp(join(tmpdir(), "intercord-actions-"));
 const token = randomBytes(32).toString("hex");
@@ -28,7 +22,7 @@ delete env.INTERCORD_RETRO_ROLES_PATH;
 const sockets = new Set();
 
 try {
-  const cursors = await withGateway(async () => {
+  const cursors = await hosted(async () => {
     await checkActions();
     await checkAdapter();
     console.log("Message actions passed (v1 parity, replay, permissions, edits, replies and deletion).");
@@ -41,37 +35,21 @@ try {
   await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({
     permissionOverwrites: {general: [{type: "role", id: "everyone", allow: "0", deny: "1024"}]}
   }));
-  await withGateway(() => checkLive(cursors));
+  await hosted(() => checkLive(cursors));
   console.log("Live delivery passed (fan-out, heartbeat, resume, epoch reset and revoked access).");
 } finally {
   await rm(dir, {recursive: true, force: true});
 }
 
-async function withGateway(check) {
-  // Mix starts the endpoint before evaluating this expression. Closing stdin
-  // also lets the disposable instance exit if the parent goes away.
-  const child = spawn("mix", [
-    "run", "--no-compile", "--no-deps-check", "-e", 'IO.puts("actions-ready"); IO.read(:line)'
-  ], {env, stdio: ["pipe", "pipe", "inherit"]});
-  const stopped = new Promise(resolve => child.once("close", resolve));
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 60_000);
-  try {
-    const output = createInterface({input: child.stdout});
-    await new Promise((resolve, reject) => {
-      child.once("error", reject);
-      output.on("line", line => {
-        if (line === "actions-ready") resolve();
-      });
-      output.once("close", () => reject(new Error("Gateway exited before startup")));
-    });
-    return await check();
-  } finally {
-    for (const socket of sockets) socket.close();
-    sockets.clear();
-    child.stdin.end();
-    await stopped;
-    clearTimeout(timeout);
-  }
+function hosted(check) {
+  return withGateway(env, async () => {
+    try {
+      return await check();
+    } finally {
+      for (const socket of sockets) socket.close();
+      sockets.clear();
+    }
+  });
 }
 
 function subscribe(channel, cursor) {

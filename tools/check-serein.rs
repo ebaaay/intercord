@@ -2,10 +2,19 @@ use discord_protocol::{GuildDto, MemberDto, MessageDto, permissions};
 use model::permissions::effective;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::{env, error::Error, fs};
+use std::{env, error::Error, ffi::OsStr, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let bytes = fs::read(env::args_os().nth(1).expect("history or guild file"))?;
+    let mut files = env::args_os().skip(1).peekable();
+    files.peek().expect("history or guild files");
+    for file in files {
+        check(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn check(file: &OsStr) -> Result<(), Box<dyn Error>> {
+    let bytes = fs::read(file)?;
     let raw: Value = serde_json::from_slice(&bytes)?;
     if raw.is_object() {
         return check_guild(&bytes, &raw);

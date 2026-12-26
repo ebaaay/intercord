@@ -106,6 +106,15 @@ The [checker](../tools/check-serein.mjs) requires Git, Node, Cargo, a linker and
 
 The first lab run compared both history endpoints across all 12 channels. Serein decoded a four-message sample with an edited reply and a deleted parent. Vesktop displayed the updated history. Desktop and web builds compiled, with live client verification limited to Vesktop.
 
+One command repeats the comparison for all 12 channels and for the guild snapshot below. On Linux, with the setup from [message actions](#verify-message-actions):
+
+```sh
+MIX_ENV=prod mix compile --warnings-as-errors
+node tools/check-discord-api.mjs /path/to/clean/Serein --fetch
+```
+
+The [check](../tools/check-discord-api.mjs) starts two disposable lab hosts and writes an edited message, replies and a reply to a deleted message through both APIs. Every channel must read the same through both, whole and in steps of four. It restarts one host with an operator's role file and compares order, role headings, role colors and visibility. Hidden channels must be refused by both APIs and missing from both directories. The second host uses the same local names and must share no Discord ID, channel or message. Serein then decodes every page and both snapshots. The [Discord API workflow](../.github/workflows/discord-api.yml) runs it when the gateway changes. It covers the shared-guest lab only: hosts with signed-in members serve no Discord-shaped API.
+
 ## Verify a guild snapshot
 
 When community metadata advertises `guildSnapshot.version` 1, the plugin fetches `GET /api/v10/guilds/{guildSnapshot.id}` from the same operator. The response includes the owner, roles, members, visible categories and channels, permission overwrites and effective permissions. History uses the same channel and user IDs. Only hosts that omit the capability use the legacy directory. Malformed or inaccessible snapshots fail closed.
