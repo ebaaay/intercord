@@ -24,17 +24,20 @@ holders() { # processes still using any of the given network namespaces
 }
 
 for signal in KILL TERM INT; do
+    # One log per run: the previous one already says that the browsers are up.
+    log=$scratch/$signal.log
+    : >"$log"
     # A background job ignores INT unless its default action is restored.
-    TMPDIR=$scratch/tmp env --default-signal=INT bash "$here/run.sh" >"$scratch/log" 2>&1 &
+    TMPDIR=$scratch/tmp env --default-signal=INT bash "$here/run.sh" >"$log" 2>&1 &
     launcher=$!
     deadline=$((SECONDS + 60))
-    until grep -q 'both browsers are up' "$scratch/log"; do
+    until grep -q 'both browsers are up' "$log"; do
         if ! kill -0 "$launcher" 2>/dev/null || (( SECONDS >= deadline )); then
-            cat "$scratch/log" >&2; echo 'The harness did not start.' >&2; exit 1
+            cat "$log" >&2; echo 'The harness did not start.' >&2; exit 1
         fi
         sleep 0.2
     done
-    sandbox=$(pgrep -P "$launcher" unshare)
+    sandbox=$(pgrep -P "$launcher" unshare) || { echo 'The sandbox process was not found.' >&2; exit 1; }
     space=$(readlink "/proc/$(pgrep -P "$sandbox")/ns/pid")
     [[ $space != "$(readlink /proc/self/ns/pid)" ]]
     mapfile -t before < <(members "$space")
