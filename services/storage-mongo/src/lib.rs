@@ -393,7 +393,7 @@ impl<'a> Store<'a> {
 
     /// Whether a timeout is running for this member, also while they are exempt
     /// from it as an administrator. Ownership does not move to such a member.
-    fn timeout_is_running(
+    pub(crate) fn timeout_is_running(
         &self,
         session: &mut ClientSession,
         member: Member<'_>,

@@ -11,8 +11,11 @@ use super::{
     ErrorKind, Member, Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION,
     MAX_MEMBERS,
 };
-use crate::CompareMiss;
-use intercord_storage::roles::{self, MemberDecision};
+use crate::{changed, CompareMiss};
+use intercord_storage::{
+    moderation::valid_reason,
+    roles::{self, MemberDecision},
+};
 use mongodb::bson::doc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +31,8 @@ pub(super) enum TimeoutOutcome {
     Conflict,
 }
 
-pub(super) enum KickOutcome {
+/// The outcome of a kick or of removing a timeout.
+pub(super) enum ActionOutcome {
     Committed { revision: i64, retry: bool },
     Denied,
     Conflict,
@@ -41,6 +45,42 @@ fn duplicate_key(error: &Error) -> bool {
     )
 }
 
+/// One request to act on a member. The policy has already checked the actor's
+/// permission and passes its decision about the target along.
+pub(super) struct ActionRequest<'a> {
+    pub(super) moderator: &'a Moderator,
+    pub(super) actor: &'a str,
+    pub(super) actor_generation: i64,
+    pub(super) target: &'a str,
+    pub(super) target_generation: i64,
+    pub(super) reason: Option<&'a str>,
+    pub(super) request_id: &'a str,
+}
+
+impl ActionRequest<'_> {
+    fn valid(&self) -> bool {
+        pairwise(self.actor)
+            && (1..=MAX_GENERATION).contains(&self.actor_generation)
+            && pairwise(self.target)
+            && (1..=MAX_GENERATION).contains(&self.target_generation)
+            && self.reason.is_none_or(valid_reason)
+            && valid_request_id(self.request_id)
+    }
+
+    fn receipt(&self, event: rows::ActionEvent, revision: i64) -> rows::ActionReceipt {
+        rows::ActionReceipt {
+            event,
+            actor: self.actor.to_owned(),
+            actor_generation: self.actor_generation,
+            target: self.target.to_owned(),
+            target_generation: self.target_generation,
+            revision,
+            reason: self.reason.map(str::to_owned),
+            request_id: self.request_id.to_owned(),
+        }
+    }
+}
+
 fn valid_request_id(value: &str) -> bool {
     (1..=128).contains(&value.len())
         && value
@@ -49,33 +89,27 @@ fn valid_request_id(value: &str) -> bool {
 }
 
 impl Store<'_> {
-    /// Apply a timeout for one active, exact-generation member. The policy has
-    /// already checked that the actor is a moderator.
-    #[allow(clippy::too_many_arguments)]
+    /// Apply a timeout for one active, exact-generation member.
     pub(super) fn apply_timeout_in_transaction(
         &self,
         session: &mut ClientSession,
-        moderator: &Moderator,
-        actor: &str,
-        actor_generation: i64,
-        target: &str,
-        target_generation: i64,
+        request: &ActionRequest<'_>,
         duration_seconds: i64,
-        request_id: &str,
     ) -> MongoResult<TimeoutOutcome> {
-        if !pairwise(actor)
-            || !(1..=MAX_GENERATION).contains(&actor_generation)
-            || !pairwise(target)
-            || !(1..=MAX_GENERATION).contains(&target_generation)
-            || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&duration_seconds)
-            || !valid_request_id(request_id)
-        {
+        if !request.valid() || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&duration_seconds) {
             return Err(Error::custom(StoreError::Invalid));
         }
+        let &ActionRequest {
+            moderator,
+            actor,
+            actor_generation,
+            target,
+            target_generation,
+            reason,
+            request_id,
+        } = request;
 
-        let owner = (moderator.owner.as_str(), moderator.owner_generation);
-        let decision = moderator.decision;
-        if decision == MemberDecision::Denied {
+        if moderator.decision == MemberDecision::Denied {
             return Ok(TimeoutOutcome::Denied);
         }
 
@@ -110,6 +144,7 @@ impl Store<'_> {
                 || receipt.target != target
                 || receipt.target_generation != target_generation
                 || receipt.duration_seconds != duration_seconds
+                || receipt.reason.as_deref() != reason
             {
                 return Ok(TimeoutOutcome::Conflict);
             }
@@ -119,7 +154,7 @@ impl Store<'_> {
                     && !roles::exempt_from_timeouts(
                         &moderator.config,
                         (target, target_generation),
-                        owner,
+                        (&moderator.owner, moderator.owner_generation),
                     )
             });
             return Ok(TimeoutOutcome::Committed {
@@ -134,7 +169,7 @@ impl Store<'_> {
         // The shared fence below serializes this decision with role changes
         // and ownership transfers.
         if !matches!(
-            decision,
+            moderator.decision,
             MemberDecision::Allowed | MemberDecision::OnlyShortenTimeout
         ) {
             return Ok(TimeoutOutcome::Denied);
@@ -170,7 +205,7 @@ impl Store<'_> {
             .ok_or_else(corrupt)?;
         // An administrator cannot be given a timeout, but immunity must not
         // keep a running one from being shortened or ended.
-        if decision == MemberDecision::OnlyShortenTimeout
+        if moderator.decision == MemberDecision::OnlyShortenTimeout
             && !current
                 .as_ref()
                 .is_some_and(|entry| now < entry.until && until < entry.until)
@@ -235,6 +270,7 @@ impl Store<'_> {
             duration_seconds,
             until,
             revision,
+            reason: reason.map(str::to_owned),
             request_id: request_id.to_owned(),
         };
         self.db
@@ -257,106 +293,176 @@ impl Store<'_> {
             until,
             revision,
             retry: false,
-            active_generation: decision == MemberDecision::Allowed,
+            active_generation: moderator.decision == MemberDecision::Allowed,
         })
     }
 
-    /// Remove one active, exact-generation member. The policy has already
-    /// checked that the actor may kick members.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn kick_in_transaction(
+    /// The stored result of an exact committed request, which is idempotent and
+    /// writes nothing. Any other use of the same request ID conflicts. Ask for
+    /// it before the hierarchy, because a departed target has no roles left to
+    /// compare and a later role change must not hide an accepted result.
+    fn action_receipt(
         &self,
         session: &mut ClientSession,
-        moderator: &Moderator,
-        actor: &str,
-        actor_generation: i64,
-        target: &str,
-        target_generation: i64,
-        request_id: &str,
-    ) -> MongoResult<KickOutcome> {
-        if !pairwise(actor)
-            || !(1..=MAX_GENERATION).contains(&actor_generation)
-            || !pairwise(target)
-            || !(1..=MAX_GENERATION).contains(&target_generation)
-            || !valid_request_id(request_id)
-        {
-            return Err(Error::custom(StoreError::Invalid));
-        }
-
-        let decision = moderator.decision;
-        if decision == MemberDecision::Denied {
-            return Ok(KickOutcome::Denied);
-        }
-
-        // An exact committed request is idempotent and writes nothing, even
-        // after the target rejoins. Check it before the hierarchy because a
-        // departed target no longer has any roles to compare.
-        let receipt_row = self.read(
+        event: rows::ActionEvent,
+        request: &ActionRequest<'_>,
+    ) -> MongoResult<Option<ActionOutcome>> {
+        let row = self.read(
             session,
             "audit",
-            rows::kick_receipt_key(self.scope, request_id),
+            rows::action_receipt_key(self.scope, event, request.request_id),
         )?;
-        if let Some(row) = receipt_row.as_ref() {
-            let receipt = rows::kick_receipt(self.scope, request_id, row).map_err(Error::custom)?;
-            if receipt.actor != actor
-                || receipt.actor_generation != actor_generation
-                || receipt.target != target
-                || receipt.target_generation != target_generation
-            {
-                return Ok(KickOutcome::Conflict);
-            }
-            return Ok(KickOutcome::Committed {
-                revision: receipt.revision,
-                retry: true,
-            });
-        }
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let receipt = rows::action_receipt(self.scope, event, request.request_id, &row)
+            .map_err(Error::custom)?;
+        Ok(Some(
+            if receipt == request.receipt(event, receipt.revision) {
+                ActionOutcome::Committed {
+                    revision: receipt.revision,
+                    retry: true,
+                }
+            } else {
+                ActionOutcome::Conflict
+            },
+        ))
+    }
 
-        if decision != MemberDecision::Allowed {
-            return Ok(KickOutcome::Denied);
-        }
-        let member = Member {
-            scope: self.scope,
-            id: target,
-        };
-        let Some(row) = self.read(session, "members", rows::member_key(member))? else {
-            return Ok(KickOutcome::Denied);
-        };
-        if !matches!(
-            rows::membership(member, Some(&row)).map_err(Error::custom)?,
-            Membership::Active { generation, .. } if generation == target_generation
-        ) {
-            return Ok(KickOutcome::Conflict);
-        }
-
-        // The timeout row is left alone. It keeps binding this member until its
-        // original expiry, whatever generation a rejoin starts.
-        let revision = self.depart(session, member, target_generation, "kicked")?;
-        let receipt = rows::KickReceipt {
-            actor: actor.to_owned(),
-            actor_generation,
-            target: target.to_owned(),
-            target_generation,
-            revision,
-            request_id: request_id.to_owned(),
-        };
+    fn commit_action(
+        &self,
+        session: &mut ClientSession,
+        receipt: &rows::ActionReceipt,
+    ) -> MongoResult<ActionOutcome> {
         self.db
             .collection::<Document>("audit")
-            .insert_one(rows::kick_receipt_row(self.scope, &receipt))
+            .insert_one(rows::action_receipt_row(self.scope, receipt))
             .session(session)
             .run()
             .map_err(|error| {
                 if duplicate_key(&error) {
-                    // A concurrent identical kick committed first. Abort and
+                    // A concurrent identical request committed first. Abort and
                     // retry once to return its durable receipt.
                     Error::custom(CompareMiss)
                 } else {
                     error
                 }
             })?;
-        Ok(KickOutcome::Committed {
-            revision,
+        Ok(ActionOutcome::Committed {
+            revision: receipt.revision,
             retry: false,
         })
+    }
+
+    /// Remove one active, exact-generation member.
+    pub(super) fn kick_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        request: &ActionRequest<'_>,
+    ) -> MongoResult<ActionOutcome> {
+        if !request.valid() {
+            return Err(Error::custom(StoreError::Invalid));
+        }
+        if request.moderator.decision == MemberDecision::Denied {
+            return Ok(ActionOutcome::Denied);
+        }
+        let event = rows::ActionEvent::Kicked;
+        if let Some(outcome) = self.action_receipt(session, event, request)? {
+            return Ok(outcome);
+        }
+        if request.moderator.decision != MemberDecision::Allowed {
+            return Ok(ActionOutcome::Denied);
+        }
+        let member = Member {
+            scope: self.scope,
+            id: request.target,
+        };
+        let Some(row) = self.read(session, "members", rows::member_key(member))? else {
+            return Ok(ActionOutcome::Denied);
+        };
+        if !matches!(
+            rows::membership(member, Some(&row)).map_err(Error::custom)?,
+            Membership::Active { generation, .. } if generation == request.target_generation
+        ) {
+            return Ok(ActionOutcome::Conflict);
+        }
+
+        // The timeout row is left alone. It keeps binding this member until its
+        // original expiry, whatever generation a rejoin starts.
+        let revision = self.depart(session, member, request.target_generation, "kicked")?;
+        self.commit_action(session, &request.receipt(event, revision))
+    }
+
+    /// End the running timeout of one active, exact-generation member at once.
+    /// Whoever may act on the member by rank can do so, also while the member
+    /// is exempt from it as an administrator.
+    pub(super) fn remove_timeout_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        request: &ActionRequest<'_>,
+    ) -> MongoResult<ActionOutcome> {
+        if !request.valid() {
+            return Err(Error::custom(StoreError::Invalid));
+        }
+        if request.moderator.decision == MemberDecision::Denied {
+            return Ok(ActionOutcome::Denied);
+        }
+        let event = rows::ActionEvent::TimeoutRemoved;
+        if let Some(outcome) = self.action_receipt(session, event, request)? {
+            return Ok(outcome);
+        }
+        if request.moderator.decision == MemberDecision::TargetProtected {
+            return Ok(ActionOutcome::Denied);
+        }
+        let member = Member {
+            scope: self.scope,
+            id: request.target,
+        };
+        let Some(row) = self.read(session, "members", rows::member_key(member))? else {
+            return Ok(ActionOutcome::Denied);
+        };
+        let membership = rows::membership(member, Some(&row)).map_err(Error::custom)?;
+        // Nothing to end is a conflict, so that a moderator who acts on an old
+        // list learns that it is old.
+        if !matches!(
+            membership,
+            Membership::Active { generation, .. } if generation == request.target_generation
+        ) || !self.timeout_is_running(session, member, membership)?
+        {
+            return Ok(ActionOutcome::Conflict);
+        }
+        let key = rows::timeout_key(self.scope, request.target);
+        let row = self
+            .read(session, "member_timeouts", key.clone())?
+            .ok_or_else(corrupt)?;
+        let current = rows::timeout(self.scope, request.target, &row).map_err(Error::custom)?;
+        let revision = current
+            .revision
+            .checked_add(1)
+            .filter(|revision| *revision <= rows::MAX_MEMBER_VALUE)
+            .ok_or_else(corrupt)?;
+
+        // Serialize with other changes to the timeout, role changes, departures
+        // and ownership transfers. The row stays, as it does after its expiry.
+        self.departure_fence(session)?;
+        let record = rows::TimeoutRecord {
+            member: request.target.to_owned(),
+            generation: request.target_generation,
+            until: DateTime::now().timestamp_millis(),
+            revision,
+            request_id: request.request_id.to_owned(),
+        };
+        let stored = self
+            .db
+            .collection::<Document>("member_timeouts")
+            .replace_one(
+                doc! { "_id": key, "revision": current.revision },
+                rows::timeout_row(self.scope, &record),
+            )
+            .session(&mut *session)
+            .run()?;
+        changed(stored)?;
+        self.commit_action(session, &request.receipt(event, revision))
     }
 
     /// Whether the owner's position or a current administrator role exempts

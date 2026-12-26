@@ -22,6 +22,7 @@ mod roles;
 mod schema;
 mod sessions;
 mod support;
+mod timeout_removal;
 mod two_communities;
 mod voice;
 

@@ -409,6 +409,7 @@ mod tests {
                 "history_page",
                 "kick",
                 "post",
+                "remove_timeout",
                 "timeouts",
                 "voice_admit"
             ]
