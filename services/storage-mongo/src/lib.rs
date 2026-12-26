@@ -5,7 +5,7 @@
 mod rows;
 mod worker;
 
-pub use worker::{run_port, run_upgrade, schema};
+pub use worker::{run_init, run_owner_invite, run_port, run_upgrade, schema};
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
@@ -54,6 +54,9 @@ pub struct Store<'a> {
 
 struct Snapshot<'a> {
     policy: Policy<'a>,
+    /// The stored join policy, which applies once the owner has joined.
+    direct: bool,
+    owner_invite: Option<rows::OwnerInvite>,
     joins: i64,
     membership: Membership<'a>,
     persisted: bool,
@@ -622,8 +625,17 @@ impl<'a> Store<'a> {
                 self.bind_discord(session, request.member, discord_id, &mut state)?;
             }
             // An exact retry does not depend on the invite still existing.
-            let invite = match (state.membership, request.method) {
-                (Membership::Inactive { .. }, Method::Invite(digest)) => {
+            let invite = match (state.membership, request.method, state.owner_invite) {
+                // Until the owner has joined, no other invite admits anyone.
+                (Membership::Inactive { .. }, Method::Invite(digest), Some(owner)) => {
+                    (digest == owner.digest).then_some(Invite {
+                        scope: self.scope,
+                        digest,
+                        remaining: 1,
+                        expires_at_unix_ms: owner.expires,
+                    })
+                }
+                (Membership::Inactive { .. }, Method::Invite(digest), None) => {
                     let key = rows::invite_key(self.scope, digest);
                     let row = self
                         .read(session, "invites", key)?
@@ -701,6 +713,7 @@ impl<'a> Store<'a> {
                         .ok_or_else(|| Error::custom(StoreError::Denied))?;
                     let (policy, joins) =
                         rows::policy(self.scope, &scope).map_err(Error::custom)?;
+                    let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
                     let row = self.read(session, "members", rows::member_key(member))?;
                     let membership =
                         rows::membership(member, row.as_ref()).map_err(Error::custom)?;
@@ -745,6 +758,8 @@ impl<'a> Store<'a> {
                         session,
                         Snapshot {
                             policy,
+                            direct: scope.get_bool("direct") == Ok(true),
+                            owner_invite,
                             joins,
                             membership,
                             persisted: row.is_some(),
@@ -777,18 +792,34 @@ impl<'a> Store<'a> {
         if state.joins == i64::MAX {
             return Err(Error::custom(StoreError::Unavailable));
         }
-        let policy = doc! {
-            "_id": rows::key(self.scope), "direct": state.policy.allow_direct, "joins": state.joins
+        let mut policy = doc! {
+            "_id": rows::key(self.scope), "direct": state.direct, "joins": state.joins
         };
+        let mut change = doc! { "$inc": { "joins": 1 } };
+        match state.owner_invite {
+            None => {
+                policy.insert("owner_invite", doc! { "$exists": false });
+            }
+            // The plan already matched the digest. The same write spends the
+            // invite and opens the community to the stored policy.
+            Some(invite) => {
+                policy.insert("owner_invite", rows::owner_invite_row(invite));
+                policy.insert(
+                    "$expr",
+                    doc! { "$gt": ["$owner_invite.expires", { "$toLong": "$$NOW" }] },
+                );
+                change.insert("$unset", doc! { "owner_invite": "" });
+            }
+        }
         changed(
             self.db
                 .collection::<Document>("policies")
-                .update_one(policy, doc! { "$inc": { "joins": 1 } })
+                .update_one(policy, change)
                 .session(&mut *session)
                 .run()?,
         )?;
 
-        if let Some(invite) = spend {
+        if let Some(invite) = spend.filter(|_| state.owner_invite.is_none()) {
             // Recheck expiration on the server at debit, not just at planning.
             let current = doc! {
                 "_id": rows::invite_key(invite.scope, invite.digest),
@@ -847,6 +878,9 @@ impl<'a> Store<'a> {
             match self.read(session, "ownership", rows::key(self.scope))? {
                 Some(row) => {
                     rows::ownership(self.scope, &row).map_err(Error::custom)?;
+                    if state.owner_invite.is_some() {
+                        return Err(Error::custom(StoreError::Corrupt));
+                    }
                 }
                 None => {
                     self.db

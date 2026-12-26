@@ -1,10 +1,10 @@
 //! Two workers, one database. Each worker serves its own community, so every
 //! row and every credential must stay on its side.
 use super::{
-    apply_timeout, attachment_get, attachment_upload, canonical, command, forum_channels,
-    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_update, hash, kick, post,
-    proof, proof_with_discord, replace_channels, role_replace, test_nonce, Checked, Fixture, Port,
-    COMMUNITY, ORIGIN,
+    apply_timeout, attachment_get, attachment_upload, canonical, check, command, forum_channels,
+    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_update, hash, init, kick,
+    post, proof, proof_with_discord, replace_channels, role_replace, test_nonce, Checked, Fixture,
+    Port, COMMUNITY, ORIGIN,
 };
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
@@ -17,7 +17,19 @@ use std::{collections::BTreeMap, fs, process::Stdio};
 const SECOND: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
 /// Never served. It only fills the member collection.
 const THIRD: &str = "0194ad36-298f-7b7a-aee5-a860e50fef25";
+/// Created at the end, beside the others.
+const FOURTH: &str = "0194ad36-298f-7b7a-aee5-a860e50fef26";
 const HOUR: i64 = 3_600_000;
+
+/// What the README says the worker's account needs.
+pub const WORKER_RIGHTS: &[&str] = &[
+    "find",
+    "insert",
+    "update",
+    "remove",
+    "listCollections",
+    "listIndexes",
+];
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
@@ -49,33 +61,6 @@ type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
 
 fn scope(community: &str) -> Document {
     doc! {"origin":ORIGIN,"community":community}
-}
-
-fn seed_second(db: &Database) {
-    for name in [
-        "policies",
-        "community_settings",
-        "chat_counters",
-        "role_config",
-    ] {
-        let rows = db.collection::<Document>(name);
-        let mut row = rows
-            .find_one(doc! {"_id":scope(COMMUNITY)})
-            .run()
-            .checked()
-            .unwrap();
-        row.insert("_id", scope(SECOND));
-        if name == "community_settings" {
-            row.insert("name", "Second");
-        }
-        rows.insert_one(row).run().checked();
-    }
-    let mut id = scope(SECOND);
-    id.insert("upgrade", "attach-files");
-    db.collection::<Document>("upgrades")
-        .insert_one(doc! {"_id":id,"appliedAt":DateTime::now()})
-        .run()
-        .checked();
 }
 
 /// A full community next door must not use up anyone else's member limit.
@@ -337,7 +322,9 @@ fn foreign_session(port: &mut Port, seed: &str) {
 fn communities_sharing_a_database_stay_separate() {
     let fixture = Fixture::create();
     let db = fixture.database();
-    seed_second(&db);
+    assert!(fixture.open(SECOND, "Second"));
+    // Everything below needs no more than the README says the worker needs.
+    fixture.grant(Some(WORKER_RIGHTS));
     fill_third(&db);
     seed_invite(&db, COMMUNITY, "invite-one");
     seed_invite(&db, SECOND, "invite-two");
@@ -728,4 +715,52 @@ fn communities_sharing_a_database_stay_separate() {
     not_owner(&mut one, ("bob-3", &bob), 3, &ann, 2);
     assert_eq!(one.send(owned("roles", "cara-3"))["ok"], true);
     assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
+
+    // Another community joins them without touching a row of either.
+    drop(one);
+    drop(two);
+    keep_proofs(&db);
+    let before = [COMMUNITY, SECOND].map(|id| snapshot(&fixture, &db, id));
+    fixture.grant(None);
+    for id in [COMMUNITY, SECOND, THIRD] {
+        init::refused(fixture.init(id, "Again"), "already ");
+    }
+    assert!(fixture.init(FOURTH, "Fourth").status.success());
+    for (id, before) in [COMMUNITY, SECOND].into_iter().zip(&before) {
+        assert_unchanged(before, &snapshot(&fixture, &db, id));
+    }
+    check(&fixture, true);
+    drop(start_second(&fixture));
+
+    // Any one row of a community is enough to refuse it.
+    for name in COLLECTIONS {
+        db.collection::<Document>(name)
+            .delete_many(doc! {})
+            .run()
+            .checked();
+    }
+    init::refused(fixture.init(SECOND, "Again"), "already holds files");
+    let without_files = || {
+        let mut cmd = fixture.init_command(SECOND, "Again");
+        cmd.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
+        fixture.show(cmd)
+    };
+    for name in COLLECTIONS {
+        // The audit log has several kinds of keys.
+        for row in &before[1][name] {
+            let rows = db.collection::<RawDocumentBuf>(name);
+            rows.insert_one(row).run().checked();
+            init::refused(without_files(), &format!("in the collection {name}."));
+            rows.delete_many(doc! {}).run().checked();
+        }
+    }
+    // The other community's rows do not stand in its way.
+    for name in COLLECTIONS {
+        db.collection::<RawDocumentBuf>(name)
+            .insert_many(&before[0][name])
+            .run()
+            .checked();
+    }
+    assert!(without_files().status.success());
+    assert_unchanged(&before[0], &snapshot(&fixture, &db, COMMUNITY));
 }

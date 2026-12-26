@@ -17,6 +17,20 @@ fn upgrade(host: &Fixture, expected: bool) {
     }
 }
 
+/// A mistake in the command changes nothing and says what is wrong.
+fn refuse_mistakes(host: &Fixture) {
+    let mut extra = command(host);
+    extra.args(["--upgrade", "now"]);
+    let mut unset = command(host);
+    unset.arg("--upgrade").env_remove("INTERCORD_ORIGIN");
+    for (mut cmd, reason) in [(extra, "Usage"), (unset, "INTERCORD_ORIGIN")] {
+        let output = cmd.output().unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(errors.contains(reason), "{errors}");
+    }
+}
+
 fn config(db: &Database, community: &str) -> Document {
     db.collection::<Document>("role_config")
         .find_one(doc! {"_id":{"origin":ORIGIN,"community":community}})
@@ -100,8 +114,12 @@ fn upgrade_grants_attach_files_once() {
     assert_eq!(bits(&db, COMMUNITY), old);
 
     // Roles and overwrites that let people send now let them attach. The
-    // explicit denial stays.
+    // explicit denial stays. The worker's own rights are enough.
+    refuse_mistakes(&fixture);
+    assert_eq!(bits(&db, COMMUNITY), old);
+    fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
     upgrade(&fixture, true);
+    fixture.grant(None);
     check(&fixture, true);
     let new = (
         vec![68608 | ATTACH, 66560, SEND | ATTACH],

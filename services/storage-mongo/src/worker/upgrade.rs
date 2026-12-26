@@ -5,7 +5,11 @@
 //! transaction as its change. The worker and `--check` refuse a community that
 //! lacks such a row, so a skipped upgrade cannot go unnoticed, and reading never
 //! changes anything. Running the command again is safe.
-use super::{config, corrupt, rows, scope_from_env};
+use super::{
+    configured, corrupt,
+    init::{report, Refusal},
+    rows,
+};
 use crate::Store;
 use intercord_storage::{admission::Scope, roles};
 use mongodb::{
@@ -14,6 +18,7 @@ use mongodb::{
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     sync::ClientSession,
 };
+use std::{ffi::OsString, io::Write};
 
 const UPGRADES: &str = "upgrades";
 /// `ATTACH_FILES` was granted wherever `SEND_MESSAGES` was, and every stored
@@ -21,31 +26,50 @@ const UPGRADES: &str = "upgrades";
 const ATTACH_FILES: &str = "attach-files";
 const NAMESPACE_EXISTS: i32 = 48;
 
+/// The row that marks every step as done, for a new community.
+pub(super) fn finished(scope: Scope) -> (&'static str, Document) {
+    (
+        UPGRADES,
+        doc! {"_id": key(scope, ATTACH_FILES), "appliedAt": DateTime::now()},
+    )
+}
+
+fn key(scope: Scope, step: &str) -> Document {
+    let mut key = rows::key(scope);
+    key.insert("upgrade", step);
+    key
+}
+
 /// Entry point for the operator. The gateway must be stopped, because an older
 /// worker does not know the new fields.
-pub fn run_upgrade() -> bool {
-    let Some((origin, community)) = scope_from_env() else {
+pub fn run_upgrade(
+    mut args: impl Iterator<Item = OsString>,
+    mut output: impl Write,
+    mut errors: impl Write,
+) -> bool {
+    if args.next().is_some() {
+        let _ = writeln!(errors, "Usage: intercord-mongo --upgrade");
         return false;
-    };
-    let Some(client) = config::connect() else {
-        return false;
-    };
-    let scope = Scope {
-        origin: &origin,
-        community_id: &community,
-    };
-    Store::new(&client, "intercord", scope).upgrade().is_ok()
+    }
+    match configured(|worker| worker.store.upgrade().is_ok()) {
+        Err(problem) => report(Err(Refusal::from(problem)), errors),
+        Ok(true) => writeln!(output, "The database is ready for this version.").is_ok(),
+        Ok(false) => {
+            // The cause can hold key material, so name only what to check.
+            let _ = writeln!(
+                errors,
+                "The upgrade did not finish. Check that MongoDB is running, that this community \
+                 exists and that the database has the collections and indexes in the README. Then \
+                 run --upgrade again."
+            );
+            false
+        }
+    }
 }
 
 impl Store<'_> {
-    fn upgrade_key(&self, step: &str) -> Document {
-        let mut key = rows::key(self.scope);
-        key.insert("upgrade", step);
-        key
-    }
-
     pub(super) fn check_upgraded(&self, session: &mut ClientSession) -> MongoResult<()> {
-        let key = self.upgrade_key(ATTACH_FILES);
+        let key = key(self.scope, ATTACH_FILES);
         let row = self.read(session, UPGRADES, key)?.ok_or_else(corrupt)?;
         if row.len() != 2 || row.get_datetime("appliedAt").is_err() {
             return Err(corrupt());
@@ -77,8 +101,8 @@ impl Store<'_> {
             .read_concern(ReadConcern::snapshot())
             .write_concern(WriteConcern::majority())
             .and_run(|session| {
-                let key = self.upgrade_key(ATTACH_FILES);
-                if self.read(session, UPGRADES, key.clone())?.is_some() {
+                let key = key(self.scope, ATTACH_FILES);
+                if self.read(session, UPGRADES, key)?.is_some() {
                     return Ok(());
                 }
                 let current = self.roles(session)?;
@@ -86,9 +110,10 @@ impl Store<'_> {
                 if roles::grant_attach_files(&mut next) {
                     self.replace_roles(session, &current, &next)?;
                 }
+                let (upgrades, row) = finished(self.scope);
                 self.db
-                    .collection::<Document>(UPGRADES)
-                    .insert_one(doc! {"_id": key, "appliedAt": DateTime::now()})
+                    .collection::<Document>(upgrades)
+                    .insert_one(row)
                     .session(session)
                     .run()?;
                 Ok(())
