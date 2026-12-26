@@ -8,11 +8,12 @@ import {
     type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
-type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id">;
+type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
 type Bridge = NonNullable<typeof membership>;
 
 function consentResponse(doc: unknown, memberId: string): OwnershipConsent {
@@ -160,7 +161,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         bridge.close(visit).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false) {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
         const screen: Prompt = {
             state: "prompt", destination, title, detail, cancel,
             action: action && {
@@ -297,7 +298,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
-        const screen: View = { state: "active", session: {
+        const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
@@ -417,7 +418,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
             ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
-            : prompt("Signing in", "Continue in your browser using the code from the desktop prompt.", undefined, true);
+            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there.", undefined, true);
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();
@@ -427,8 +428,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 ready(host, status);
             } else if (joining) {
                 ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
+            } else if (status.state === "failed" && status.reason) {
+                ended(...failureText[status.reason]);
             } else {
-                ended("Couldn't sign in", "Check the destination and try again.");
+                ended("Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over.");
             }
         }
         const status = await (joining
@@ -448,17 +451,26 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (host?.state === "unavailable") {
             required.current = true;
             destination = host;
-            return ended("Membership required", "Member access isn't enabled in this build.");
+            return ended("Membership required", "This build of Intercord has no sign-in service, so you can't sign in to this community.");
+        }
+        if (host?.state === "untrusted") {
+            required.current = true;
+            destination = host;
+            return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
         }
         if (host?.state !== "ready") {
             return ended("Couldn't verify this community", "Check the address or try again.");
         }
         required.current = true;
         destination = host;
-        prompt("Intercord ID test sign-in",
-            "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
-            "member ID and can read ordinary messages. " + (host.direct
-                ? "If you're new, you'll confirm before joining." : "If you're new, you'll need an invite code to join."),
+        const joining = host.direct ? "If you're new, you'll confirm before joining." : "If you're new, you'll need an invite code to join.";
+        prompt(host.issuer ? "Sign in with Discord" : "Intercord ID test sign-in", host.issuer
+            ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
+                "project, sees your Discord sign-in and basic profile. The " +
+                "community's operator receives your Discord user ID and a member ID for this community, never a Discord password or " +
+                "token, and can read ordinary messages. " + joining
+            : "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +
+                "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
     });
     return close;
@@ -480,6 +492,7 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
                 <dt>Domain</dt><dd><bdi>{destination.domain}</bdi></dd>
                 <dt>Operator</dt><dd><bdi>{destination.origin}</bdi></dd>
                 <dt>Community ID</dt><dd><bdi>{destination.id}</bdi></dd>
+                {destination.issuer && <><dt>Sign-in service</dt><dd><bdi>{destination.issuer}</bdi></dd></>}
             </dl>}
             <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
             {screen.action?.invite && <label>Invite code

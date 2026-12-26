@@ -5,13 +5,14 @@ import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { uploadDraftAttachments, type Draft } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 
 export function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
     attachmentReceipts, beginDelete }: Room) {
     const [messages, setMessages] = useState<Message[]>();
     const [offline, setOffline] = useState(false);
-    const [older, setOlder] = useState<"idle" | "loading" | "failed" | "end">("idle");
+    const [older, setOlder] = useState<"idle" | "loading" | "failed" | "restarted" | "end">("idle");
     const [pageAuthors, setPageAuthors] = useState<string[]>([]);
     const requestOlder = useRef<(cursor: string | undefined, capture: () => void) => void>(() => {});
     const sync = useMemo(createHistorySync, []);
@@ -95,6 +96,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const result = await Native.history(address, origin, id, channel.id, session?.visit);
                 if (stopped) return;
                 if (result === "revoked") return revoke();
+                if (result === "expired") throw new Error("Unexpected history response");
                 if (!accept()) {
                     queued = true;
                     return;
@@ -149,13 +151,22 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             const failOlder = () => {
                 // A newer member-page read may have replaced the cursor or reached
                 // the beginning while this older request was in flight.
-                if (member && pageCursor.current !== cursor) return;
-                setOlder("failed");
+                const replaced = member && pageCursor.current !== cursor;
+                setOlder(status => !replaced ? "failed" : status === "loading" ? "idle" : status);
             };
             try {
                 const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
                 if (result === "revoked") return revoke();
+                if (result === "expired") {
+                    // A newer read may already have replaced this place.
+                    if (pageCursor.current !== cursor) return failOlder();
+                    // It is lost, so go on from the newest page.
+                    expanded.current = false;
+                    setOlder("restarted");
+                    poll();
+                    return;
+                }
                 const page = Array.isArray(result) ? result : result.messages;
                 if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
@@ -203,7 +214,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         memberMode.current
             ? (typeof frontier === "string" || memberEnd)
             : before && (messages.length >= 50 || expanded.current)
-    ) ? (capture: () => void) => requestOlder.current(memberMode.current ? frontier ?? undefined : before, capture) : undefined;
+    ) ? (capture: () => void) =>
+        // A poll that changes no message stores a new cursor without a render, so read it now.
+            requestOlder.current(memberMode.current ? pageCursor.current ?? undefined : before, capture) : undefined;
 
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {
@@ -214,20 +227,21 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             async () => {
                 let saved: Message;
                 if (attachments?.length) {
-                    if (!attachmentApi || !session || !attachmentReceipts) throw new Error("Member visit required");
+                    const api = attachmentApi;
+                    if (!api || !session || !attachmentReceipts) throw new Error("Member visit required");
                     const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
+                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
                         }, session.visit);
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");
-                    saved = await attachmentApi.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        undefined, undefined, session.visit, files);
+                    saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
+                        undefined, undefined, session.visit, files));
                 } else {
-                    saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
+                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit));
                 }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();

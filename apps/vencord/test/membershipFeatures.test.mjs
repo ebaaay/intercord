@@ -34,6 +34,7 @@ async function signedIn(reply, watch = () => assert.fail("Unexpected live socket
         anonymous: { discover: async () => ({ domain: "intercord.test", origin, id, name: "Retro", membership: { version: 1, direct: true } }) },
         connect: () => assert.fail("Unexpected anonymous request"),
         configured: () => true,
+        trusts: () => true,
         identify: async () => ({ memberId: alice, proof: "proof", format: "icp2" }),
         async request(target, { signal, ...request }) {
             assert.equal(target, origin);

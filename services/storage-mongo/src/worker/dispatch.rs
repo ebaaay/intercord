@@ -327,7 +327,7 @@ mod tests {
                 request["op"].as_str().unwrap(),
                 request.to_string().as_bytes(),
             )
-            .unwrap_or_else(|error| json!({"ok":false,"error":error}))
+            .unwrap_or_else(Failure::reply)
     }
 
     #[test]
@@ -380,6 +380,40 @@ mod tests {
                 "consent_ownership",
                 "leave",
                 "ownership"
+            ]
+        );
+        // Every other command needs a permission or the owner. Moving one of
+        // these to another kind is a decision too.
+        assert_eq!(
+            open(Access::Owner),
+            [
+                "replace_channels",
+                "replace_roles",
+                "roles",
+                "transfer_ownership"
+            ]
+        );
+        assert_eq!(
+            open(Access::Permission),
+            [
+                "apply_timeout",
+                "attachment_get",
+                "attachment_upload",
+                "forum_list",
+                "forum_post",
+                "forum_reply",
+                "forum_thread",
+                "forum_thread_page",
+                "forum_update",
+                "history",
+                "history_page",
+                "kick",
+                "message_delete",
+                "message_edit",
+                "message_page",
+                "post",
+                "timeouts",
+                "voice_admit"
             ]
         );
     }

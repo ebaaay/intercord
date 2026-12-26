@@ -11,9 +11,9 @@ use super::{
     chat_commands::{TextChannel, TextGrant},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    message_changes::{Change, Changes},
+    message_changes::{Change, Changes, Marker},
     rows,
-    schema::collection,
+    schema::optional,
     valid_id,
     wire::{optional_non_null, request, Digest},
     ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
@@ -32,7 +32,8 @@ pub(super) const FEATURE: Feature = Feature {
         member::<MessageEdit>(),
         member::<MessageDelete>(),
     ],
-    collections: &[collection("message_changes"), collection("message_limits")],
+    // Both start empty, and MongoDB creates them with the first edit or deletion.
+    collections: &[optional("message_changes"), optional("message_limits")],
 };
 
 /// `history_page` with replies, edits and what changed since the last read.
@@ -45,14 +46,14 @@ pub(super) struct MessagePage {
     pub before: Option<i64>,
     /// The last change the client knows. It learns all later ones.
     #[serde(default, deserialize_with = "optional_non_null")]
-    pub since: Option<i64>,
+    pub since: Option<Marker>,
 }
 
 request!(
     MessagePage,
     "message_page",
     optional: ["before", "since"],
-    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": 3 }
+    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": "0" }
 );
 
 #[derive(Deserialize)]
@@ -94,10 +95,7 @@ impl MemberCommand for MessagePage {
     type Policy = TextChannel;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if !valid_id(&self.channel)
-            || self.before.is_some_and(|before| before <= 0)
-            || self.since.is_some_and(|since| since < 0)
-        {
+        if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))
@@ -225,7 +223,7 @@ impl Store<'_> {
         session: &mut ClientSession,
         channel: &str,
         before: Option<i64>,
-        since: Option<i64>,
+        since: Option<Marker>,
         manages: bool,
     ) -> MongoResult<Reply> {
         let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
@@ -306,8 +304,8 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
-        if self.changes_limited(session, channel, actor, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.changes_limited(session, channel, actor, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let seen = self.counter(session)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
@@ -364,8 +362,8 @@ impl Store<'_> {
             return Ok(Err(Failure::Denied));
         }
         let now = DateTime::now();
-        if self.changes_limited(session, channel, actor, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.changes_limited(session, channel, actor, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let seen = self.counter(session)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
@@ -379,15 +377,18 @@ impl Store<'_> {
         )?;
         // A hash of the content would confirm a guess at the deleted text.
         // Without it, the author's old requests are known but not repeated.
+        let mut receipts = self.scope_filter();
+        receipts.extend(doc! {
+            "_id.channel":channel, "_id.author":author, "seq":seq,
+            // For a database that lacks the index over these fields.
+            "_id":{
+                "$gte":self.message_nonce(channel, author, ""),
+                "$lt":self.message_nonce(channel, author, Bson::MaxKey)
+            }
+        });
         self.db
             .collection::<Document>("nonces")
-            .update_many(
-                doc! {"_id":{
-                    "$gte":self.message_nonce(channel, author, ""),
-                    "$lt":self.message_nonce(channel, author, Bson::MaxKey)
-                }, "seq":seq},
-                doc! {"$unset":{"hash":""}},
-            )
+            .update_many(receipts, doc! {"$unset":{"hash":""}})
             .session(&mut *session)
             .run()?;
         self.withdraw_files(session, channel, &message)?;

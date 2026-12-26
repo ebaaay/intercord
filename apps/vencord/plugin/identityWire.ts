@@ -3,7 +3,8 @@ import { record } from "./validation";
 export type WireFormat = "icp1-unbound" | "icp1-bound" | "icp2";
 export type ParsedProof = { format: WireFormat; discordId?: string; };
 
-type Destination = { origin: string; id: string; };
+// `issuer` is the pinned sign-in service, if the route has one.
+type Destination = { origin: string; id: string; issuer?: string; };
 
 const maxProof = 2048;
 const maxOffer = 1029;
@@ -113,7 +114,8 @@ export function parseProof(value: unknown, memberId: string, destination: Destin
     }
     if (!memberId.startsWith("m_")) throw new Error("Invalid proof target");
     opaque(memberId.slice(2), 32);
-    httpsOrigin(claims.iss);
+    const issuer = httpsOrigin(claims.iss);
+    if (destination.issuer !== undefined && issuer !== destination.issuer) throw new Error("Invalid proof issuer");
     if (claims.aud !== destination.origin || claims.community_id !== destination.id || claims.sub !== memberId) {
         throw new Error("Invalid proof target");
     }

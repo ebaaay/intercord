@@ -16,6 +16,7 @@ on:
       - services/elixir/**
       - apps/vencord/plugin/*.ts
       - apps/vencord/fixtures/**
+      - apps/vencord/lab/**
       - apps/vencord/package.json
       - config/**
       - mix.exs
@@ -34,6 +35,7 @@ on:
       - services/elixir/**
       - apps/vencord/plugin/*.ts
       - apps/vencord/fixtures/**
+      - apps/vencord/lab/**
       - apps/vencord/package.json
       - config/**
       - mix.exs

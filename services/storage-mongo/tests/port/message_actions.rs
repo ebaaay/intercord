@@ -2,41 +2,51 @@
 use super::*;
 use std::thread;
 
-const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const ANN: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const BOB: &str = "m_ccccccccccccccccccccccccccccccccccccccccccc";
+pub const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub const ANN: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub const BOB: &str = "m_ccccccccccccccccccccccccccccccccccccccccccc";
 
-fn say(seed: &str, channel: &str, nonce: &str, content: &str) -> Value {
+pub fn say(seed: &str, channel: &str, nonce: &str, content: &str) -> Value {
     json!({"op":"post","session":hash(seed),"channel":channel,"nonce":nonce,"content":content})
 }
 
-fn reply(seed: &str, channel: &str, nonce: &str, content: &str, parent: &str) -> Value {
+pub fn reply(seed: &str, channel: &str, nonce: &str, content: &str, parent: &str) -> Value {
     let mut body = say(seed, channel, nonce, content);
     body["replyTo"] = json!(parent);
     body
 }
 
-fn edit(seed: &str, channel: &str, message: &str, nonce: &str, content: &str) -> Value {
+pub fn edit(seed: &str, channel: &str, message: &str, nonce: &str, content: &str) -> Value {
     json!({"op":"message_edit","session":hash(seed),"channel":channel,"message":message,
         "nonce":nonce,"content":content})
 }
 
-fn delete(seed: &str, channel: &str, message: &str, nonce: &str) -> Value {
+pub fn delete(seed: &str, channel: &str, message: &str, nonce: &str) -> Value {
     json!({"op":"message_delete","session":hash(seed),"channel":channel,"message":message,
         "nonce":nonce})
 }
 
-fn page(seed: &str, channel: &str) -> Value {
+pub fn page(seed: &str, channel: &str) -> Value {
     json!({"op":"message_page","session":hash(seed),"channel":channel})
 }
 
-fn page_since(seed: &str, channel: &str, since: i64) -> Value {
+/// The marker of one change, as the worker gives it to a client.
+pub fn marker(db: &Database, channel: &str, change: i64) -> String {
+    let mut id = key();
+    id.insert("channel", channel);
+    id.insert("change", change);
+    let changes = db.collection::<Document>("message_changes");
+    let row = changes.find_one(doc! {"_id":id}).run().checked().unwrap();
+    format!("{change}.{}", row.get_object_id("mark").unwrap())
+}
+
+pub fn page_since(seed: &str, channel: &str, since: impl Into<String>) -> Value {
     let mut body = page(seed, channel);
-    body["since"] = json!(since);
+    body["since"] = json!(since.into());
     body
 }
 
-fn sign_in(port: &mut Port, tag: &str) {
+pub fn sign_in(port: &mut Port, tag: &str) {
     for (member, name) in [(OWNER, "owner"), (ANN, "ann"), (BOB, "bob")] {
         let reply = port.send(proof(member, &format!("{name}{tag}"), None));
         assert_eq!(reply["active"], true, "{reply}");
@@ -44,7 +54,7 @@ fn sign_in(port: &mut Port, tag: &str) {
 }
 
 /// Three members and the channels "general", "other" and "slow".
-fn community(fixture: &Fixture) -> Port {
+pub fn community(fixture: &Fixture) -> Port {
     let mut port = Port::start(fixture);
     for (member, seed) in [(OWNER, "owner"), (ANN, "ann"), (BOB, "bob")] {
         assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
@@ -62,7 +72,13 @@ fn community(fixture: &Fixture) -> Port {
 }
 
 /// Everyone may post. `mods` also have a role with these permissions.
-fn moderators(seed: &str, revision: i64, mods: &[&str], permissions: u64, general: Value) -> Value {
+pub fn moderators(
+    seed: &str,
+    revision: i64,
+    mods: &[&str],
+    permissions: u64,
+    general: Value,
+) -> Value {
     let assignments: Vec<_> = mods
         .iter()
         .map(|member| json!({"member":member,"generation":1,"roleIds":["mod"]}))
@@ -79,7 +95,7 @@ fn moderators(seed: &str, revision: i64, mods: &[&str], permissions: u64, genera
 }
 
 #[track_caller]
-fn sent(port: &mut Port, request: Value) -> Value {
+pub fn sent(port: &mut Port, request: Value) -> Value {
     let reply = port.send(request);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["replay"], false, "{reply}");
@@ -87,19 +103,19 @@ fn sent(port: &mut Port, request: Value) -> Value {
 }
 
 #[track_caller]
-fn repeated(port: &mut Port, request: Value) -> Value {
+pub fn repeated(port: &mut Port, request: Value) -> Value {
     let reply = port.send(request);
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["replay"], true, "{reply}");
     reply
 }
 
-fn ids(messages: &Value) -> Vec<&str> {
+pub fn ids(messages: &Value) -> Vec<&str> {
     let messages = messages.as_array().unwrap().iter();
     messages.map(|m| m["id"].as_str().unwrap()).collect()
 }
 
-fn row(db: &Database, channel: &str, seq: i64) -> Document {
+pub fn row(db: &Database, channel: &str, seq: i64) -> Document {
     let mut id = key();
     id.insert("channel", channel);
     id.insert("seq", seq);
@@ -110,7 +126,7 @@ fn row(db: &Database, channel: &str, seq: i64) -> Document {
         .unwrap()
 }
 
-fn deletions(db: &Database) -> Vec<Document> {
+pub fn deletions(db: &Database) -> Vec<Document> {
     db.collection::<Document>("audit")
         .find(doc! {"event":"message_deleted"})
         .run()
@@ -120,7 +136,7 @@ fn deletions(db: &Database) -> Vec<Document> {
 }
 
 /// Move everything a member did in every channel into the past.
-fn forget_limits(db: &Database) {
+pub fn forget_limits(db: &Database) {
     db.collection::<Document>("message_limits")
         .delete_many(doc! {})
         .run()
@@ -160,8 +176,11 @@ fn authors_edit_and_delete_their_own_messages() {
     assert_eq!(repeated(&mut other, repeat.clone())["message"], edited);
     let third = sent(&mut port, edit("ann", "general", "msg-1", "e2", "third"));
     assert_eq!(repeated(&mut other, repeat)["message"], third);
-    // The post's own retry returns the current text as well.
-    let post = say("ann", "general", "p1", "first draft");
+    // The post's own retry returns the current text as well, if the gateway asks
+    // for it. An older one expects what it sent, and no new field.
+    let mut post = say("ann", "general", "p1", "first draft");
+    assert_eq!(repeated(&mut port, post.clone())["message"], first);
+    post["current"] = json!(true);
     assert_eq!(repeated(&mut port, post)["message"], third);
 
     // One nonce is one request, whatever its kind.
@@ -363,7 +382,8 @@ fn replies_name_a_message_in_the_same_channel() {
     let fixture = Fixture::create();
     let mut port = community(&fixture);
     sent(&mut port, say("ann", "general", "p1", "question"));
-    let request = reply("bob", "general", "r1", "answer", "msg-1");
+    let mut request = reply("bob", "general", "r1", "answer", "msg-1");
+    request["current"] = json!(true);
     let answer = sent(&mut port, request.clone());
     assert_eq!(answer["replyTo"], "msg-1");
     assert!(answer.get("parentDeleted").is_none());
@@ -504,14 +524,14 @@ fn a_client_that_was_away_finds_every_change() {
 
     // Nothing changed yet. Old rows need none of the new fields.
     let newest = port.send(page("bob", "general"));
-    assert_eq!(newest["change"], 0);
+    assert_eq!(newest["change"], "0");
     assert_eq!(newest["nextBefore"], 81);
     let mut older = page("bob", "general");
     older["before"] = json!(81);
     let older = port.send(older);
     assert_eq!(ids(&older["messages"]).first(), Some(&"msg-31"));
-    assert_eq!(older["change"], 0);
-    let still = port.send(page_since("bob", "general", 0));
+    assert_eq!(older["change"], "0");
+    let still = port.send(page_since("bob", "general", "0"));
     assert_eq!(
         (&still["updated"], &still["deleted"], &still["reset"]),
         (&json!([]), &json!([]), &json!(false))
@@ -548,8 +568,9 @@ fn a_client_that_was_away_finds_every_change() {
     drop(port);
     let mut port = Port::start(&fixture);
     sign_in(&mut port, "-3");
-    let back = port.send(page_since("bob-3", "general", 0));
-    assert_eq!(back["change"], 6);
+    let back = port.send(page_since("bob-3", "general", "0"));
+    let at = |change| marker(&db, "general", change);
+    assert_eq!(back["change"], at(6));
     assert_eq!(back["reset"], false);
     assert_eq!(back["deleted"], json!(["msg-50", "msg-55", "msg-120"]));
     assert_eq!(ids(&back["updated"]), ["msg-40", "msg-60"]);
@@ -558,35 +579,44 @@ fn a_client_that_was_away_finds_every_change() {
     assert!(!ids(&back["messages"]).contains(&"msg-120"));
     assert_eq!(back["messages"].as_array().unwrap().len(), 50);
     // Only what came after the number that the client names.
-    let partly = port.send(page_since("bob-3", "general", 3));
+    let partly = port.send(page_since("bob-3", "general", at(3)));
     assert_eq!(partly["deleted"], json!(["msg-55", "msg-120"]));
     assert_eq!(ids(&partly["updated"]), ["msg-60"]);
-    let current = port.send(page_since("bob-3", "general", 6));
+    let current = port.send(page_since("bob-3", "general", at(6)));
     assert_eq!(current["updated"], json!([]));
     assert_eq!(current["deleted"], json!([]));
 
-    // A number that the host never gave, as after a restore, means starting
-    // again. So do too many changes, or too much text.
-    let unknown = port.send(page_since("bob-3", "general", 7));
-    assert_eq!(
-        (&unknown["reset"], &unknown["change"]),
-        (&json!(true), &json!(6))
-    );
+    // A change that is not in the log means starting again. So do too many
+    // changes, or too much text.
+    let other = marker(&db, "other", 1);
+    for unknown in [
+        at(6).replacen("6.", "7.", 1),
+        at(6).replacen("6.", "5.", 1),
+        // Channels do not share their changes.
+        other,
+    ] {
+        let unknown = port.send(page_since("bob-3", "general", unknown));
+        assert_eq!(unknown["reset"], true);
+        assert_eq!(unknown["change"], at(6));
+        assert_eq!(unknown["updated"], json!([]));
+        assert_eq!(unknown["deleted"], json!([]));
+    }
     let changes = db.collection::<Document>("message_changes");
     let add = |numbers: std::ops::RangeInclusive<i64>| {
         let rows = numbers.map(|change| {
             let mut id = key();
             id.insert("channel", "general");
             id.insert("change", change);
-            doc! {"_id":id,"seq":1 + change % 70,"kind":"update","createdAt":DateTime::now()}
+            doc! {"_id":id,"seq":1 + change % 70,"kind":"update",
+            "mark":mongodb::bson::oid::ObjectId::new(),"createdAt":DateTime::now()}
         });
         changes.insert_many(rows).run().checked();
     };
     add(7..=106);
-    let hundred = port.send(page_since("bob-3", "general", 6));
+    let hundred = port.send(page_since("bob-3", "general", at(6)));
     assert_eq!(hundred["reset"], false);
-    assert_eq!(hundred["change"], 106);
-    let more = port.send(page_since("bob-3", "general", 5));
+    assert_eq!(hundred["change"], at(106));
+    let more = port.send(page_since("bob-3", "general", at(5)));
     assert_eq!(more["reset"], true);
     assert_eq!(more["updated"], json!([]));
     assert_eq!(more["deleted"], json!([]));
@@ -597,16 +627,19 @@ fn a_client_that_was_away_finds_every_change() {
         )
         .run()
         .checked();
-    let large = port.send(page_since("bob-3", "general", 6));
+    let large = port.send(page_since("bob-3", "general", at(6)));
     assert_eq!(large["reset"], true);
 
     // An older page can bring the changes as well.
-    let mut both = page_since("bob-3", "general", 106);
+    let mut both = page_since("bob-3", "general", at(106));
     both["before"] = json!(50);
     assert_eq!(port.send(both)["reset"], false);
     let mut zero = page("bob-3", "general");
     zero["before"] = json!(0);
-    for bad in [zero, page_since("bob-3", "general", -1)] {
+    let mut number = page("bob-3", "general");
+    number["since"] = json!(1);
+    let [short, spelled] = ["8.0a", "00"].map(|bad| page_since("bob-3", "general", bad));
+    for bad in [zero, number, short, spelled] {
         port.reject(bad, "invalid");
     }
 }
@@ -718,6 +751,8 @@ fn deleting_a_message_withdraws_its_files() {
         port.send(delete("ann", "general", "msg-1", "d1"))["ok"],
         true
     );
+    let again = attachment_upload("ann", "general", "f1", "a.txt", "text/plain", "b25l");
+    port.reject(again, "denied");
     for seed in ["ann", "bob", "owner"] {
         port.reject(attachment_get(seed, &one), "denied");
         assert_eq!(port.send(attachment_get(seed, &two))["ok"], true);
@@ -779,7 +814,7 @@ fn concurrent_changes_agree() {
         assert_eq!(audited, usize::from(second["ok"] == true));
         forget_limits(&db);
     }
-    let seen = port.send(page_since("ann", "general", 0));
+    let seen = port.send(page_since("ann", "general", "0"));
     assert_eq!(seen["messages"], json!([]));
     // One number for each change, without gaps.
     let numbers = db
@@ -787,11 +822,11 @@ fn concurrent_changes_agree() {
         .count_documents(doc! {})
         .run()
         .checked();
-    assert_eq!(seen["change"], json!(numbers));
+    assert_eq!(seen["change"], marker(&db, "general", numbers as i64));
 }
 
-/// The deletion and a role change meet in the database: whichever commits
-/// second sees the other.
+/// Every check reads the roles and members as they are, also when another
+/// worker changed them.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_lost_permission_stops_a_deletion_on_the_other_worker() {
@@ -840,4 +875,458 @@ fn a_lost_permission_stops_a_deletion_on_the_other_worker() {
     other.reject(delete("bob-2", "general", "msg-2", "d2"), "unauthorized");
     assert_eq!(row(&db, "general", 2).get_str("content"), Ok("two"));
     assert_eq!(deletions(&db).len(), 1);
+}
+
+/// A database from before this version has neither collection. MongoDB creates
+/// them with the first rows, also when two workers write those at once.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_first_change_needs_no_preparation() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let mut other = Port::start(&fixture);
+    sign_in(&mut other, "-2");
+    sent(&mut port, say("ann", "general", "p1", "one"));
+    sent(&mut port, say("bob", "general", "p2", "two"));
+    for round in 0..4 {
+        for name in ["message_changes", "message_limits"] {
+            db.collection::<Document>(name).drop().run().checked();
+        }
+        check(&fixture, true);
+        assert_eq!(port.send(page("ann", "general"))["change"], "0");
+        let nonce = format!("e{round}");
+        let (first, second) = thread::scope(|scope| {
+            let port = &mut port;
+            let first = edit("ann", "general", "msg-1", &nonce, &nonce);
+            let first = scope.spawn(move || port.send(first));
+            let second = other.send(edit("bob-2", "general", "msg-2", &nonce, &nonce));
+            (first.join().unwrap(), second)
+        });
+        assert_eq!(first["message"]["content"], nonce.as_str(), "{first}");
+        assert_eq!(second["message"]["content"], nonce.as_str(), "{second}");
+        let seen = port.send(page_since("ann", "general", "0"));
+        assert_eq!(ids(&seen["updated"]), ["msg-1", "msg-2"]);
+        assert_eq!(seen["change"], marker(&db, "general", 2));
+    }
+}
+
+/// After a restore, the numbers pass the one that a client knew.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_restored_log_does_not_pass_for_the_old_one() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    let change = |port: &mut Port, nonce: &str| {
+        forget_limits(&db);
+        sent(port, edit("ann", "general", "msg-1", nonce, nonce));
+    };
+    for n in 1..=8 {
+        change(&mut port, &format!("before {n}").replace(' ', "-"));
+    }
+    let known = port.send(page("bob", "general"))["change"].clone();
+    let known = known.as_str().unwrap();
+    let old = marker(&db, "general", 3);
+
+    // Back to change 3, and then six new ones.
+    let changes = db.collection::<Document>("message_changes");
+    let later = doc! {"_id.channel":"general", "_id.change":{"$gt":3_i64}};
+    changes.delete_many(later).run().checked();
+    let missing = port.send(page_since("bob", "general", known));
+    assert_eq!(missing["reset"], true);
+    for n in 1..=6 {
+        change(&mut port, &format!("after-{n}"));
+    }
+    let passed = port.send(page_since("bob", "general", known));
+    assert_eq!(passed["reset"], true);
+    assert_eq!(passed["change"], marker(&db, "general", 9));
+    // What the backup held is still known.
+    assert_eq!(port.send(page_since("bob", "general", old))["reset"], false);
+}
+
+/// One page is one moment. The reads wait here while others change the channel.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_page_and_its_changes_are_one_snapshot() {
+    let fixture = Fixture::create();
+    let mut port = community(&fixture);
+    let mut other = Port::start(&fixture);
+    sign_in(&mut other, "-2");
+    sent(&mut port, say("ann", "general", "p1", "one"));
+    sent(&mut port, edit("ann", "general", "msg-1", "e1", "before"));
+    let before = port.send(page_since("bob", "general", "0"));
+    for (round, slow) in ["messages", "message_changes"].into_iter().enumerate() {
+        for skip in 0..3 {
+            fixture.fail_commands(
+                doc! {"skip":skip},
+                doc! {"failCommands":["find"], "namespace":format!("intercord.{slow}"),
+                "blockConnection":true, "blockTimeMS":700},
+            );
+            let nonce = format!("s{round}{skip}");
+            let during = thread::scope(|scope| {
+                let port = &mut port;
+                let held = scope.spawn(move || port.send(page_since("bob", "general", "0")));
+                thread::sleep(std::time::Duration::from_millis(350));
+                fixture.fail_commands("off", doc! {});
+                let text = other.send(edit("ann-2", "general", "msg-1", &nonce, "after"));
+                assert_eq!(text["ok"], true);
+                held.join().unwrap()
+            });
+            // The whole answer is from before the edit or from after it.
+            let text = during["messages"][0]["content"].as_str().unwrap();
+            assert_eq!(during["updated"][0]["content"], text);
+            assert_eq!(text == "before", during["change"] == before["change"]);
+            sent(
+                &mut port,
+                edit("ann", "general", "msg-1", &(nonce + "b"), "before"),
+            );
+            let log = fixture.database();
+            forget_limits(&log);
+            let extra = doc! {"_id.change":{"$gt":1_i64}};
+            log.collection::<Document>("message_changes")
+                .delete_many(extra)
+                .run()
+                .checked();
+        }
+    }
+}
+
+/// What a channel hides, and what holds no messages, takes no changes either.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn channels_without_readable_messages_refuse_every_action() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    sent(&mut port, edit("ann", "general", "msg-1", "e1", "edited"));
+    let (view, send, manage) = (1 << 10, 1 << 11, 1 << 13);
+    let requests = |seed: &str| {
+        [
+            page(seed, "general"),
+            edit(seed, "general", "msg-1", "e2", "late"),
+            // Not even an earlier request is confirmed.
+            edit(seed, "general", "msg-1", "e1", "edited"),
+            delete(seed, "general", "msg-1", "d1"),
+            reply(seed, "general", "r1", "answer", "msg-1"),
+        ]
+    };
+    let overwrite = |deny: i64| {
+        json!([{"type":"role","id":"everyone","generation":null,"allow":"0",
+            "deny":deny.to_string()}])
+    };
+    let hidden = moderators("owner", 1, &[BOB], manage, overwrite(view));
+    assert_eq!(port.send(hidden)["ok"], true);
+    for request in requests("ann").into_iter().chain(requests("bob")) {
+        port.reject(request, "denied");
+    }
+
+    // The author corrects and removes an announcement, and nobody else edits.
+    let channels = |kind: &str| {
+        let mut general = json!({"id":"general","name":"general","type":kind,"position":0});
+        if kind == "forum" {
+            general["forum"] = json!({"guidelines":"Be kind.",
+                "tags":[{"id":"bug","name":"Bug","required":false,"restricted":false}]});
+        }
+        json!([general, {"id":"other","name":"other","type":"text","position":1}])
+    };
+    let open = moderators("owner", 2, &[], manage, overwrite(send));
+    assert_eq!(port.send(open)["ok"], true);
+    let mut revision = 3;
+    let mut turn_into = |port: &mut Port, kind: &str| {
+        let reply = port.send(replace_channels("owner", revision, channels(kind)));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+        revision += 1;
+    };
+    turn_into(&mut port, "announcement");
+    sent(&mut port, edit("ann", "general", "msg-1", "e3", "news"));
+    port.reject(edit("bob", "general", "msg-1", "e3", "forged"), "denied");
+    port.reject(delete("bob", "general", "msg-1", "d3"), "denied");
+
+    for kind in ["forum", "voice", "category"] {
+        turn_into(&mut port, kind);
+        for request in requests("owner").into_iter().chain(requests("ann")) {
+            let op = request["op"].clone();
+            let reply = port.send(request);
+            assert_eq!(reply["error"], "denied", "{op} in {kind}");
+        }
+    }
+    assert_eq!(row(&db, "general", 1).get_str("content"), Ok("news"));
+    turn_into(&mut port, "announcement");
+    assert_eq!(
+        port.send(delete("ann", "general", "msg-1", "d4"))["ok"],
+        true
+    );
+}
+
+/// A hash confirms a guessed text, so no request keeps one for a deleted
+/// message, whoever deleted it.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn no_receipt_keeps_a_hash_of_a_deleted_text() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let hashed = || {
+        let nonces = db.collection::<Document>("nonces");
+        let rows = nonces.find(doc! {"hash":{"$exists":true}}).run().checked();
+        let mut found: Vec<_> = rows
+            .map(|row| {
+                let id = row.checked();
+                let id = id.get_document("_id").unwrap();
+                format!(
+                    "{}/{}",
+                    id.get_str("channel").unwrap(),
+                    id.get_str("nonce").unwrap()
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    for channel in ["general", "other"] {
+        sent(&mut port, say("ann", channel, "p1", "one"));
+        sent(&mut port, say("ann", channel, "p2", "two"));
+        sent(&mut port, edit("ann", channel, "msg-1", "e1", "first"));
+        sent(&mut port, edit("ann", channel, "msg-1", "e2", "second"));
+    }
+    // With and without the index that finds them.
+    assert_eq!(
+        port.send(delete("owner", "general", "msg-1", "d1"))["ok"],
+        true
+    );
+    db.collection::<Document>("nonces")
+        .drop_indexes()
+        .run()
+        .checked();
+    assert_eq!(port.send(delete("ann", "other", "msg-1", "d1"))["ok"], true);
+    assert_eq!(hashed(), ["general/p2", "other/p2"]);
+    // The requests are known, but their message is gone.
+    for channel in ["general", "other"] {
+        for request in [
+            say("ann", channel, "p1", "one"),
+            edit("ann", channel, "msg-1", "e1", "first"),
+            edit("ann", channel, "msg-1", "e2", "second"),
+        ] {
+            port.reject(request, "not_found");
+        }
+    }
+}
+
+/// The bytes of a file do not tell whether someone else has, or had, it here.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_deleted_file_leaves_nothing_to_find() {
+    for inline in [false, true] {
+        let fixture = Fixture::create();
+        let db = fixture.database();
+        let mut port = community(&fixture);
+        if inline {
+            drop(port);
+            let mut cmd = command(&fixture);
+            cmd.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
+            port = Port::start_configured(cmd, 8_388_608, 4);
+            sign_in(&mut port, "");
+        }
+        let upload = |seed: &str, nonce: &str| {
+            attachment_upload(
+                seed,
+                "general",
+                nonce,
+                "plans.txt",
+                "text/x-plans",
+                "c2VjcmV0",
+            )
+        };
+        let file = port.send(upload("ann", "f1"))["attachment"]["id"].clone();
+        let mut request = say("ann", "general", "p1", "");
+        request["attachments"] = json!([file]);
+        sent(&mut port, request);
+        // While the file is there, and after it is gone, Bob learns nothing.
+        for (nonce, seed) in [("f1", "bob"), ("f2", "ann")] {
+            assert_eq!(port.send(upload(seed, nonce))["replay"], false);
+        }
+        assert_eq!(
+            port.send(delete("ann", "general", "msg-1", "d1"))["ok"],
+            true
+        );
+        assert_eq!(port.send(upload("bob", "f3"))["replay"], false);
+        port.reject(upload("ann", "f1"), "denied");
+
+        let mut id = key();
+        id.insert("attachment", file.as_str().unwrap());
+        let left = db
+            .collection::<Document>("attachments")
+            .find_one(doc! {"_id":id})
+            .run()
+            .checked()
+            .unwrap();
+        let mut fields: Vec<_> = left.keys().map(String::as_str).collect();
+        fields.sort_unstable();
+        // The clean-up of object storage needs to know which object, whose it
+        // was and how large it is.
+        let object = [
+            "_id",
+            "author",
+            "channel",
+            "createdAt",
+            "revoked",
+            "sha256",
+            "size",
+            "storage",
+        ];
+        if inline {
+            assert_eq!(fields, ["_id", "revoked"]);
+        } else {
+            assert_eq!(fields, object);
+        }
+        let receipt = doc! {"_id.member":ANN, "_id.nonce":"f1"};
+        let receipts = db.collection::<Document>("attachment_nonces");
+        assert_eq!(receipts.count_documents(receipt).run().checked(), 0);
+    }
+}
+
+/// Deleted messages stay in the collection for good. Nobody pays for them.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn deleted_messages_do_not_slow_down_the_others() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    let now = DateTime::now().timestamp_millis();
+    let channel_key = |name: &str, value: mongodb::bson::Bson| {
+        let mut id = key();
+        id.insert("channel", "general");
+        id.insert(name, value);
+        id
+    };
+    // Sixty messages, then 3,000 deleted ones, and 3,000 receipts of Ann's.
+    let rows = (1_i64..=3_060).map(|seq| {
+        let id = channel_key("seq", seq.into());
+        let at = DateTime::from_millis(now - 100_000_000 + seq);
+        if seq > 60 {
+            return doc! {"_id":id, "deletedAt":at};
+        }
+        doc! {"_id":id, "author":ANN, "content":"text", "createdAt":at}
+    });
+    db.collection::<Document>("messages")
+        .insert_many(rows)
+        .run()
+        .checked();
+    let receipts = (1_i64..=3_000).map(|n| {
+        let mut id = channel_key("author", ANN.into());
+        id.insert("nonce", format!("old-{n}"));
+        doc! {"_id":id, "seq":n, "hash":"0".repeat(64)}
+    });
+    db.collection::<Document>("nonces")
+        .insert_many(receipts)
+        .run()
+        .checked();
+
+    // Without the indexes, as on a host that was only upgraded, the answers are
+    // the same.
+    let messages = db.collection::<Document>("messages");
+    let requests = || {
+        let mut older = page("bob", "general");
+        older["before"] = json!(11);
+        [
+            page("bob", "general"),
+            older,
+            history("bob"),
+            history_page("bob", None),
+            json!({"op":"channels","session":hash("bob")}),
+        ]
+    };
+    let with = requests().map(|request| port.send(request));
+    assert_eq!(ids(&with[0]["messages"]).last(), Some(&"msg-60"));
+    assert_eq!(with[0]["nextBefore"], 11);
+    assert_eq!(ids(&with[1]["messages"]).len(), 10);
+    assert_eq!(with[4]["channels"][0]["latestMessageId"], "msg-60");
+    let live = "_id.origin_1__id.community_1__id.channel_1__id.seq_-1";
+    let index = messages
+        .list_indexes()
+        .run()
+        .checked()
+        .map(Checked::checked)
+        .find(|index| index.options.as_ref().unwrap().name.as_deref() == Some(live))
+        .unwrap();
+    messages.drop_index(live).run().checked();
+    assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
+    assert_eq!(requests().map(|request| port.send(request)), with);
+    messages.create_index(index).run().checked();
+    assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
+
+    let reads = fixture.profiled_reads("messages", || {
+        assert_eq!(requests().map(|request| port.send(request)), with);
+    });
+    assert!(reads.len() >= 5);
+    for read in &reads {
+        let examined = ["keysExamined", "docsExamined"].map(|name| {
+            let count = read.get(name).unwrap();
+            count.as_i64().or(count.as_i32().map(i64::from)).unwrap()
+        });
+        assert!(examined.iter().all(|count| *count <= 120), "{read}");
+    }
+
+    // A deletion finds the message's receipts, not all of the author's.
+    fixture.profiled_reads("nonces", || {
+        assert_eq!(
+            port.send(delete("ann", "general", "msg-60", "d1"))["ok"],
+            true
+        );
+    });
+    let updates = fixture.profiled_updates("nonces");
+    assert_eq!(updates.len(), 1);
+    let examined = updates[0].get("keysExamined").unwrap();
+    let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
+    assert!(examined.unwrap() <= 5, "{}", updates[0]);
+    // A post after them takes the next number.
+    let next = sent(&mut port, say("bob", "general", "next", "text"));
+    assert_eq!(next["id"], "msg-3061");
+}
+
+/// Ten changes under a clock that was an hour ahead.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_clock_that_was_ahead_does_not_keep_the_limit() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "slow", "p1", "text"));
+    sent(&mut port, edit("ann", "slow", "msg-1", "e0", "text 0"));
+    let ahead = DateTime::from_millis(DateTime::now().timestamp_millis() + 36_000_000);
+    db.collection::<Document>("message_limits")
+        .update_many(
+            doc! {},
+            doc! {"$set":{"changes":vec![ahead; 10], "posts":[ahead]}},
+        )
+        .run()
+        .checked();
+    for n in 1..=10 {
+        sent(
+            &mut port,
+            edit(
+                "ann",
+                "slow",
+                "msg-1",
+                &format!("e{n}"),
+                &format!("text {n}"),
+            ),
+        );
+    }
+    // The real ten count now, and the reply says how long to wait.
+    let refused = port.send(edit("ann", "slow", "msg-1", "e11", "text 11"));
+    let (wait, slowmode) = rate_limited(&refused).unwrap();
+    assert!((1..=10_000).contains(&wait) && !slowmode, "{refused}");
+    // Slowmode still counts a post that was deleted, and names its hour.
+    forget_limits(&db);
+    assert_eq!(port.send(delete("ann", "slow", "msg-1", "d1"))["ok"], true);
+    let refused = port.send(say("ann", "slow", "p2", "again"));
+    let (wait, slowmode) = rate_limited(&refused).unwrap();
+    assert!(
+        (3_500_000..=3_600_000).contains(&wait) && slowmode,
+        "{refused}"
+    );
 }

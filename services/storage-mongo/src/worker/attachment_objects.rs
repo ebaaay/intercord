@@ -37,6 +37,16 @@ impl AttachmentObjects {
         Ok(self.root.join(format!("{}-{digest}.blob", self.scope)))
     }
 
+    /// Whether the directory holds any file of this community.
+    pub(super) fn any(&self) -> io::Result<bool> {
+        for file in fs::read_dir(&self.root)? {
+            if file?.file_name().to_string_lossy().starts_with(&self.scope) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn get(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
         if !(1..=attachment::MAX_BYTES).contains(&size) {
             return Err(invalid_object());
