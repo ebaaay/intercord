@@ -74,7 +74,7 @@ The gateway checks every field that the worker sends and refuses unknown ones, s
 
 The directory holds up to 5,000 active members, 250 roles and 200 channels, and one answer is at most 5 MiB. Joining is still limited to 256 members per community, because the lists for ownership transfer and timeouts are not paged yet.
 
-After each change of roles, channels or members, connected clients get an event without content on the live socket and ask again. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
+After each change of roles, channels or members, connected clients get an event without content on the live socket. Each waits a random one to two seconds and asks again, so that a large community does not ask all at once. The client accepts a gzip answer to this request only. Its size limit counts the unpacked bytes. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
 
 Two things can show up late or indirectly:
 
