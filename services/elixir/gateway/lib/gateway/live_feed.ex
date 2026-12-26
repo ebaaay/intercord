@@ -6,7 +6,7 @@ defmodule Intercord.Gateway.LiveFeed do
   """
   use GenServer
 
-  alias Intercord.Gateway.Retro
+  alias Intercord.Gateway.{Retro, VoiceLeases}
 
   @window 32
 
@@ -17,6 +17,9 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   def publish_catalog(origin, community) when is_binary(origin) and is_binary(community) do
+    if Process.whereis(VoiceLeases),
+      do: :ok = VoiceLeases.revoke_scope({origin, community})
+
     GenServer.cast(__MODULE__, {:publish, {:catalog, {origin, community}}, :update})
   end
 

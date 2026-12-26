@@ -1,10 +1,11 @@
 defmodule Intercord.Gateway.VoiceLeasesTest do
   use ExUnit.Case, async: false
 
-  alias Intercord.Gateway.VoiceLeases
+  alias Intercord.Gateway.{LiveFeed, VoiceLeases}
 
   setup do
     start_supervised!(VoiceLeases)
+    start_supervised!(LiveFeed)
     :ok
   end
 
@@ -30,5 +31,14 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert :ok = VoiceLeases.revoke_session(scope, "session-a")
     assert {:error, :expired} = VoiceLeases.lookup(scope, listen.token, "session-a", 1_001)
     assert {:error, :expired} = VoiceLeases.lookup(scope, publish.token, "session-a", 1_001)
+  end
+
+  test "catalog invalidation revokes every lease in its community scope" do
+    scope = {"https://intercord.test", "community"}
+    assert {:ok, lease} = VoiceLeases.admit(scope, "session-a", "m_member", "voice", "listen", 1_000)
+
+    LiveFeed.publish_catalog(elem(scope, 0), elem(scope, 1))
+
+    assert {:error, :expired} = VoiceLeases.lookup(scope, lease.token, "session-a", 1_001)
   end
 end

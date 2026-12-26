@@ -61,6 +61,8 @@ Voice channels are now accepted by the durable role aggregate and projected with
 
 The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. These routes issue no media endpoint or SFU credential yet.
 
+Any authenticated catalog invalidation synchronously revokes every voice lease in that community before the invalidation is published. This fail-closed boundary covers role, timeout, channel and membership changes until a dedicated SFU seat registry is connected.
+
 ## Failure and recovery
 
 The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection, discards the grant and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media.

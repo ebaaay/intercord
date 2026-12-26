@@ -34,6 +34,10 @@ defmodule Intercord.Gateway.VoiceLeases do
     GenServer.call(__MODULE__, {:revoke_session, scope, session})
   end
 
+  def revoke_scope(scope) do
+    GenServer.call(__MODULE__, {:revoke_scope, scope})
+  end
+
   @impl true
   def init(state), do: {:ok, state}
 
@@ -82,6 +86,11 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def handle_call({:revoke_session, scope, session}, _from, state) do
     state = Map.reject(state, fn {_token, lease} -> lease.scope == scope and lease.session == session end)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:revoke_scope, scope}, _from, state) do
+    state = Map.reject(state, fn {_token, lease} -> lease.scope == scope end)
     {:reply, :ok, state}
   end
 
