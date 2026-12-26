@@ -55,13 +55,95 @@ The SFU receives only a short-lived audience-bound room grant. It never receives
 
 The dedicated voice signaling endpoint is separate from `/v1/channels/{id}/live`. The existing channel socket remains content-free catalog invalidation and must not carry SDP, ICE, room controls or media secrets.
 
-The signaling codec is versioned and exact. A session opens a room request, receives one admission result, then exchanges bounded SDP and ICE messages with the gateway. The gateway forwards only validated messages to the SFU. Unknown fields, duplicate logical fields, oversized descriptions, arbitrary URLs and client-provided authorization decisions fail closed.
+Each message is one JSON object in one WebSocket text frame. Two strict decoders check it: `packages/protocol/voice.ts` for the client and `Intercord.Gateway.VoiceSignal` for the gateway. `packages/protocol/voice-signal-vectors.json` holds the frames that both test suites run. The decoders check wire shape only. They do not admit a member, issue a lease or select an SFU, and no socket uses them yet.
 
-The minimum control messages are `join`, `offer`, `answer`, `candidate`, `renew`, `leave`, `mute` and `error`. `mute` is a local sender-state hint and the SFU speaking indicator is derived from observed media activity. The protocol carries no message bodies or durable chat history.
+This section covers the client and the gateway. The protocol between the gateway and the SFU is separate.
 
-The shared `@intercord/protocol/voice` package provides the first versioned decoder for these messages. `join` carries only a channel ID and requested `listen` or `publish` seat. SDP and ICE text have fixed bounds, candidate data cannot contain URLs, and the decoder rejects unknown fields, duplicate JSON object keys, malformed versions, and client-provided grant or authorization fields. The decoder validates wire shape only. It does not admit a member, issue a lease or select an SFU.
+### Every message
 
-The private gateway has the same strict decoder boundary in `Intercord.Gateway.VoiceSignal`. It is ready for the dedicated signaling socket and keeps lease admission separate from wire parsing.
+| Field | Rule |
+| --- | --- |
+| `version` | `1`. Version 1 is audio only |
+| `seq` | `1` for the first message from a sender on a connection, then exactly one more each time. The two directions count separately |
+| `type` | One of the types below. Each belongs to one sender, except `candidate` |
+
+A decoder takes the expected sender and `seq`. It refuses unknown, missing or duplicate fields at any depth, a message from the wrong side, another version, any other `seq`, invalid UTF-8, unpaired surrogates, and integers written as `1.0` or `1e0`. The receiver closes the connection after the first refused message.
+
+Video needs a new version. The version in the `voiceChat` capability tells a client which one a host speaks, so a version 1 decoder never has to skip a field it does not know.
+
+### From the client
+
+| Type | Fields | Meaning |
+| --- | --- | --- |
+| `join` | `channel_id`, `seat` (`listen` or `publish`) | Ask for one seat. The first message |
+| `offer` | `sdp` | The media offer, or a new one for an ICE restart. Wait for the answer before sending another |
+| `candidate` | `candidate`, optional `sdp_mid` and `sdp_mline_index` | One ICE candidate |
+| `mute` | `muted` | Stop or resume sending |
+| `deafen` | `deafened` | Stop or resume receiving. A deafened seat also counts as muted |
+| `renew` | none | Extend the lease. The gateway authorizes the seat again |
+| `leave` | none | End the seat |
+
+A seat starts neither muted nor deafened. A client that wants to join muted sends `mute` directly after `join` and keeps its microphone track disabled. Unmuting never grants `SPEAK`.
+
+### From the gateway
+
+| Type | Fields | Meaning |
+| --- | --- | --- |
+| `ready` | `expires_in_ms`, `turn` | The seat is admitted, or its lease was renewed |
+| `answer` | `sdp` | The answer to the last offer |
+| `candidate` | as above | One ICE candidate of the SFU |
+| `participants` | `set`, `left` | Who is in the room |
+| `speaking` | `members` | Everyone speaking now, at most 17 member IDs. It replaces the previous list and comes from media the SFU observed |
+| `closed` | `reason` | The seat has ended. The last message |
+
+`expires_in_ms` is the time left on the lease, at most 60000. It is a duration so that a wrong client clock does not matter.
+
+`turn` has `urls`, `username`, `credential` and its own `expires_in_ms`, at most 600000. There are one to four different URLs in the exact form `turn:host:port?transport=udp`, `turn:host:port?transport=tcp` or `turns:host:port?transport=tcp`, where the host is a lowercase DNS name or an IPv4 address. The username is the ten-digit Unix expiry time, a colon and a random label. The label must not contain or be derived from the member, session, lease or seat ID. Each renewal brings new credentials, which the client uses for its next ICE restart.
+
+`participants` lists changes. The first one after the first `ready` has everyone in the room, including the receiver. `set` adds a participant or replaces its state, and `left` removes member IDs. Each list has at most 64 entries, a member appears once, and at least one list is not empty. An entry has exactly these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `member` | The host-local member ID. The member directory has the name |
+| `muted`, `deafened` | The current state. `deafened` is true only when `muted` is |
+| `slot` | The receive slot that carries this participant, `0` to `15`. `null` for the receiver and for listeners |
+
+A member has at most one seat in a room. Joining again from another device closes the first seat as `replaced`.
+
+| `closed` reason | Cause | What the client does |
+| --- | --- | --- |
+| `leave` | The client left | Nothing |
+| `session` | The member session ended | Sign in before joining |
+| `denied` | Admission or renewal was refused | Do not retry by itself |
+| `expired` | The lease ran out | May join again |
+| `authority` | A kick, timeout, role, channel or other catalog change | May join again once. Fresh admission decides |
+| `full` | The room has no free place | Do not retry by itself |
+| `replaced` | The member joined again elsewhere | Do not retry by itself |
+| `unavailable` | The SFU or TURN service was lost | May join again, with a growing delay |
+| `protocol` | The gateway refused a message | Do not retry by itself |
+
+There is no separate `error` message. Every failure that the client must know about ends the seat. If a renewal cannot be decided, the gateway sends nothing and the client may ask again until the lease expires.
+
+No message has a field for the bearer, the lease token, the room grant, the session binding or the seat ID. The gateway keeps the lease and passes the grant to the SFU itself.
+
+### Fixed receive slots
+
+Every offer has 17 audio sections: first the one that sends, inactive for a `listen` seat, then 16 receive slots in order. Slot `n` is section `n + 1`. The client uses one bundled transport. An ICE restart keeps the same sections.
+
+People join and leave without a new offer. The gateway names the slot in `participants` and the SFU sends that person's audio there. A participant keeps the slot until they leave, and then a later one may use it. So a room has at most 17 publishers. The next one is closed as `full` and is never admitted unheard. With listeners a room has at most 64 people.
+
+### Size limits
+
+| Limit | Bytes | Reason |
+| --- | --- | --- |
+| Description | 30208 | 4096 for the session part and 1536 for each of the 17 sections |
+| Candidate | 4096 | Must not contain `://` |
+| `sdp_mid` | 256 | |
+| Whole message | 61440 | Twice the description limit, because JSON escaping at most doubles it, and 1024 for the other fields |
+
+Desktop Chrome 159 made offers of 16.5 KB with one bundled transport and 18.6 KB without. Each receive slot took about 940 bytes. These offers had one local candidate for each transport. Relay candidates and later header extensions use the remaining room. The old limit of 16384 bytes was too small for 16 slots.
+
+The decoders do not read the SDP. The SFU must still check that it has only these audio sections.
 
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
