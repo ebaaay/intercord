@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.Member.Roles do
 
   alias Intercord.Gateway.{MemberGateway, MemberStore}
   alias Intercord.Gateway.Member.Fields
-  import MemberGateway, only: [authority_changed: 2, bearer: 1, body: 1]
+  import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
 
@@ -21,14 +21,14 @@ defmodule Intercord.Gateway.Member.Roles do
     end
   end
 
-  def dispatch(conn, config, "PUT", {:community, "/roles"}) do
+  def dispatch(conn, _, "PUT", {:community, "/roles"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- roles_command(fields, session),
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
-      authority_changed(config, %{revision: revision})
+      {:ok, %{revision: revision}}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
