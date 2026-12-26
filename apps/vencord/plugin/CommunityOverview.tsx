@@ -185,13 +185,13 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
             if (!latest) return refuse("You can no longer change these settings.");
             const mine = latest.revision === attempt.current.revision + 1 && same(latest, attempt.current.values);
             attempt.current = undefined;
-            if (latest.revision !== before.revision && !mine) return takeOver(before, latest);
+            if (!mine && (latest.revision !== before.revision || !same(latest, before))) return takeOver(before, latest);
             from = latest;
             setBase(latest);
             if (same(latest, sent)) return tell("These are the settings that the community has now.");
         }
         attempt.current ??= { id: crypto.randomUUID(), revision: from.revision, values: sent };
-        const result = await session.saveSettings(from.revision, sent, attempt.current.id)
+        const result = await session.saveSettings(from, sent, attempt.current.id)
             .catch(() => ({ state: "indeterminate" as const }));
         if (closed.current) return;
         if (result.state === "indeterminate") {

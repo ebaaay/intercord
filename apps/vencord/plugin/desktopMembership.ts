@@ -12,7 +12,7 @@ import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
-import { createSettings, type SettingsValues } from "./membershipSettings";
+import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
@@ -480,11 +480,11 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.readSettings(status.memberId);
         },
-        saveSettings(sender: Sender, visit: string, revision: number, values: SettingsValues, requestId: string) {
+        saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
             const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
-            return session.saveSettings(status.memberId, revision, values, requestId);
+            return session.saveSettings(status.memberId, before, values, requestId);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);

@@ -39,7 +39,7 @@ export const requests = [
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
     ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
     ["settings", "GET", base + "/settings"],
-    ["settings", "PUT", base + "/settings", { revision: 1, name: "Retro", description: null, direct: true, request_id: "r" }],
+    ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
     ["ownership", "GET", base + "/ownership"],
     ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],
     ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]

@@ -36,8 +36,8 @@ async function open({ read, save, sections, loaded } = {}, server = manager) {
     loaded?.(ui);
     const source = createSettingsSource({
         readSettings: async () => read ? read({ ...host }) : { ...host },
-        async saveSettings(revision, values, requestId) {
-            saves.push({ revision, values: { ...values }, requestId });
+        async saveSettings({ revision, ...from }, values, requestId) {
+            saves.push({ revision, from, values: { ...values }, requestId });
             const answer = save ? await save(saves.length) : { state: "saved", revision: revision + 1 };
             if (answer.state === "saved") Object.assign(host, values, { revision: answer.revision });
             return answer;
@@ -93,7 +93,7 @@ test("a save sends all values at the revision that was read, then the next one",
     await screen.type(INVITE, true);
     await screen.submit();
     assert.deepEqual(screen.saves.map(({ requestId: _id, ...rest }) => rest),
-        [{ revision: 4, values: { name: "Arcade 🎮", description: null, direct: false } }]);
+        [{ revision: 4, from: { name: "Retro Games", description: "Classic games", direct: true }, values: { name: "Arcade 🎮", description: null, direct: false } }]);
     assert.equal(screen.status(), "Saved.");
     assert.equal(screen.value(NAME), "Arcade 🎮");
     assert.equal(screen.bar(), undefined);
@@ -101,6 +101,7 @@ test("a save sends all values at the revision that was read, then the next one",
     await screen.type(NAME, "Second");
     await screen.submit();
     assert.equal(screen.saves[1].revision, 5);
+    assert.deepEqual(screen.saves[1].from, screen.saves[0].values);
     assert.notEqual(screen.saves[1].requestId, screen.saves[0].requestId);
 });
 
@@ -375,6 +376,19 @@ for (const arrived of [true, false]) {
     });
 }
 
+test("after a lost answer, a change that an operator made in the database is not undone", async () => {
+    const screen = await open({ save: () => ({ state: "indeterminate" }) });
+    await screen.type(NAME, "Arcade");
+    await screen.submit();
+    // Closed without raising the revision.
+    screen.host.direct = false;
+    await screen.type(NAME, "Arcade 2");
+    await screen.submit();
+    assert.equal(screen.saves.length, 1);
+    assert.match(screen.status(), /Someone else changed who can join first/);
+    assert.deepEqual([NAME, INVITE].map(screen.value), ["Arcade 2", true]);
+});
+
 test("losing the right or the session keeps the text to copy and lets the window close", async () => {
     for (const [state, message] of [["denied", /no longer change these settings, so this was not saved/], ["unauthorized", /session has ended/]]) {
         const screen = await open({ save: () => ({ state }) });
@@ -556,7 +570,7 @@ test("the desktop client reads and saves through its own session", async t => {
     };
     await native.observe(event, aliceVisit, "101", address);
     await assert.rejects(native.readSettings(event, aliceVisit), /No member session/);
-    assert.deepEqual(await native.saveSettings(event, aliceVisit, 0, stored, "r"), { state: "unauthorized" });
+    assert.deepEqual(await native.saveSettings(event, aliceVisit, stored, stored, "r"), { state: "unauthorized" });
     await native.signIn(event, aliceVisit, origin, id);
     await settled();
     await native.join(event, aliceVisit, origin, id);
@@ -565,8 +579,8 @@ test("the desktop client reads and saves through its own session", async t => {
     const read = await native.readSettings(event, aliceVisit);
     assert.deepEqual(read, { revision: 0, name: first.name, description: state.metadata.branding.description, direct: true });
     const change = { name: "Arcade", description: null, direct: false };
-    assert.deepEqual(await native.saveSettings(event, aliceVisit, 0, change, "one"), { state: "saved", revision: 1 });
+    assert.deepEqual(await native.saveSettings(event, aliceVisit, read, change, "one"), { state: "saved", revision: 1 });
     assert.equal((await native.community(event, address, aliceVisit)).name, "Arcade");
-    assert.deepEqual(await native.saveSettings(event, aliceVisit, 0, change, "two"), { state: "conflict" });
+    assert.deepEqual(await native.saveSettings(event, aliceVisit, read, change, "two"), { state: "conflict" });
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
 });
