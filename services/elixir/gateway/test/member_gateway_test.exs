@@ -10,6 +10,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     MemberHistory,
     MemberProof,
     MemberStore,
+    VoiceGrant,
     VoiceLeases
   }
 
@@ -66,7 +67,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  test "voice admission binds a short lease to the authenticated session and seat" do
+  test "voice admission binds a short lease to the authenticated session and seat", %{config: config} do
     token = random()
     session = sha(token)
     member = "m_" <> random()
@@ -111,6 +112,36 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert is_binary(response["lease"])
     assert is_integer(response["expires_at"])
 
+    grant =
+      post(
+        auth(token),
+        @community <> "/voice/grant",
+        Jason.encode!(%{lease: response["lease"]})
+      )
+      |> json_response(200)
+
+    assert grant["channel_id"] == "voice"
+    assert grant["seat"] == "publish"
+    assert grant["expires_at"] == response["expires_at"]
+    assert {:ok, verified} = VoiceGrant.verify(VoiceGrant.public_key(config), grant["grant"])
+
+    assert %{"member" => ^member, "channel_id" => "voice", "seat" => "publish"} = verified
+    assert verified["origin"] == @origin and verified["community"] == @id
+
+    # Neither the bearer nor the lease leaves the gateway inside the grant.
+    refute grant["grant"] |> String.split(".") |> Enum.at(1) |> Base.url_decode64!(padding: false) =~
+             ~r/#{token}|#{session}|#{response["lease"]}/
+
+    # The lease belongs to one session, and the body carries nothing else.
+    for {conn, body, status} <- [
+          {auth(random()), %{lease: response["lease"]}, 403},
+          {auth(token), %{lease: random()}, 403},
+          {auth(token), %{lease: response["lease"], seat: "publish"}, 403},
+          {request(), %{lease: response["lease"]}, 401}
+        ] do
+      assert post(conn, @community <> "/voice/grant", Jason.encode!(body)).status == status
+    end
+
     renew =
       Task.async(fn ->
         post(
@@ -131,6 +162,12 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              @community <> "/voice/lease",
              Jason.encode!(%{lease: response["lease"]})
            ).status == 204
+
+    assert post(
+             auth(token),
+             @community <> "/voice/grant",
+             Jason.encode!(%{lease: response["lease"]})
+           ).status == 403
   end
 
   test "voice renewal revokes a lease after its current capability is removed" do
