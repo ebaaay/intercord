@@ -403,6 +403,11 @@ impl<'a> Store<'a> {
             target_membership,
         )
         .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        // The caller checked the target's timeout in this snapshot. A timeout
+        // that commits meanwhile finds no consent to delete, so without this
+        // shared write both would commit and the consent would outlive the
+        // timeout. The same holds for a departure.
+        self.departure_fence(session)?;
         let result = self
             .db
             .collection::<Document>("ownership_consents")

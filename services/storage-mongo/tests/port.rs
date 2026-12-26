@@ -1,4 +1,6 @@
 #![cfg(target_os = "linux")]
+#[path = "port/consent_race.rs"]
+mod consent_race;
 #[path = "port/desktop.rs"]
 mod desktop;
 #[path = "port/fixture.rs"]
