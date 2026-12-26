@@ -166,6 +166,8 @@ Every offer has the same [17 audio sections](voice-chat.md): first the one that 
 
 The answer asks for discontinuous transmission (`usedtx=1`). A browser then sends about five small packets a second while its user is silent, not fifty. Most of a large room is silent most of the time.
 
+The SFU makes each seat's ICE name and password with the system's secure generator, for the first offer and for every restart.
+
 **Slots.** A publisher holds one slot at every other seat from `open` until the seat ends, whether they speak or not. A freed slot is silent at once and then stays empty for two seconds, so that late audio of the one who left is not heard under the next name. The slot that has been empty the longest is used first. A room has at most 16 publishers, so every listener has a slot for all of them. The wait never refuses a seat.
 
 ## Network
@@ -180,10 +182,12 @@ Media uses one configured UDP address, which must be private or loopback. The SF
 | Rooms with a seat | 32, configurable up to 1,024 |
 | Seats in one room | 64, and at most 16 of them publish. The 64 can be lowered |
 | Seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
-| Audio from one seat | 200 packets and 64,000 bytes per second, with a quarter of a second in a burst. The rest is dropped |
+| Audio from one seat | 100 packets and 15,000 bytes per second, with one second in a burst. The bytes include 52 for the headers of each packet. The rest is dropped |
 | Remote addresses of one seat | 8 for each ICE restart |
 | Audio streams of one seat | 16 that it really sends, over its whole life. Streams that an offer names do not count, because they are dropped |
 | Remembered seat IDs | 65,536. When full, the SFU says so in its log, refuses every `open` as `limit`, and closing an unknown ID also refuses every grant issued so far |
+
+The audio limit leaves room for Opus at 96 kbit/s, headers included. It is set so that 16 speakers at their limit fit into what the TURN server carries to one listener (`max-bps`, 250,000 bytes per second). Otherwise a few modified clients could cut off a room. In-band error correction (FEC) is part of the Opus bitrate and needs nothing extra. Redundant audio (RED) sends each frame twice. This version does not accept it, and adding it needs a new look at both limits.
 
 At most one `open` or `restart` is handled between two rounds of audio, however many arrive together. Media is never queued. If the network cannot take a packet, it is lost.
 
