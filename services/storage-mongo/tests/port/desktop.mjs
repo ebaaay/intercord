@@ -10,12 +10,53 @@ import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/desktopAcceptance.mjs";
-import { startIssuer } from "../../../identity/fixtures/issuer/acceptance.mjs";
+import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
 
 const host = "intercord.test";
 const loopback = "127.0.0.1";
 const id = "0194ad36-298f-7b7a-aee5-a860e50fef23";
+const community = "/v1/communities/" + id;
+const discordIds = ["810000000000000001", "810000000000000002"];
+
+// Everything the clients send to the host, before the proxy drops a header.
+// Phoenix has no other network input here, and its worker only hears from
+// Phoenix, so a secret missing from this list reached neither of them.
+const received = [];
+const credentials = new Set();
+let ended;
+
+function record(incoming) {
+    received.push(incoming.url, ...incoming.rawHeaders);
+    const chunks = [];
+    incoming.on("data", chunk => chunks.push(chunk));
+    incoming.on("end", () => received.push(Buffer.concat(chunks).toString()));
+    const { authorization } = incoming.headers;
+    if (authorization) credentials.add(authorization);
+    if (incoming.method === "DELETE" && incoming.url === community + "/membership/session") ended = authorization;
+}
+
+// Proofs and offers carry base64url JSON, so search their decoded parts too.
+function leaks(messages, secrets) {
+    const parts = messages.join("\n").match(/[\w-]{16,}/g).map(part => Buffer.from(part, "base64url").toString("latin1"));
+    const all = [...messages, ...parts].join("\n");
+    return [...secrets].some(secret => all.includes(secret));
+}
+
+function checkTraffic(secrets) {
+    assert.ok(secrets.size > 0);
+    for (const secret of secrets) {
+        assert.ok(leaks(["x." + Buffer.from(JSON.stringify({ secret })).toString("base64url") + ".x"], [secret]));
+    }
+    assert.ok(!leaks(received, secrets));
+    assert.ok(!received.some(text => /^(?:cookie|x-fixture-.*)$/i.test(text)));
+    const accounts = received.join("\n").matchAll(/"proof":"icp2\.([\w-]+)\.[\w-]{86}"/g).map(([, payload]) => {
+        const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+        assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
+        return claims.discord_id;
+    });
+    assert.deepEqual([...new Set(accounts)].sort(), discordIds);
+}
 
 // Phoenix's member plug requires its TLS proxy to set both headers. Never
 // forward a client-supplied authority, destination, or forwarding chain.
@@ -24,6 +65,7 @@ function proxy(port, incoming, outgoing) {
         outgoing.destroy();
         return;
     }
+    record(incoming);
     const headers = { host, "x-forwarded-proto": "https" };
     for (const name of ["authorization", "content-type", "content-length"]) {
         if (incoming.headers[name]) headers[name] = incoming.headers[name];
@@ -42,17 +84,36 @@ function proxy(port, incoming, outgoing) {
     incoming.pipe(upstream);
 }
 
-async function inspect(route, path) {
+async function open(route, path, headers = {}) {
     const req = get({
-        host: loopback, port: route.gatewayPort, servername: host, headers: { host },
+        host: loopback, port: route.gatewayPort, servername: host, headers: { host, ...headers },
         agent: false, ca: route.gatewayCA, path, signal: AbortSignal.timeout(6000)
     });
     const [response] = await once(req, "response");
+    return response;
+}
+
+async function inspect(route, path) {
+    const response = await open(route, path);
     const body = await json(response);
     assert.equal(response.headers["cache-control"], "no-store");
     if (response.statusCode === 503) return null;
     assert.equal(response.statusCode, 200);
     return body;
+}
+
+// Ask the host itself. Two sessions ended with the old worker and one signed
+// out just now. Only the other member's session may still be accepted.
+async function checkSessions(route) {
+    assert.ok(credentials.size === 4 && credentials.has(ended));
+    const accepted = [];
+    for (const authorization of [...credentials]) {
+        const response = await open(route, community + "/channels", { authorization });
+        response.resume();
+        if (response.statusCode === 200) accepted.push(authorization);
+        else assert.equal(response.statusCode, 401);
+    }
+    assert.ok(accepted.length === 1 && accepted[0] !== ended);
 }
 
 async function ready(route) {
@@ -61,11 +122,10 @@ async function ready(route) {
     });
     // This route pings the actual MemberStore port and validates its scope.
     const signal = AbortSignal.timeout(20_000);
-    const path = "/v1/communities/" + id;
-    let policy = await inspect(route, path);
+    let policy = await inspect(route, community);
     while (policy === null) {
         await delay(100, undefined, { signal });
-        policy = await inspect(route, path);
+        policy = await inspect(route, community);
     }
     assert.deepEqual(policy, {
         id, name: "Retro Games",
@@ -85,7 +145,7 @@ async function run() {
     let backend, issuer, desktop;
     const server = createServer(tls, (req, res) => proxy(backend, req, res));
     try {
-        issuer = await startIssuer();
+        issuer = await startDiscordIssuer();
         const options = { flag: "wx", mode: 0o400 };
         await writeFile("public", issuer.publicKey, options);
         await writeFile("admission", randomBytes(32), options);
@@ -104,7 +164,8 @@ async function run() {
             await ready(route);
             process.stdout.write("discovery\n");
             if (phase === "before") await desktop.beforeRestart();
-            else await desktop.afterRestart(route);
+            else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
+            checkTraffic(issuer.secrets);
             backend = undefined;
             process.stdout.write(phase + "\n");
         }

@@ -104,8 +104,8 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
     const members = [];
     const bridges = [];
     for (const actor of actors) {
-        // The separate synthetic browser is already authenticated by the
-        // issuer fixture. The native client never sees a browser cookie.
+        // The issuer fixture signs in at Discord's stand-in with a separate
+        // browser. The native client never sees a cookie, code or token.
         bridges.push(await loadDesktop({
             gateway, issuer: { ca: issuer.ca, port: issuer.port },
             pair: handle => issuer.pair(handle, actor)
@@ -141,7 +141,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
         },
-        async afterRestart({ gatewayCA: renewed }) {
+        async afterRestart({ gatewayCA: renewed, checkSessions }) {
             assert.ok(renewed);
             assert.equal(clients.length, 2);
             gateway.ca = renewed;
@@ -153,6 +153,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
             assert.equal(await clients[0].signOut(), true);
+            await checkSessions();
             assert.deepEqual(await clients[1].history(), messages);
             const content = "Synthetic desktop message after Alice signs out";
             const sent = await clients[1].send(content, randomUUID());
