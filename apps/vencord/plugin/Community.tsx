@@ -229,7 +229,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
                     : undefined} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} selected={channel.id} select={next => {
+                channels={server.channels} categories={server.categories} selected={channel.id} select={next => {
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);

@@ -84,6 +84,22 @@ async function client(native, slot, expectedMember) {
         assert.ok(server.channels.some(entry => entry.id === channel));
         return {
             memberId, directory, close,
+            // The live socket says only that something changed. Read again until it has arrived.
+            async watch(arrived) {
+                const key = randomUUID();
+                const deadline = Date.now() + 10_000;
+                let notice = await native.watchDirectory(event, key, visit, origin, id);
+                try {
+                    while (true) {
+                        assert.ok(notice !== "closed" && notice !== "revoked" && Date.now() < deadline, "Live directory " + notice);
+                        const seen = await directory();
+                        if (arrived(seen)) return seen;
+                        notice = await native.nextDirectoryUpdate(event, key);
+                    }
+                } finally {
+                    native.unwatchDirectory(event, key);
+                }
+            },
             async history() {
                 const page = await native.history(event, address, origin, id, channel, visit);
                 assert.equal(page.nextCursor, null);
@@ -128,9 +144,16 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
         async beforeRestart() {
             assert.equal(clients.length, 0);
             const nonce = randomUUID();
+            let joined;
             for (const [slot, native] of bridges.entries()) {
                 const c = await client(native, slot);
                 clients.push(c);
+                if (slot === 0) {
+                    // Alice stays connected while Bob joins.
+                    assert.equal((await c.directory()).members.length, 1);
+                    joined = c.watch(({ members: people }) => people.length === 2);
+                    joined.catch(() => {});
+                }
                 members.push(c.memberId);
                 const content = "Synthetic desktop message " + (slot + 1);
                 const sent = await c.send(content, nonce);
@@ -141,6 +164,17 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
                 messages.push(sent);
             }
             assert.equal(new Set(members).size, 2);
+            const [seen, other] = [await joined, await clients[1].directory()];
+            for (const { members: people, ownerId, roles, categories } of [seen, other]) {
+                assert.deepEqual(people.map(person => person.id), [...members].sort());
+                // Each ID is the account that signed in at Discord's stand-in.
+                assert.equal(new Set(people.map(person => person.discordId)).size, 2);
+                assert.ok(people.every(person => /^[1-9][0-9]{0,19}$/.test(person.discordId)));
+                assert.equal(ownerId, members[0]);
+                assert.deepEqual([roles.map(role => role.id), categories], [["everyone"], []]);
+            }
+            // Only the owner may change roles, so only the owner receives what they permit.
+            assert.deepEqual([seen, other].map(({ can, roles }) => [can.manageRoles, "permissions" in roles[0]]), [[true, true], [false, false]]);
             assert.notEqual(messages[0].id, messages[1].id);
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
