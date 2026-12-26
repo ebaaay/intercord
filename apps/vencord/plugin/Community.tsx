@@ -1204,6 +1204,15 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
         if (!canModerate) setArchived(false);
     }, [canModerate]);
     useEffect(() => {
+        // The server rejects these tags and the form no longer lets the user clear them.
+        const current = config?.tags ?? [];
+        setTag(old => current.some(item => item.id === old) ? old : "");
+        setTags(old => {
+            const usable = old.filter(id => current.some(item => item.id === id && (!item.restricted || canModerate)));
+            return usable.length === old.length ? old : usable;
+        });
+    }, [config, canModerate]);
+    useEffect(() => {
         if (!room.forumRefresh) return;
         room.forumRefresh.current = failedOnly => {
             reloadRef.current.current(failedOnly);

@@ -180,3 +180,27 @@ test("a late moderator response does not reopen a thread the user left", async (
     await ui.settle();
     assert.equal(forum.title(), "Thread 2");
 });
+
+test("a removed or newly restricted tag leaves the forum filter and draft", async () => {
+    const queries = [], posts = [];
+    const forum = await openForum({
+        forumList: async (...args) => { queries.push(args[5].tag); return page(); },
+        forumPost: async (...args) => { posts.push([...args[4].tags]); throw new Error("offline"); }
+    });
+    const { ui } = forum;
+    const boxes = () => ui.all(({ props }) => props.type === "checkbox").slice(0, -1);
+    forum.show(forumChannel([tag("bug"), tag("old"), tag("staff")]));
+    await forum.type("Filter by tag", "old");
+    for (const box of boxes()) box.props.onChange();
+    await ui.settle();
+    assert.equal(boxes().filter(({ props }) => props.checked).length, 3);
+
+    forum.show({ ...forumChannel([tag("bug"), { ...tag("staff"), restricted: true }]), canModerate: false });
+    await ui.settle();
+    assert.equal(ui.find("Filter by tag").props.value, "");
+    assert.deepEqual(queries.slice(-2), ["old", undefined]);
+    await forum.type("New thread title", "Title");
+    await forum.type("Starter message", "Content");
+    await forum.submit();
+    assert.deepEqual(posts, [["bug"]]);
+});
