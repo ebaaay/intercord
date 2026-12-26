@@ -19,6 +19,7 @@ defmodule Intercord.Gateway.MemberStore do
   @errors %{
     "unauthorized" => 401,
     "denied" => 403,
+    "banned" => :banned,
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422

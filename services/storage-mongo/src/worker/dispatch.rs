@@ -416,6 +416,8 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "ban",
+                "bans",
                 "editable_settings",
                 "forum_list",
                 "forum_post",
@@ -427,7 +429,9 @@ mod tests {
                 "history_page",
                 "kick",
                 "post",
+                "remove_timeout",
                 "timeouts",
+                "unban",
                 "update_settings",
                 "voice_admit"
             ]

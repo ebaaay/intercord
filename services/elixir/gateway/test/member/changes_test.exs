@@ -15,7 +15,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/roles"}, :ends_voice},
     {"PUT", {:community, "/settings"}, :keeps_voice},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+    {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
+    {"POST", {:community, "/bans"}, :ends_voice},
+    {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :ends_voice},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
@@ -85,6 +88,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        %{member: target, generation: 3, until: 1_800_000_000_000, revision: 1, retry: false}},
       {"POST", {:community, "/moderation/kicks"}, %{target: target, target_generation: 3, request_id: "k"},
        %{member: target, generation: 3, revision: 4, retry: false}},
+      {"POST", {:community, "/bans"}, %{target: target, request_id: "b"}, %{member: target, retry: false}},
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
        %{member: target, revision: 2, retry: false}}
     ]
@@ -135,6 +139,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"PUT", {:community, "/settings"},
        %{revision: 1, name: "Arcade", description: nil, direct: true, request_id: "r"}, [%{revision: 2, retry: false}],
        :told},
+      {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
+       [%{member: me, generation: 3, revision: 2, retry: false}], :told},
+      {"POST", {:community, "/bans/removals"}, %{target: me, request_id: "u"}, [%{member: me, retry: false}], :not_told},
       {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},

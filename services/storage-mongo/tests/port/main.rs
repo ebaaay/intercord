@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 mod access;
 mod attachments;
+mod bans;
 mod catalog;
 mod community_settings;
 mod consent_race;
@@ -24,6 +25,7 @@ mod roles;
 mod schema;
 mod sessions;
 mod support;
+mod timeout_removal;
 mod two_communities;
 mod voice;
 
