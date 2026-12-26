@@ -17,9 +17,11 @@ defmodule Intercord.Gateway.MemberGateway do
        `body/1`, and check every worker reply before returning it.
     3. In `query?/2`, return true only for routes that parse a query string.
        Every other request with one is refused before its origin is checked.
-    4. In `authority_change?/2`, return true for each route that can take rights
-       from a member, and finish that route with `authority_changed/2`. Voice
-       seats then end even if the worker's answer is lost.
+    4. In `changes/0`, list every route with a method other than GET. A route
+       that is not listed answers 404. Mark it `:ends_voice` if it can take
+       rights from a member, and finish it with `authority_changed/2`. Voice
+       seats then end even if the worker's answer is lost. Otherwise mark it
+       `:keeps_voice`. Add it to the table in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
     6. Put tests in `test/member/<name>_test.exs`, with a denied case.
 
@@ -53,8 +55,11 @@ defmodule Intercord.Gateway.MemberGateway do
   @doc "Whether the route takes a query string."
   @callback query?(method :: String.t(), path) :: boolean
 
-  @doc "Whether the route can take rights from a member."
-  @callback authority_change?(method :: String.t(), path) :: boolean
+  @doc """
+  Every route that is not a GET, and whether voice seats end when the worker's
+  answer to it is lost. `:id` stands for one path segment.
+  """
+  @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
@@ -110,30 +115,30 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   # The first path segment below the community names the feature.
-  defp feature({:community, ""}), do: Directory
+  defp feature({:community, ""}), do: {:ok, Directory}
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
-      ["", "channels" | _] -> Directory
-      ["", name | _] when name in ["forums", "threads"] -> Forum
-      ["", "moderation" | _] -> Moderation
-      ["", "roles" | _] -> Roles
-      ["", "voice" | _] -> Voice
-      ["", "attachments" | _] -> Attachments
-      ["", "ownership" | _] -> Ownership
-      _ -> nil
+      ["", "channels" | _] -> {:ok, Directory}
+      ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
+      ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "roles" | _] -> {:ok, Roles}
+      ["", "voice" | _] -> {:ok, Voice}
+      ["", "attachments" | _] -> {:ok, Attachments}
+      ["", "ownership" | _] -> {:ok, Ownership}
+      _ -> :error
     end
   end
 
-  defp feature("/.well-known/communities"), do: Directory
-  defp feature(_), do: Messages
+  defp feature("/.well-known/communities"), do: {:ok, Directory}
+  defp feature(_), do: {:ok, Messages}
 
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
-    module = feature(path)
-
-    if module && module.query?(method, path),
-      do: checked(conn, config, method, path),
-      else: {:error, 400}
+    with {:ok, module} <- feature(path), true <- module.query?(method, path) do
+      checked(conn, config, method, path)
+    else
+      _ -> {:error, 400}
+    end
   end
 
   defp route(_, config, "GET", "/health") do
@@ -149,20 +154,58 @@ defmodule Intercord.Gateway.MemberGateway do
   defp checked(conn, config, method, path) do
     if "https://" <> conn.host == config.origin and
          get_req_header(conn, "x-forwarded-proto") == ["https"] do
-      result = dispatch(conn, config, method, path)
-      if result == {:error, 503} and authority_change?(method, path), do: end_voice(config)
-      result
+      serve(conn, config, method, path, effect(method, path))
     else
       {:error, 404}
     end
   end
 
-  defp authority_change?("DELETE", {:community, "/membership"}), do: true
+  # A route that nobody classified is refused, so none can forget voice seats.
+  defp serve(_, _, _, _, nil), do: {:error, 404}
 
-  defp authority_change?(method, path) do
-    module = feature(path)
-    module != nil and module.authority_change?(method, path)
+  defp serve(conn, config, method, path, effect) do
+    result = dispatch(conn, config, method, path)
+    if result == {:error, 503} and effect != :keeps_voice, do: end_voice(config)
+    result
   end
+
+  defp effect("GET", _), do: :keeps_voice
+
+  defp effect(method, path) do
+    Enum.find_value(changes(path), fn {listed, route, effect} ->
+      if listed == method and matches?(route, path), do: effect
+    end)
+  end
+
+  defp changes({:community, "/membership" <> _}), do: membership_changes()
+
+  defp changes(path) do
+    case feature(path) do
+      {:ok, module} -> module.changes()
+      :error -> []
+    end
+  end
+
+  @doc "The sign-in routes of this file, listed as in `c:changes/0`."
+  def membership_changes do
+    [
+      {"POST", {:community, "/membership/resume"}, :keeps_voice},
+      {"POST", {:community, "/membership/join"}, :keeps_voice},
+      {"DELETE", {:community, "/membership/session"}, :keeps_voice},
+      {"DELETE", {:community, "/membership"}, :ends_voice}
+    ]
+  end
+
+  defp matches?({:community, route}, {:community, path}), do: matches?(route, path)
+
+  defp matches?(route, path) when is_binary(route) and is_binary(path) do
+    {route, path} = {String.split(route, "/"), String.split(path, "/")}
+
+    length(route) == length(path) and
+      Enum.all?(Enum.zip(route, path), fn {part, given} -> part in [":id", given] end)
+  end
+
+  defp matches?(_, _), do: false
 
   # The worker may have committed a change whose answer was lost, so nothing
   # is published. Voice seats must still not outlive a kick or timeout. A
@@ -227,8 +270,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp dispatch(conn, config, method, path) do
     case feature(path) do
-      nil -> {:error, 404}
-      module -> module.dispatch(conn, config, method, path)
+      {:ok, module} -> module.dispatch(conn, config, method, path)
+      :error -> {:error, 404}
     end
   end
 

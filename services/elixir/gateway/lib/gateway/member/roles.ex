@@ -41,8 +41,7 @@ defmodule Intercord.Gateway.Member.Roles do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?("PUT", {:community, "/roles"}), do: true
-  def authority_change?(_, _), do: false
+  def changes, do: [{"PUT", {:community, "/roles"}, :ends_voice}]
 
   defp roles_command(
          %{

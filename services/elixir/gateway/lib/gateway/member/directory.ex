@@ -94,8 +94,7 @@ defmodule Intercord.Gateway.Member.Directory do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?("PUT", {:community, "/channels"}), do: true
-  def authority_change?(_, _), do: false
+  def changes, do: [{"PUT", {:community, "/channels"}, :ends_voice}]
 
   defp directory_members(_session, %{"members" => members}) when is_list(members) do
     if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}

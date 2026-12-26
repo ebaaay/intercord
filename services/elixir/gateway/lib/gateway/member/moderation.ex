@@ -64,9 +64,12 @@ defmodule Intercord.Gateway.Member.Moderation do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?("POST", {:community, "/moderation/timeouts"}), do: true
-  def authority_change?("POST", {:community, "/moderation/kicks"}), do: true
-  def authority_change?(_, _), do: false
+  def changes do
+    [
+      {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+      {"POST", {:community, "/moderation/kicks"}, :ends_voice}
+    ]
+  end
 
   defp timeout_command(
          %{

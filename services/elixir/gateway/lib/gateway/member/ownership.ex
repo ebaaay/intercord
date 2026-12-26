@@ -62,8 +62,12 @@ defmodule Intercord.Gateway.Member.Ownership do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?("POST", {:community, "/ownership/transfer"}), do: true
-  def authority_change?(_, _), do: false
+  def changes do
+    [
+      {"POST", {:community, "/ownership/transfer"}, :ends_voice},
+      {"POST", {:community, "/ownership/consent"}, :keeps_voice}
+    ]
+  end
 
   defp consent_command(%{"revision" => revision} = fields, session)
        when map_size(fields) == 1 and is_integer(revision) and revision in 0..@max_revision,

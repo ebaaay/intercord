@@ -74,7 +74,7 @@ defmodule Intercord.Gateway.Member.Messages do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?(_, _), do: false
+  def changes, do: [{"POST", "/v1/channels/:id/messages", :keeps_voice}]
 
   defp post_message(conn, channel) do
     # Resolve the author before reading content. The worker rechecks the

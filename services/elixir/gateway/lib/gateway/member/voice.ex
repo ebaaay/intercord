@@ -77,7 +77,14 @@ defmodule Intercord.Gateway.Member.Voice do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?(_, _), do: false
+  def changes do
+    [
+      {"POST", {:community, "/voice/admit"}, :keeps_voice},
+      {"POST", {:community, "/voice/grant"}, :keeps_voice},
+      {"POST", {:community, "/voice/renew"}, :keeps_voice},
+      {"DELETE", {:community, "/voice/lease"}, :keeps_voice}
+    ]
+  end
 
   defp valid_voice_id?(value) when is_binary(value),
     do: Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)

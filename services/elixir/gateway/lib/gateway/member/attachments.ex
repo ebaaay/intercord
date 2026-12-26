@@ -42,7 +42,7 @@ defmodule Intercord.Gateway.Member.Attachments do
   def query?(_, _), do: false
 
   @impl true
-  def authority_change?(_, _), do: false
+  def changes, do: [{"POST", {:community, "/attachments"}, :keeps_voice}]
 
   defp attachment_upload_command(fields, session) when is_map(fields) and map_size(fields) in [5, 6] do
     with %{"channel" => channel, "nonce" => nonce, "filename" => filename,
