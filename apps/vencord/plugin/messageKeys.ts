@@ -65,7 +65,7 @@ function swallowHeldEscape(window: Window) {
     window.addEventListener("blur", release);
 }
 
-const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
+export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {

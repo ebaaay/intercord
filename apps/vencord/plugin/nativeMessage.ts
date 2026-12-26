@@ -11,6 +11,7 @@ interface RowProps {
         buttons: ReactNode;
         reply?: ReactNode;
         editor?: ReactNode;
+        describedBy?: string;
     };
 }
 
@@ -37,7 +38,12 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
         },
         {
             match: /(onFocus:\i,onBlur:\i,)(onContextMenu:\i,onKeyDown:\i,onClick:\i)(?=,compact:\i,contentOnly:)/,
-            replace: "$1...icLocal?{tabIndex:0}:{$2}"
+            replace: '$1...icLocal?{"aria-describedby":icLocal.describedBy}:{$2}'
+        },
+        {
+            // The local list item also holds the date and attachments, so the native one becomes a plain box.
+            match: /"li",\{id:(\i),className:(\i\.\i),"aria-setsize":-1,/,
+            replace: 'icLocal?"div":"li",{id:$1,className:$2,"aria-setsize":icLocal?void 0:-1,'
         },
         {
             // Bypass Discord's reference lookup and jump handlers for local quotes.

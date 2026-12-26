@@ -15,6 +15,21 @@
     outline-offset: -2px;
 }
 
+/* Read by screen readers only. */
+.ic-announcements {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* Focus moves here when a view opens. It is a heading, not a control. */
+.ic-community :is(h1, h2)[tabindex="-1"]:focus {
+    outline: none;
+}
+
 .ic-ellipsis {
     overflow: hidden;
     white-space: nowrap;
