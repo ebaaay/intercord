@@ -9,6 +9,7 @@ let render: Render | undefined;
 export function bindSidebar(method: Render) {
     render = method;
 }
+export const sidebarBound = () => !!render;
 
 interface Props {
     guildId: string;

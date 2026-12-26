@@ -6,10 +6,11 @@ import WebSocket from "ws";
 
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
-import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender, type VoiceGrant, type VoiceLease } from "./desktopMembership";
+import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
+import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import { parseAddress } from "./protocol";
 import { record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
