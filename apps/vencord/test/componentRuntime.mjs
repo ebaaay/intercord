@@ -19,8 +19,9 @@ const empty = () => null;
 const children = props => props.children ?? null;
 
 // Enough of React to mount the real components: state per position and key,
-// effects with dependencies, and cleanup on unmount. No DOM is involved.
-export function createRuntime() {
+// effects with dependencies, and cleanup on unmount. No DOM is involved, unless a
+// test passes `commit` to supply elements for refs before the effects run.
+export function createRuntime({ commit = () => {}, globals: extra } = {}) {
     const instances = new Map();
     let current, root, tree, dirty = false;
 
@@ -64,7 +65,7 @@ export function createRuntime() {
         if (Array.isArray(node)) return node.map((child, index) => expand(child, path + "/" + (child?.key ?? index), seen, effects));
         if (!node?.type) return node;
         if (typeof node.type !== "function") {
-            return { type: node.type, props: node.props, children: expand(node.props.children, path + "/" + node.type, seen, effects) };
+            return { type: node.type, key: node.key, props: node.props, children: expand(node.props.children, path + "/" + node.type, seen, effects) };
         }
         const id = path + "/" + node.type.name + ":" + (node.key ?? "");
         seen.add(id);
@@ -86,6 +87,7 @@ export function createRuntime() {
                 instances.delete(id);
                 for (const state of slots) state.cleanup?.();
             }
+            commit(tree, all);
             for (const effect of effects) effect();
         }
     }
@@ -132,13 +134,13 @@ export function createRuntime() {
                 classes: (...names) => names.filter(Boolean).join(" "), ReactDOM: { createPortal: node => node }, Tooltip: empty,
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
-                GuildSidebar: empty, MemberList: empty, ...overrides
+                GuildSidebar: empty, MemberList: empty, React: { createElement, Fragment: children }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
                 document, crypto, Error, window: { innerWidth: 500 },
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
-                React: { createElement, Fragment: children }
+                React: { createElement, Fragment: children }, ...extra
             };
             return createLoader({ host, globals, modules })(file, names);
         }
