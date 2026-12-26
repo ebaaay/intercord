@@ -13,6 +13,8 @@ const lifetime = 120_000;
 // others' share. Together the two limits bound the whole service.
 export const destinationLimit = 16;
 export const destinationCapacity = 64;
+// Discord limits this service as a whole. One code must not use that up.
+const exchangeLimit = 5;
 const nativeStart = "/v1/native/attempts";
 const nativeCancel = "/v1/native/cancel";
 const nativeRedeem = "/v1/native/redeem";
@@ -215,7 +217,7 @@ export function createIntercordIssuer(options) {
                 return deny(503);
             }
             const a = {
-                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent,
+                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent, exchanges: 0,
                 deadline: ms + lifetime, until: performance.now() + lifetime
             };
             a.cancel = () => retire(a);
@@ -359,5 +361,14 @@ export function createIntercordIssuer(options) {
         return Number.isFinite(clock()) ? handles.get(handle)?.destination : undefined;
     }
 
-    return Object.freeze({ handler, publicKey, dispose, destinations, locate });
+    // Count one Discord exchange against a live, unclaimed pairing code.
+    function spend(handle) {
+        if (!locate(handle)) return false;
+        const a = handles.get(handle);
+        if (a.exchanges >= exchangeLimit) return false;
+        a.exchanges++;
+        return true;
+    }
+
+    return Object.freeze({ handler, publicKey, dispose, destinations, locate, spend });
 }

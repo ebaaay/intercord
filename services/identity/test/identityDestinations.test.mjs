@@ -233,6 +233,31 @@ test("destinations: switching communities ends the first sign-in, even with its 
     assert.equal((await a.redeem()).body, '{"state":"pending"}');
 });
 
+test("destinations: one pairing code allows five Discord exchanges, and none once it is cancelled", async t => {
+    const s = await run(t, listed(retro, chess));
+    const [a, b, c] = [await s.begin(retro), await s.begin(retro), await s.begin(chess)];
+    const members = [];
+    for (let i = 0; i < 8; i++) members.push(await s.prompt(a.handle, "alice"));
+    // Together, so that a count taken after a request would let more through.
+    const results = await Promise.all(members.map(member => member.page(member.path)));
+    assert.equal(results.filter(result => result.location === "/pair").length, 5);
+    assert.equal(results.filter(result => result.location === "/failed").length, 3);
+    const late = await s.prompt(a.handle, "alice");
+    assert.equal((await late.page(late.path)).location, "/failed");
+    assert.ok(!late.jar.has(identityCookie) && s.peer.stats.grant === 5 && s.peer.stats.profile === 5);
+
+    const cancelled = await s.prompt(b.handle, "alice");
+    assert.equal((await s.native("cancel", { request_id: b.request_id, verifier: b.verifier })).status, 200);
+    assert.equal((await cancelled.page(cancelled.path)).location, "/failed");
+    assert.equal(s.peer.stats.grant, 5);
+
+    // The code still completes for its person, and other codes are unaffected.
+    const signedIn = members[results.findIndex(result => result.location === "/pair")];
+    assert.equal((await s.finish(signedIn, a)).result.origin, retro.origin);
+    assert.equal((await s.finish(await s.login(c.handle, "bob"), c)).result.origin, chess.origin);
+    assert.equal(s.peer.stats.grant, 6);
+});
+
 test("destinations: an unknown destination is refused before Discord and the list stays private", async t => {
     const s = await run(t, listed(retro, chess));
     const quiet = result => assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, "Retro", "Chess"]

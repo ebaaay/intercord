@@ -22,6 +22,7 @@ With one destination, the browser flow above is unchanged. With two or more, `/p
 - **Crossed destinations.** A code, browser session, approval, OAuth state or verifier from one destination is refused for any other. To use another community, sign out first, or enter its code before Discord returns. Entering another code ends the earlier sign-in. After Discord, a crossed code gets only `Sign-in unavailable.`, and the signed-in page says to sign out first.
 - **Proofs.** Each names one `aud` and `community_id`. The host must refuse any other, and the gateway does.
 - **Limits.** Each destination has room for 64 native attempts and 64 browser sessions, so a full one does not use the others' share. The whole service holds at most 1,024 of each. The 64-connection limit is shared by all destinations. The service has no per-client rate limit, so the ingress must provide one.
+- **Discord's request allowance.** Discord limits this service as a whole, so all destinations share one allowance, and heavy use of one can slow or stop sign-in for the others. With two or more destinations, one pairing code allows five returns from Discord, including cancelled ones. After that, or once the code is used, cancelled or expired, a sign-in started with it is refused before the service contacts Discord. Someone can still request new codes, and with a single destination sign-in starts without a code, so this cap does not replace the ingress limit.
 
 ### Member IDs
 
