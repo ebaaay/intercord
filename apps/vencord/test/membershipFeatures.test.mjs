@@ -1,16 +1,24 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import https from "node:https";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
+import { address, aliceVisit, fixture, native } from "./desktopFixture.mjs";
+import { refusedLivePaths } from "./membershipRequestCases.mjs";
+
 const hooks = registerHooks({
     resolve(specifier, context, next) {
+        // This copy of the core hands the voice feature's session to the test.
+        if (context.parentURL?.endsWith("?capture") && specifier === "./membershipVoice") {
+            return next("data:text/javascript,export function createVoice(session) { globalThis.testFeature = session; return {}; }");
+        }
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
-const { memberRequests } = await import("../plugin/membershipRequests.ts");
+const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
 const { ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } = await import("../plugin/chat.ts");
 hooks.deregister();
 
@@ -20,9 +28,9 @@ const visit = "00000000-0000-4000-8000-000000000001";
 
 // A signed-in session on an injected transport. reply answers each request made
 // after sign-in, and can throw what the transport throws.
-async function signedIn(reply) {
+async function signedIn(reply, watch = () => assert.fail("Unexpected live socket"), create = createDesktopMembership) {
     const requests = [], sender = new EventEmitter();
-    const membership = createDesktopMembership({
+    const membership = create({
         anonymous: { discover: async () => ({ domain: "intercord.test", origin, id, name: "Retro", membership: { version: 1, direct: true } }) },
         connect: () => assert.fail("Unexpected anonymous request"),
         configured: () => true,
@@ -35,9 +43,9 @@ async function signedIn(reply) {
             }
             assert.equal(request.credential, credential);
             requests.push([request.method, request.path, request.body, request.limit]);
-            return reply(request);
+            return reply(request, signal);
         },
-        watch: () => assert.fail("Unexpected live socket")
+        watch
     });
     assert.equal((await membership.observe({ sender }, visit, "101", "intercord.test/retro")).state, "ready");
     membership.action(sender, visit, "resume", origin, id);
@@ -183,14 +191,179 @@ test("ownership and moderation send only their own fields with the generation th
     ]);
 });
 
-test("a request missing from the feature's own table ends the session before the bearer is used", async () => {
-    const { requests, call, state } = await signedIn(() => undefined);
-    const rules = memberRequests.voice.splice(0);
-    try {
-        await assert.rejects(call("voiceLeave", lease), /Unsupported member request/);
-    } finally {
-        memberRequests.voice.push(...rules);
+test("overlapping voice admission is refused and values that only look like text end nothing", async () => {
+    const expires_at = Date.now() + 60_000, held = Promise.withResolvers();
+    let sent = 0;
+    const { requests, call, state } = await signedIn(() => sent++ ? {} : held.promise);
+    const pending = call("voiceAdmit", "voice", "listen");
+    await assert.rejects(call("voiceAdmit", "voice", "listen"), /Voice admission already in progress/);
+    held.resolve({ version: 1, lease: lease.lease, channel_id: "voice", seat: "listen", expires_at });
+    await pending;
+    assert.equal(requests.length, 1);
+    // A one-item array passes a bare regular expression check.
+    await assert.rejects(call("voiceAdmit", ["voice"], "listen"), /Invalid voice admission request/);
+    for (const name of ["voiceRenew", "voiceGrant"]) {
+        await assert.rejects(call(name, { ...lease, channelId: ["voice"] }), /Invalid voice lease/);
+    }
+    for (const name of ["voiceRenew", "voiceGrant", "voiceLeave"]) {
+        await assert.rejects(call(name, { ...lease, lease: [lease.lease] }), /Invalid voice lease/);
+    }
+    assert.equal(requests.length, 1);
+    assert.equal(state(), "active");
+});
+
+test("a revoked session is ended by the owner channel read", async () => {
+    const { requests, call, state } = await signedIn(fail(new UnauthorizedResponse()));
+    await assert.rejects(call("ownerChannels"), UnauthorizedResponse);
+    assert.equal(state(), "disconnected");
+    await assert.rejects(call("ownerChannels"), /No member session/);
+    assert.equal(requests.length, 1);
+});
+
+test("a feature request ends after five seconds or as soon as the visit closes", async t => {
+    const timers = [];
+    t.mock.method(AbortSignal, "timeout", ms => {
+        const controller = new AbortController();
+        timers.push({ ms, controller });
+        return controller.signal;
+    });
+    const hang = (_request, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    const slow = await signedIn(hang);
+    timers.length = 0;
+    const late = assert.rejects(slow.call("voiceLeave", lease), error => error.cause?.message === "too slow");
+    assert.deepEqual(timers.map(({ ms }) => ms), [5000]);
+    timers[0].controller.abort(new Error("too slow"));
+    await late;
+    assert.equal(slow.state(), "active");
+
+    let sent;
+    const closed = await signedIn((request, signal) => { sent = signal; return hang(request, signal); });
+    const cancelled = assert.rejects(closed.call("voiceLeave", lease), /Voice lease release failed/);
+    assert.equal(sent.aborted, false);
+    closed.call("close");
+    assert.equal(sent.aborted, true);
+    await cancelled;
+});
+
+async function captured() {
+    const session = await signedIn(() => undefined, undefined, createCaptured);
+    const feature = globalThis.testFeature;
+    delete globalThis.testFeature;
+    return { ...session, feature };
+}
+
+test("a feature session carries no bearer and refuses requests outside its own table", async () => {
+    const body = { lease: lease.lease };
+    const { requests, feature, state } = await captured();
+    assert.deepEqual(Object.keys(feature).sort(), ["base", "currentMember", "id", "origin", "send", "status", "stop"]);
+    await feature.send({ method: "POST", path: base + "/voice/renew", body, credential: "forged", signal: null });
+    assert.deepEqual(requests, [["POST", base + "/voice/renew", body, undefined]]);
+    assert.equal(state(), "active");
+    for (const request of [
+        { method: "GET", path: base + "/ownership" },
+        { method: "GET", path: base + "/channels" },
+        { method: "POST", path: "/v1/communities/other/voice/renew", body },
+        { method: "POST", path: origin + base + "/voice/renew", body },
+        { method: "DELETE", path: base + "/voice/renew", body }
+    ]) {
+        const refused = await captured();
+        assert.throws(() => refused.feature.send(request), /Unsupported member request/);
+        assert.equal(refused.requests.length, 0);
+        assert.equal(refused.state(), "disconnected");
+    }
+});
+
+test("a feature call for another member ends the session", async () => {
+    const { feature, state } = await captured();
+    assert.equal(feature.currentMember(alice), true);
+    assert.equal(state(), "active");
+    assert.equal(feature.currentMember(bob), false);
+    assert.equal(state(), "expired");
+});
+
+const member = n => "m_" + String(n).padStart(43, "0");
+const listed = count => Array.from({ length: count }, (_, n) => ({ member: member(n), generation: 1 }));
+
+test("moderation lists are limited to 256 rows before any row is read", async () => {
+    const full = await signedIn(() => ({ members: listed(256), timeouts: listed(256).map(row => ({ ...row, until: 5, revision: 0 })) }));
+    const state = await full.call("timeouts");
+    assert.deepEqual([state.members.length, state.timeouts.length], [256, 256]);
+    const unread = Array.from({ length: 257 });
+    Object.defineProperty(unread, 0, { get: () => assert.fail("Row was read") });
+    for (const reply of [{ members: listed(257), timeouts: [] }, { members: unread, timeouts: [] }, { members: [], timeouts: unread }]) {
+        const { call } = await signedIn(() => reply);
+        await assert.rejects(call("timeouts"), error => error.cause?.message === "Invalid member timeout state");
+    }
+});
+
+test("a timeout lasts between one second and 28 days", async () => {
+    const { requests, call } = await signedIn(({ method, body }) => method === "GET" ? { members: [{ member: bob, generation: 1 }], timeouts: [] } :
+        { member_id: bob, target_generation: 1, until: body.duration_seconds, revision: 0, retry: false });
+    for (const duration of [0, -1, 1.5, NaN, "60", 2_419_201]) {
+        await assert.rejects(call("applyTimeout", bob, duration, "r"), /Invalid member timeout/);
     }
     assert.equal(requests.length, 0);
-    assert.equal(state(), "disconnected");
+    for (const duration of [1, 2_419_200]) assert.equal((await call("applyTimeout", bob, duration, "r")).until, duration);
+});
+
+test("only the 32 newest unconfirmed kicks keep the generation they named", async () => {
+    let offline = true;
+    const { requests, call } = await signedIn(({ method }) => {
+        if (method === "GET") return { members: [{ member: bob, generation: 7 }], timeouts: [] };
+        if (offline) throw new Error("offline");
+        return { member_id: bob, target_generation: 7, revision: 8, retry: true };
+    });
+    for (let n = 0; n < 33; n++) await assert.rejects(call("kickMember", bob, "r-" + n), /Member kick failed/);
+    offline = false;
+    for (const [requestId, methods] of [["r-1", ["POST"]], ["r-32", ["POST"]], ["r-0", ["GET", "POST"]]]) {
+        requests.length = 0;
+        await call("kickMember", bob, requestId);
+        assert.deepEqual(requests.map(([method]) => method), methods, requestId);
+    }
+});
+
+test("the live socket opens only for the session's own community", async () => {
+    const opened = [], live = base + "/channels/live";
+    const { requests, call, state } = await signedIn(() => undefined, (target, path, token) => {
+        opened.push([target, path, token]);
+        return { send() {}, close() {} };
+    });
+    for (const path of refusedLivePaths) assert.throws(() => call("watch", path, {}), /Unsupported live path/, String(path));
+    assert.deepEqual(opened, []);
+    assert.equal(state(), "active");
+    call("watch", live, {});
+    call("watch", live + "?epoch=boot-1&seq=4", {});
+    assert.deepEqual(opened, [[origin, live, credential], [origin, live + "?epoch=boot-1&seq=4", credential]]);
+    assert.equal(requests.length, 0);
+});
+
+test("watchDirectory sends no bearer for a community the visit did not join", async t => {
+    fixture(t);
+    const event = { sender: new EventEmitter() };
+    const settle = async () => {
+        while ((await native.status(event, aliceVisit)).state === "pending") await setImmediate();
+        return (await native.status(event, aliceVisit)).state;
+    };
+    await native.observe(event, aliceVisit, "101", address);
+    await native.signIn(event, aliceVisit, origin, id);
+    assert.equal(await settle(), "inactive");
+    await native.join(event, aliceVisit, origin, id);
+    assert.equal(await settle(), "active");
+    const sockets = [];
+    t.mock.method(https, "request", ({ path, headers }) => {
+        sockets.push([path, /^Bearer /.test(headers.Authorization)]);
+        return Object.assign(new EventEmitter(), { end() {}, destroy() {} });
+    });
+    const open = (key, community) => {
+        const notice = native.watchDirectory(event, key, aliceVisit, origin, community);
+        native.unwatchDirectory(event, key);
+        return notice;
+    };
+    assert.equal(await open("00000000-0000-4000-8000-00000000000a", "other"), "closed");
+    assert.deepEqual(sockets, []);
+    assert.equal(await open("00000000-0000-4000-8000-00000000000b", id), "closed");
+    assert.deepEqual(sockets, [[base + "/channels/live", true]]);
+    assert.equal((await native.status(event, aliceVisit)).state, "active");
 });
