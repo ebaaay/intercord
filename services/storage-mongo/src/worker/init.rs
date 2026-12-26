@@ -5,6 +5,7 @@
 //! The community's own rows are written last, in one transaction, so `--check`
 //! finds either all of them or none.
 use super::{
+    config::Problem,
     configured, rows,
     schema::{Collection, Index, IndexState, COLLECTIONS},
 };
@@ -19,7 +20,7 @@ use mongodb::{
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     sync::ClientSession,
 };
-use std::{collections::HashMap, ffi::OsString, fmt, io::Write};
+use std::{collections::HashMap, ffi::OsString, fmt, io::Write, path::PathBuf};
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
 [--description <text>]";
@@ -39,6 +40,7 @@ const DUPLICATE_KEY: i32 = 11000;
 enum Refusal {
     Usage(&'static str),
     Config(&'static str),
+    NoSocket(PathBuf),
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
@@ -59,6 +61,12 @@ impl fmt::Display for Refusal {
             Self::Config(setting) => write!(
                 out,
                 "{setting} is missing or not valid. Use the same settings as for the worker."
+            ),
+            Self::NoSocket(path) => write!(
+                out,
+                "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
+                 changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
+                path.display()
             ),
             Self::Exists(collection) => write!(
                 out,
@@ -94,6 +102,15 @@ impl fmt::Display for Refusal {
                 out,
                 "The community was created, but the final check failed. Run --check."
             ),
+        }
+    }
+}
+
+impl From<Problem> for Refusal {
+    fn from(problem: Problem) -> Self {
+        match problem {
+            Problem::Setting(name) => Self::Config(name),
+            Problem::NoSocket(path) => Self::NoSocket(path),
         }
     }
 }
@@ -446,8 +463,7 @@ pub fn run_init(
                 }
             }
             worker.store.create_community(&community)
-        })
-        .map_err(Refusal::Config)?
+        })?
         .map(|()| community)
     });
     match result {

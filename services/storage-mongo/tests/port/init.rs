@@ -10,6 +10,7 @@ use mongodb::{
 };
 use std::{
     collections::BTreeMap,
+    fs,
     process::{Child, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -154,6 +155,10 @@ fn creates_what_the_worker_needs() {
     // A crashed server leaves its socket behind, so the settings are valid.
     fixture.stop();
     refused(fixture.init(OTHER, "Other"), "MongoDB is not available");
+    // A clean stop removes it.
+    fs::remove_file(fixture.socket()).unwrap();
+    let reason = format!("its socket {} does not exist", fixture.socket().display());
+    refused(fixture.init(OTHER, "Other"), &reason);
     fixture.start();
     let before = contents(&fixture.database());
     refused(fixture.init(COMMUNITY, "Again"), "already has data");

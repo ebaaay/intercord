@@ -7,7 +7,7 @@ use std::{
     env,
     ffi::OsString,
     fs,
-    io::Read,
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -91,7 +91,27 @@ fn private(_: &fs::Metadata, _: bool) -> bool {
     false
 }
 
-pub(super) fn connect() -> Option<Client> {
+/// Why the configuration cannot be used. The worker only stops, but `--init`
+/// tells the operator.
+pub(super) enum Problem {
+    /// This setting is missing or not valid.
+    Setting(&'static str),
+    /// The setting is valid, but no server has made the socket.
+    NoSocket(PathBuf),
+}
+
+pub(super) fn connect() -> Result<Client, Problem> {
+    let problem = || Problem::Setting("INTERCORD_MONGO_URI_FILE");
+    let uri = read_uri().ok_or_else(problem)?;
+    let socket = socket_path(&uri).ok_or_else(problem)?;
+    match fs::symlink_metadata(&socket) {
+        Ok(meta) if private(&meta, true) => client(&uri).ok_or_else(problem),
+        Err(error) if error.kind() == ErrorKind::NotFound => Err(Problem::NoSocket(socket)),
+        _ => Err(problem()),
+    }
+}
+
+fn read_uri() -> Option<Zeroizing<String>> {
     let file = env::var_os("INTERCORD_MONGO_URI_FILE")?;
     if !Path::new(&file).is_absolute() {
         return None;
@@ -102,10 +122,11 @@ pub(super) fn connect() -> Option<Client> {
     }
     let mut uri = Zeroizing::new(String::new());
     handle.take(1025).read_to_string(&mut uri).ok()?;
-    if uri.len() > 1024 || !private(&fs::symlink_metadata(socket_path(&uri)?).ok()?, true) {
-        return None;
-    }
-    let mut options = ClientOptions::parse(uri.as_str()).run().ok()?;
+    (uri.len() <= 1024).then_some(uri)
+}
+
+fn client(uri: &str) -> Option<Client> {
+    let mut options = ClientOptions::parse(uri).run().ok()?;
     options.connect_timeout = Some(Duration::from_secs(2));
     options.server_selection_timeout = Some(Duration::from_secs(2));
     options.max_pool_size = Some(3);
