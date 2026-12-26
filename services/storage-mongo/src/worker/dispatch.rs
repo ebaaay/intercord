@@ -8,6 +8,7 @@
 use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
+    chat::RateLimit,
     config::AttachmentLimits,
     denied,
     grants::{Grant, Grants, Key, Presented, Renewal},
@@ -128,7 +129,13 @@ pub(super) const fn renewal() -> Command {
             Renewal::Replace(grant) => (grant, Ok(true)),
             Renewal::Repeat(grant) => (grant, Ok(false)),
             Renewal::InUse(grant) => (grant, Err(Failure::Invalid)),
-            Renewal::TooSoon(grant) => (grant, Err(Failure::RateLimited)),
+            Renewal::TooSoon(grant, wait_ms) => {
+                let limit = RateLimit {
+                    wait_ms,
+                    slowmode: false,
+                };
+                (grant, Err(Failure::RateLimited(limit)))
+            }
             Renewal::Reused => return worker.reused(session),
             Renewal::Unknown => return Err(Failure::Unauthorized),
         };

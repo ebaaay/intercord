@@ -206,7 +206,10 @@ fn a_replaced_bearer_ends_a_sign_in_only_when_it_is_reused() {
         assert_eq!(port.send(auth(seed))["active"], true);
     }
     assert_eq!(port.send(renew("a", "a-2")), renewed[0]);
-    port.reject(renew("a-2", "a-3"), "rate_limited");
+    let early = port.send(renew("a-2", "a-3"));
+    assert_eq!(early["error"], "rate_limited");
+    let wait = early["retryAfterMs"].as_i64().unwrap();
+    assert!((50_000..=60_000).contains(&wait), "{early}");
     for used in ["a-2", "a", "b", "b-2"] {
         port.reject(renew("a-2", used), "invalid");
     }

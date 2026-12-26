@@ -56,6 +56,15 @@ impl Deadline {
         }
     }
 
+    /// By the clock that has longer to go, so that a wait is never too short.
+    fn left(&self) -> i64 {
+        let monotonic = self.until.saturating_duration_since(Instant::now());
+        i64::try_from(monotonic.as_millis())
+            .unwrap_or(i64::MAX)
+            .saturating_add(1)
+            .max(self.expires - now())
+    }
+
     pub(super) fn live(&self) -> bool {
         Instant::now() < self.until && now() < self.expires
     }
@@ -113,7 +122,8 @@ pub(super) enum Renewal<'a> {
     Repeat(&'a Grant),
     /// Refusals for a member in good standing, so the database is asked first.
     InUse(&'a Grant),
-    TooSoon(&'a Grant),
+    /// And how many milliseconds to wait.
+    TooSoon(&'a Grant, i64),
     Reused,
     Unknown,
 }
@@ -159,8 +169,8 @@ impl Grants {
         }
         if self.knows(next) {
             Renewal::InUse(grant)
-        } else if grant.rested.is_some_and(|rested| rested.live()) {
-            Renewal::TooSoon(grant)
+        } else if let Some(rested) = grant.rested.filter(Deadline::live) {
+            Renewal::TooSoon(grant, rested.left().clamp(1, PACE_MS))
         } else {
             Renewal::Replace(grant)
         }
@@ -370,10 +380,15 @@ mod tests {
         assert!(matches!(grants.renewal(&id, &B), Renewal::Unknown));
         assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::Unknown));
         grants.replace(&A, B);
-        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon(_)));
+        assert!(
+            matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon(_, wait) if (59_000..=PACE_MS).contains(&wait))
+        );
         assert!(matches!(grants.renewal(&B, &A), Renewal::InUse(_)));
         grants.pass(PACE_MS - 1000, true, true);
-        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon(_)));
+        assert!(matches!(
+            grants.renewal(&B, &[9; 32]),
+            Renewal::TooSoon(_, 1..=1001)
+        ));
         grants.pass(1000, true, true);
         assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::Replace(_)));
         // The ID stays the same and works in place of a bearer.

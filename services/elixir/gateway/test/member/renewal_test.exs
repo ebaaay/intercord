@@ -89,6 +89,15 @@ defmodule Intercord.Gateway.Member.RenewalTest do
     end
   end
 
+  test "an early renewal hears how long to wait" do
+    task = Task.async(fn -> renew(random(), Jason.encode!(%{next: sha(random())})) end)
+    {from, _} = command()
+    respond(from, %{ok: false, error: "rate_limited", retryAfterMs: 42_001, slowmode: false})
+    conn = Task.await(task)
+    assert json_response(conn, 429)["retryAfterMs"] == 42_001
+    assert get_resp_header(conn, "retry-after") == ["43"]
+  end
+
   test "an answer that is not one for this renewal is an outage, not a new session" do
     member = "m_" <> random()
 

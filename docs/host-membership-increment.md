@@ -78,7 +78,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 3. **Overlap.** The replaced bearer still works for 30 seconds, for requests already on their way. A retry never extends that.
 4. **Exact retry.** A replaced bearer that repeats the same `next` gets the same answer and changes nothing, even after the overlap, for as long as `next` is still the current bearer.
 5. **Reuse ends the sign-in.** Two uses of a replaced bearer mean that two parties hold it: asking for a *different* `next` at any time, and any other request after the overlap. Either one ends the whole sign-in with 401, whoever holds the newer bearer. The host remembers a replaced bearer for 15 minutes, which is as long as an honest client can still believe in it.
-6. **Pace.** A sign-in renews at most once a minute. An earlier request gets 429 and changes nothing. Exact retries don't count.
+6. **Pace.** A sign-in renews at most once a minute. An earlier request gets 429 with `retryAfterMs` and changes nothing. Exact retries don't count.
 7. **`next`** must be new: not the bearer itself and not one that any sign-in uses or used in the last 15 minutes. Otherwise 422.
 8. **Signing out** with the current or a remembered bearer ends the sign-in.
 

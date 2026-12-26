@@ -11,6 +11,7 @@ const hooks = registerHooks({
 const { createRenewal } = await import("../plugin/membershipRenewal.ts");
 const { createHostSessionCoordinator } = await import("../plugin/hostSessionCoordinator.ts");
 const { ForbiddenResponse, InvalidResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
+const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
 const minute = 60_000, full = 15 * minute;
@@ -122,6 +123,17 @@ test("a host without renewal keeps the session until its own end", async t => {
             assert.deepEqual([s.sent.length, s.ended(), s.renewal.safe()], [1, 0, true]);
         });
     }
+});
+
+test("an early renewal waits as long as the host says and then makes another bearer", async t => {
+    const s = setup(t, { answers: [new RateLimitedResponse({ retryAfterMs: 45_000, slowmode: false })] });
+    await s.pass(full - 5 * minute);
+    // Nothing was accepted, so the current bearer is still the only one.
+    await s.pass(30_000);
+    assert.deepEqual([s.sent.length, s.renewal.safe()], [1, true]);
+    await s.pass(15_000);
+    assert.equal(new Set(s.sent).size, 2);
+    assert.equal(s.installed.length, 1);
 });
 
 test("the last stretch before the seven days are over is not renewed again", async t => {

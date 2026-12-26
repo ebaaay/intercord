@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { ForbiddenResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { RateLimitedResponse } from "./rateLimit";
 
 const MINUTE = 60_000;
 // The host accepts a replaced bearer for 30 seconds and then takes it for
@@ -63,6 +64,7 @@ export function createRenewal(remaining: number, { send, install, ended, signal 
                 // Refused without a change, for example by a host that does not
                 // know renewal. This session ends at its own time.
                 pending = undefined;
+                if (error instanceof RateLimitedResponse) later(Math.min(error.limited.retryAfterMs, 5 * MINUTE));
             }
         } finally {
             sending = false;
