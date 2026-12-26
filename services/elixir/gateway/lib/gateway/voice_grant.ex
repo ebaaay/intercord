@@ -2,44 +2,72 @@ defmodule Intercord.Gateway.VoiceGrant do
   @moduledoc """
   Short-lived, audience-bound grants that a future SFU can verify.
 
-  Grants are signed with the gateway's Ed25519 private key. They contain no
-  bearer session and are separate from the member admission lease.
+  The operator's admission key already authenticates join offers and history
+  cursors with HMAC, so it never signs a grant. Each community scope derives
+  its own Ed25519 seed from that key instead. An SFU is configured with
+  `public_key/1` only. A grant carries no bearer session or lease token.
   """
 
   alias Intercord.Gateway.MemberProof
 
   @max_lifetime 60_000
   @prefix "icvg1."
+  @seed_domain "intercord-voice-grant-v1"
+
+  @doc "The key an SFU pins to verify grants for this origin and community."
+  def public_key(config) do
+    {public, _} = :crypto.generate_key(:eddsa, :ed25519, seed(config))
+    public
+  end
 
   def issue(config, lease, now \\ System.system_time(:millisecond)) do
     with true <- valid_config?(config),
          true <- valid_lease?(lease),
-         true <- is_integer(now) and lease.expires_at > now and lease.expires_at - now <= @max_lifetime,
-         {:ok, payload} <- payload(config, lease, now),
-         encoded = Base.url_encode64(payload, padding: false),
-         signature = :crypto.sign(:eddsa, :none, encoded, [config.key, :ed25519]) do
-      token = @prefix <> encoded <> "." <> Base.url_encode64(signature, padding: false)
-      {:ok, %{version: 1, grant: token, channel_id: lease.channel, seat: lease.seat, expires_at: lease.expires_at}}
+         true <- is_integer(now) and (lease.expires_at - now) in 1..@max_lifetime do
+      signed = @prefix <> encode(payload(config, lease, now))
+      signature = :crypto.sign(:eddsa, :none, signed, [seed(config), :ed25519])
+
+      {:ok,
+       %{
+         version: 1,
+         grant: signed <> "." <> encode(signature),
+         channel_id: lease.channel,
+         seat: lease.seat,
+         expires_at: lease.expires_at
+       }}
     else
       _ -> {:error, :invalid}
     end
   end
 
+  # Authenticate the exact encoded bytes before parsing anything inside them.
   def verify(public, token, now \\ System.system_time(:millisecond)) do
     with true <- is_binary(public) and byte_size(public) == 32,
-         [encoded, signature] <- split(token),
-         {:ok, payload} <- decode(encoded),
-         {:ok, fields} <- Jason.decode(payload),
-         true <- valid_fields?(fields, now),
-         true <- :crypto.verify(:eddsa, :none, encoded, signature, [public, :ed25519]) do
+         [payload, signature] <- split(token),
+         {:ok, <<signature::binary-size(64)>>} <- decode(signature),
+         true <-
+           :crypto.verify(:eddsa, :none, @prefix <> payload, signature, [public, :ed25519]),
+         {:ok, json} <- decode(payload),
+         {:ok, fields} <- Jason.decode(json),
+         true <- valid_fields?(fields, now) do
       {:ok, fields}
     else
       _ -> {:error, :invalid}
     end
   end
 
+  defp seed(config) do
+    :crypto.mac(:hmac, :sha256, config.key, [
+      @seed_domain,
+      0,
+      config.origin,
+      0,
+      config.community
+    ])
+  end
+
   defp payload(config, lease, now) do
-    Jason.encode(%{
+    Jason.encode!(%{
       "version" => 1,
       "audience" => "intercord-sfu",
       "origin" => config.origin,
@@ -58,34 +86,38 @@ defmodule Intercord.Gateway.VoiceGrant do
   end
 
   defp valid_lease?(lease) do
-    is_map(lease) and MemberProof.member?(lease.member) and
-      is_binary(lease.channel) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, lease.channel) and
+    is_map(lease) and MemberProof.member?(lease.member) and valid_channel?(lease.channel) and
       lease.seat in ["listen", "publish"] and is_integer(lease.expires_at)
   end
 
   defp valid_fields?(fields, now) when is_map(fields) and map_size(fields) == 9 do
     fields["version"] == 1 and fields["audience"] == "intercord-sfu" and
       is_binary(fields["origin"]) and is_binary(fields["community"]) and
-      MemberProof.member?(fields["member"]) and
-      is_binary(fields["channel_id"]) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, fields["channel_id"]) and
+      MemberProof.member?(fields["member"]) and valid_channel?(fields["channel_id"]) and
       fields["seat"] in ["listen", "publish"] and is_integer(fields["issued_at"]) and
       is_integer(fields["expires_at"]) and fields["issued_at"] <= now and
-      now < fields["expires_at"] and fields["expires_at"] - fields["issued_at"] in 1..@max_lifetime
+      now < fields["expires_at"] and
+      (fields["expires_at"] - fields["issued_at"]) in 1..@max_lifetime
   end
 
   defp valid_fields?(_, _), do: false
 
-  defp split(@prefix <> token) do
-    case String.split(token, ".", parts: 2) do
-      [encoded, signature] when encoded != "" and signature != "" -> [encoded, signature]
-      _ -> :error
-    end
-  end
+  defp valid_channel?(id), do: is_binary(id) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, id)
+
+  defp split(@prefix <> token) when byte_size(token) <= 8_192,
+    do: String.split(token, ".", parts: 2)
 
   defp split(_), do: :error
 
-  defp decode(value) when is_binary(value) and byte_size(value) <= 8_192,
-    do: Base.url_decode64(value, padding: false)
+  defp encode(bytes), do: Base.url_encode64(bytes, padding: false)
 
-  defp decode(_), do: :error
+  # Reject alternate spellings of the same bytes.
+  defp decode(value) do
+    with {:ok, bytes} <- Base.url_decode64(value, padding: false),
+         true <- encode(bytes) == value do
+      {:ok, bytes}
+    else
+      _ -> :error
+    end
+  end
 end
