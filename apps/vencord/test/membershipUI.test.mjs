@@ -974,7 +974,7 @@ test("a history cursor from an old host key starts again from the newest page", 
     assert.deepEqual(shown(await older()), ["msg-101", "msg-200", 100, "idle"]);
     key = "Q";
     last = 203;
-    assert.deepEqual(shown(await older()), ["msg-154", "msg-203", 50, "idle"]);
+    assert.deepEqual(shown(await older()), ["msg-154", "msg-203", 50, "restarted"]);
     assert.deepEqual(shown(await older()), ["msg-104", "msg-203", 100, "idle"]);
     assert.equal(harness.calls.length, 5, "one refused read, one restart");
     // A refresh keeps the older messages again.
