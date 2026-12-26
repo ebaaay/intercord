@@ -49,7 +49,7 @@ class Node {
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     getClientRects() { return [1]; }
     getBoundingClientRect() { return { bottom: 0 }; }
-    scrollIntoView() {}
+    scrollIntoView() { this.ownerDocument.scrolled.push(this.id); }
     addEventListener(type, run) { this.listeners.push({ type, run }); }
     removeEventListener(type, run) { this.listeners = this.listeners.filter(item => item.type !== type || item.run !== run); }
     emit(type, prop, event) {
@@ -69,7 +69,7 @@ class Node {
 }
 
 export function createDom() {
-    const document = { hidden: false, addEventListener() {}, removeEventListener() {} };
+    const document = { hidden: false, scrolled: [], addEventListener() {}, removeEventListener() {} };
     const body = document.activeElement = document.body = new Node("body", document);
     document.querySelector = selector => body.querySelector(selector);
     document.querySelectorAll = selector => body.querySelectorAll(selector);

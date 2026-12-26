@@ -61,7 +61,7 @@ async function community(...channels) {
     const view = mount("Community.tsx", "Session", {
         GuildSidebar: ({ list }) => list,
         GuildChannels: ({ channels, select }) => channels.map(item =>
-            h("button", { key: item.id, "aria-label": "open " + item.id, onClick: () => select(item) })),
+            h("button", { key: item.id, id: "ic-channel-" + item.id, "aria-label": "open " + item.id, onClick: () => select(item) })),
         api: {
             community: async () => ({
                 id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice, members: people, channels
@@ -82,6 +82,11 @@ async function community(...channels) {
         async lose(id) {
             channels = channels.filter(item => item.id !== id);
             notices.pop()("refresh"); // Older ones belong to a watch that has ended.;
+            await view.ui.settle();
+        },
+        async refresh() {
+            channels = channels.map(item => ({ ...item, topic: item.topic + "!" }));
+            notices.pop()("refresh");
             await view.ui.settle();
         }
     };
@@ -109,6 +114,20 @@ test("losing the open channel continues in the next one, but only for someone wh
     await view.choose("off");
     await view.lose("off");
     assert.equal(view.dom.focused.className, "ic-loading");
+});
+
+test("the channel list scrolls to a newly opened channel, and not on other changes", async () => {
+    const view = await community(channel("general"), channel("news"));
+    const { scrolled } = view.dom.document;
+    assert.deepEqual(scrolled, ["ic-channel-general"]);
+    await view.refresh();
+    assert.match(view.ui.text(), /!/);
+    assert.deepEqual(scrolled, ["ic-channel-general"]);
+    await view.choose("news");
+    await view.refresh();
+    assert.deepEqual(scrolled, ["ic-channel-general", "ic-channel-news"]);
+    await view.lose("news");
+    assert.deepEqual(scrolled, ["ic-channel-general", "ic-channel-news", "ic-channel-general"]);
 });
 
 test("a held key acts only where it was pressed", async () => {
