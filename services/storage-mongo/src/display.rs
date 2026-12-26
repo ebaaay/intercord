@@ -1,4 +1,4 @@
-//! Which names and descriptions a community may show.
+//! Which names, descriptions and icon addresses a community may show.
 //!
 //! The gateway and the client apply the same rule, and the vectors in
 //! `packages/protocol/community-text-vectors.json` test all three. A client
@@ -7,6 +7,7 @@
 
 pub(crate) const MAX_NAME: usize = 100;
 pub(crate) const MAX_DESCRIPTION: usize = 160;
+const MAX_ICON: usize = 2048;
 
 /// Characters that a client refuses to show: control and direction characters
 /// and line separators.
@@ -50,6 +51,56 @@ pub(crate) fn shown_name(stored: &str) -> String {
     } else {
         "Unnamed community".to_owned()
     }
+}
+
+/// An icon address that clients load: https, a lower-case ASCII host name that is
+/// neither an IP address nor punycode, and no user, fragment or odd character.
+pub(crate) fn showable_icon(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let labels = host.split('.').collect::<Vec<_>>();
+    value.len() <= MAX_ICON
+        && labels.len() > 1
+        && labels.iter().all(|label| host_label(label))
+        && labels
+            .last()
+            .is_some_and(|label| label.starts_with(|c: char| c.is_ascii_lowercase()))
+        && port.is_none_or(|port| {
+            !port.starts_with('0')
+                && port.bytes().all(|byte| byte.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+        })
+        && path_characters(path.as_bytes())
+}
+
+fn host_label(label: &str) -> bool {
+    (1..=63).contains(&label.len())
+        && !label.starts_with("xn--")
+        && !label.starts_with('-')
+        && !label.ends_with('-')
+        && label
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+}
+
+fn path_characters(path: &[u8]) -> bool {
+    let mut rest = path;
+    while let Some((byte, after)) = rest.split_first() {
+        rest = match byte {
+            b'%' if after.len() > 1 && after[..2].iter().all(u8::is_ascii_hexdigit) => &after[2..],
+            b'%' => return false,
+            _ if byte.is_ascii_alphanumeric() || b"._~!$&'()*+,;=:@/?-".contains(byte) => after,
+            _ => return false,
+        };
+    }
+    true
 }
 
 /// Shows nothing and has no use in a name. Two names could look the same.
@@ -116,11 +167,29 @@ mod tests {
     }
 
     #[test]
+    fn only_icons_that_clients_load_are_sound() {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../packages/protocol/community-text-vectors.json"
+        ))
+        .unwrap();
+        for (list, expected) in [("accepted", true), ("refused", false)] {
+            for icon in vectors["icon"][list].as_array().unwrap() {
+                assert_eq!(showable_icon(icon.as_str().unwrap()), expected, "{icon}");
+            }
+        }
+        let host = "https://intercord.test/";
+        let longest = format!("{host}{}", "a".repeat(MAX_ICON - host.len()));
+        assert!(showable_icon(&longest));
+        assert!(!showable_icon(&(longest + "a")));
+    }
+
+    #[test]
     fn a_name_that_clients_refuse_is_shown_without_what_they_refuse() {
         for (stored, shown) in [
             ("Retro", "Retro"),
             (" Re\u{200b}tro ", " Re\u{200b}tro "),
             ("Re\u{202e}tro\n", "Re tro"),
+            ("  \u{2067}Re\u{2067}tro\u{3000} ", "Re tro"),
             ("\u{202e}\u{3164}", "Unnamed community"),
             ("", "Unnamed community"),
             (&"a".repeat(101), &"a".repeat(100)),
