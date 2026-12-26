@@ -427,6 +427,21 @@ test("the deadline ends a sign-in as too long, or as unreachable if the service 
     assert.deepEqual(await open.signIn(), { state: "failed", reason: "timeout" });
 });
 
+test("a kept session is not used for a community that moved, and the old host is told", async t => {
+    const w = await world(t, {
+        hostNames: domain => [domain, "moved" + domain], hosts: ({ host, domain }) => ({ ["moved" + domain]: host })
+    });
+    await w.signIn();
+    await w.join();
+    await w.native.hide(w.event, w.visit);
+    w.discovery.origin = "https://moved" + w.domain;
+    const next = await w.native.observe(w.event, randomUUID(), discordId, w.address);
+    assert.deepEqual([next.state, next.origin], ["ready", w.discovery.origin]);
+    while (w.sessions.size) await delay(5);
+    const ended = w.host.requests.filter(r => r.method === "DELETE");
+    assert.deepEqual(ended.map(r => r.headers.host), [w.domain]);
+});
+
 test("one visit signs in once", async t => {
     const w = await world(t);
     await w.observe();
@@ -800,6 +815,7 @@ test("a restart keeps no session: the person must sign in again, without joining
     await assert.rejects(native.community(w.event, address, w.visit));
     assert.deepEqual(seen.opened, []);
     // Same computer, new process: the host still knows the member.
+    w.event.sender.emit("destroyed");
     assert.deepEqual(await w.signIn(), { state: "active", memberId: w.member });
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
 });

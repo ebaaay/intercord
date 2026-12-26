@@ -52,9 +52,11 @@ Connections go to port 443 with ordinary public certificate checks. If any addre
 
 After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. The community's credential, the pairing verifier and the proof are kept only in the memory of the native process. The one-time code is also shown in the dialog and copied to the clipboard. When pairing ends, the client clears the clipboard if it still holds the code. A clipboard history or an app that quits during pairing can keep it, but the code works once and for two minutes at most.
 
-While the community is open, the client [renews the session](../../docs/host-membership-increment.md#session-renewal) before its 15 minutes are over, for up to seven days.
+The client [renews the session](../../docs/host-membership-increment.md#session-renewal) before its 15 minutes are over, for up to seven days. Going to a Discord server or another community and back needs no new sign-in. The session ends here and at the community when you sign out, leave, remove the community from the sidebar, change or log out of the Discord account, reload Discord or close its window. If the community cannot be told, for example because Discord quit, its session ends within 15 minutes.
 
-**Known limit:** you have to sign in through the browser again after seven days, after leaving the community view, after reloading or restarting Discord, and after the community's server restarts. You do not join again. Keeping a session while you visit other servers is planned.
+Unsent text stays in memory when a session ends or you leave the view, and comes back for the same Discord account and community. Attached files and reply targets do not. Signing out, leaving, removing the community and changing the account delete it.
+
+**Known limit:** you have to sign in through the browser again after seven days, after reloading or restarting Discord, and after the community's server restarts. You do not join again.
 
 The separately staged [membership lab](lab/labRoute.ts) has its own loopback route and cannot use this one. An ordinary build does not contain that route. The older guest lab is different: its branch for `intercord.test` in [native.ts](plugin/native.ts) is part of every build, but switched off. Only `tools/stage-lab.mjs` supplies the address and certificate it needs, and a build staged that way has no member sign-in.
 

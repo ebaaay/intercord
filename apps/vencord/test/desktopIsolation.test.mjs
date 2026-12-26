@@ -45,6 +45,9 @@ function fixture() {
             return response.promise;
         }
     }));
+    // With a visit the directory also names the member, as the native bridge does.
+    const community = api.community;
+    api.community = async (address, visit) => ({ ...await community(address), ...visit && { memberId: guest.id } });
     const live = {
         watch(key, ...scope) {
             const notice = Promise.withResolvers();
@@ -131,8 +134,8 @@ function fixture() {
             const retry = footer.children.find(child => child?.role === "alert")?.children.find(child => child?.onClick);
             return { ...editor, retry: retry?.onClick, messages: transcript?.messages, reply: transcript?.actions?.reply, ids: room.room.ids };
         }
-        async function open(accountId, address = "one.example") {
-            const next = Community({ accountId, address, reads });
+        async function open(accountId, address = "one.example", member) {
+            const next = Community({ accountId, address, reads, session: member });
             if (root && next.key !== root.key) unmount(composer, conversation, session);
             root = next;
             assert.equal(view(), undefined, "new scope must start without a conversation");
@@ -141,7 +144,7 @@ function fixture() {
             await settle(); // Leave the resulting history request and watch pending.
             return current;
         }
-        return { open, view };
+        return { open, view, close: () => unmount(composer, conversation, session) };
     }
     return { desktop, pages, writes, watches, stopped };
 }
@@ -275,4 +278,32 @@ test("revoking only one synthetic live view stops its actions while the other vi
     assert.deepEqual(Array.from(b.view().messages, m => m.content), ["First page", "Edited B"]);
     assert.equal(a.view(), undefined);
     assert.deepEqual(stopped, [watches[0].key]);
+});
+
+test("unsent text comes back after an ended session or a closed view, only for the same account and community", async () => {
+    const { desktop } = fixture();
+    const text = async (account, address, member, change) => {
+        const { open, view, close } = desktop();
+        const room = await open(account, address, member);
+        const before = room.draft.text;
+        if (change !== undefined) view().change(change);
+        view();
+        close();
+        return before;
+    };
+    let visits = 0;
+    // The view reads only these from a member session here.
+    const member = address => ({
+        visit: "visit-" + ++visits, domain: address, origin: "https://" + address, id: "retro", memberId: guest.id,
+        check() {}, disconnect: assert.fail, ownership: async () => undefined, ownerChannels: async () => undefined
+    });
+    assert.equal(await text("101", "one.example", member("one.example"), "Not sent yet"), "");
+    assert.equal(await text("101", "one.example", member("one.example")), "Not sent yet");
+    assert.equal(await text("202", "one.example", member("one.example")), "");
+    assert.equal(await text("101", "two.example", member("two.example")), "");
+    assert.equal(await text("101", "one.example", member("one.example"), ""), "Not sent yet");
+    assert.equal(await text("101", "one.example", member("one.example")), "");
+    // Without a member session nothing is kept.
+    assert.equal(await text("101", "one.example", undefined, "As a guest"), "");
+    assert.equal(await text("101", "one.example"), "");
 });

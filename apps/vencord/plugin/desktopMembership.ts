@@ -21,6 +21,8 @@ type CommunityLocation = { domain: string; origin: string; id: string; name: str
 type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
+    // Still signed in from an earlier visit.
+    | ({ state: "active"; memberId: string; } & Destination)
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
@@ -322,18 +324,63 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createVoice(feature("voice")),
-        start, status, stop, revoke, watch, chat: () => {
+        target, start, status, stop, revoke, watch, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
     };
 }
 
+// Communities that stay signed in while another view is open, per window.
+const maxKept = 16;
+
+function onPageEnd(sender: Sender, run: () => void) {
+    for (const event of pageEnds) sender.once(event, run);
+    return () => { for (const event of pageEnds) sender.removeListener(event, run); };
+}
+
 // No global "current user": IPC sender + visit lifetime is the local owner.
 // A visit ID is not a credential and cannot be used by another webContents.
 export function createDesktopMembership(driver: Driver) {
-    type Slot = Owner & { close: () => void; session?: ReturnType<typeof session>; };
+    type Session = ReturnType<typeof session>;
+    // `release` gives up the visit without ending its session.
+    type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
+    type Kept = { accountId: string; address: string; session: Session; release: () => void; };
     const owners = new WeakMap<Sender, Slot>();
+    const kept = new WeakMap<Sender, Map<string, Kept>>();
+    const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
+
+    // The end of a sign-in on this device. The host hears of it once, if it can.
+    // Otherwise its session ends within 15 minutes, because nobody renews it.
+    function finish(session: Session | undefined, told = false) {
+        if (!told) void session?.revoke("device")?.catch(() => {});
+        session?.stop("disconnected");
+    }
+
+    function endKept(sender: Sender, match: (entry: Kept, key: string) => boolean) {
+        for (const [key, entry] of kept.get(sender) ?? []) if (match(entry, key)) {
+            entry.release();
+            finish(entry.session);
+        }
+    }
+
+    // Leave the view but stay signed in.
+    function hide(sender: Sender, visit: string) {
+        const owner = find(sender, visit);
+        const { session, accountId, address } = owner ?? {};
+        if (!owner || !session || session.status().state !== "active") return owner?.close();
+        owner.release();
+        const entries = kept.get(sender) ?? new Map<string, Kept>();
+        kept.set(sender, entries);
+        const key = keptKey(accountId!, session.target);
+        endKept(sender, (_entry, other) => other === key);
+        if (entries.size >= maxKept) endKept(sender, (_entry, other) => other === entries.keys().next().value);
+        const stopWatching = onPageEnd(sender, () => endKept(sender, (_entry, other) => other === key));
+        entries.set(key, { accountId: accountId!, address: address!, session, release() {
+            stopWatching();
+            entries.delete(key);
+        } });
+    }
 
     function find(sender: Sender, visit: string) {
         const owner = owners.get(sender);
@@ -345,7 +392,7 @@ export function createDesktopMembership(driver: Driver) {
         if (scope === "membership" && owner?.session?.status().state !== "active") return false;
         // Retire local access before awaiting the host. A lost response can hide a committed leave.
         const response = owner?.session?.revoke(scope);
-        owner?.close();
+        owner?.close(!!response);
         if (!response) return false;
         try {
             return await response === undefined;
@@ -355,16 +402,22 @@ export function createDesktopMembership(driver: Driver) {
     }
 
     async function observe({ sender }: { sender: Sender; }, visit: string, accountId: string, address: string): Promise<MembershipObservation> {
-        owners.get(sender)?.close();
+        const previous = owners.get(sender);
+        if (previous) hide(sender, previous.visit);
         const controller = new AbortController();
-        function close() {
+        let stopWatching = () => {};
+        function release() {
+            if (owners.get(sender) === owner) owners.delete(sender);
+            stopWatching();
+        }
+        // `told` if the host already has the request that ends the session.
+        function close(told = false) {
             if (owners.get(sender) !== owner) return;
-            owners.delete(sender);
-            for (const event of pageEnds) sender.removeListener(event, close);
-            owner.session?.stop("disconnected");
+            release();
+            finish(owner.session, told);
             controller.abort();
         }
-        const owner: Slot = { sender, visit, accountId, address, controller, close };
+        const owner: Slot = { sender, visit, accountId, address, controller, release, close };
         try {
             if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
                 throw new Error("Invalid visit");
@@ -372,10 +425,15 @@ export function createDesktopMembership(driver: Driver) {
             snowflake(accountId);
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
-            for (const event of pageEnds) sender.once(event, close);
+            stopWatching = onPageEnd(sender, () => close());
+            // Another Discord account never meets this one's sessions.
+            endKept(sender, entry => entry.accountId !== accountId);
             const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
+            // A community that moved is another one and needs a new approval.
+            const key = keptKey(accountId, location);
+            endKept(sender, (entry, other) => entry.address === address && other !== key);
             const configured = driver.configured(domain);
             // The public route also opens communities without members. The lab doesn't.
             if (!configured || !membership && driver.issuer) {
@@ -385,10 +443,18 @@ export function createDesktopMembership(driver: Driver) {
             if (!membership) throw new Error("Membership unavailable");
             // Refuse before anything reaches a sign-in service.
             if (!driver.trusts(origin, signIn?.issuer)) {
+                endKept(sender, (_entry, other) => other === key);
                 close();
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
+            const earlier = kept.get(sender)?.get(key);
+            earlier?.release();
+            const status = earlier?.session.status();
+            if (earlier && status?.state === "active") {
+                owner.session = earlier.session;
+                return { state: "active", memberId: status.memberId, ...destination };
+            }
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {
@@ -408,6 +474,19 @@ export function createDesktopMembership(driver: Driver) {
         close(sender: Sender, visit: string, pendingOnly = false) {
             const owner = find(sender, visit);
             if (!pendingOnly || owner?.session?.status().state !== "active") owner?.close();
+        },
+        hide,
+        // The app now uses this Discord account, or none.
+        account(sender: Sender, accountId?: string) {
+            const owner = owners.get(sender);
+            if (owner && owner.accountId !== accountId) owner.close();
+            endKept(sender, entry => entry.accountId !== accountId);
+        },
+        // The person removed this community from the sidebar.
+        forget(sender: Sender, address: string) {
+            const owner = owners.get(sender);
+            if (owner?.address === address) owner.close();
+            endKept(sender, entry => entry.address === address);
         },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),

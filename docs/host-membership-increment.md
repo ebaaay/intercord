@@ -96,6 +96,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 - It renews when five to six minutes are left, one renewal at a time, in the native process. Neither bearer reaches Discord's page, a log or a disk.
 - It keeps the current bearer until the answer to a renewal has arrived and been checked, then uses only the next one. It repeats an unanswered renewal with the same `next` until the current session's own end.
 - **While a renewal is unanswered, it sends nothing else with the old bearer once 20 seconds have passed since the first try.** Otherwise rule 5 would end an honest sign-in after a lost answer. Such a request fails locally, and the renewal is repeated at once.
+- It keeps a working session when the person leaves the community's view, for one window and one Discord account, for at most 16 communities. When the session is really over, it sends the existing sign-out request once.
 - 401 ends the session. 404 means that the host does not know renewal: the session ends after its 15 minutes, as before.
 
 ### Sign-in ID

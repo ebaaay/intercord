@@ -56,7 +56,8 @@ async function approve({ peer, ca, port }, actor, code, url, codeFirst) {
 }
 
 async function visitor(native, account) {
-    const event = { sender: new EventEmitter() }, visit = randomUUID();
+    const event = { sender: new EventEmitter() };
+    let visit = randomUUID();
     async function settle() {
         const signal = AbortSignal.timeout(30_000);
         for (;;) {
@@ -79,6 +80,12 @@ async function visitor(native, account) {
         directory: () => native.community(event, address, visit),
         history: () => native.history(event, address, origin, id, channel, visit).then(page => page.messages),
         send: (text, nonce) => native.send(event, address, origin, id, channel, text, nonce, undefined, undefined, visit),
+        hide: () => native.hide(event, visit),
+        async back() {
+            visit = randomUUID();
+            const { state, memberId } = await native.observe(event, visit, account, address);
+            return { state, memberId };
+        },
         signOut: () => native.signOut(event, visit),
         status: () => native.status(event, visit)
     };
@@ -188,9 +195,15 @@ async function renewal(app, traffic, host) {
     const bob = await app("bob", false);
     timers.mock.restore();
     await bob.directory();
+    // Back at a Discord server while the renewal falls due.
+    await bob.hide();
     const [first] = [...traffic.credentials].filter(bearer => !known.has(bearer));
     const signal = AbortSignal.timeout(10_000);
     let second;
+    const path = "/v1/communities/" + id + "/membership/session/renew";
+    while (!traffic.received.includes(path)) await delay(50, undefined, { signal });
+    assert.deepEqual(await bob.back(), { state: "active", memberId: bob.first.memberId });
+    await bob.directory();
     while (!second) {
         await delay(50, undefined, { signal });
         assert.ok((await bob.history()).length);
@@ -198,7 +211,6 @@ async function renewal(app, traffic, host) {
     }
     // One request, which holds the next bearer's digest and not the bearer.
     const digest = createHash("sha256").update(second.slice("Bearer ".length)).digest("hex");
-    const path = "/v1/communities/" + id + "/membership/session/renew";
     assert.equal(traffic.received.filter(text => text === path).length, 1);
     assert.equal(traffic.received.filter(text => text === JSON.stringify({ next: digest })).length, 1);
 
