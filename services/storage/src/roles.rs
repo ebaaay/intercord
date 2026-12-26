@@ -9,6 +9,7 @@ pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
+pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
@@ -403,6 +404,61 @@ pub fn can_moderate(
         return true;
     }
     assigned_role_bits(config, Some((id, generation))) & (ADMINISTRATOR | MODERATE_MEMBERS) != 0
+}
+
+/// Whether an exact-generation member holds general kick authority.
+///
+/// The current owner is authorized only at the exact ownership generation.
+/// Other members need `ADMINISTRATOR` or `KICK_MEMBERS`. This does not
+/// compare the actor with any target; use [`can_kick`] for a new kick.
+pub fn can_kick_members(
+    config: &Config,
+    actor: Option<(&str, i64)>,
+    owner: Option<(&str, i64)>,
+) -> bool {
+    actor.is_some()
+        && (actor == owner
+            || assigned_role_bits(config, actor) & (ADMINISTRATOR | KICK_MEMBERS) != 0)
+}
+
+/// Position of the highest role assigned at the exact generation, or zero.
+fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
+    config
+        .assignments
+        .iter()
+        .find(|assignment| (assignment.member.as_str(), assignment.generation) == member)
+        .and_then(|assignment| {
+            config
+                .roles
+                .iter()
+                .filter(|role| assignment.role_ids.contains(&role.id))
+                .map(|role| role.position)
+                .max()
+        })
+        .unwrap_or(0)
+}
+
+/// Whether an exact-generation actor may kick one target.
+///
+/// Nobody may kick themselves or the current owner. The exact-generation
+/// owner may kick anyone else. Other actors need kick authority and a highest
+/// assigned role strictly above the target's. `ADMINISTRATOR` does not bypass
+/// this hierarchy.
+pub fn can_kick(
+    config: &Config,
+    actor: Option<(&str, i64)>,
+    target: (&str, i64),
+    owner: Option<(&str, i64)>,
+) -> bool {
+    let Some(member) = actor else {
+        return false;
+    };
+    if member.0 == target.0 || owner.is_some_and(|(id, _)| id == target.0) {
+        return false;
+    }
+    can_kick_members(config, actor, owner)
+        && (actor == owner
+            || highest_role_position(config, member) > highest_role_position(config, target))
 }
 
 #[cfg(test)]
@@ -879,6 +935,80 @@ mod tests {
             Some(("m_other", 1))
         ));
         assert!(!can_moderate(&config, None, Some((MEMBER, 1))));
+    }
+
+    #[test]
+    fn kicks_require_authority_and_a_strictly_higher_assigned_role() {
+        const TARGET: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let owner = Some(("m_owner", 1));
+        let actor = Some((MEMBER, 1));
+        let target = (TARGET, 1);
+        let mut config = config();
+        config.roles[1].permissions = 0;
+        for (id, position) in [("staff", 2), ("top", 3)] {
+            config.roles.push(Role {
+                id: id.into(),
+                name: id.into(),
+                position,
+                color: None,
+                hoist: false,
+                permissions: 0,
+            });
+        }
+        config.assignments[0].role_ids = vec!["staff".into(), "member".into()];
+        config.assignments.push(Assignment {
+            member: TARGET.into(),
+            generation: 1,
+            role_ids: vec!["member".into()],
+        });
+
+        // A higher position alone, or MODERATE_MEMBERS, is not authority.
+        assert!(!can_kick(&config, actor, target, owner));
+        config.roles[2].permissions = MODERATE_MEMBERS;
+        assert!(!can_kick(&config, actor, target, owner));
+        for bit in [KICK_MEMBERS, ADMINISTRATOR] {
+            config.roles[2].permissions = bit;
+            assert!(can_kick(&config, actor, target, owner));
+            assert!(can_kick(&config, actor, ("m_roleless", 1), owner));
+            // Stale actors, missing actors, self and the owner are refused.
+            assert!(!can_kick(&config, Some((MEMBER, 2)), target, owner));
+            assert!(!can_kick(&config, None, target, owner));
+            assert!(!can_kick(&config, actor, (MEMBER, 1), owner));
+            assert!(!can_kick(&config, actor, (MEMBER, 2), owner));
+            assert!(!can_kick(&config, actor, target, Some((TARGET, 1))));
+            assert!(!can_kick(&config, actor, target, Some((TARGET, 2))));
+
+            // Equal and higher target positions are refused.
+            for role in ["staff", "top"] {
+                config.assignments[1].role_ids = vec!["member".into(), role.into()];
+                assert!(!can_kick(&config, actor, target, owner));
+            }
+            config.assignments[1].role_ids = vec!["member".into()];
+        }
+
+        // Authority received only through @everyone stays at position zero.
+        config.roles[0].permissions |= KICK_MEMBERS | ADMINISTRATOR;
+        assert!(can_kick_members(&config, Some(("m_roleless", 1)), owner));
+        assert!(!can_kick(&config, Some(("m_roleless", 1)), target, owner));
+        assert!(!can_kick(
+            &config,
+            Some(("m_roleless", 1)),
+            ("m_other", 1),
+            owner
+        ));
+        assert_eq!(KICK_MEMBERS, 1_u64 << 1);
+    }
+
+    #[test]
+    fn owner_kicks_only_at_the_exact_generation_and_never_themselves() {
+        let mut config = config();
+        config.roles[1].permissions = ADMINISTRATOR;
+        let target = (MEMBER, 1);
+        let owner = Some(("m_owner", 2));
+        assert!(can_kick(&config, owner, target, owner));
+        assert!(!can_kick(&config, Some(("m_owner", 1)), target, owner));
+        assert!(!can_kick(&config, owner, ("m_owner", 2), owner));
+        assert!(!can_kick(&config, None, target, None));
     }
 
     #[test]

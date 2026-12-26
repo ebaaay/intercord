@@ -43,7 +43,7 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 function fixture(t, options = {}) {
     const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
     const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map();
-    const timeouts = new Map(), timeoutReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
+    const timeouts = new Map(), timeoutReceipts = new Map(), kickReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
     const forumEnabled = options.forum === true || typeof options.forum === "object" && options.forum !== null;
     const forumThreads = new Map(), forumNonces = new Map();
     const forumEpoch = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -263,6 +263,29 @@ function fixture(t, options = {}) {
             const response = { member_id: target, target_generation: targetGeneration, until, revision, retry: false };
             return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
         }
+        if (path === base + "/moderation/kicks") {
+            assert.equal(method, "POST");
+            assert.deepEqual(Object.keys(body).sort(), ["request_id", "target", "target_generation"]);
+            if (options.kickStatus) return error(options.kickStatus);
+            const target = body.target, staff = moderators.has(target) || admins.has(target);
+            if (!canModerate(member) || target === member) return error(403);
+            const receipt = kickReceipts.get(body.request_id);
+            if (receipt && (receipt.actor !== member || receipt.target !== target ||
+                receipt.targetGeneration !== body.target_generation)) return error(409);
+            if (!receipt) {
+                if (target === ownershipOwner || member !== ownershipOwner && staff) return error(403);
+                if (!members.has(target) || generation(target) !== body.target_generation) return error(409);
+                members.delete(target);
+                memberGenerations.set(target, body.target_generation + 1);
+                revokeSessions(target);
+                kickReceipts.set(body.request_id, { actor: member, target, targetGeneration: body.target_generation });
+            }
+            const response = {
+                member_id: target, target_generation: body.target_generation,
+                revision: body.target_generation + 1, retry: !!receipt
+            };
+            return [200, "kickResponse" in options ? options.kickResponse : response];
+        }
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
             if (options.attachment) channels[0].canSend = true;
@@ -451,7 +474,7 @@ function fixture(t, options = {}) {
         advanceOwnership(value = 1) { ownershipRevision += value; },
         advanceClock(milliseconds) { clock += milliseconds; },
         advanceGeneration(member) { memberGenerations.set(member, generation(member) + 1); revokeSessions(member); },
-        timeouts, timeoutReceipts,
+        timeouts, timeoutReceipts, kickReceipts,
         get ownershipOwner() { return ownershipOwner; }, get ownershipRevision() { return ownershipRevision; }
     };
 }

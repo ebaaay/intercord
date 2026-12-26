@@ -227,6 +227,12 @@ pub(super) enum Command {
         duration_seconds: i64,
         request_id: String,
     },
+    Kick {
+        session: Digest,
+        target: String,
+        target_generation: i64,
+        request_id: String,
+    },
     Timeouts {
         session: Digest,
     },
@@ -583,6 +589,49 @@ mod tests {
             json!({"op":"timeouts","session":"b".repeat(64),"extra":true})
         )
         .is_err());
+    }
+
+    #[test]
+    fn kick_commands_are_strict() {
+        let kick = json!({
+            "op":"kick","session":"b".repeat(64),
+            "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "target_generation":1,"request_id":"req-1"
+        });
+        assert!(matches!(
+            serde_json::from_value::<Command>(kick.clone()),
+            Ok(Command::Kick {
+                target_generation: 1,
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("target", json!(1)),
+            ("target_generation", json!("1")),
+            ("target_generation", json!(1.5)),
+            ("request_id", json!(null)),
+            ("session", json!("A".repeat(64))),
+            ("extra", json!(true)),
+        ] {
+            let mut cmd = kick.clone();
+            cmd[key] = bad;
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted invalid kick field {key}"
+            );
+        }
+        for missing in ["session", "target", "target_generation", "request_id"] {
+            let mut cmd = kick.clone();
+            cmd.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted missing kick field {missing}"
+            );
+        }
+        let duplicate = kick
+            .to_string()
+            .replacen('{', r#"{"request_id":"req-2","#, 1);
+        assert!(serde_json::from_str::<Command>(&duplicate).is_err());
     }
 
     #[test]

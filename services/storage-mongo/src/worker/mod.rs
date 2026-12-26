@@ -509,6 +509,18 @@ impl Store<'_> {
         member: Member<'_>,
         generation: i64,
     ) -> MongoResult<()> {
+        self.depart(session, member, generation, "left").map(|_| ())
+    }
+
+    /// End one exact active generation and return the new inactive one. Both
+    /// voluntary departures and kicks use this path; `event` names the audit.
+    fn depart(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        generation: i64,
+        event: &str,
+    ) -> MongoResult<i64> {
         let row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
@@ -581,10 +593,10 @@ impl Store<'_> {
             .run()?;
         self.db
             .collection::<Document>("audit")
-            .insert_one(doc! {"_id":{"member":id,"generation":next},"event":"left"})
+            .insert_one(doc! {"_id":{"member":id,"generation":next},"event":event})
             .session(session)
             .run()?;
-        Ok(())
+        Ok(next)
     }
 }
 
@@ -1216,6 +1228,46 @@ impl Worker<'_> {
                     self.grants
                         .retain(|_, grant| grant.member != target || grant.revision != target_generation);
                 }
+                Ok(reply)
+            }
+            Command::Kick {
+                session,
+                target,
+                target_generation,
+                request_id,
+            } => {
+                if !pairwise(&target)
+                    || !(1..=MAX_GENERATION).contains(&target_generation)
+                    || !valid_id(&request_id)
+                {
+                    return Err(Failure::Invalid);
+                }
+                let reply = self.authorized(session, |session, grant| {
+                    let outcome = self.store.kick_in_transaction(
+                        session,
+                        &grant.member,
+                        grant.revision,
+                        &target,
+                        target_generation,
+                        &request_id,
+                    )?;
+                    Ok(match outcome {
+                        moderation::KickOutcome::Committed { revision, retry } => Ok(json!({
+                            "ok": true,
+                            "member": &target,
+                            "generation": target_generation,
+                            "revision": revision,
+                            "retry": retry
+                        })),
+                        moderation::KickOutcome::Denied => Err(Failure::Denied),
+                        moderation::KickOutcome::Conflict => Err(Failure::Conflict),
+                    })
+                })?;
+                // The kicked generation can never become active again, so an
+                // exact retry may also retire it here. Other workers reject it
+                // from durable state. A newer generation keeps its sessions.
+                self.grants
+                    .retain(|_, grant| grant.member != target || grant.revision != target_generation);
                 Ok(reply)
             }
             Command::Timeouts { session } => {

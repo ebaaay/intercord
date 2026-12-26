@@ -23,6 +23,7 @@ pub(super) struct CommunitySettings {
 pub(super) const MAX_MEMBER_VALUE: i64 = (1_i64 << 53) - 1;
 pub(super) const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
 const TIMEOUT_EVENT: &str = "timeout_applied";
+const KICK_EVENT: &str = "member_kicked";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TimeoutRecord {
@@ -41,6 +42,16 @@ pub(super) struct TimeoutReceipt {
     pub target_generation: i64,
     pub duration_seconds: i64,
     pub until: i64,
+    pub revision: i64,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct KickReceipt {
+    pub actor: String,
+    pub actor_generation: i64,
+    pub target: String,
+    pub target_generation: i64,
     pub revision: i64,
     pub request_id: String,
 }
@@ -541,6 +552,64 @@ pub(super) fn timeout_receipt_row(scope: Scope, receipt: &TimeoutReceipt) -> Doc
         "targetGeneration": receipt.target_generation,
         "durationSeconds": receipt.duration_seconds,
         "until": receipt.until,
+        "revision": receipt.revision
+    }
+}
+
+pub(super) fn kick_receipt_key(scope: Scope, request_id: &str) -> Document {
+    let mut id = key(scope);
+    id.insert("event", KICK_EVENT);
+    id.insert("request", request_id);
+    id
+}
+
+pub(super) fn kick_receipt(
+    scope: Scope,
+    request_id: &str,
+    row: &Document,
+) -> Result<KickReceipt, StoreError> {
+    let expected = kick_receipt_key(scope, request_id);
+    if row.len() != 7
+        || !valid_request_id(request_id)
+        || !row
+            .get_document("_id")
+            .is_ok_and(|id| id.iter().eq(expected.iter()))
+        || row.get_str("event") != Ok(KICK_EVENT)
+    {
+        return Err(Corrupt);
+    }
+    let actor = row.get_str("actor").map_err(|_| Corrupt)?;
+    let actor_generation = row.get_i64("actorGeneration").map_err(|_| Corrupt)?;
+    let target = row.get_str("target").map_err(|_| Corrupt)?;
+    let target_generation = row.get_i64("targetGeneration").map_err(|_| Corrupt)?;
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    if !valid_pairwise_member(actor)
+        || !valid_pairwise_member(target)
+        || actor == target
+        || !(1..=MAX_MEMBER_VALUE).contains(&actor_generation)
+        || !(1..MAX_MEMBER_VALUE).contains(&target_generation)
+        || revision != target_generation + 1
+    {
+        return Err(Corrupt);
+    }
+    Ok(KickReceipt {
+        actor: actor.to_owned(),
+        actor_generation,
+        target: target.to_owned(),
+        target_generation,
+        revision,
+        request_id: request_id.to_owned(),
+    })
+}
+
+pub(super) fn kick_receipt_row(scope: Scope, receipt: &KickReceipt) -> Document {
+    doc! {
+        "_id": kick_receipt_key(scope, &receipt.request_id),
+        "event": KICK_EVENT,
+        "actor": &receipt.actor,
+        "actorGeneration": receipt.actor_generation,
+        "target": &receipt.target,
+        "targetGeneration": receipt.target_generation,
         "revision": receipt.revision
     }
 }

@@ -592,3 +592,70 @@ fn timeout_receipts_round_trip_and_reject_malformed_state() {
         Err(StoreError::Corrupt)
     ));
 }
+
+#[test]
+fn kick_receipts_round_trip_and_reject_malformed_state() {
+    let scope = ALICE.scope;
+    let actor = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let target = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let receipt = rows::KickReceipt {
+        actor: actor.into(),
+        actor_generation: 3,
+        target: target.into(),
+        target_generation: 4,
+        revision: 5,
+        request_id: "req-1".into(),
+    };
+    let row = rows::kick_receipt_row(scope, &receipt);
+    assert_eq!(row.len(), 7);
+    assert_eq!(rows::kick_receipt(scope, "req-1", &row).unwrap(), receipt);
+
+    let mut reversed = row.clone();
+    reversed.insert(
+        "_id",
+        doc! {
+            "community": scope.community_id, "origin": scope.origin,
+            "event": "member_kicked", "request": "req-1"
+        },
+    );
+    let mut timeout_key = row.clone();
+    timeout_key.insert("_id", rows::timeout_receipt_key(scope, "req-1"));
+    let mut malformed = vec![reversed, timeout_key];
+    for (field, bad) in [
+        ("event", Bson::String("timeout_applied".into())),
+        ("actor", Bson::String("bad".into())),
+        ("target", Bson::String("bad".into())),
+        ("actor", Bson::String(target.into())),
+        ("actorGeneration", Bson::Int32(3)),
+        ("actorGeneration", Bson::Int64(0)),
+        ("targetGeneration", Bson::Int32(4)),
+        ("targetGeneration", Bson::Int64(0)),
+        ("targetGeneration", Bson::Int64(i64::MAX)),
+        ("revision", Bson::Int32(5)),
+        ("revision", Bson::Int64(4)),
+        ("revision", Bson::Int64(6)),
+    ] {
+        let mut doc = row.clone();
+        doc.insert(field, bad);
+        malformed.push(doc);
+    }
+    let mut extra = row.clone();
+    extra.insert("extra", true);
+    malformed.push(extra);
+    let mut missing = row.clone();
+    missing.remove("revision");
+    malformed.push(missing);
+    for (index, bad) in malformed.into_iter().enumerate() {
+        assert!(
+            matches!(
+                rows::kick_receipt(scope, "req-1", &bad),
+                Err(StoreError::Corrupt)
+            ),
+            "accepted malformed kick receipt case {index}"
+        );
+    }
+    assert!(matches!(
+        rows::kick_receipt(scope, "req-2", &row),
+        Err(StoreError::Corrupt)
+    ));
+}
