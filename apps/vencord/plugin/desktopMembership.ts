@@ -9,7 +9,7 @@ import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession, MemberRequest } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
-import { allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
@@ -234,6 +234,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
+        if (!allowedLivePath(id, path)) throw new Error("Unsupported live path");
         let socket: MemberLiveSocket | undefined;
         if (!active?.use(credential => {
             // The native transport owns its handshake timeout. The session signal

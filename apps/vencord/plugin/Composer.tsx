@@ -10,7 +10,7 @@ import { attachmentApi } from "./api";
 import { canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
-import { handleSubmitKey } from "./messageKeys";
+import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
 import type { Room } from "./room";
 
@@ -121,6 +121,11 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         update(changeDraft(draft, text));
         footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }
+
+    const replying = canSend && !!reply && !sending;
+    useLayoutEffect(() => {
+        if (replying) return escapeFirst("reply", cancelReply);
+    }, [replying, draft, update]);
 
     function openTransfer() {
         if (!ownership || ownership.owner !== ownerId || !transferable.length || transferBusy.current || sending) return;
