@@ -1,11 +1,24 @@
 import {readFile} from "node:fs/promises";
 
 function section(body, name) {
-  const lines = body.split("\n").map(line => line.trim());
-  const start = lines.findIndex(line => line.toLowerCase() === "## " + name);
-  if (start === -1) return [];
   const content = [];
-  for (const line of lines.slice(start + 1)) {
+  const lines = body.split("\n").map(line => line.trim());
+  let end = -1, found = false;
+  for (const [index, line] of lines.entries()) {
+    // Fenced text is never a heading, evidence or a statement. Marks without a
+    // closing fence are ordinary text, such as code indented by four spaces.
+    if (index <= end) continue;
+    const fence = line.match(/^(?:`{3,}(?=[^`]*$)|~{3,})/)?.[0];
+    if (fence) end = lines.findIndex((next, at) => at > index && /^(?:`+|~+)$/.test(next) && next.startsWith(fence));
+    if (index < end) {
+      // A blank entry keeps the text on either side from forming one table.
+      if (found) content.push("");
+      continue;
+    }
+    if (!found) {
+      found = line.toLowerCase() === "## " + name;
+      continue;
+    }
     if (/^#{1,2}\s/.test(line)) break;
     if (line && !/^[-*] \[[ xX]\]/.test(line)) content.push(line);
   }
@@ -54,7 +67,7 @@ export async function checkPolicy(pr, get) {
 
   const errors = [];
   const body = (pr.body ?? "").replace(/<!--[\s\S]*?(?:-->|$)/g, "");
-  const disclosure = section(body, "ai assistance").join(" ");
+  const disclosure = section(body, "ai assistance").join(" ").trim();
   if (!/^none\.?$/i.test(disclosure) && !(filled(disclosure) && /\S\s+\S/.test(disclosure))) {
     errors.push('Under "AI assistance", write "None" or describe each tool, its role and your checks.');
   }
