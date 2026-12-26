@@ -375,6 +375,9 @@ pub(super) fn serve(
 }
 
 #[cfg(test)]
+mod strict;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
