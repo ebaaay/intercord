@@ -9,10 +9,12 @@ use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
     config::AttachmentLimits,
-    denied, now,
+    denied,
+    grants::{Grant, Grants, Key, Presented, Renewal},
+    now,
     ownership::TransferReceipt,
     schema::Collection,
-    session::{establish, Admit, Grant, Grants},
+    session::{establish, Admit, Auth, Renew},
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
@@ -97,7 +99,7 @@ pub(super) const fn proof<C: ProofCommand>() -> Command {
 
 pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
     command::<C>(Access::SignOut, |worker, body| {
-        worker.grants.remove(&parse::<C>(body)?.session().0);
+        worker.grants.end(&parse::<C>(body)?.session().0);
         Ok(serde_json::json!({"ok":true}))
     })
 }
@@ -105,9 +107,37 @@ pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
 pub(super) const fn member<C: MemberCommand>() -> Command {
     command::<C>(<C::Policy as Policy>::ACCESS, |worker, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
-        let (reply, after) = worker.authorized::<C>(session, &input)?;
-        worker.finish(session, after);
+        let grant = match worker.grants.present(&session.0) {
+            Presented::Live(grant) => grant,
+            Presented::Reused => return worker.reused(session),
+            Presented::Unknown => return Err(Failure::Unauthorized),
+        };
+        let sign_in = grant.id;
+        let (reply, after) = worker.authorized::<C>(grant, &input)?;
+        worker.finish(sign_in, after);
         Ok(reply)
+    })
+}
+
+/// Replaces the bearer of a live sign-in. The database confirms the member
+/// first, exactly as for `auth`.
+pub(super) const fn renewal() -> Command {
+    command::<Renew>(Access::Member, |worker, body| {
+        let Renew { session, next } = parse::<Renew>(body)?;
+        let (grant, repeated) = match worker.grants.renewal(&session.0, &next.0) {
+            Renewal::Replace(grant) => (grant, false),
+            Renewal::Repeat(grant) => (grant, true),
+            Renewal::Reused => return worker.reused(session),
+            Renewal::InUse => return Err(Failure::Invalid),
+            Renewal::TooSoon => return Err(Failure::RateLimited),
+            Renewal::Unknown => return Err(Failure::Unauthorized),
+        };
+        let (reply, _) = worker.authorized::<Auth>(grant, &Auth { session })?;
+        if repeated {
+            return Ok(reply);
+        }
+        let renewed = worker.grants.replace(&session.0, next.0);
+        Ok(renewed.ok_or(Failure::Unauthorized)?.identified())
     })
 }
 
@@ -181,7 +211,8 @@ pub(super) struct Worker<'a> {
     attachment_objects: Option<AttachmentObjects>,
     // Never persist sessions. A worker restart requires a fresh assertion.
     grants: Grants,
-    completed_transfers: HashMap<[u8; 32], TransferReceipt>,
+    /// By sign-in, so that a retry still finds its receipt after a renewal.
+    completed_transfers: HashMap<Key, TransferReceipt>,
 }
 
 impl<'a> Worker<'a> {
@@ -194,7 +225,7 @@ impl<'a> Worker<'a> {
             store,
             attachment_limits,
             attachment_objects,
-            grants: HashMap::new(),
+            grants: Grants::default(),
             completed_transfers: HashMap::new(),
         }
     }
@@ -212,10 +243,9 @@ impl Worker<'_> {
 
     fn authorized<C: MemberCommand>(
         &self,
-        session: Digest,
+        grant: &Grant,
         input: &C::Input,
     ) -> Result<(Value, After), Failure> {
-        let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
         let member = Member {
             scope: self.store.scope,
             id: &grant.member,
@@ -249,7 +279,7 @@ impl Worker<'_> {
                 membership: state.membership,
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
-                completed_transfer: self.completed_transfers.get(&session.0),
+                completed_transfer: self.completed_transfers.get(&grant.id),
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
@@ -278,15 +308,21 @@ impl Worker<'_> {
         Ok((reply?, after))
     }
 
-    fn finish(&mut self, session: Digest, after: After) {
+    /// Two parties hold this bearer. End the sign-in for both.
+    fn reused(&mut self, session: Digest) -> Reply {
+        self.grants.end(&session.0);
+        Err(Failure::Unauthorized)
+    }
+
+    fn finish(&mut self, sign_in: Key, after: After) {
         match after {
             After::Nothing => {}
-            After::EndMember(member) => self.grants.retain(|_, grant| grant.member != member),
+            After::EndMember(member) => self.grants.retain(|grant| grant.member != member),
             After::EndGeneration(member, generation) => self
                 .grants
-                .retain(|_, grant| grant.member != member || grant.revision != generation),
+                .retain(|grant| grant.member != member || grant.revision != generation),
             After::Transferred(receipt) => {
-                self.completed_transfers.insert(session.0, receipt);
+                self.completed_transfers.insert(sign_in, receipt);
             }
         }
     }
@@ -379,7 +415,8 @@ mod tests {
                 "channels",
                 "consent_ownership",
                 "leave",
-                "ownership"
+                "ownership",
+                "renew"
             ]
         );
         // Every other command needs a permission or the owner. Moving one of

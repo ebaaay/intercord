@@ -15,6 +15,7 @@ mod departure;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod grants;
 mod host;
 mod init;
 mod moderation;
