@@ -20,7 +20,7 @@ hooks.deregister();
 const time = "2026-12-01T12:00:00.000Z", later = "2026-12-01T12:05:00.000Z";
 const row = (number, more = {}) => ({ id: "msg-" + number, authorId: alice, content: "text " + number, createdAt: time, ...more });
 const page = (messages, more = {}) => ({
-    messages, authors: messages.length ? [alice] : [], nextCursor: null, canManage: false, change: 0,
+    messages, authors: messages.length ? [alice] : [], nextCursor: null, canManage: false, change: "0",
     updated: [], deleted: [], reset: false, ...more
 });
 
@@ -54,8 +54,8 @@ async function signedIn(t, options) {
 test("a member replies, edits, deletes and catches up through the community's routes", async t => {
     const file = { id: "att-" + "a".repeat(64), filename: "a.txt", contentType: "text/plain", size: 1, sha256: "b".repeat(64) };
     const answers = [
-        [200, page([row(2)], { change: 3 })],
-        [200, page([], { change: 5, updated: [row(1, { editedAt: later })], authors: [alice], deleted: ["msg-3"] })],
+        [200, page([row(2)], { change: "3.0a" })],
+        [200, page([], { change: "5.0b", updated: [row(1, { editedAt: later })], authors: [alice], deleted: ["msg-3"] })],
         [200, row(4, { content: "answer", replyTo: "msg-2" })],
         [200, row(5, { content: "", replyTo: "msg-2", parentDeleted: true, attachments: [file] })],
         [200, row(4, { content: "new", replyTo: "msg-2", editedAt: later })],
@@ -67,11 +67,11 @@ test("a member replies, edits, deletes and catches up through the community's ro
     const first = await member.history();
     assert.deepEqual(first, {
         messages: [row(2)], authors: [alice], nextCursor: null,
-        changes: { latest: 3, updated: [], deleted: [], reset: false, canManage: false }
+        changes: { latest: "3.0a", updated: [], deleted: [], reset: false, canManage: false }
     });
-    const next = await member.history(historyCursor(2), 3);
+    const next = await member.history(historyCursor(2), "3.0a");
     assert.deepEqual(next.changes, {
-        latest: 5, updated: [row(1, { editedAt: later })], deleted: ["msg-3"], reset: false, canManage: false
+        latest: "5.0b", updated: [row(1, { editedAt: later })], deleted: ["msg-3"], reset: false, canManage: false
     });
     assert.equal((await member.send("answer", "msg-2")).replyTo, "msg-2");
     assert.equal((await member.send("", "msg-2", [file.id])).parentDeleted, true);
@@ -81,7 +81,7 @@ test("a member replies, edits, deletes and catches up through the community's ro
     const path = "/channels/general/messages";
     assert.deepEqual(member.sent(), [
         ["GET", path, undefined],
-        ["GET", path + "?cursor=" + historyCursor(2) + "&since=3", undefined],
+        ["GET", path + "?cursor=" + historyCursor(2) + "&since=3.0a", undefined],
         ["POST", path, { content: "answer", nonce: "n", replyTo: "msg-2" }],
         ["POST", path, { content: "", nonce: "n", attachments: [file.id], replyTo: "msg-2" }],
         ["PATCH", path + "/msg-4", { content: "new", nonce: "n" }],
@@ -115,7 +115,7 @@ test("nothing is sent for a bad target, a missing nonce, or a host without these
     await assert.rejects(member.edit("msg-1", "x", ""));
     await assert.rejects(member.edit("msg-1", " \n"));
     await assert.rejects(member.remove("msg-1", null));
-    for (const since of [-1, 1.5, "1", null]) await assert.rejects(member.history(undefined, since));
+    for (const since of [1, "", "8.A", "1&x=1", null]) await assert.rejects(member.history(undefined, since));
     assert.deepEqual(member.sent(), []);
     assert.equal(await member.state(), "active");
 
@@ -123,7 +123,7 @@ test("nothing is sent for a bad target, a missing nonce, or a host without these
     await assert.rejects(old.edit("msg-1", "x"), /Unsupported member action/);
     await assert.rejects(old.remove("msg-1"), /Unsupported member action/);
     await assert.rejects(old.send("x", "msg-1"), /Unsupported member action/);
-    await assert.rejects(old.history(undefined, 1), /Invalid message change/);
+    await assert.rejects(old.history(undefined, "1.0a"), /Invalid message change/);
     assert.deepEqual(old.sent(), []);
     assert.equal(await old.state(), "active");
 });
@@ -149,15 +149,15 @@ test("answers that do not fit the request are refused", async t => {
 });
 
 test("a page with impossible changes is refused whole", () => {
-    const good = page([row(9)], { change: 4, updated: [row(2), row(5)], deleted: ["msg-3"] });
-    assert.equal(parseMessagePage(good, undefined, 1).changes.updated.length, 2);
-    assert.equal(parseMessagePage(page([row(9)], { reset: true }), undefined, 1).changes.reset, true);
+    const good = page([row(9)], { change: "4.0a", updated: [row(2), row(5)], deleted: ["msg-3"] });
+    assert.equal(parseMessagePage(good, undefined, "0").changes.updated.length, 2);
+    assert.equal(parseMessagePage(page([row(9)], { reset: true }), undefined, "1.0a").changes.reset, true);
     for (const [bad, since] of [
-        [good, undefined], [page([], { reset: true }), undefined], [{ ...good, reset: true }, 1],
-        [{ ...good, deleted: ["msg-2"] }, 1], [{ ...good, deleted: ["msg-9"] }, 1], [{ ...good, deleted: ["msg-4", "msg-3"] }, 1],
-        [{ ...good, deleted: [3] }, 1], [{ ...good, updated: [row(5), row(2)] }, 1], [{ ...good, change: -1 }, 1],
-        [{ ...good, change: "4" }, 1], [{ ...good, canManage: 1 }, 1], [{ ...good, authors: [alice, bob] }, 1],
-        [{ ...good, updated: [row(2, { authorId: bob })] }, 1], [{ ...good, extra: 1 }, 1],
+        [good, undefined], [page([], { reset: true }), undefined], [{ ...good, reset: true }, "1.0a"],
+        [{ ...good, deleted: ["msg-2"] }, "1.0a"], [{ ...good, deleted: ["msg-9"] }, "1.0a"], [{ ...good, deleted: ["msg-4", "msg-3"] }, "1.0a"],
+        [{ ...good, deleted: [3] }, "1.0a"], [{ ...good, updated: [row(5), row(2)] }, "1.0a"], [{ ...good, change: 4 }, "1.0a"],
+        [{ ...good, change: "4 x" }, "1.0a"], [{ ...good, canManage: 1 }, "1.0a"], [{ ...good, authors: [alice, bob] }, "1.0a"],
+        [{ ...good, updated: [row(2, { authorId: bob })] }, "1.0a"], [{ ...good, extra: 1 }, "1.0a"],
         [page([row(3, { parentDeleted: true })]), undefined], [page([row(3, { replyTo: "msg-1", parentDeleted: false })]), undefined]
     ]) assert.throws(() => parseMessagePage(bad, undefined, since), JSON.stringify(bad));
 });
@@ -244,12 +244,12 @@ function conversation(t, { live = true } = {}) {
     const read = (cursor, since) => {
         const before = cursor === undefined ? Infinity : Number(cursor);
         const below = channel.rows.filter(message => Number(message.id.slice(4)) < before);
-        const messages = below.slice(-50), touched = new Set(since === undefined ? [] : channel.log.slice(since));
+        const messages = below.slice(-50), touched = new Set(since === undefined ? [] : channel.log.slice(Number(since.split(".")[0])));
         const now = number => channel.rows.find(message => message.id === "msg-" + number);
         return {
             messages, authors: [alice], nextCursor: below.length > 50 ? messages[0].id.slice(4) : null,
             changes: {
-                latest: channel.log.length, canManage: false, reset: !!channel.reset,
+                latest: channel.log.length + ".0a", canManage: false, reset: !!channel.reset,
                 updated: channel.reset ? [] : [...touched].map(now).filter(Boolean),
                 deleted: channel.reset ? [] : [...touched].filter(number => !now(number)).map(number => "msg-" + number)
             }
@@ -337,7 +337,7 @@ test("a deletion and an edit missed while away reach the pages that were scrolle
     chat.channel.fail = false;
     chat.notify("refresh");
     view = await chat.settle();
-    assert.deepEqual(chat.calls.at(-1), ["history", undefined, 0]);
+    assert.deepEqual(chat.calls.at(-1), ["history", undefined, "0.0a"]);
     const ids = chat.ids(view);
     assert.deepEqual([ids.includes("msg-25"), ids.includes("msg-30"), ids.length], [false, false, 98]);
     assert.equal(view.messages.find(message => message.id === "msg-35").content, "corrected");
@@ -346,7 +346,7 @@ test("a deletion and an edit missed while away reach the pages that were scrolle
     // Only later changes are asked for, and a reset drops the older pages.
     chat.notify("refresh");
     await chat.settle();
-    assert.deepEqual(chat.calls.at(-1), ["history", undefined, 3]);
+    assert.deepEqual(chat.calls.at(-1), ["history", undefined, "3.0a"]);
     chat.channel.reset = true;
     chat.notify("refresh");
     view = await chat.settle();

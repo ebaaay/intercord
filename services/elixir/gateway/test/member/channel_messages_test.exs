@@ -50,7 +50,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
   test "a reply names its parent, and the answer must name it too", context do
     listen()
     body = %{"content" => "answer", "nonce" => "n", "replyTo" => "msg-3"}
-    command = Map.put(body, "op", "post")
+    command = Map.merge(body, %{"op" => "post", "current" => true})
     good = message(5, context.me, %{"content" => "answer", "replyTo" => "msg-3"})
     response = write(context, :post, path(), body, command, %{message: good, replay: false})
     assert json_response(response, 200) == good
@@ -81,7 +81,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
              "size" => 1, "sha256" => String.duplicate("b", 64)}
     body = %{"content" => "", "nonce" => "n", "attachments" => [file["id"]]}
     posted = message(6, context.me, %{"content" => "", "attachments" => [file]})
-    response = write(context, :post, path(), body, Map.put(body, "op", "post"), %{message: posted, replay: false})
+    response = write(context, :post, path(), body, Map.merge(body, %{"op" => "post", "current" => true}), %{message: posted, replay: false})
     assert json_response(response, 200) == posted
   end
 
@@ -137,6 +137,11 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
       assert deleted.(%{ok: false, error: error}).status == status
       assert announced() == nil
     end
+
+    limited = deleted.(%{ok: false, error: "rate_limited", retryAfterMs: 1500, slowmode: false})
+    assert json_response(limited, 429) == %{"error" => "Too Many Requests", "retryAfterMs" => 1500, "reason" => "burst"}
+    assert get_resp_header(limited, "retry-after") == ["2"]
+    assert announced() == nil
 
     assert deleted.(%{ok: false, error: "unknown"}).status == 503
     assert announced() == {"general", "delete"}
@@ -202,7 +207,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
       "messages" => rows,
       "nextBefore" => 101,
       "canManage" => false,
-      "change" => 9,
+      "change" => "9." <> String.duplicate("0a", 12),
       "updated" => [message(7, gone, %{"replyTo" => "msg-3", "parentDeleted" => true, "editedAt" => @time})],
       "deleted" => ["msg-3", "msg-12"],
       "reset" => false
@@ -215,32 +220,32 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     end
 
     cursor = &MemberHistory.encode(&1, config, "general")
-    page = ask.("?since=4", %{"since" => 4}, reply) |> json_response(200)
+    page = ask.("?since=4.ab", %{"since" => "4.ab"}, reply) |> json_response(200)
     assert page == reply |> Map.delete("nextBefore") |> Map.put("nextCursor", cursor.(101))
 
     plain = %{reply | "authors" => [me], "updated" => [], "deleted" => []}
     assert ask.("", %{}, plain).status == 200
     assert ask.("?cursor=" <> cursor.(151), %{"before" => 151}, plain).status == 200
-    assert ask.("?since=0&cursor=" <> cursor.(151), %{"before" => 151, "since" => 0}, reply).status == 200
-    assert ask.("?since=4", %{"since" => 4}, %{plain | "reset" => true}).status == 200
+    assert ask.("?since=0&cursor=" <> cursor.(151), %{"before" => 151, "since" => "0"}, reply).status == 200
+    assert ask.("?since=4.ab", %{"since" => "4.ab"}, %{plain | "reset" => true}).status == 200
 
     for {query, extra, bad} <- [
           # Changes that nobody asked for, or that a reset makes meaningless.
           {"", %{}, reply},
           {"", %{}, %{plain | "reset" => true}},
-          {"?since=4", %{"since" => 4}, %{reply | "reset" => true}},
-          {"?since=4", %{"since" => 4}, %{reply | "authors" => [me]}},
-          {"?since=4", %{"since" => 4}, %{reply | "deleted" => ["msg-12", "msg-3"]}},
-          {"?since=4", %{"since" => 4}, %{reply | "deleted" => ["msg-7"]}},
-          {"?since=4", %{"since" => 4}, %{reply | "deleted" => ["msg-101"]}},
-          {"?since=4", %{"since" => 4}, %{reply | "deleted" => [3]}},
-          {"?since=4", %{"since" => 4}, %{reply | "deleted" => for(n <- 1..101, do: "msg-#{n + 200}")}},
-          {"?since=4", %{"since" => 4}, %{reply | "change" => -1}},
-          {"?since=4", %{"since" => 4}, %{reply | "change" => "9"}},
-          {"?since=4", %{"since" => 4}, Map.put(reply, "members", [me])},
-          {"?since=4", %{"since" => 4}, Map.delete(reply, "reset")},
-          {"?since=4", %{"since" => 4}, Map.delete(reply, "canManage")},
-          {"?since=4", %{"since" => 4}, %{reply | "canManage" => 1}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "reset" => true}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "authors" => [me]}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "deleted" => ["msg-12", "msg-3"]}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "deleted" => ["msg-7"]}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "deleted" => ["msg-101"]}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "deleted" => [3]}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "deleted" => for(n <- 1..101, do: "msg-#{n + 200}")}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "change" => "9/x"}},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "change" => 9}},
+          {"?since=4.ab", %{"since" => "4.ab"}, Map.put(reply, "members", [me])},
+          {"?since=4.ab", %{"since" => "4.ab"}, Map.delete(reply, "reset")},
+          {"?since=4.ab", %{"since" => "4.ab"}, Map.delete(reply, "canManage")},
+          {"?since=4.ab", %{"since" => "4.ab"}, %{reply | "canManage" => 1}},
           {"", %{}, %{plain | "messages" => Enum.reverse(rows)}},
           {"", %{}, %{plain | "nextBefore" => 102}},
           {"", %{}, %{plain | "messages" => tl(rows)}},
@@ -249,8 +254,9 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
       assert ask.(query, extra, bad).status == 503, inspect({query, Map.keys(bad)})
     end
 
-    for query <- ~w(?limit=50 ?since= ?since=-1 ?since=01 ?since=1.5 ?since=9007199254740992 ?since=1&since=1
-                    ?cursor=x ?since=1&extra=1) ++ ["?cursor=" <> MemberHistory.encode(9, config, "news")] do
+    for query <-
+          ~w(?limit=50 ?since= ?since=-1 ?since=8.AB ?since=8/a ?since=8%2Ea ?since=1&since=1 ?cursor=x ?since=1&extra=1) ++
+            ["?since=" <> String.duplicate("a", 65), "?cursor=" <> MemberHistory.encode(9, config, "news")] do
       assert get(auth(token), path(query)).status == 400, query
     end
 

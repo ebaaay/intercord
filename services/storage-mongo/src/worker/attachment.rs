@@ -120,9 +120,9 @@ impl Store<'_> {
         {
             return Err(corrupt());
         }
-        if row.get_str("author").map_err(|_| corrupt())? != author
+        if row.get_bool("revoked").map_err(|_| corrupt())?
+            || row.get_str("author").map_err(|_| corrupt())? != author
             || row.get_str("channel").map_err(|_| corrupt())? != channel
-            || row.get_bool("revoked").map_err(|_| corrupt())?
         {
             return Ok(None);
         }
@@ -136,7 +136,7 @@ impl Store<'_> {
     }
 }
 
-fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
+pub(super) fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     let mut value = super::rows::key(store.scope);
     value.insert("member", member);
     value.insert("nonce", nonce);
@@ -272,32 +272,23 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
                 filename,
                 content_type,
                 data: encoded,
-                scoped,
+                ..
             },
         bytes,
         digest,
         hash,
     } = upload;
     let grant = ctx.actor;
-    let id = if *scoped {
-        // An upload has its own identity even if another channel or member
-        // uses the same bytes. The content digest is still returned separately.
-        let scope = ctx.store.scope;
-        let upload =
-            serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
-                .map_err(|_| corrupt())?;
-        format!("att-{}", hex::encode(Sha256::digest(upload)))
-    } else {
-        format!("att-{digest}")
-    };
+    // An upload has its own identity even if another channel or member uses the
+    // same bytes. An ID made from the bytes would tell anyone who has them
+    // whether they are, or were, stored here. Files that were uploaded before
+    // this rule keep such an ID.
+    let scope = ctx.store.scope;
+    let own = serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
+        .map_err(|_| corrupt())?;
+    let mut id = format!("att-{}", hex::encode(Sha256::digest(own)));
     let nonces = ctx.store.db.collection::<Document>("attachment_nonces");
     let nonce_id = nonce_key(ctx.store, &grant.member, nonce);
-    let write_receipt = |session: &mut super::ClientSession| {
-        nonces
-            .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
-            .session(session)
-            .run()
-    };
     let receipt = ctx
         .store
         .read(ctx.session, "attachment_nonces", nonce_id.clone())?;
@@ -306,15 +297,23 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         if stored_hash != *hash {
             return Ok(Err(Failure::Conflict));
         }
-        if stored_id != id {
-            return Err(super::corrupt());
-        }
+        id = stored_id;
     }
+    let write_receipt = |session: &mut super::ClientSession| {
+        nonces
+            .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
+            .session(session)
+            .run()
+    };
     let attachment_key = key(ctx.store, &id);
     if let Some(row) = ctx
         .store
         .read(ctx.session, "attachments", attachment_key.clone())?
     {
+        // A withdrawn file has lost its description.
+        if row.get_bool("revoked").map_err(|_| super::corrupt())? {
+            return Ok(Err(Failure::Denied));
+        }
         let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
             && row.get_str("channel") == Ok(channel.as_str())
             && row.get_str("author") == Ok(grant.member.as_str())
@@ -327,9 +326,6 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
             } else {
                 Ok(Err(Failure::Conflict))
             };
-        }
-        if row.get_bool("revoked").map_err(|_| super::corrupt())? {
-            return Ok(Err(Failure::Denied));
         }
         let data = stored_data(&row, ctx.attachment_objects)?;
         if data != *encoded {

@@ -13,7 +13,7 @@ const { address, origin, id, channel } = acceptanceTarget;
 const MANAGE_MESSAGES = String(1 << 13);
 // The gateway spreads and combines notices, and a client polls every four
 // seconds without them. So a change that arrives sooner than that came live.
-const LIVE_MS = 3000;
+const LIVE_MS = 3000, POLL_MS = 4000;
 
 async function until(what, check, limit = 20_000) {
     const end = Date.now() + limit;
@@ -52,7 +52,8 @@ function openChannel(member) {
                 timers.delete(timer);
                 run();
             }, ms);
-            timers.add(timer);
+            // A shorter one only repeats a read that a notice asked for.
+            if (ms >= POLL_MS) timers.add(timer);
             return timer;
         },
         clearTimeout(timer) {
@@ -210,7 +211,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             assert.equal(b.find(question.id), undefined);
             assert.equal(b.text("answer").parentDeleted, true);
             assert.ok(b.find("msg-1"), "the older page must stay");
-            assert.ok(b.reads.slice(reads).some(since => since > 0));
+            assert.ok(b.reads.slice(reads).some(since => since && since !== "0"));
             await b.live();
 
             // Alice takes the role back while Bob has the message open.

@@ -159,6 +159,7 @@ for (const [label, change] of [
     ["community ID", ({ discovery }) => { discovery.communities.retro = "other"; }],
     ["metadata ID", ({ metadata }) => { metadata.id = "other"; }],
     ["issuer", ({ metadata }) => { metadata.membership.issuer = "https://id.other.test"; }],
+    ["sign-in service", ({ metadata }) => { metadata.signIn = { version: 1, issuer: "https://id.other.test" }; }],
     ["membership version", ({ metadata }) => { metadata.membership.version = 2; }],
     ["missing membership", ({ metadata }) => { delete metadata.membership; }],
     ["empty name", ({ metadata }) => { metadata.name = " "; }],
@@ -221,7 +222,7 @@ test("an expired directory is reloaded after an edit, but not from another commu
     const invalidated = [];
     const chat = createChat(() => ({
         canSend: true,
-        member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+        member: { domain: first.domain, origin, id, memberId: alice, current: () => true, trusts: () => true, invalidate: () => invalidated.push(true) },
         async request(_host, path) {
             if (path === "/.well-known/communities") return structuredClone(discovery);
             if (path === messages) return [];
@@ -254,7 +255,7 @@ test("an unknown voice capability means no voice and keeps the member signed in"
         const invalidated = [];
         const chat = createChat(() => ({
             canSend: true,
-            member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+            member: { domain: first.domain, origin, id, memberId: alice, current: () => true, trusts: () => true, invalidate: () => invalidated.push(true) },
             async request(_host, path) {
                 if (path === "/.well-known/communities") return { version: 1, default: "retro", communities: { retro: id }, origin };
                 if (path !== channels) return { id, name: first.name, membership: { version: 1, direct: true }, voiceChat };

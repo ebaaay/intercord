@@ -1,9 +1,8 @@
 //! Every collection and index in the community database.
 //!
 //! Each feature lists its own. Startup, `--check` and each ping refuse a
-//! database that lacks a required entry, and the test fixture creates a
-//! database from the same list.
-use super::{corrupt, rows, FEATURES};
+//! database that lacks a required entry, and `--init` creates every entry.
+use super::{chat_commands::LIVE_MESSAGES, corrupt, rows, FEATURES};
 use crate::Store;
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -28,6 +27,15 @@ pub struct Index {
     pub required: bool,
 }
 
+/// What a collection has in place of one entry of the table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum IndexState {
+    Accepted,
+    Missing,
+    /// An index over the same keys does not do the job or must not exist.
+    Wrong,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Plain,
@@ -35,6 +43,8 @@ pub enum Kind {
     Expiry,
     /// Unique over the rows in which this field is a string.
     UniqueString(&'static str),
+    /// Holds only the rows that have this field. A query must ask for it too.
+    Present(&'static str),
 }
 
 pub(super) const fn collection(name: &'static str) -> Collection {
@@ -46,6 +56,15 @@ pub(super) const fn indexed(name: &'static str, indexes: &'static [Index]) -> Co
         name,
         required: true,
         indexes,
+    }
+}
+
+/// A collection that MongoDB creates with its first row.
+pub(super) const fn optional(name: &'static str) -> Collection {
+    Collection {
+        name,
+        required: false,
+        indexes: &[],
     }
 }
 
@@ -80,6 +99,11 @@ impl Index {
                     .partial_filter_expression(doc! { field: { "$type": "string" } })
                     .build(),
             ),
+            Kind::Present(field) => Some(
+                IndexOptions::builder()
+                    .partial_filter_expression(doc! { field: { "$exists": true } })
+                    .build(),
+            ),
         };
         IndexModel::builder()
             .keys(self.key_document())
@@ -96,21 +120,58 @@ impl Index {
                 Kind::Plain => plain(found),
                 Kind::Expiry => expiry(found),
                 Kind::UniqueString(field) => unique_string(found, field),
+                Kind::Present(field) => present(found, field),
             }
+    }
+
+    fn state(&self, found: &[IndexModel]) -> IndexState {
+        let accepted = found.iter().filter(|entry| self.accepts(entry)).count();
+        // Documents are equal in any order of their keys.
+        let similar = found
+            .iter()
+            .filter(|entry| entry.keys == self.key_document());
+        match self.kind {
+            // A second unique index over the same fields could refuse other
+            // rows, so there must be exactly one and it must be the right one.
+            Kind::UniqueString(_) => match (accepted, similar.count()) {
+                (1, 1) => IndexState::Accepted,
+                (_, 0) => IndexState::Missing,
+                _ => IndexState::Wrong,
+            },
+            _ if accepted > 0 => IndexState::Accepted,
+            _ if similar
+                .into_iter()
+                .any(|entry| entry.keys.iter().eq(&self.key_document())) =>
+            {
+                IndexState::Wrong
+            }
+            _ => IndexState::Missing,
+        }
     }
 }
 
 // A partial, sparse, hidden or collated index cannot serve every query, a
 // unique one would refuse writes and a TTL one would delete rows.
 fn plain(index: &IndexModel) -> bool {
-    index.options.as_ref().is_none_or(|options| {
-        options.partial_filter_expression.is_none()
-            && options.sparse != Some(true)
-            && options.hidden != Some(true)
-            && options.unique != Some(true)
-            && options.collation.is_none()
-            && options.expire_after.is_none()
+    index
+        .options
+        .as_ref()
+        .is_none_or(|options| options.partial_filter_expression.is_none() && harmless(options))
+}
+
+fn present(index: &IndexModel, field: &str) -> bool {
+    index.options.as_ref().is_some_and(|options| {
+        options.partial_filter_expression.as_ref() == Some(&doc! { field: { "$exists": true } })
+            && harmless(options)
     })
+}
+
+fn harmless(options: &IndexOptions) -> bool {
+    options.sparse != Some(true)
+        && options.hidden != Some(true)
+        && options.unique != Some(true)
+        && options.collation.is_none()
+        && options.expire_after.is_none()
 }
 
 fn expiry(index: &IndexModel) -> bool {
@@ -150,18 +211,9 @@ fn unique_string(index: &IndexModel, field: &str) -> bool {
 
 impl Store<'_> {
     pub(super) fn ready(&self) -> MongoResult<bool> {
-        let hello = self.db.run_command(doc! {"hello": 1}).run()?;
-        if hello.get_bool("isWritablePrimary") != Ok(true)
-            || hello.get_str("setName") != Ok("intercord")
-        {
+        self.check_primary()?;
+        if self.unfit()?.is_some() {
             return Err(corrupt());
-        }
-        let names = self.db.list_collection_names().run()?;
-        for collection in collections().into_iter().filter(|entry| entry.required) {
-            if !names.iter().any(|name| name == collection.name) {
-                return Err(corrupt());
-            }
-            self.check_indexes(collection)?;
         }
         let mut session = self.client.start_session().run()?;
         let row = self
@@ -173,7 +225,31 @@ impl Store<'_> {
             .ok_or_else(corrupt)?;
         rows::settings(self.scope, &settings).map_err(Error::custom)?;
         self.counter(&mut session)?;
+        // Each ping looks again, so a new index is used without a restart.
+        let live = self.index_state("messages", &LIVE_MESSAGES)?;
+        self.live_index.set(live == IndexState::Accepted);
         Ok(policy.allow_direct)
+    }
+
+    pub(super) fn check_primary(&self) -> MongoResult<()> {
+        let hello = self.db.run_command(doc! {"hello": 1}).run()?;
+        if hello.get_bool("isWritablePrimary") != Ok(true)
+            || hello.get_str("setName") != Ok("intercord")
+        {
+            return Err(corrupt());
+        }
+        Ok(())
+    }
+
+    /// The first required collection that is missing or lacks a required index.
+    pub(super) fn unfit(&self) -> MongoResult<Option<&'static str>> {
+        let names = self.db.list_collection_names().run()?;
+        for collection in collections().into_iter().filter(|entry| entry.required) {
+            if !names.iter().any(|name| name == collection.name) || !self.indexed(collection)? {
+                return Ok(Some(collection.name));
+            }
+        }
+        Ok(None)
     }
 
     /// The proof ledger alone, before each sign-in spends a proof.
@@ -182,46 +258,30 @@ impl Store<'_> {
             .into_iter()
             .filter(|entry| entry.name == PROOFS)
         {
-            self.check_indexes(collection)?;
+            if !self.indexed(collection)? {
+                return Err(corrupt());
+            }
         }
         Ok(())
     }
 
-    fn check_indexes(&self, collection: &Collection) -> MongoResult<()> {
+    fn indexed(&self, collection: &Collection) -> MongoResult<bool> {
         for index in collection.indexes.iter().filter(|index| index.required) {
-            self.check_index(collection.name, index)?;
+            if self.index_state(collection.name, index)? != IndexState::Accepted {
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
-    fn check_index(&self, collection: &str, index: &Index) -> MongoResult<()> {
-        // A second unique index over the same fields could refuse other rows,
-        // so there must be exactly one and it must be the right one.
-        let exclusive = matches!(index.kind, Kind::UniqueString(_));
-        let fields = index.key_document();
-        let mut found = false;
-        for entry in self
+    pub(super) fn index_state(&self, collection: &str, index: &Index) -> MongoResult<IndexState> {
+        let found = self
             .db
             .collection::<Document>(collection)
             .list_indexes()
             .run()?
-        {
-            let entry = entry?;
-            if index.accepts(&entry) && !found {
-                if !exclusive {
-                    return Ok(());
-                }
-                found = true;
-            } else if exclusive && entry.keys == fields {
-                // Equal in any order of the keys.
-                return Err(corrupt());
-            }
-        }
-        if found {
-            Ok(())
-        } else {
-            Err(corrupt())
-        }
+            .collect::<MongoResult<Vec<_>>>()?;
+        Ok(index.state(&found))
     }
 }
 

@@ -1,8 +1,9 @@
-import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
 import { parseAddress } from "./protocol";
+import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
@@ -11,24 +12,33 @@ import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
-type Destination = CommunityLocation & { direct: boolean; };
+// `issuer` is the sign-in service the person will use. The lab has none to name.
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
-    | ({ state: "unavailable"; } & CommunityLocation)
+    | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
-    { state: "pending" | "failed" | "expired" | "disconnected"; };
+    { state: "pending" | "expired" | "disconnected"; } | { state: "failed"; reason?: FailureReason; };
+
+// The page behind a visit is gone: its window closed, it reloaded or went to
+// another document, or its process crashed. Discord's own routing stays in one
+// document and fires none of these.
+const pageEnds = ["destroyed", "did-navigate", "render-process-gone"] as const;
+type PageEnd = typeof pageEnds[number];
 
 export interface Sender {
-    once(event: "destroyed", listener: () => void): void;
-    removeListener(event: "destroyed", listener: () => void): void;
+    once(event: PageEnd, listener: () => void): void;
+    removeListener(event: PageEnd, listener: () => void): void;
 }
 
 type Chat = ReturnType<typeof createChat>;
-type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
+// `sender` comes from Electron's IPC event, never from a renderer's arguments.
+type Owner = { sender: Sender; accountId: string; address: string; visit: string; controller: AbortController; };
 
 export interface MemberLiveHandlers {
     message(text: string): void;
@@ -66,7 +76,7 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
 
 function session(driver: Driver, owner: Owner, target: Destination) {
     const { domain, origin, id, name, direct } = target;
-    const { controller, address, accountId } = owner;
+    const { controller, address, accountId, sender } = owner;
     const { signal } = controller;
     const base = "/v1/communities/" + id;
     const host = new URL(origin).hostname;
@@ -75,13 +85,14 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const liveSockets = new Set<MemberLiveSocket>();
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
-    function stop(reason: "expired" | "failed" | "disconnected") {
+    function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
         for (const socket of liveSockets) socket.close();
         liveSockets.clear();
         active?.logout();
         active = undefined;
         offer = undefined;
-        state = { state: reason };
+        // Only the public route explains itself. The lab has its own operator.
+        state = reason === "failed" && why && driver.issuer ? { state: reason, reason: why } : { state: reason };
         controller.abort();
     }
 
@@ -100,7 +111,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 member: {
                     domain, origin, id, memberId,
                     current: () => !signal.aborted && status().state === "active",
-                    invalidate: () => stop("disconnected")
+                    invalidate: () => stop("disconnected"),
+                    trusts: issuer => driver.trusts(origin, issuer)
                 },
                 canSend: true,
                 async request(hostname, path, limit, write) {
@@ -142,7 +154,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
                         }
-                        if (error instanceof NonceConflict) throw error;
+                        if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
+                            error instanceof RateLimitedResponse) throw error;
                     }
                     throw new Error("Member request failed");
                 }
@@ -157,7 +170,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         signal.throwIfAborted();
         if (valid && !valid()) return stop("expired");
         if (current.domain !== domain || current.origin !== origin || current.id !== id ||
-            current.name !== name || current.membership?.direct !== direct) throw new Error("Destination changed");
+            current.name !== name || current.membership?.direct !== direct ||
+            !driver.trusts(origin, current.signIn?.issuer)) throw new Error("Destination changed");
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
@@ -192,7 +206,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else if (next) {
             offer = next;
             state = { state: "inactive", memberId };
-        } else stop("failed");
+        } else stop("failed", "community");
     }
 
     function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
@@ -203,11 +217,13 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         offer = undefined;
         state = { state: "pending" };
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
-            driver.identify(target, signal).then(({ memberId, proof, format, discordId }) => {
+            driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
-                return exchange(memberId, "resume", { proof }, undefined, format, discordId);
+                // From here on the community decides, not the sign-in service.
+                return exchange(memberId, "resume", { proof }, undefined, format, discordId)
+                    .catch(() => { throw new SignInFailure("community"); });
             });
-        void work.catch(() => { if (!signal.aborted) stop("failed"); });
+        void work.catch(error => { if (!signal.aborted) stop("failed", error instanceof SignInFailure ? error.reason : undefined); });
         return state;
     }
 
@@ -315,11 +331,11 @@ export function createDesktopMembership(driver: Driver) {
         function close() {
             if (owners.get(sender) !== owner) return;
             owners.delete(sender);
-            sender.removeListener("destroyed", close);
+            for (const event of pageEnds) sender.removeListener(event, close);
             owner.session?.stop("disconnected");
             controller.abort();
         }
-        const owner: Slot = { visit, accountId, address, controller, close };
+        const owner: Slot = { sender, visit, accountId, address, controller, close };
         try {
             if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
                 throw new Error("Invalid visit");
@@ -327,16 +343,23 @@ export function createDesktopMembership(driver: Driver) {
             snowflake(accountId);
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
-            sender.once("destroyed", close);
-            const { origin, id, name, membership } = await driver.anonymous.discover(address);
+            for (const event of pageEnds) sender.once(event, close);
+            const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
-            if (!driver.configured(domain)) {
+            const configured = driver.configured(domain);
+            // The public route also opens communities without members. The lab doesn't.
+            if (!configured || !membership && driver.issuer) {
                 close();
                 return membership ? { state: "unavailable", ...location } : { state: "unsupported" };
             }
             if (!membership) throw new Error("Membership unavailable");
-            const destination = { ...location, direct: membership.direct };
+            // Refuse before anything reaches a sign-in service.
+            if (!driver.trusts(origin, signIn?.issuer)) {
+                close();
+                return { state: "untrusted", ...location };
+            }
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {
