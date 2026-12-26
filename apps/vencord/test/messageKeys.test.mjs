@@ -69,28 +69,56 @@ test("Escape clears a search only outside IME composition and passes through an 
     assert.deepEqual(press("ArrowLeft", "retro"), { stopped: true });
 });
 
+// Models the order of a real key press: capture on document, the focused
+// control, document, then Discord's own shortcut on window, which cancels every
+// Escape that reaches it.
 function workspace() {
     const events = [];
     const state = { busy: false, role: "" };
+    const listeners = [];
+    const body = {};
+    const document = {
+        body,
+        querySelector: selector => selector.includes(`[role="${state.role}"]`),
+        addEventListener: (type, fn, capture = false) => listeners.push({ type, fn, capture }),
+        removeEventListener: (type, fn, capture = false) => {
+            const index = listeners.findIndex(l => l.type === type && l.fn === fn && l.capture === capture);
+            if (index >= 0) listeners.splice(index, 1);
+        }
+    };
     const field = {}, channel = {};
     const sidebar = { contains: node => node === sidebar || node === channel };
     const page = {
         contains: node => node === page || node === field,
         querySelector: selector => state.busy && selector === '.ic-composer[aria-busy="true"]',
-        ownerDocument: {
-            querySelector: selector => selector.includes(`[role="${state.role}"]`)
-        }
+        ownerDocument: document
     };
     const pin = { contains: node => node === pin, focus: () => events.push("focus") };
     const rail = {
         querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]' ? pin : null
     };
-    const listener = workspaceEscape(page, sidebar, rail, () => events.push("close"));
-    function escape(event, path = [field, page], focus = path[0]) {
-        page.ownerDocument.activeElement = focus;
-        listener({ ...event, target: path[0], composedPath: () => path });
+    const stop = workspaceEscape(page, sidebar, rail, () => events.push("close"));
+    function emit(type, capture, event) {
+        for (const l of [...listeners]) if (l.type === type && l.capture === capture) l.fn(event);
     }
-    return { state, events, escape, field, page, channel, sidebar, pin, rail };
+    function escape(init, path = [field, page], focus = path[0], control = () => {}) {
+        document.activeElement = focus;
+        const event = {
+            defaultPrevented: false, ...init, target: path[0], composedPath: () => path,
+            preventDefault() { event.defaultPrevented = true; },
+            stopPropagation() { event.stopped = true; }
+        };
+        emit("keydown", true, event);
+        control(event);
+        if (!event.stopped) emit("keydown", false, event);
+        const discord = !event.stopped && !event.defaultPrevented;
+        if (!event.stopped) event.preventDefault();
+        return discord;
+    }
+    function touch(path, type = "pointerdown") {
+        emit(type, true, { target: path[0], composedPath: () => path });
+    }
+    return { state, events, listeners, escape, touch, stop, body, field, page, channel, sidebar, pin, rail };
 }
 
 test("Escape outside Intercord does not close the workspace or steal focus", () => {
@@ -118,12 +146,10 @@ test("holding Escape after clearing search keeps the workspace open until a fres
     const { events, escape } = workspace();
     let filter = "retro";
     function press(repeat) {
-        const nativeEvent = { key: "Escape", repeat, defaultPrevented: false };
-        handleSearchKey({
+        escape({ key: "Escape", repeat }, undefined, undefined, nativeEvent => handleSearchKey({
             key: nativeEvent.key, nativeEvent,
-            preventDefault() { nativeEvent.defaultPrevented = true; }
-        }, filter, value => { filter = value; });
-        escape(nativeEvent);
+            preventDefault() { nativeEvent.preventDefault(); }
+        }, filter, value => { filter = value; }));
     }
 
     press(false);
@@ -151,4 +177,55 @@ test("Escape stays with dialogs, menus, the busy composer and IME before returni
     assert.deepEqual(events, []);
     escape({ key: "Escape" });
     assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("Escape returns before Discord's shortcut, which would cancel it or act on the restored chat", () => {
+    const { events, escape } = workspace();
+    assert.equal(escape({ key: "Escape" }), false);
+    assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("Escape returns after a channel click leaves focus on body", () => {
+    const { events, escape, touch, body, channel, sidebar } = workspace();
+    // The pin was clicked to open the community, so body belongs to it at first.
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events.splice(0), ["close", "focus"]);
+    touch([channel, sidebar, body]);
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("Escape on body stays with Discord after the user last used Discord", () => {
+    const { events, escape, touch, body, channel, sidebar } = workspace();
+    const host = {};
+    for (const type of ["pointerdown", "focusin"]) {
+        touch([channel, sidebar, body]);
+        touch([host, body], type);
+        assert.equal(escape({ key: "Escape" }, [body]), true);
+    }
+    assert.deepEqual(events, []);
+});
+
+test("using a menu or dialog does not change which side owns body", () => {
+    const { events, escape, touch, body } = workspace();
+    const menu = { matches: selector => selector.includes('[role="menu"]') };
+    touch([{}, menu, body]);
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("an Escape that closes a dialog keeps the workspace even if the dialog is already gone", () => {
+    const { state, events, escape } = workspace();
+    state.role = "dialog";
+    escape({ key: "Escape" }, undefined, undefined, () => { state.role = ""; });
+    assert.deepEqual(events, []);
+});
+
+test("Discord receives every Escape once no community is open", () => {
+    const { events, listeners, escape, stop, body, pin, rail } = workspace();
+    stop();
+    assert.deepEqual(listeners, []);
+    assert.equal(escape({ key: "Escape" }, [pin, rail]), true);
+    assert.equal(escape({ key: "Escape" }, [body]), true);
+    assert.deepEqual(events, []);
 });

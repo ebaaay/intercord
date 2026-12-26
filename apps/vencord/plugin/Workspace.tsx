@@ -51,7 +51,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
         const navigate = (e: Event) => {
             if (e.target instanceof Element && !e.target.closest(".ic-rail-item")) onClose();
         };
-        const escape = workspaceEscape(page, sidebar, rail, onClose);
+        const stopEscape = workspaceEscape(page, sidebar, rail, onClose);
         const navigation = window.navigation;
         let backKey: string | undefined;
         const trackTraversal = (event: NavigateEvent) => {
@@ -103,14 +103,13 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
         navigation?.addEventListener("navigate", trackTraversal);
         rail.addEventListener("click", navigate, true);
         window.addEventListener("popstate", closeOnHistory);
-        window.addEventListener("keydown", escape);
         return () => {
             selected = false;
             listeners.forEach(fn => fn());
             rail.removeEventListener("click", navigate, true);
             navigation?.removeEventListener("navigate", trackTraversal);
             window.removeEventListener("popstate", closeOnHistory);
-            window.removeEventListener("keydown", escape);
+            stopEscape();
         };
     }, [onClose]);
 

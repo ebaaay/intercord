@@ -31,19 +31,51 @@ export function handleSearchKey(e: SearchKeyEvent, filter: string, setFilter: (v
     }
 }
 
+const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
+
+// Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
-    return (e: KeyboardEvent) => {
+    const { ownerDocument: document } = page;
+    const activePin = () => rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
+    const surface = (path: EventTarget[]) => [page, sidebar, activePin()].find(slot => slot && path.includes(slot));
+    // Clicking a channel can leave focus on body. That focus belongs to whichever
+    // side the user last touched. Opening a community counts as touching it.
+    let touched = true;
+    let popup = false;
+    const touch = (e: Event) => {
+        const path = e.composedPath();
+        // A menu or dialog returns the user to the side that opened it.
+        if (!path.some(node => (node as Partial<Element>).matches?.(popups))) touched = !!surface(path);
+    };
+    // A popup can close before its Escape finishes bubbling, so look first.
+    const before = () => { popup = !!document.querySelector(popups); };
+    const escape = (e: KeyboardEvent) => {
         // Holding Escape after clearing a search must not also discard the workspace.
         if (e.key !== "Escape" || e.repeat || e.isComposing || e.defaultPrevented) return;
-        // This listener is on window. Both the event and the current focus must
-        // still belong to the same Intercord surface.
-        const pin = rail.querySelector<HTMLElement>('.ic-rail-icon[aria-pressed="true"]');
         const path = e.composedPath();
-        const focus = page.ownerDocument.activeElement;
-        if (![page, sidebar, pin].some(slot => slot && path.includes(slot) && slot.contains(focus))) return;
-        if (page.querySelector('.ic-composer[aria-busy="true"]') ||
-            page.ownerDocument.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return;
+        const slot = surface(path);
+        const focus = document.activeElement;
+        // Both the event and the current focus must still belong to the same
+        // Intercord surface.
+        if (slot ? !slot.contains(focus) : !touched || focus !== document.body || path[0] !== focus) return;
+        if (popup || document.querySelector(popups) || page.querySelector('.ic-composer[aria-busy="true"]')) return;
+        // Discord would also apply this key to the conversation being restored.
+        e.preventDefault();
+        e.stopPropagation();
+        const pin = activePin();
         onClose();
         pin?.focus();
+    };
+    // Discord's own shortcut on window cancels every Escape. Listen on document,
+    // after the page's controls and before that shortcut.
+    document.addEventListener("keydown", before, true);
+    document.addEventListener("keydown", escape);
+    document.addEventListener("pointerdown", touch, true);
+    document.addEventListener("focusin", touch, true);
+    return () => {
+        document.removeEventListener("keydown", before, true);
+        document.removeEventListener("keydown", escape);
+        document.removeEventListener("pointerdown", touch, true);
+        document.removeEventListener("focusin", touch, true);
     };
 }
