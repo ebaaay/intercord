@@ -38,7 +38,7 @@ The page runs Discord's live code, so Chromium must start with its own sandbox. 
 
 ## Results
 
-The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario also fails after three minutes, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario or check also fails after three minutes, not counting the gateway's start, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
 
 `patch-drift` loads all of Discord's modules. Each patch must match exactly one module, and each replacement must change it and still parse. A patch that matches several modules fails, because Vencord patches whichever loads first.
 

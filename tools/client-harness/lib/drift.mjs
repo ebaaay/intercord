@@ -41,8 +41,8 @@ function inspect() {
   };
 }
 
-export async function checkDrift({assets, build}) {
-  const session = await openDiscord({assets, build, start: "login"});
+export async function checkDrift({assets, build, onSession}) {
+  const session = await openDiscord({assets, build, onSession, start: "login"});
   try {
     await session.page.waitForFunction(() => window.Vencord?.Webpack?.wreq && window.loadLazyChunks, undefined, {timeout: 45_000});
     let timeout;
@@ -58,8 +58,8 @@ export async function checkDrift({assets, build}) {
     await session.finish();
     return {...report, violations: [...session.violations], problems: driftProblems(report.patches)};
   } finally {
-    // Repeating this after finish is harmless, and a failure above must not leave a browser behind.
-    await session.browser.close();
+    // An open browser or listener would keep the run from ending.
+    await session.close();
   }
 }
 

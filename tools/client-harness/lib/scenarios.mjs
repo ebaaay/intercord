@@ -7,6 +7,7 @@ import {Client} from "./client.mjs";
 import {results} from "./config.mjs";
 import {diagnose} from "./diagnose.mjs";
 import {findLeaks, operatorData} from "./leaks.mjs";
+import {withLimit} from "./limit.mjs";
 import {startOperator} from "./operator.mjs";
 import {openDiscord} from "./session.mjs";
 
@@ -32,22 +33,6 @@ export function verdict(required, outcomes) {
   return {missing, passed: !missing.length && outcomes.every(outcome => outcome.passed === true)};
 }
 
-const limit = 180_000;
-
-// A scenario that hangs is abandoned here. The browser is closed right after, which ends its waits.
-export async function withLimit(work, milliseconds = limit) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`The scenario did not finish in ${milliseconds / 1000} seconds`)), milliseconds);
-  });
-  work.catch(() => {});
-  try {
-    await Promise.race([work, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export async function runScenario(scenario, {assets, build, transport}) {
   const started = Date.now();
   const sessions = [];
@@ -66,17 +51,21 @@ export async function runScenario(scenario, {assets, build, transport}) {
     const bridge = createBridge(transport, operators);
     stops.unshift(() => bridge.stop());
     const open = async options => {
-      const session = await openDiscord({assets, build, operators, start: scenario.start, holdModule: scenario.holdModule, ...options});
-      sessions.push(session);
+      const session = await openDiscord({
+        assets, build, operators, start: scenario.start, holdModule: scenario.holdModule, onSession: started => sessions.push(started), ...options
+      });
       return {session, client: new Client(session, operators)};
     };
-    const desktop = await open({bridge});
-    client = desktop.client;
-    await withLimit(scenario.run({
-      ...desktop, bridge, operators,
-      // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
-      openWeb: async () => open({webPort: await operators[0].listen()})
-    }));
+    // The gateway has its own limit for starting.
+    await withLimit((async () => {
+      const desktop = await open({bridge});
+      client = desktop.client;
+      await scenario.run({
+        ...desktop, bridge, operators,
+        // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
+        openWeb: async () => open({webPort: await operators[0].listen()})
+      });
+    })());
   } catch (error) {
     problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
     await mkdir(results, {recursive: true});

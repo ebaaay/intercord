@@ -7,27 +7,32 @@ function strings(value) {
   return value && typeof value === "object" ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]) : [];
 }
 
+function decodeUrl(text) {
+  try {
+    return text.includes("%") ? [decodeURIComponent(text)] : [];
+  } catch {
+    return [];
+  }
+}
+
+// A slash can belong to base64 or separate the parts of a path, so try every stretch between slashes.
+function stretches(run) {
+  const parts = run.split("/");
+  if (parts.length > 16) return [run, ...parts];
+  return parts.flatMap((_, from) => parts.slice(from).map((_, count) => parts.slice(from, from + count + 1).join("/")));
+}
+
+function decodeBase64(text) {
+  const runs = [...text.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)].flatMap(([run]) => stretches(run)).filter(run => run.length >= 16);
+  return runs.map(run => Buffer.from(run, "base64").toString()).filter(decoded => !decoded.includes("\ufffd"));
+}
+
 // Also what a URL or base64 text says. Compressed or encrypted copies would not be found.
 function readable(record) {
   const texts = strings(record);
-  for (const text of [...texts]) {
-    try {
-      if (text.includes("%")) texts.push(decodeURIComponent(text));
-    } catch {
-      // Not URL encoding.
-    }
-    for (const [run] of text.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)) {
-      const decoded = Buffer.from(run, "base64").toString();
-      if (decoded.includes("\ufffd")) continue;
-      texts.push(decoded);
-      try {
-        if (decoded.includes("%")) texts.push(decodeURIComponent(decoded));
-      } catch {
-        // Not URL encoding.
-      }
-    }
-  }
-  return texts.join("\n");
+  const plain = [...texts, ...texts.flatMap(decodeUrl)];
+  const decoded = plain.flatMap(decodeBase64);
+  return [...new Set([...plain, ...decoded, ...decoded.flatMap(decodeUrl)])].join("\n");
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

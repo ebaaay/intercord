@@ -9,6 +9,7 @@ import {checkDrift} from "./lib/drift.mjs";
 import {capture, compileGateway} from "./lib/exec.mjs";
 import {failUnlessFinished} from "./lib/finish.mjs";
 import {checkGuard} from "./lib/guard.mjs";
+import {withLimit} from "./lib/limit.mjs";
 import {Assets} from "./lib/network.mjs";
 import {loadScenarios, runScenario, verdict, versions} from "./lib/scenarios.mjs";
 import {launch} from "./lib/session.mjs";
@@ -39,11 +40,21 @@ const git = (...args) => capture("git", args, {cwd: repository});
 const [commit, changes] = await Promise.all([git("rev-parse", "HEAD"), git("status", "--porcelain")]);
 const shared = {assets: new Assets(join(cache, "assets")), build, transport};
 
+// A check that hangs or throws must not leave its browser or listener open.
+async function limited(check) {
+  const sessions = [];
+  try {
+    return await withLimit(check({...shared, onSession: session => sessions.push(session)}));
+  } finally {
+    await Promise.all(sessions.map(session => session.close()));
+  }
+}
+
 async function drift() {
   const begun = Date.now();
   const outcome = {name: "patch-drift", title: "Every patch matches one Discord module and applies"};
   try {
-    const {modules, patches, violations, problems} = await checkDrift(shared);
+    const {modules, patches, violations, problems} = await limited(checkDrift);
     outcome.title += ` (${patches.length} patches, ${modules} modules)`;
     outcome.problems = [...problems, ...new Set(violations.map(text => "Unexpected network use: " + text))];
   } catch (error) {
@@ -54,7 +65,7 @@ async function drift() {
 
 async function guard() {
   const begun = Date.now();
-  const problems = await checkGuard(shared).catch(error => [error.message]);
+  const problems = await limited(checkGuard).catch(error => [error.message]);
   return {name: "network-guard", title: "Every way out of the page is blocked and recorded", problems, passed: !problems.length, seconds: (Date.now() - begun) / 1000};
 }
 

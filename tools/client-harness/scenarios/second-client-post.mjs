@@ -6,8 +6,8 @@ export async function run({client, operators: [operator]}) {
   await client.discordChannel();
   await client.open();
   await client.eventually(() => operator.events.some(({op}) => op === "ready"), true, "The client must subscribe to live changes");
-  // A client that polls reads history every four seconds. Wait until none has come for longer than that.
-  const quiet = () => Date.now() - Math.max(...reads().map(({at}) => at)) > 5000;
+  // The fallback polls every four seconds. Nine quiet seconds also rule out a poll at half that speed.
+  const quiet = () => Date.now() - Math.max(...reads().map(({at}) => at)) > 9000;
   await client.eventually(quiet, true, "A live client must stop polling");
 
   const before = await client.rows.count();
@@ -18,5 +18,7 @@ export async function run({client, operators: [operator]}) {
   assert.equal(await client.page.locator(`[id="ic-post-${id}"]`).count(), 1, "The row must carry the operator's message ID");
   const event = operator.events.find(({op, at}) => op === "event" && at >= posted);
   const read = reads().find(({at}) => at >= posted);
-  assert.ok(event && read && event.at <= read.at, "The live event must cause the read that brought the message");
+  assert.ok(event && read, "The message must arrive with a live event and a read");
+  const delay = read.at - event.at;
+  assert.ok(delay >= 0 && delay <= 1500, `The live event must cause the read that brought the message, but it came ${delay} ms after`);
 }

@@ -19,7 +19,7 @@ export async function launch({trap, operator} = {}) {
   const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
   let browser;
   try {
-    browser = await chromium.launch({headless: true, chromiumSandbox: true, args: [
+    browser = await chromium.launch({headless: true, chromiumSandbox: true, timeout: 60_000, args: [
       // Lets the check below read the command line.
       "--enable-automation",
       `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap : "~NOTFOUND"}`,
@@ -60,14 +60,18 @@ export function fromPlugin(stack) {
   return stack.includes("file:///VencordWeb") && !expectedErrors.some(pattern => pattern.test(stack));
 }
 
+// onSession hands over the session before the page loads, so a caller that gives up can still close it.
 // holdModule keeps back every script containing that text until session.release(), like a slow network.
 // bridge selects the desktop transport. webPort selects Vencord Web's transport to operators[0].
-export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule}) {
+export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule, onSession}) {
   const web = webPort !== undefined;
   const violations = new Set();
   const violation = text => violations.add(text);
   const trap = await openTrap(violation);
-  const browser = await launch({trap: trap.port, operator: web ? {host: operators[0].host, port: webPort} : undefined});
+  const browser = await launch({trap: trap.port, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
+    await trap.close();
+    throw error;
+  });
   const context = await browser.newContext({
     bypassCSP: true, serviceWorkers: "block", ignoreHTTPSErrors: web, viewport: {width: 1400, height: 900}, locale: "en-US", reducedMotion: "reduce"
   });
@@ -75,6 +79,11 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const released = new Promise(resolve => { session.release = resolve; });
   let last = Date.now();
   const activity = () => { last = Date.now(); };
+  // Both may be called again, and after a failure.
+  session.close = async () => {
+    await browser.close();
+    await trap.close();
+  };
   // Ends the page before its traffic is searched. A late request, or one sent on leaving, still counts.
   // Five seconds cover the plugin's longest short timer, its four-second poll.
   session.finish = async () => {
@@ -82,11 +91,11 @@ export async function openDiscord({assets, build, start = "channel", operators =
     while (Date.now() - started < 5000 || (Date.now() - last < 1000 && Date.now() - started < 10_000)) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    await session.page.goto("about:blank", {timeout: 10_000}).catch(() => {});
+    await session.page?.goto("about:blank", {timeout: 10_000}).catch(() => {});
     await new Promise(resolve => setTimeout(resolve, 300));
-    await browser.close();
-    await trap.close();
+    await session.close();
   };
+  onSession?.(session);
 
   await context.route("**/*", async route => {
     const request = route.request();
@@ -186,8 +195,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
   try {
     await page.goto("https://discord.com" + starts[start], {waitUntil: "domcontentloaded", timeout: 60_000});
   } catch (error) {
-    await browser.close();
-    await trap.close();
+    await session.close();
     throw new Error([`Discord's page did not load, with ${session.loading.size} files still on their way. ${error.message}`, ...violations].join("\n"), {cause: error});
   }
   return session;

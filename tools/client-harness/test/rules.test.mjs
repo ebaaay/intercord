@@ -14,8 +14,10 @@ import {account} from "../lib/discord.mjs";
 import {diagnose, gatewayStage} from "../lib/diagnose.mjs";
 import {driftProblems} from "../lib/drift.mjs";
 import {findLeaks, operatorData} from "../lib/leaks.mjs";
+import {routes} from "../lib/guard.mjs";
+import {withLimit} from "../lib/limit.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
-import {loadScenarios, verdict, withLimit} from "../lib/scenarios.mjs";
+import {loadScenarios, verdict} from "../lib/scenarios.mjs";
 import {fromPlugin, launchFailure, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
 import {required} from "../scenarios/index.mjs";
@@ -180,8 +182,35 @@ test("a failure names the part that was not ready", async () => {
   assert.match(hung.lines.join("\n"), /page does not respond/);
 });
 
+test("base64 is found in a path too, with or without its own slashes", async () => {
+  const operator = fakeOperator();
+  const data = await operatorData(operator);
+  const leaks = url => findLeaks({operators: [operator], data, sessions: [{answered: [{method: "POST", url, body: ""}], frames: []}], assets: {requests: []}});
+  const plain = Buffer.from("An older message").toString("base64url");
+  // This text has slashes in its base64.
+  const slashed = Buffer.from("???>>> An older message ???>>>").toString("base64");
+  assert.match(slashed, /\//);
+  for (const part of [plain, slashed, encodeURIComponent(slashed)]) {
+    assert.ok(leaks(`https://discord.com/api/v9/channels/${part}/typing`).length, part);
+  }
+  assert.deepEqual(leaks("https://discord.com/api/v9/channels/333333333333333333/typing"), []);
+});
+
+test("every guard route has a trace of its own", () => {
+  const traces = {
+    "a request in the page": "GET https://discord.com/guard/page (fetch)", "a WebSocket in the page": "WebSocket wss://guard-page.example/",
+    "a WebSocket in a worker": "Direct connection to guard-worker.example", "a WebSocket to an address in a worker": "Direct connection to an unnamed host",
+    "a request in a shared worker": "Direct connection to guard-shared.example", "WebRTC": "RTCPeerConnection was used",
+    "WebTransport": "Direct UDP packet", "a request just before the end": "GET https://discord.com/guard/late (fetch)"
+  };
+  assert.deepEqual(routes.map(([name]) => name), Object.keys(traces));
+  for (const [name, trace] of routes) {
+    assert.deepEqual(Object.keys(traces).filter(other => trace.test(traces[other])), [name]);
+  }
+});
+
 test("a scenario that hangs is stopped", async () => {
-  await assert.rejects(withLimit(new Promise(() => {}), 20), /did not finish/);
+  await assert.rejects(withLimit(new Promise(() => {}), 20), /Not finished/);
   await assert.rejects(withLimit(Promise.reject(new Error("own failure")), 1000), /own failure/);
   await withLimit(Promise.resolve(), 1000);
 });
