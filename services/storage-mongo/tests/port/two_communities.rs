@@ -1,0 +1,585 @@
+//! Two workers, one database. Each worker serves its own community, so every
+//! row and every credential must stay on its side.
+use super::{
+    apply_timeout, attachment_get, attachment_upload, canonical, command, forum_channels,
+    forum_list, forum_post, forum_reply, forum_tags, forum_thread, forum_update, hash, kick, post,
+    proof, proof_with_discord, replace_channels, role_replace, Checked, Fixture, Port, COMMUNITY,
+    ORIGIN,
+};
+use mongodb::{
+    bson::{doc, spec::BinarySubtype, Binary, DateTime, Document, RawDocumentBuf},
+    sync::Database,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, fs, process::Stdio};
+
+const SECOND: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
+const HOUR: i64 = 3_600_000;
+
+/// Everything a community stores. The second community must have a row in each,
+/// or an unchanged snapshot would say nothing about that collection.
+const COLLECTIONS: [&str; 20] = [
+    "attachment_nonces",
+    "attachments",
+    "audit",
+    "channel_tombstones",
+    "chat_counters",
+    "community_settings",
+    "forum_messages",
+    "forum_nonces",
+    "forum_threads",
+    "invites",
+    "member_timeouts",
+    "members",
+    "messages",
+    "nonces",
+    "outbox",
+    "ownership",
+    "ownership_consents",
+    "policies",
+    "proofs",
+    "role_config",
+];
+
+type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
+
+fn scope(community: &str) -> Document {
+    doc! {"origin":ORIGIN,"community":community}
+}
+
+fn seed_second(db: &Database) {
+    for name in [
+        "policies",
+        "community_settings",
+        "chat_counters",
+        "role_config",
+    ] {
+        let rows = db.collection::<Document>(name);
+        let mut row = rows
+            .find_one(doc! {"_id":scope(COMMUNITY)})
+            .run()
+            .checked()
+            .unwrap();
+        row.insert("_id", scope(SECOND));
+        if name == "community_settings" {
+            row.insert("name", "Second");
+        }
+        rows.insert_one(row).run().checked();
+    }
+}
+
+fn start_second(host: &Fixture) -> Port {
+    let mut cmd = command(host);
+    cmd.env("INTERCORD_COMMUNITY_ID", SECOND)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut port = Port(cmd.spawn().unwrap());
+    assert_eq!(port.send(json!({"op":"ping"}))["communityId"], SECOND);
+    assert_eq!(port.send(json!({"op":"settings"}))["name"], "Second");
+    port
+}
+
+fn seed_invite(db: &Database, community: &str, code: &str) {
+    let mut id = scope(community);
+    id.insert(
+        "digest",
+        Binary {
+            subtype: BinarySubtype::Generic,
+            bytes: Sha256::digest(code.as_bytes()).to_vec(),
+        },
+    );
+    db.collection::<Document>("invites")
+        .insert_one(doc! {"_id":id,"revoked":false,"remaining":2_i32,
+        "expires":DateTime::now().timestamp_millis() + HOUR})
+        .run()
+        .checked();
+}
+
+fn uses_left(db: &Database, community: &str) -> i32 {
+    db.collection::<Document>("invites")
+        .find_one(doc! {"_id.community":community})
+        .run()
+        .checked()
+        .unwrap()
+        .get_i32("remaining")
+        .unwrap()
+}
+
+/// The community named in a row's key. Audit keys can nest it one level down.
+/// A key that names none fails, so no row can escape the comparison.
+fn community_of(row: &Document) -> String {
+    let id = row.get_document("_id").unwrap();
+    [
+        Some(id),
+        id.get_document("scope").ok(),
+        id.get_document("member").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|key| key.get_str("community").ok())
+    .expect("row without a community")
+    .to_owned()
+}
+
+/// The raw BSON of every row and the bytes of every object file that belong to
+/// one community.
+fn snapshot(host: &Fixture, db: &Database, community: &str) -> Rows {
+    let mut out = Rows::new();
+    for name in db.list_collection_names().run().checked() {
+        let cursor = db
+            .collection::<RawDocumentBuf>(&name)
+            .find(doc! {})
+            .sort(doc! {"_id":1})
+            .run()
+            .checked();
+        for row in cursor {
+            let row = row.checked();
+            let parsed = Document::try_from(row.as_ref()).unwrap();
+            if community_of(&parsed) == community {
+                out.entry(name.clone()).or_default().push(row);
+            }
+        }
+    }
+    let prefix = hex::encode(Sha256::digest(format!("{ORIGIN}\0{community}")));
+    let mut objects = Document::new();
+    let mut files: Vec<_> = fs::read_dir(host.dir.join("objects"))
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    files.sort();
+    for path in files {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if name.starts_with(&prefix) {
+            objects.insert(name, hex::encode(fs::read(&path).unwrap()));
+        }
+    }
+    assert!(!objects.is_empty(), "no object files for {community}");
+    out.insert(
+        "object files".into(),
+        vec![RawDocumentBuf::from_document(&objects).unwrap()],
+    );
+    out
+}
+
+/// Name the collection that changed instead of printing its rows.
+fn assert_unchanged(before: &Rows, after: &Rows) {
+    assert!(before.keys().eq(after.keys()), "collections changed");
+    for (name, rows) in before {
+        assert!(after[name] == *rows, "{name} changed");
+    }
+}
+
+/// MongoDB deletes spent proofs once they expire. Keep them for the test.
+fn keep_proofs(db: &Database) {
+    db.collection::<Document>("proofs")
+        .update_many(
+            doc! {},
+            doc! {"$set":{"expires":DateTime::from_millis(
+                DateTime::now().timestamp_millis() + HOUR
+            )}},
+        )
+        .run()
+        .checked();
+}
+
+fn say(seed: &str, channel: &str, nonce: &str, content: &str) -> Value {
+    let mut body = post(seed, content);
+    body["channel"] = json!(channel);
+    body["nonce"] = json!(nonce);
+    body
+}
+
+fn read(seed: &str, channel: &str) -> Value {
+    json!({"op":"history","session":hash(seed),"channel":channel})
+}
+
+fn owned(op: &str, seed: &str) -> Value {
+    json!({"op":op,"session":hash(seed)})
+}
+
+fn consent(seed: &str, revision: i64) -> Value {
+    json!({"op":"consent_ownership","session":hash(seed),"revision":revision})
+}
+
+fn transfer(seed: &str, target: &str, revision: i64) -> Value {
+    json!({"op":"transfer_ownership","session":hash(seed),"target":target,
+        "target_generation":1,"revision":revision})
+}
+
+fn invited(mut join: Value, code: &str) -> Value {
+    join["invite"] = json!(hash(code));
+    join
+}
+
+/// The same channel IDs for both communities.
+fn catalog(slowmode: u32, extra: &[&str]) -> Value {
+    let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
+    let list = channels.as_array_mut().unwrap();
+    for (id, slowmode) in [("slow", slowmode)]
+        .into_iter()
+        .chain(extra.iter().map(|id| (*id, 0)))
+    {
+        let position = list.len();
+        list.push(json!({"id":id,"name":id,"type":"text","parentId":null,
+            "position":position,"topic":null,"slowmode":slowmode,"overwrites":[]}));
+    }
+    channels
+}
+
+#[track_caller]
+fn posted(port: &mut Port, request: Value, id: &str) {
+    let reply = port.send(request);
+    assert_eq!(reply["replay"], false, "{reply}");
+    assert_eq!(reply["message"]["id"], id);
+}
+
+#[track_caller]
+fn contents(port: &mut Port, seed: &str, channel: &str, expected: &[&str]) {
+    let reply = port.send(read(seed, channel));
+    let found: Vec<_> = reply["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    assert_eq!(found, expected);
+}
+
+/// Every owner-only action is refused. `target` has consented and `transfer_at`
+/// and `revision` are current, so only the missing ownership can refuse them.
+#[track_caller]
+fn not_owner(port: &mut Port, seed: &str, revision: i64, target: &str, transfer_at: i64) {
+    for request in [
+        owned("roles", seed),
+        role_replace(seed, revision, json!([]), json!([])),
+        replace_channels(seed, revision, catalog(0, &[])),
+        transfer(seed, target, transfer_at),
+    ] {
+        let op = request["op"].clone();
+        assert_eq!(
+            port.send(request),
+            json!({"ok":false,"error":"denied"}),
+            "{op}"
+        );
+    }
+}
+
+/// A session is unknown to the other community's worker.
+#[track_caller]
+fn foreign_session(port: &mut Port, seed: &str) {
+    for request in [
+        read(seed, "general"),
+        say(seed, "general", "foreign", "foreign"),
+        owned("auth", seed),
+        owned("channels", seed),
+        owned("ownership", seed),
+        owned("roles", seed),
+        owned("leave", seed),
+        forum_list(seed, "help"),
+    ] {
+        let op = request["op"].clone();
+        let reply = port.send(request);
+        assert_eq!(reply["error"], "unauthorized", "{op}");
+    }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn communities_sharing_a_database_stay_separate() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    seed_second(&db);
+    seed_invite(&db, COMMUNITY, "invite-one");
+    seed_invite(&db, SECOND, "invite-two");
+    let mut one = Port::start(&fixture);
+    let mut two = start_second(&fixture);
+
+    // Ann, Bob and Dan have one member ID in both communities, so only the
+    // community in each key separates their rows. The issuer gives a person a
+    // different member ID in each community, as Cara has here.
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let (ann, bob, dan) = (id('a'), id('b'), id('d'));
+    let (cara_one, cara_two) = (id('c'), id('e'));
+    let cara = canonical("cara");
+
+    // Joining the first community does not make anyone a member of the second.
+    for (member, seed) in [(&ann, "ann-1"), (&bob, "bob-1"), (&dan, "dan-1")] {
+        assert_eq!(one.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(
+        two.send(proof(&bob, "bob-early", None)),
+        json!({"ok":true,"active":false,"member":bob,"revision":0})
+    );
+    two.reject(read("bob-early", "general"), "unauthorized");
+    for (member, seed) in [(&ann, "ann-2"), (&bob, "bob-2"), (&dan, "dan-2")] {
+        assert_eq!(two.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+
+    // An invite works only in the community that issued it.
+    let join_one = |seed| proof_with_discord(&cara_one, seed, Some(0), &cara);
+    let join_two = |seed| proof_with_discord(&cara_two, seed, Some(0), &cara);
+    one.reject(invited(join_one("cara-x1"), "invite-two"), "denied");
+    two.reject(invited(join_two("cara-x2"), "invite-one"), "denied");
+    assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (2, 2));
+    assert_eq!(
+        one.send(invited(join_one("cara-1"), "invite-one"))["revision"],
+        1
+    );
+    assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (1, 2));
+    assert_eq!(
+        two.send(invited(join_two("cara-2"), "invite-two"))["revision"],
+        1
+    );
+    assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (1, 1));
+
+    // So does the identity a person resumes with.
+    let resume_one = |seed| proof_with_discord(&cara_one, seed, None, &cara);
+    let resume_two = |seed| proof_with_discord(&cara_two, seed, None, &cara);
+    one.reject(resume_two("cara-y1"), "conflict");
+    two.reject(resume_one("cara-y2"), "conflict");
+    one.reject(read("cara-y1", "general"), "unauthorized");
+    two.reject(read("cara-y2", "general"), "unauthorized");
+    for seed in ["ann-1", "bob-1", "cara-1"] {
+        foreign_session(&mut two, seed);
+    }
+    for seed in ["ann-2", "bob-2", "cara-2"] {
+        foreign_session(&mut one, seed);
+    }
+
+    // Both use the same channel IDs. Only the second has removed "old".
+    assert_eq!(
+        one.send(replace_channels("ann-1", 0, catalog(3600, &["news"])))["revision"],
+        1
+    );
+    for (revision, extra) in [(0, &["news", "old"][..]), (1, &["news"])] {
+        assert_eq!(
+            two.send(replace_channels("ann-2", revision, catalog(3600, extra)))["revision"],
+            revision + 1
+        );
+    }
+
+    // The same author, channel and nonce in both: separate messages, sequences
+    // and receipts.
+    posted(&mut one, say("ann-1", "general", "n1", "one a"), "msg-1");
+    posted(&mut one, say("bob-1", "general", "n1", "one b"), "msg-2");
+    posted(&mut one, say("ann-1", "general", "n2", "one c"), "msg-3");
+    posted(&mut two, say("ann-2", "general", "n1", "two a"), "msg-1");
+    posted(&mut one, say("ann-1", "general", "n3", "one d"), "msg-4");
+    posted(&mut two, say("bob-2", "general", "n1", "two b"), "msg-2");
+    posted(&mut two, say("ann-2", "news", "n1", "two news"), "msg-1");
+    let receipts = |one: &mut Port, two: &mut Port, ann_one: &str, ann_two: &str| {
+        for (port, seed, own, other) in [
+            (one, ann_one, "one a", "two a"),
+            (two, ann_two, "two a", "one a"),
+        ] {
+            let reply = port.send(say(seed, "general", "n1", own));
+            assert_eq!(reply["replay"], true, "{reply}");
+            assert_eq!(reply["message"]["id"], "msg-1");
+            port.reject(say(seed, "general", "n1", other), "conflict");
+        }
+    };
+    receipts(&mut one, &mut two, "ann-1", "ann-2");
+    contents(
+        &mut one,
+        "bob-1",
+        "general",
+        &["one a", "one b", "one c", "one d"],
+    );
+    contents(&mut two, "bob-2", "general", &["two a", "two b"]);
+
+    // Bob's wait in one community does not hold up the other.
+    posted(&mut one, say("bob-1", "slow", "s1", "one slow"), "msg-1");
+    posted(&mut two, say("bob-2", "slow", "s1", "two slow"), "msg-1");
+    one.reject(say("bob-1", "slow", "s2", "again"), "rate_limited");
+    two.reject(say("bob-2", "slow", "s2", "again"), "rate_limited");
+    posted(&mut one, say("ann-1", "slow", "s1", "owner"), "msg-2");
+
+    // Forum threads and files can share IDs too.
+    for (port, seed, title) in [(&mut one, "ann-1", "One"), (&mut two, "ann-2", "Two")] {
+        let reply = port.send(forum_post(seed, "help", "t1", title, &["bug"], title));
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+    let threads = [
+        one.send(forum_list("bob-1", "help")),
+        two.send(forum_list("bob-2", "help")),
+    ];
+    let thread_id = |list: &Value| {
+        assert_eq!(list["threads"].as_array().unwrap().len(), 1);
+        list["threads"][0]["thread"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let (thread_one, thread_two) = (thread_id(&threads[0]), thread_id(&threads[1]));
+    let upload = |seed, nonce, data| {
+        attachment_upload(seed, "general", nonce, "hello.txt", "text/plain", data)
+    };
+    let shared_file = one.send(upload("ann-1", "f1", "aGVsbG8="));
+    assert_eq!(
+        two.send(upload("ann-2", "f1", "aGVsbG8="))["attachment"]["id"],
+        shared_file["attachment"]["id"]
+    );
+    let only_one = one.send(upload("ann-1", "f2", "b25lIG9ubHk="))["attachment"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut borrowed = say("ann-2", "general", "borrowed", "file");
+    borrowed["attachments"] = json!([only_one]);
+    two.reject(borrowed, "invalid");
+    two.reject(attachment_get("ann-2", &only_one), "denied");
+    assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
+
+    // Dan is timed out in the second community only. Bob and Cara agree to own
+    // it, but Ann keeps it for now.
+    assert_eq!(
+        two.send(apply_timeout("ann-2", &dan, 1, 3600, "request"))["ok"],
+        true
+    );
+    two.reject(read("dan-2", "general"), "unauthorized");
+    assert_eq!(one.send(read("dan-1", "general"))["ok"], true);
+    for seed in ["bob-2", "cara-2"] {
+        assert_eq!(two.send(consent(seed, 0))["ok"], true);
+    }
+
+    keep_proofs(&db);
+    let second = snapshot(&fixture, &db, SECOND);
+    for name in COLLECTIONS {
+        assert!(second.contains_key(name), "no {name} rows to compare");
+    }
+    let observe = |port: &mut Port, seed: &str| {
+        [
+            port.send(owned("ownership", seed)),
+            port.send(owned("roles", seed)),
+            port.send(owned("channels", seed)),
+            port.send(read(seed, "general")),
+            port.send(read(seed, "news")),
+            port.send(forum_list(seed, "help")),
+        ]
+    };
+    let second_view = observe(&mut two, "ann-2");
+    assert!(second_view.iter().all(|reply| reply["ok"] == true));
+
+    // Ownership of the first community moves from Ann to Bob.
+    not_owner(&mut one, "bob-1", 1, &cara_one, 0);
+    assert_eq!(one.send(consent("bob-1", 0))["ok"], true);
+    assert_eq!(
+        one.send(transfer("ann-1", &bob, 0)),
+        json!({"ok":true,"member":bob,"revision":1,"retry":false})
+    );
+    assert_eq!(one.send(consent("cara-1", 1))["ok"], true);
+    not_owner(&mut one, "ann-1", 1, &cara_one, 1);
+    one.reject(say("ann-1", "slow", "s3", "waits now"), "rate_limited");
+
+    // Bob uses each owner-only action, and the first community changes in
+    // every way the second could notice.
+    assert_eq!(one.send(owned("roles", "bob-1"))["revision"], 1);
+    let writers = json!([
+        {"member":ann,"generation":1,"roleIds":["writer"]},
+        {"member":bob,"generation":1,"roleIds":["writer"]}
+    ]);
+    assert_eq!(
+        one.send(role_replace("bob-1", 1, writers, json!([]))),
+        json!({"ok":true,"revision":2})
+    );
+    one.reject(say("cara-1", "general", "c1", "no role"), "denied");
+    // Removing "news" and creating "old" is the reverse of the second.
+    assert_eq!(
+        one.send(replace_channels("bob-1", 2, catalog(0, &["old"]))),
+        json!({"ok":true,"revision":3})
+    );
+    posted(&mut one, say("ann-1", "slow", "s3", "no wait"), "msg-3");
+    posted(&mut one, say("bob-1", "old", "o1", "one old"), "msg-1");
+    let mut with_file = say("ann-1", "general", "n4", "one e");
+    with_file["attachments"] = json!([only_one]);
+    posted(&mut one, with_file, "msg-5");
+    for request in [
+        forum_reply("ann-1", &thread_one, "r1", "reply"),
+        forum_update("bob-1", &thread_one, "u1", Some(true), Some(true), None),
+        apply_timeout("bob-1", &dan, 1, 60, "request"),
+        kick("bob-1", &dan, 1, "request"),
+    ] {
+        let reply = one.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    let second_after = snapshot(&fixture, &db, SECOND);
+    assert_unchanged(&second, &second_after);
+    assert_eq!(observe(&mut two, "ann-2"), second_view);
+    not_owner(&mut two, "bob-2", 2, &cara_two, 0);
+
+    // Restart both workers. Sessions end, and everything else holds.
+    drop(one);
+    drop(two);
+    let mut one = Port::start(&fixture);
+    let mut two = start_second(&fixture);
+    for seed in ["ann-1", "ann-2"] {
+        one.reject(read(seed, "general"), "unauthorized");
+        two.reject(read(seed, "general"), "unauthorized");
+    }
+    assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
+
+    one.reject(resume_two("cara-z1"), "conflict");
+    two.reject(resume_one("cara-z2"), "conflict");
+    for (port, tag) in [(&mut one, "3"), (&mut two, "4")] {
+        for (member, name) in [(&ann, "ann"), (&bob, "bob")] {
+            let reply = port.send(proof(member, &format!("{name}-{tag}"), None));
+            assert_eq!(reply["active"], true, "{reply}");
+        }
+    }
+    assert_eq!(one.send(resume_one("cara-3"))["active"], true);
+    assert_eq!(two.send(resume_two("cara-4"))["active"], true);
+    // Dan was kicked from the first community and is timed out in the second.
+    let kicked = one.send(proof(&dan, "dan-3", None));
+    assert_eq!(
+        (&kicked["active"], &kicked["revision"]),
+        (&json!(false), &json!(2))
+    );
+    two.reject(proof(&dan, "dan-4", None), "denied");
+    for seed in ["ann-3", "bob-3", "cara-3"] {
+        foreign_session(&mut two, seed);
+    }
+    for seed in ["ann-4", "bob-4", "cara-4"] {
+        foreign_session(&mut one, seed);
+    }
+
+    assert_eq!(observe(&mut two, "ann-4"), second_view);
+    not_owner(&mut one, "ann-3", 3, &cara_one, 1);
+    not_owner(&mut two, "bob-4", 2, &cara_two, 0);
+    assert_eq!(one.send(owned("roles", "bob-3"))["revision"], 3);
+    receipts(&mut one, &mut two, "ann-3", "ann-4");
+    two.reject(say("bob-4", "slow", "s2", "again"), "rate_limited");
+    two.reject(attachment_get("ann-4", &only_one), "denied");
+    let mut seen = one.send(forum_thread("ann-3", &thread_one));
+    assert_eq!(seen["thread"]["title"], "One", "{seen}");
+    seen = two.send(forum_thread("ann-4", &thread_two));
+    assert_eq!(seen["thread"]["title"], "Two", "{seen}");
+
+    // Ann still runs the second community, and nothing she does there reaches
+    // the first.
+    keep_proofs(&db);
+    let first = snapshot(&fixture, &db, COMMUNITY);
+    posted(&mut two, say("ann-4", "slow", "s3", "owner"), "msg-2");
+    posted(&mut two, say("cara-4", "general", "c1", "two c"), "msg-3");
+    assert_eq!(
+        two.send(role_replace("ann-4", 2, json!([]), json!([]))),
+        json!({"ok":true,"revision":3})
+    );
+    assert_eq!(
+        two.send(replace_channels("ann-4", 3, catalog(5, &["news"]))),
+        json!({"ok":true,"revision":4})
+    );
+    // Bob's consent from before the first transfer was not spent by it.
+    assert_eq!(two.send(transfer("ann-4", &bob, 0))["revision"], 1);
+    assert_unchanged(&first, &snapshot(&fixture, &db, COMMUNITY));
+
+    // The new owner of the first community can also pass it on.
+    let second = snapshot(&fixture, &db, SECOND);
+    posted(&mut one, say("ann-3", "general", "n5", "one f"), "msg-6");
+    assert_eq!(one.send(transfer("bob-3", &cara_one, 1))["revision"], 2);
+    assert_eq!(one.send(consent("ann-3", 2))["ok"], true);
+    not_owner(&mut one, "bob-3", 3, &ann, 2);
+    assert_eq!(one.send(owned("roles", "cara-3"))["ok"], true);
+    assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
+}
