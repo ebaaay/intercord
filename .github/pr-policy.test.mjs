@@ -118,3 +118,10 @@ test("reject hidden code changes, renames and truncated file lists on subsequent
     assert.match(errors.join(), /Markdown/);
   }
 });
+
+test("storage changes run the MongoDB adapter checks on pull requests and main", async () => {
+  const workflow = await readFile(new URL("./workflows/mongo-integration.yml", import.meta.url), "utf8");
+  const triggers = workflow.slice(0, workflow.indexOf("\npermissions:")).split(/^  (?=pull_request:|push:)/m).slice(1);
+  assert.equal(triggers.length, 2);
+  for (const trigger of triggers) assert.match(trigger, /^ {6}- services\/storage\/\*\*$/m);
+});
