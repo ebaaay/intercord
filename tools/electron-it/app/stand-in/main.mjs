@@ -59,8 +59,11 @@ export function load(getSources, {inPage = false, visible = true} = {}) {
       page.once("destroyed", () => mine.finish());
       if (!window) return page.send("picker:show", names);
       window.once("closed", () => mine.finish());
-      window.webContents.once("did-finish-load", () => window.webContents.send("picker:show", names));
-      window.loadFile(join(import.meta.dirname, "picker.html"));
+      // The window can close while it still loads.
+      mine.contents.once("did-finish-load", () => {
+        if (!mine.contents.isDestroyed()) mine.contents.send("picker:show", names);
+      });
+      window.loadFile(join(import.meta.dirname, "picker.html")).catch(() => mine.finish());
     });
   }
 
