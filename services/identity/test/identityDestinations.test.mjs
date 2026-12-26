@@ -258,6 +258,21 @@ test("destinations: one pairing code allows five Discord exchanges, and none onc
     assert.equal(s.peer.stats.grant, 6);
 });
 
+test("destinations: a sign-in cancelled at Discord counts towards the five returns of its code", async t => {
+    const s = await run(t, listed(retro, chess));
+    const a = await s.begin(retro);
+    for (let i = 0; i < 5; i++) {
+        const member = await s.prompt(a.handle, "alice");
+        assert.equal((await member.page(member.path.replace(/code=[^&]+/, "error=access_denied"))).location, "/failed");
+    }
+    const sixth = await s.prompt(a.handle, "alice");
+    assert.equal((await sixth.page(sixth.path)).location, "/failed");
+    assert.ok(!sixth.jar.has(identityCookie) && s.peer.stats.grant === 0);
+    assert.ok((await sixth.page("/failed")).body.includes("start again in the app"));
+    // A new code from the app works.
+    await s.login((await s.begin(retro)).handle, "alice");
+});
+
 test("destinations: an unknown destination is refused before Discord and the list stays private", async t => {
     const s = await run(t, listed(retro, chess));
     const quiet = result => assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, "Retro", "Chess"]

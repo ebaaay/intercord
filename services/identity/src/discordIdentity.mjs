@@ -2,6 +2,7 @@ import { createHash, createHmac, createSecretKey, randomBytes, timingSafeEqual }
 import { TLSSocket } from "node:tls";
 
 import { authorize, callbackPath, finishGrant, prepareGrant } from "./discordGrant.mjs";
+import { createRevoker } from "./discordRevocation.mjs";
 import { createIntercordIssuer, destinationCapacity } from "./intercordIssuer.mjs";
 
 const browserCookie = "__Host-IntercordBegin";
@@ -68,6 +69,7 @@ const enterCode = "<h1>Sign in with Intercord ID</h1>" + codeAdvice +
 export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2" }) {
     const key = createSecretKey(sessionKey);
     const sessions = new Map();
+    const revoker = createRevoker(clientId);
     let closed = false;
 
     function revoke(entry) {
@@ -83,6 +85,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
         closed = true;
         for (const entry of sessions.values()) revoke(entry);
         core.dispose();
+        revoker.close();
     }
 
     function now() {
@@ -213,7 +216,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
                 return redirect("/pair", [set(browserCookie, fresh.value)]);
             }
             if (method === "GET" && url === "/failed") {
-                return reply(200, '<h1>Sign-in not completed</h1><a href="/pair">Return to Intercord ID</a>');
+                return reply(200, '<h1>Sign-in not completed</h1><p>If this keeps happening, start again in the app.</p><a href="/pair">Return to Intercord ID</a>');
             }
             if (method === "GET" && (url === "/pair" || url === "/")) {
                 if (active || login) return reply(200, review(active ?? login));
@@ -260,7 +263,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             res.once("close", () => { if (!res.writableFinished) revoke(login); });
             // No request to Discord for a code that is spent, expired or cancelled.
             if (login.handle && !core.spend(login.handle)) throw new Error("Pairing code unavailable");
-            const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now }, query);
+            const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now, revoker }, query);
             if (lookup(values[browserCookie], false) !== login || res.destroyed) {
                 revoke(login);
                 return reject();
@@ -275,5 +278,5 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
         }
     }
 
-    return Object.freeze({ handler, publicKey: core.publicKey, dispose });
+    return Object.freeze({ handler, publicKey: core.publicKey, dispose, revocations: revoker.counts, settled: revoker.settled });
 }
