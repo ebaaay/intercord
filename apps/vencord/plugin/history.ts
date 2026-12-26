@@ -214,17 +214,18 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             async () => {
                 let saved: Message;
                 if (attachments?.length) {
-                    if (!attachmentApi || !session || !attachmentReceipts) throw new Error("Member visit required");
+                    const api = attachmentApi;
+                    if (!api || !session || !attachmentReceipts) throw new Error("Member visit required");
                     const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
+                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
                         }, session.visit);
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");
-                    saved = await attachmentApi.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
+                    saved = await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
                         undefined, undefined, session.visit, files);
                 } else {
                     saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
