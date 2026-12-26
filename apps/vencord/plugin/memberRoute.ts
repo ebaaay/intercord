@@ -3,7 +3,7 @@
 import type https from "node:https";
 
 import { identify } from "./desktopIdentity";
-import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
+import type { MemberLiveHandlers, MemberLiveSocket, Sender } from "./desktopMembership";
 import { memberSocket, publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import type { WireFormat } from "./identityWire";
 import type { MemberRequest } from "./membershipFeature";
@@ -18,13 +18,14 @@ export interface MemberRoute {
     configured: (domain: string) => boolean;
     // Whether this host relies on the sign-in service this route uses.
     trusts: (origin: string, issuer: string | undefined) => boolean;
-    identify: (target: { origin: string; id: string; }, signal: AbortSignal) => Promise<Identity>;
+    // `sender` is the window that asked, as Electron reported it.
+    identify: (target: { origin: string; id: string; }, signal: AbortSignal, sender: Sender) => Promise<Identity>;
     request: (origin: string, request: MemberRequest) => Promise<unknown>;
     watch: (origin: string, path: string, credential: string, signal: AbortSignal,
         handlers: MemberLiveHandlers) => MemberLiveSocket;
 }
 
-type Pair = (issuer: string, code: string, signal: AbortSignal) => Promise<void>;
+type Pair = (issuer: string, code: string, signal: AbortSignal, sender: Sender) => Promise<void>;
 
 function unavailable(): never {
     throw new Error("No member route");
@@ -74,9 +75,9 @@ export function createMemberRoute(origin: string | undefined, pair: Pair): Membe
         issuer,
         configured: () => true,
         trusts: (target, named) => named === issuer && target !== issuer,
-        async identify({ origin, id }, signal) {
+        async identify({ origin, id }, signal, sender) {
             return identify({ origin: host(origin), id, issuer }, (path, body, signal) =>
-                publicRequest(issuer, { path, body, method: "POST", signal }), (code, signal) => pair(issuer, code, signal), signal);
+                publicRequest(issuer, { path, body, method: "POST", signal }), (code, signal) => pair(issuer, code, signal, sender), signal);
         },
         request: async (target, options) => publicRequest(host(target), options),
         watch(target, path, credential, signal, handlers) {

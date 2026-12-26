@@ -29,7 +29,8 @@ export interface Sender {
 }
 
 type Chat = ReturnType<typeof createChat>;
-type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
+// `sender` comes from Electron's IPC event, never from a renderer's arguments.
+type Owner = { sender: Sender; accountId: string; address: string; visit: string; controller: AbortController; };
 
 export interface MemberLiveHandlers {
     message(text: string): void;
@@ -67,7 +68,7 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
 
 function session(driver: Driver, owner: Owner, target: Destination) {
     const { domain, origin, id, name, direct } = target;
-    const { controller, address, accountId } = owner;
+    const { controller, address, accountId, sender } = owner;
     const { signal } = controller;
     const base = "/v1/communities/" + id;
     const host = new URL(origin).hostname;
@@ -205,7 +206,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         offer = undefined;
         state = { state: "pending" };
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
-            driver.identify(target, signal).then(({ memberId, proof, format, discordId }) => {
+            driver.identify(target, signal, sender).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
                 return exchange(memberId, "resume", { proof }, undefined, format, discordId);
             });
@@ -321,7 +322,7 @@ export function createDesktopMembership(driver: Driver) {
             owner.session?.stop("disconnected");
             controller.abort();
         }
-        const owner: Slot = { visit, accountId, address, controller, close };
+        const owner: Slot = { sender, visit, accountId, address, controller, close };
         try {
             if (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit)) {
                 throw new Error("Invalid visit");

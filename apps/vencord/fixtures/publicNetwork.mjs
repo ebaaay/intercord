@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import dns from "node:dns";
+import { once } from "node:events";
 import { registerHooks } from "node:module";
 import { isIP } from "node:net";
 import tls from "node:tls";
@@ -24,7 +25,7 @@ registerHooks({
         const { origin } = desktops.get(key);
         if (specifier === "electron") {
             return next(module("import { electronFor } from " + JSON.stringify(import.meta.url) +
-                "; export const { clipboard, dialog, shell } = electronFor(" + JSON.stringify(key) + ");"), context);
+                "; export const { BrowserWindow, clipboard, dialog, shell } = electronFor(" + JSON.stringify(key) + ");"), context);
         }
         if (specifier === "./signInOrigin") return next(module("export const signInOrigin = " + JSON.stringify(origin) + ";"), context);
         return /^\.\/\w+$/.test(specifier) ? at(specifier.slice(2)) : next(specifier, context);
@@ -37,14 +38,21 @@ export function electronFor(key) {
 
 // The plugin as an ordinary build with `origin` as its sign-in service. `pair`
 // stands in for the person: it gets what the dialog, clipboard and browser got.
+// `hold` leaves the dialog open until its signal closes it, as Electron does.
+// `windows` maps an IPC sender to its window.
 export async function releaseDesktop(origin, pair = () => {}) {
     const key = randomUUID();
-    const seen = { dialogs: [], copied: [], opened: [] };
-    let press = 0;
+    const seen = { dialogs: [], parents: [], copied: [], opened: [] };
+    const windows = new Map();
+    let press = 0, held = false;
     desktops.set(key, { origin, electron: {
-        dialog: { async showMessageBox(options) {
+        BrowserWindow: { fromWebContents: sender => windows.get(sender) ?? null },
+        dialog: { async showMessageBox(...args) {
+            const options = args.pop();
             seen.dialogs.push(options);
-            return { response: press };
+            seen.parents.push(args[0]);
+            if (held) await once(options.signal, "abort");
+            return { response: held ? options.cancelId : press };
         } },
         clipboard: { writeText(text) { seen.copied.push(text); } },
         shell: { async openExternal(url) {
@@ -53,7 +61,7 @@ export async function releaseDesktop(origin, pair = () => {}) {
         } }
     } });
     const native = await import(directory + "native.ts?release=" + key);
-    return { native, seen, press(button) { press = button; } };
+    return { native, seen, windows, press(button) { press = button; }, hold() { held = true; } };
 }
 
 const { connect } = tls, { lookup: resolve } = dns;

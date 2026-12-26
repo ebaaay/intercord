@@ -192,6 +192,62 @@ test("cancelling the pairing dialog copies nothing, opens nothing and retires th
     assert.ok(!w.host.requests.some(r => r.path.includes("/membership/")));
 });
 
+const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+function platform(t, name) {
+    Object.defineProperty(process, "platform", { ...realPlatform, value: name });
+    t.after(() => Object.defineProperty(process, "platform", realPlatform));
+}
+
+test("on macOS the dialog belongs to the window that asked, elsewhere it leaves Discord usable", async t => {
+    for (const name of ["darwin", "win32", "linux"]) {
+        await t.test(name, async t => {
+            platform(t, name);
+            const w = await world(t), parent = { isDestroyed: () => false };
+            w.windows.set(w.event.sender, parent);
+            w.windows.set({ sender: "another window" }, { isDestroyed: () => false });
+            assert.equal((await w.signIn()).state, "inactive");
+            assert.deepEqual(w.seen.parents, [name === "darwin" ? parent : undefined]);
+        });
+    }
+});
+
+test("on macOS a missing or destroyed window ends the attempt without a dialog", async t => {
+    platform(t, "darwin");
+    for (const window of [undefined, { isDestroyed: () => true }]) {
+        const w = await world(t);
+        if (window) w.windows.set(w.event.sender, window);
+        assert.deepEqual(await w.signIn(), { state: "failed" });
+        assert.deepEqual([w.seen.dialogs, w.seen.copied, w.seen.opened], [[], [], []]);
+        while (w.service.requests.length < 2) await delay(5);
+        assert.equal(w.service.requests.at(-1).path, "/v1/native/cancel");
+    }
+});
+
+for (const [label, leave] of [
+    ["leaving the community", w => w.native.close(w.event, w.visit)],
+    ["cancelling", w => w.native.cancel(w.event, w.visit)],
+    ["closing the window", w => w.event.sender.emit("destroyed")]
+]) {
+    test(label + " closes an open pairing dialog and retires the attempt", async t => {
+        for (const name of ["darwin", "win32"]) {
+            platform(t, name);
+            const w = await world(t);
+            w.windows.set(w.event.sender, { isDestroyed: () => false });
+            w.hold();
+            assert.equal((await w.observe()).state, "ready");
+            await w.native.signIn(w.event, w.visit, w.origin, id);
+            while (!w.seen.dialogs.length) await delay(5);
+            assert.equal(w.seen.dialogs[0].signal.aborted, false);
+            await leave(w);
+            assert.equal(w.seen.dialogs[0].signal.aborted, true);
+            while (w.service.requests.length < 2) await delay(5);
+            assert.deepEqual(w.service.requests.map(r => r.path), ["/v1/native/attempts", "/v1/native/cancel"]);
+            assert.deepEqual([w.seen.copied, w.seen.opened], [[], []]);
+            assert.deepEqual(await w.native.status(w.event, w.visit), { state: "disconnected" });
+        }
+    });
+}
+
 test("a build without a valid sign-in service has no sign-in, whatever the host says", async t => {
     for (const pin of [() => undefined, () => "", issuer => issuer.slice(8), issuer => issuer.replace("https", "http"),
         issuer => issuer + "/", issuer => issuer + ":443", issuer => issuer + "/pair", () => "https://127.0.0.1", () => "https://[::1]",
