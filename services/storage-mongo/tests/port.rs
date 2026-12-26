@@ -3,6 +3,10 @@
 mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
+#[path = "port/forum_limits.rs"]
+mod forum_limits;
+#[path = "port/two_communities.rs"]
+mod two_communities;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
@@ -4857,4 +4861,161 @@ fn voice_channels_are_listed_without_message_history() {
     assert_eq!(ids, ["general", "lounge", "voice", "muted"]);
     assert_eq!(channels[2]["canConnect"], true);
     assert_eq!(channels[3]["canConnect"], false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn voice_admission_checks_one_snapshot() {
+    let fixture = Fixture::create();
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let (owner, speaker, listener) = (id('a'), id('b'), id('c'));
+    let mut port = Port::start(&fixture);
+    // Moderation goes through a second worker. The first one keeps its
+    // in-memory session, so only durable state can deny it.
+    let mut other = Port::start(&fixture);
+    for (member, seed) in [
+        (&owner, "va-owner"),
+        (&speaker, "va-speaker"),
+        (&listener, "va-listener"),
+    ] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(
+        other.send(proof(&owner, "va-moderator", None))["active"],
+        true
+    );
+
+    let (view, connect, speak) = (1_u64 << 10, 1_u64 << 20, 1_u64 << 21);
+    let role = |id: &str, position: u16, permissions: u64| {
+        json!({"id":id,"name":id,"position":position,"color":null,"hoist":false,
+            "permissions":permissions.to_string()})
+    };
+    let replace_roles = |revision: i64, speakers: Value| {
+        json!({
+            "op":"replace_roles","session":hash("va-owner"),"revision":revision,
+            "roles":[role("everyone", 0, 68_608 | connect), role("speakers", 1, speak)],
+            "assignments":speakers,"channels":[{"id":"general","overwrites":[]}]
+        })
+    };
+    assert_eq!(
+        port.send(replace_roles(
+            0,
+            json!([{"member":speaker,"generation":1,"roleIds":["speakers"]}])
+        )),
+        json!({"ok":true,"revision":1})
+    );
+    let channel = |id: &str, kind: &str, position: u16, deny: u64| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom",
+            "overwrites":[{"type":"role","id":"everyone","generation":null,
+                "allow":"0","deny":deny.to_string()}]})
+    };
+    let catalog = |deny: u64| {
+        json!([
+            channel("general", "text", 0, 0),
+            channel("lounge", "category", 1, 0),
+            channel("voice", "voice", 2, deny),
+            channel("hidden", "voice", 3, view)
+        ])
+    };
+    assert_eq!(
+        port.send(replace_channels("va-owner", 1, catalog(0))),
+        json!({"ok":true,"revision":2})
+    );
+
+    let admit = |seed: &str, channel: &str, seat: &str| json!({"op":"voice_admit","session":hash(seed),"channel":channel,"seat":seat});
+    let allowed = |port: &mut Port, seed: &str, member: &str, generation: i64, seat: &str| {
+        let mut reply = port.send(admit(seed, "voice", seat));
+        let expires = reply["expires"].take().as_i64().unwrap();
+        let remaining = expires - DateTime::now().timestamp_millis();
+        assert!((1..=900_000).contains(&remaining));
+        assert_eq!(
+            reply,
+            json!({"ok":true,"member":member,"generation":generation,
+                "channel":"voice","seat":seat,"expires":null})
+        );
+    };
+    allowed(&mut port, "va-speaker", &speaker, 1, "publish");
+    allowed(&mut port, "va-speaker", &speaker, 1, "listen");
+    allowed(&mut port, "va-listener", &listener, 1, "listen");
+
+    // SPEAK is separate from CONNECT, and a denial keeps the session.
+    port.reject(admit("va-listener", "voice", "publish"), "denied");
+    port.reject(admit("va-listener", "hidden", "listen"), "denied");
+    allowed(&mut port, "va-listener", &listener, 1, "listen");
+    // The owner bypasses a channel deny, but never the channel kind.
+    assert_eq!(
+        port.send(admit("va-owner", "hidden", "publish"))["generation"],
+        1
+    );
+    for (seed, channel) in [
+        ("va-owner", "general"),
+        ("va-owner", "lounge"),
+        ("va-owner", "missing"),
+        ("va-speaker", "general"),
+    ] {
+        port.reject(admit(seed, channel, "listen"), "denied");
+    }
+    port.reject(admit("va-speaker", "bad/id", "listen"), "invalid");
+    port.reject(admit("va-speaker", "voice", "speak"), "invalid");
+    port.reject(admit("va-unknown", "voice", "listen"), "unauthorized");
+
+    // Ownership that names another generation of the same member does not give
+    // this one the owner's bypass.
+    let db = fixture.database();
+    let ownership = db.collection::<Document>("ownership");
+    let bind_owner = |generation: i64| {
+        let result = ownership
+            .update_one(
+                doc! {"_id": key(), "member": &owner},
+                doc! {"$set": {"generation": generation}},
+            )
+            .run()
+            .checked();
+        assert_eq!(result.modified_count, 1);
+    };
+    bind_owner(2);
+    port.reject(admit("va-owner", "voice", "listen"), "denied");
+    port.reject(admit("va-owner", "hidden", "publish"), "denied");
+    bind_owner(1);
+    allowed(&mut port, "va-owner", &owner, 1, "publish");
+
+    // A channel deny and a removed role apply to the next admission.
+    assert_eq!(
+        port.send(replace_channels("va-owner", 2, catalog(connect))),
+        json!({"ok":true,"revision":3})
+    );
+    port.reject(admit("va-listener", "voice", "listen"), "denied");
+    assert_eq!(
+        port.send(replace_channels("va-owner", 3, catalog(0))),
+        json!({"ok":true,"revision":4})
+    );
+    allowed(&mut port, "va-speaker", &speaker, 1, "publish");
+    assert_eq!(
+        port.send(replace_roles(4, json!([]))),
+        json!({"ok":true,"revision":5})
+    );
+    port.reject(admit("va-speaker", "voice", "publish"), "denied");
+    allowed(&mut port, "va-speaker", &speaker, 1, "listen");
+
+    // A timeout committed elsewhere denies a session this worker still holds.
+    assert_eq!(
+        other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
+        true
+    );
+    port.reject(admit("va-listener", "voice", "listen"), "unauthorized");
+
+    // A kick ends generation 1. A rejoin does not revive its old session, and
+    // the new session is admitted under the new generation.
+    assert_eq!(
+        other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
+        2
+    );
+    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    assert_eq!(
+        other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
+        3
+    );
+    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    allowed(&mut other, "va-rejoined", &speaker, 3, "listen");
 }

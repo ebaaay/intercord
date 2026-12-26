@@ -51,7 +51,8 @@ function capture(source: string, kind: "menu" | "delete") {
 
 export const messageMenuPatches: Omit<Patch, "plugin">[] = [
     { find: ".MESSAGE_MENU_TIME_TO_CLOSE,{", replacement: { match: /^.+$/, replace: source => capture(source, "menu") } },
-    { find: 'id:"delete",label:', replacement: { match: /^.+$/, replace: source => capture(source, "delete") } }
+    // Many Discord menus have a "delete" item. Only the one for messages asks confirmDelete first.
+    { find: /id:"delete",label:.{0,300}\.confirmDelete\(/, replacement: { match: /^.+$/, replace: source => capture(source, "delete") } }
 ];
 
 export function openMessageMenu(event: MouseEvent, actions: Actions) {

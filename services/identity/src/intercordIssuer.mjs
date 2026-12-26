@@ -1,4 +1,4 @@
-// Unmounted issuer for one verified destination. Keep this service separate
+// Unmounted issuer for a short reviewed list of destinations. Keep it separate
 // from the operator and private canary. The native exchange is one-use here;
 // only the host can enforce one-use consumption of the signed proof's jti.
 import { createHash, createHmac, createPrivateKey, createPublicKey, createSecretKey, randomBytes, sign, timingSafeEqual } from "node:crypto";
@@ -9,6 +9,12 @@ import { types } from "node:util";
 import { createNativeHandoff } from "./nativeHandoff.mjs";
 
 const lifetime = 120_000;
+// Every destination has its own attempts, so a busy one cannot use up the
+// others' share. Together the two limits bound the whole service.
+export const destinationLimit = 16;
+export const destinationCapacity = 64;
+// Discord limits this service as a whole. One code must not use that up.
+const exchangeLimit = 5;
 const nativeStart = "/v1/native/attempts";
 const nativeCancel = "/v1/native/cancel";
 const nativeRedeem = "/v1/native/redeem";
@@ -88,23 +94,49 @@ function html(content) {
 // displayName, signal} or nothing. Abort that signal on logout, expiry or an
 // account change. Use fresh independent secrets and a UTC millisecond clock.
 // Neither the operator, the native request nor a form can choose an identity.
-const issuerOptions = ["issuer", "destination", "signingSeed", "memberKey", "verifySession", "now"];
+// With several destinations it must also return the one from `destinations`
+// that the session was opened for. Such a session can approve no other.
+const issuerOptions = ["issuer", "signingSeed", "memberKey", "verifySession", "now"];
+const optionalOptions = ["destination", "destinations", "proofFormat"];
+
+// Copy the reviewed list. One origin may serve several communities, and hosts
+// may reuse a community ID, so only the pair is unique. A discovery domain
+// names one operator. An error names the entry and field, but no value.
+function readDestinations(options, issuer) {
+    const listed = Object.hasOwn(options, "destinations") ? options.destinations : [options.destination];
+    if (!Array.isArray(listed) || !listed.length || listed.length > destinationLimit) return;
+    const pairs = new Set(), operators = new Map(), result = [];
+    for (const entry of listed) {
+        const { name, domain: discovery, origin, communityId } = entry ?? {};
+        const pair = origin + "/" + communityId;
+        const field = !site(origin) || origin === issuer ? "origin"
+            : !domain(discovery) || (operators.get(discovery) ?? origin) !== origin ? "domain"
+                : typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId) ||
+                    pairs.has(pair) ? "communityId"
+                    : validLabel(name) ? undefined : "name";
+        if (field) {
+            throw Object.assign(new Error("Invalid issuer configuration"), { destination: { field, entry: result.length + 1 } });
+        }
+        pairs.add(pair);
+        operators.set(discovery, origin);
+        result.push(Object.freeze({ name, domain: discovery, origin, communityId }));
+    }
+    return Object.freeze(result);
+}
 
 export function createIntercordIssuer(options) {
-    const { issuer, destination, signingSeed, memberKey, verifySession, now } = options ?? {};
-    const { name, domain: discovery, origin, communityId } = destination ?? {};
+    const { issuer, signingSeed, memberKey, verifySession, now } = options ?? {};
     // `icp1` is the PR-165-era expanded proof carrying `discord_id` under the
     // original domain, for rollback while dual-read gateways remain deployed.
     // It is never the pre-PR-165 eight-claim unbound format.
     const proofFormat = Object.hasOwn(options ?? {}, "proofFormat") ? options.proofFormat : "icp2";
     const validOptions = options && typeof options === "object" && !Array.isArray(options) &&
-        Reflect.ownKeys(options).every(key => typeof key === "string" && (issuerOptions.includes(key) || key === "proofFormat")) &&
+        Reflect.ownKeys(options).every(key => typeof key === "string" && [...issuerOptions, ...optionalOptions].includes(key)) &&
         issuerOptions.every(key => Object.hasOwn(options, key)) &&
+        Object.hasOwn(options, "destination") !== Object.hasOwn(options, "destinations") &&
         ["icp1", "icp2"].includes(proofFormat);
-    if (!validOptions ||
-        !site(issuer) || !site(origin) || origin === issuer || !domain(discovery) ||
-        !validLabel(name) ||
-        typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId) ||
+    const destinations = validOptions && site(issuer) ? readDestinations(options, issuer) : undefined;
+    if (!destinations ||
         ![signingSeed, memberKey].every(k => Buffer.isBuffer(k) && k.length === 32 && k.some(Boolean)) ||
         timingSafeEqual(signingSeed, memberKey) || [verifySession, now].some(f => typeof f !== "function" || types.isAsyncFunction(f))) {
         throw new Error("Invalid issuer configuration");
@@ -115,10 +147,8 @@ export function createIntercordIssuer(options) {
     const signingKey = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
     der.fill(0);
     const publicKey = Buffer.from(createPublicKey(signingKey).export({ format: "jwk" }).x, "base64url");
-    const approved = Object.freeze({ origin, communityId });
-    const title = label(name);
     const owners = new Map(), handles = new Map(), reviews = new Map();
-    const handoff = createNativeHandoff({ now: clock });
+    const handoffs = new Map(destinations.map(destination => [destination, createNativeHandoff({ now: clock })]));
     let last = 0, disposed = false;
 
     function retire(a) {
@@ -134,7 +164,7 @@ export function createIntercordIssuer(options) {
     function dispose() {
         disposed = true;
         for (const attempt of owners.values()) retire(attempt);
-        handoff.dispose();
+        for (const handoff of handoffs.values()) handoff.dispose();
     }
 
     function clock() {
@@ -158,6 +188,7 @@ export function createIntercordIssuer(options) {
 
     function issue(a, result, iat, exp) {
         if (!snowflake(result.subject)) throw new Error("Invalid identity");
+        const { origin, communityId } = a.destination;
         // Scope the pseudonym independently of the rotating signing key.
         const scoped = JSON.stringify(["ic-member-v1", issuer, origin, communityId, result.subject]);
         const sub = "m_" + createHmac("sha256", aliasKey).update(scoped).digest("base64url");
@@ -172,11 +203,13 @@ export function createIntercordIssuer(options) {
 
     async function native(path, fields, ms, send, deny) {
         if (path === nativeStart) {
-            if (!only(fields, ["origin", "community_id", "intent", "challenge"]) || fields.origin !== origin ||
-                fields.community_id !== communityId || !["join", "resume"].includes(fields.intent) || !opaque(fields.challenge)) return deny();
-            if (owners.size >= 64) return deny(503);
+            if (!only(fields, ["origin", "community_id", "intent", "challenge"]) ||
+                !["join", "resume"].includes(fields.intent) || !opaque(fields.challenge)) return deny();
+            const destination = destinations.find(d => d.origin === fields.origin && d.communityId === fields.community_id);
+            if (!destination) return deny();
+            if ([...owners.values()].filter(a => a.destination === destination).length >= destinationCapacity) return deny(503);
             const owner = {};
-            const request = handoff.begin(owner, approved, fields.challenge);
+            const request = handoffs.get(destination).begin(owner, destination, fields.challenge);
             if (!request) return deny(503);
             const handle = token();
             if (owners.has(request.requestId) || handles.has(handle) || handle === request.requestId) {
@@ -184,7 +217,7 @@ export function createIntercordIssuer(options) {
                 return deny(503);
             }
             const a = {
-                owner, request, handle, challenge: fields.challenge, intent: fields.intent,
+                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent, exchanges: 0,
                 deadline: ms + lifetime, until: performance.now() + lifetime
             };
             a.cancel = () => retire(a);
@@ -209,10 +242,10 @@ export function createIntercordIssuer(options) {
         if (a.phase !== "ready") return send({ state: "pending" });
         a.phase = "redeeming";
         try {
-            const result = await handoff.redeem(a.owner, fields.request_id, fields.verifier);
+            const result = await handoffs.get(a.destination).redeem(a.owner, fields.request_id, fields.verifier);
             const iat = clock();
-            if (!result || owners.get(fields.request_id) !== a || result.destination.origin !== origin ||
-                result.destination.communityId !== communityId) return deny();
+            if (!result || owners.get(fields.request_id) !== a || result.destination.origin !== a.destination.origin ||
+                result.destination.communityId !== a.destination.communityId) return deny();
             // A slow or frozen wall clock must not extend the native approval.
             const remaining = Math.floor(a.until - performance.now());
             const exp = Math.min(a.deadline, iat + Math.min(60_000, remaining));
@@ -229,13 +262,17 @@ export function createIntercordIssuer(options) {
         if (types.isPromise(session)) session.catch(() => {});
         if (!session || !(session.signal instanceof AbortSignal) || session.signal.aborted || !validLabel(session.displayName) ||
             !snowflake(session.subject) || session.displayName.includes(session.subject) || !Number.isFinite(clock())) return deny();
+        const approved = session.destination ?? (destinations.length === 1 ? destinations[0] : undefined);
+        if (!handoffs.has(approved)) return deny();
         const reviewKey = readCookie(headers, reviewCookie);
         if (reviewKey === null) return deny();
         const previous = reviews.get(reviewKey);
         if (path === "/pair") {
             if (!only(fields, ["handle"]) || !opaque(fields.handle)) return deny();
             const a = handles.get(fields.handle);
-            if (!a) return deny();
+            // Refuse before claiming, so a crossed code stays usable where it belongs.
+            if (!a || a.destination !== approved) return deny();
+            const { name, domain: discovery, origin, communityId } = approved;
             const review = token(), nonce = token();
             if (reviews.has(review)) return deny(503);
             if (previous) retire(previous);
@@ -250,7 +287,7 @@ export function createIntercordIssuer(options) {
             reviews.set(review, a);
             const intent = a.intent === "join"
                 ? "Sign in to join. Joining requires a separate confirmation in the app." : "Resume an existing membership only.";
-            return send(html("<h1>Sign in to " + title + "?</h1><p>Account: " + label(session.displayName) + "</p>" +
+            return send(html("<h1>Sign in to " + label(name) + "?</h1><p>Account: " + label(session.displayName) + "</p>" +
                 "<p>Discovery domain: " + discovery + "</p>" +
                 "<p>Operator: " + origin + "</p><p>Community: " + communityId + "</p><p>" + intent + "</p>" +
                 "<p>The operator receives a community-specific membership ID and can read ordinary messages. " +
@@ -263,7 +300,7 @@ export function createIntercordIssuer(options) {
 
         const a = previous;
         if (!only(fields, ["nonce", "action"]) || !["approve", "cancel"].includes(fields.action) ||
-            !a || fields.nonce !== a.nonce || a.signal !== session.signal || a.subject !== session.subject ||
+            !a || a.destination !== approved || fields.nonce !== a.nonce || a.signal !== session.signal || a.subject !== session.subject ||
             !timingSafeEqual(a.binding, digest(credential))) return deny();
         reviews.delete(a.review);
         const clear = reviewCookie + "=" + cookieFlags + "0";
@@ -319,5 +356,19 @@ export function createIntercordIssuer(options) {
         }
     }
 
-    return Object.freeze({ handler, publicKey, dispose });
+    // The destination of a live, unclaimed pairing code. Does not claim it.
+    function locate(handle) {
+        return Number.isFinite(clock()) ? handles.get(handle)?.destination : undefined;
+    }
+
+    // Count one Discord exchange against a live, unclaimed pairing code.
+    function spend(handle) {
+        if (!locate(handle)) return false;
+        const a = handles.get(handle);
+        if (a.exchanges >= exchangeLimit) return false;
+        a.exchanges++;
+        return true;
+    }
+
+    return Object.freeze({ handler, publicKey, dispose, destinations, locate, spend });
 }

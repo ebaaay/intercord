@@ -1,5 +1,5 @@
 import { ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
-import { type FeatureSession, fields, noBody, type RequestRule, route, validGeneration, validMember, validRequestId, validRevision } from "./membershipFeature";
+import { type FeatureSession, fields, noBody, requestTable, route, validGeneration, validMember, validRequestId, validRevision } from "./membershipFeature";
 import { record } from "./validation";
 
 export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
@@ -7,11 +7,11 @@ export type TimeoutState = { members: { member: string; generation: number; }[];
 export type KickResult = { memberId: string; targetGeneration: number; revision: number; retry: boolean; };
 export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
 
-export const moderationRequests: RequestRule[] = [
+export const moderationRequests = requestTable(
     route("GET", "/moderation/timeouts", noBody),
     route("POST", "/moderation/timeouts", fields("target", "target_generation", "duration_seconds", "request_id")),
     route("POST", "/moderation/kicks", fields("target", "target_generation", "request_id"))
-];
+);
 
 function validUntil(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
