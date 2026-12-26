@@ -239,13 +239,14 @@ fn two_members() {
     renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
-    // Alice times Bob out, bans him and lifts the ban. He joins again.
+    // Alice times Bob out, kicks and bans him. He comes back after each.
     phase(&host, &mut desktop, "moderated");
     let db = host.database();
     let audit = db.collection::<Document>("audit");
     for (event, reason) in [
         ("timeout_applied", Some("Spam")),
         ("timeout_removed", None),
+        ("member_kicked", Some("Off topic")),
         ("member_banned", Some("Sold fake keys")),
         ("member_unbanned", None),
     ] {

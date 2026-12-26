@@ -287,6 +287,18 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.deepEqual(await owner.moderate({ kind: "endTimeout", target: bob, generation }, randomUUID()), { state: "done" });
             member = await enter(bob);
 
+            const kick = [{ kind: "kick", target: bob, generation, reason: "Off topic" }, randomUUID()];
+            assert.deepEqual(await owner.moderate(...kick), { state: "done" });
+            await revoked(member);
+            assert.equal(await person(), undefined);
+            // Bob joins again as a new member. What was meant for the old one does not reach him.
+            member = await enter();
+            assert.equal(member.memberId, bob);
+            assert.equal((await person()).generation, 3);
+            assert.deepEqual(await owner.moderate(...kick), { state: "done" });
+            assert.deepEqual(await owner.moderate(kick[0], randomUUID()), { state: "conflict" });
+            assert.equal((await member.directory()).can.kick, false);
+
             assert.deepEqual(await owner.moderate({ kind: "ban", target: bob, reason: "Sold fake keys" }, randomUUID()), { state: "done" });
             await revoked(member);
             assert.equal(await person(), undefined);
@@ -299,7 +311,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.deepEqual(await owner.bans(), { bans: [], more: false });
             // Bob has to join again, and then he is a new member.
             assert.equal((await enter()).memberId, bob);
-            assert.equal((await person()).generation, 3);
+            assert.equal((await person()).generation, 5);
         },
         close
     };
