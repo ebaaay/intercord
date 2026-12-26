@@ -3,59 +3,76 @@ defmodule Intercord.Gateway.VoiceSignalTest do
 
   alias Intercord.Gateway.VoiceSignal
 
-  test "accepts the bounded versioned control messages" do
-    messages = [
-      %{version: 1, type: "join", channel_id: "voice-1", seat: "listen"},
-      %{version: 1, type: "offer", sdp: "v=0\\r\\n"},
-      %{version: 1, type: "answer", sdp: "v=0\\r\\n"},
-      %{version: 1, type: "candidate", candidate: "candidate:1 1 UDP 1 192.0.2.1 9 typ host", sdp_mid: "0", sdp_mline_index: 0},
-      %{version: 1, type: "renew"},
-      %{version: 1, type: "leave"},
-      %{version: 1, type: "mute", muted: true},
-      %{version: 1, type: "error", code: "lease_expired"}
-    ]
+  @path Path.expand("../../../../packages/protocol/voice-signal-vectors.json", __DIR__)
+  @external_resource @path
+  @vectors @path |> File.read!() |> Jason.decode!()
 
-    for message <- messages do
-      assert {:ok, decoded} = VoiceSignal.decode(Jason.encode!(message))
-      assert decoded == stringify_keys(message)
-    end
+  test "matches every shared vector" do
+    frames =
+      for %{"name" => name, "seq" => seq, "ok" => ok, "frame" => frame} = vector <-
+            @vectors["frames"] do
+        text = expand(frame)
+        result = VoiceSignal.decode(text, from(vector), seq)
+
+        assert {name, result} ==
+                 {name, if(ok, do: {:ok, Jason.decode!(text)}, else: {:error, :invalid})}
+
+        "#{name}\t#{match?({:ok, _}, result)}\t#{sha256(text)}"
+      end
+
+    streams =
+      for %{"name" => name, "accepted" => accepted, "frames" => frames} = vector <-
+            @vectors["streams"] do
+        texts = Enum.map(frames, &expand/1)
+
+        count =
+          texts
+          |> Enum.with_index(1)
+          |> Enum.take_while(fn {text, seq} ->
+            match?({:ok, _}, VoiceSignal.decode(text, from(vector), seq))
+          end)
+          |> length()
+
+        assert {name, count} == {name, accepted}
+        "#{name}\t#{count}\t#{sha256(Enum.join(texts, "\n"))}"
+      end
+
+    # A vector that was skipped, removed or read differently changes this hash.
+    # The client suite checks the same one.
+    assert sha256(Enum.join(frames ++ streams, "\n")) == @vectors["digest"]
   end
 
-  test "rejects unknown fields and client authorization claims" do
-    valid = %{version: 1, type: "join", channel_id: "voice-1", seat: "listen"}
+  test "refuses bytes and arguments that the shared text vectors cannot hold" do
+    leave = ~s({"version":1,"seq":1,"type":"leave"})
+    assert {:ok, %{"type" => "leave"}} = VoiceSignal.decode(leave, :client, 1)
+    offer = fn text -> ~s({"version":1,"seq":1,"type":"offer","sdp":") <> text <> ~s("}) end
 
-    for invalid <- [
-          Map.put(valid, :extra, true),
-          Map.put(valid, :allowed, true),
-          Map.put(valid, :grant, "opaque"),
-          Map.put(valid, :token, "secret"),
-          %{valid | channel_id: "../voice"},
-          %{valid | seat: "admin"},
-          %{valid | version: 2}
+    for {data, from, seq} <- [
+          {offer.(<<0xFF>>), :client, 1},
+          # A lone surrogate and an overlong slash, written as raw bytes.
+          {offer.(<<0xED, 0xA0, 0x80>>), :client, 1},
+          {offer.(<<0xC0, 0xAF>>), :client, 1},
+          {leave <> <<0xFF>>, :client, 1},
+          {%{"version" => 1, "seq" => 1, "type" => "leave"}, :client, 1},
+          {leave, "client", 1},
+          {leave, :server, 1},
+          {leave, :client, 1.0},
+          {leave, :client, nil}
         ] do
-      assert {:error, :invalid} = VoiceSignal.decode(Jason.encode!(invalid))
+      assert {:error, :invalid} = VoiceSignal.decode(data, from, seq)
     end
   end
 
-  test "bounds descriptions and candidates" do
-    assert {:ok, _} = VoiceSignal.decode(Jason.encode!(%{version: 1, type: "offer", sdp: String.duplicate("x", 16_384)}))
-    assert {:error, :invalid} = VoiceSignal.decode(Jason.encode!(%{version: 1, type: "offer", sdp: String.duplicate("x", 16_385)}))
-    assert {:ok, _} = VoiceSignal.decode(Jason.encode!(%{version: 1, type: "candidate", candidate: String.duplicate("x", 4_096)}))
-    assert {:error, :invalid} = VoiceSignal.decode(Jason.encode!(%{version: 1, type: "candidate", candidate: "https://example.invalid/ice"}))
-    assert {:error, :invalid} = VoiceSignal.decode(Jason.encode!(%{version: 1, type: "candidate", candidate: "x", sdp_mline_index: 129}))
+  defp from(%{"from" => "client"}), do: :client
+  defp from(%{"from" => "gateway"}), do: :gateway
+
+  defp expand(frame) do
+    Regex.replace(~r/<<(.+?)\*([0-9]+)>>/su, frame, fn _, text, count ->
+      Enum.map_join(0..(String.to_integer(count) - 1), fn index ->
+        String.replace(text, "{i}", String.pad_leading("#{index}", 2, "0"))
+      end)
+    end)
   end
 
-  test "rejects duplicate keys and malformed JSON" do
-    for invalid <- [
-          ~s({"version":1,"version":1,"type":"leave"}),
-          ~s({"version":1,"type":"leave","type":"join"}),
-          ~s({"version":1,"type":"leave",}),
-          ~s({"version":1,"type":"leave"} trailing),
-          "not-json"
-        ] do
-      assert {:error, :invalid} = VoiceSignal.decode(invalid)
-    end
-  end
-
-  defp stringify_keys(map), do: Map.new(map, fn {key, value} -> {Atom.to_string(key), value} end)
+  defp sha256(text), do: Base.encode16(:crypto.hash(:sha256, text), case: :lower)
 end

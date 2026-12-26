@@ -1,72 +1,72 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import vectors from "../../../packages/protocol/voice-signal-vectors.json" with { type: "json" };
 import {
-    MAX_VOICE_CANDIDATE_CHARS,
-    MAX_VOICE_SDP_CHARS,
-    MAX_VOICE_SIGNAL_CHARS,
-    parseVoiceSignal,
+    MAX_VOICE_SDP_BYTES,
+    MAX_VOICE_SIGNAL_BYTES,
+    MAX_VOICE_SLOTS,
     parseVoiceSignalJson,
 } from "../../../packages/protocol/voice.ts";
 
-test("voice signaling accepts the bounded versioned control messages", () => {
-    const messages = [
-        { version: 1, type: "join", channel_id: "voice-1", seat: "listen" },
-        { version: 1, type: "offer", sdp: "v=0\r\n" },
-        { version: 1, type: "answer", sdp: "v=0\r\n" },
-        { version: 1, type: "candidate", candidate: "candidate:1 1 UDP 1 192.0.2.1 9 typ host", sdp_mid: "0", sdp_mline_index: 0 },
-        { version: 1, type: "renew" },
-        { version: 1, type: "leave" },
-        { version: 1, type: "mute", muted: true },
-        { version: 1, type: "error", code: "lease_expired" },
-    ];
-    for (const message of messages) assert.deepEqual(parseVoiceSignal(message), message);
-    assert.deepEqual(parseVoiceSignalJson(JSON.stringify(messages[0])), messages[0]);
-});
+function expand(frame) {
+    return frame.replace(/<<(.+?)\*([0-9]+)>>/gs, (_, text, count) =>
+        Array.from({ length: Number(count) }, (_, index) =>
+            text.replaceAll("{i}", String(index).padStart(2, "0"))).join(""));
+}
 
-test("voice signaling rejects unknown fields and client authorization claims", () => {
-    const valid = { version: 1, type: "join", channel_id: "voice-1", seat: "listen" };
-    for (const invalid of [
-        { ...valid, extra: true },
-        { ...valid, allowed: true },
-        { ...valid, grant: "opaque" },
-        { ...valid, token: "secret" },
-        { ...valid, channel_id: "../voice" },
-        { ...valid, seat: "admin" },
-        { version: 2, type: "join", channel_id: "voice-1", seat: "listen" },
-    ]) assert.throws(() => parseVoiceSignal(invalid), /Invalid voice signaling message/);
-});
+function sha256(text) {
+    return createHash("sha256").update(text).digest("hex");
+}
 
-test("voice signaling bounds SDP and ICE data and rejects arbitrary URLs", () => {
-    const validSdp = { version: 1, type: "offer", sdp: "x".repeat(MAX_VOICE_SDP_CHARS) };
-    assert.deepEqual(parseVoiceSignal(validSdp), validSdp);
-    assert.throws(() => parseVoiceSignal({ ...validSdp, sdp: "x".repeat(MAX_VOICE_SDP_CHARS + 1) }));
-    const validCandidate = { version: 1, type: "candidate", candidate: "x".repeat(MAX_VOICE_CANDIDATE_CHARS) };
-    assert.deepEqual(parseVoiceSignal(validCandidate), validCandidate);
-    assert.throws(() => parseVoiceSignal({ ...validCandidate, candidate: "https://example.invalid/ice" }));
-    assert.throws(() => parseVoiceSignal({ ...validCandidate, sdp_mline_index: 129 }));
-});
-
-test("voice JSON decoding rejects duplicate keys and malformed JSON", () => {
-    const valid = '{"version":1,"type":"leave"}';
-    assert.deepEqual(parseVoiceSignalJson(valid), { version: 1, type: "leave" });
-    for (const invalid of [
-        '{"version":1,"version":1,"type":"leave"}',
-        '{"version":1,"type":"leave","type":"join"}',
-        '{"version":1,"type":"leave",}',
-        '{"version":1,"type":"leave"} trailing',
-        "not-json",
-    ]) assert.throws(() => parseVoiceSignalJson(invalid), /Invalid voice signaling message/);
-});
-
-test("voice signaling limits count UTF-8 bytes like the gateway", () => {
-    const offer = length => ({ version: 1, type: "offer", sdp: "é".repeat(length) });
-    const candidate = length => ({ version: 1, type: "candidate", candidate: "candidate:1", sdp_mid: "é".repeat(length) });
-    for (const [message, limit] of [[offer, MAX_VOICE_SDP_CHARS / 2], [candidate, 128]]) {
-        assert.deepEqual(parseVoiceSignal(message(limit)), message(limit));
-        assert.throws(() => parseVoiceSignal(message(limit + 1)), /Invalid voice signaling message/);
+function decode(frame, from, seq) {
+    try {
+        return parseVoiceSignalJson(frame, from, seq);
+    } catch (error) {
+        assert.equal(error.message, "Invalid voice signaling message");
+        return undefined;
     }
-    const frame = length => JSON.stringify({ version: 1, type: "leave" }) + " ".repeat(length);
-    const room = MAX_VOICE_SIGNAL_CHARS - frame(0).length;
-    assert.deepEqual(parseVoiceSignalJson(frame(room)), { version: 1, type: "leave" });
-    assert.throws(() => parseVoiceSignalJson(frame(room + 1)), /Invalid voice signaling message/);
+}
+
+test("voice signaling matches every shared vector", () => {
+    const results = [];
+    for (const { name, from, seq, ok, frame } of vectors.frames) {
+        const text = expand(frame);
+        const message = decode(text, from, seq);
+        assert.equal(message !== undefined, ok, name);
+        // Only the text form can hold -0. The decoders return 0.
+        if (ok) assert.deepEqual(message, JSON.parse(text, (_, value) => value === 0 ? 0 : value), name);
+        results.push(`${name}\t${message !== undefined}\t${sha256(text)}`);
+    }
+    for (const { name, from, accepted, frames } of vectors.streams) {
+        const texts = frames.map(expand);
+        const refused = texts.findIndex((text, index) => !decode(text, from, index + 1));
+        const count = refused === -1 ? texts.length : refused;
+        assert.equal(count, accepted, name);
+        results.push(`${name}\t${count}\t${sha256(texts.join("\n"))}`);
+    }
+    // A vector that was skipped, removed or read differently changes this hash. The gateway suite checks the same one.
+    assert.equal(sha256(results.join("\n")), vectors.digest);
+});
+
+test("voice signaling limits follow from the slot count", () => {
+    assert.equal(MAX_VOICE_SLOTS, 16);
+    assert.equal(MAX_VOICE_SDP_BYTES, 30_208);
+    assert.equal(MAX_VOICE_SIGNAL_BYTES, 61_440);
+});
+
+test("voice signaling refuses input that only a caller in this process can pass", () => {
+    const leave = '{"version":1,"seq":1,"type":"leave"}';
+    assert.deepEqual(parseVoiceSignalJson(leave, "client", 1), { version: 1, seq: 1, type: "leave" });
+    const offer = text => `{"version":1,"seq":1,"type":"offer","sdp":"${text}"}`;
+    for (const [value, from, seq] of [
+        [JSON.parse(leave), "client", 1],
+        [undefined, "client", 1],
+        [leave, "server", 1],
+        [leave, "client", "1"],
+        [leave, "client", undefined],
+        // A JavaScript string can hold these without an escape. UTF-8 cannot.
+        [offer("\ud800"), "client", 1],
+        [offer("\udc00x"), "client", 1],
+    ]) assert.throws(() => parseVoiceSignalJson(value, from, seq), /^Error: Invalid voice signaling message$/);
 });

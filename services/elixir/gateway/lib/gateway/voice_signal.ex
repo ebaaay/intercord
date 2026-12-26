@@ -3,25 +3,45 @@ defmodule Intercord.Gateway.VoiceSignal do
   Strict decoder for the versioned voice signaling wire format.
 
   This module validates wire shape only. It does not admit a member, issue a
-  lease, or select an SFU.
+  lease, or select an SFU. `docs/voice-chat.md` defines the messages. The
+  client decoder in `packages/protocol/voice.ts` has the same limits, and
+  `voice-signal-vectors.json` beside it tests both. Limits count UTF-8 bytes.
   """
 
-  @max_signal 65_536
-  @max_sdp 16_384
+  # Receive slots in every offer. One more person than this can publish in a room.
+  @max_slots 16
+  @max_participants 64
+  # The session part, then one audio section to send and one for each slot.
+  @max_sdp 4_096 + (1 + @max_slots) * 1_536
+  # JSON escaping at most doubles a valid description.
+  @max_signal 2 * @max_sdp + 1_024
   @max_candidate 4_096
-  @max_error_code 64
+  @max_sdp_mid 256
+  @max_turn_urls 4
+  @max_lease_ms 60_000
+  @max_turn_ms 600_000
+  @max_seq 9_007_199_254_740_991
 
-  def decode(data) when is_binary(data) and byte_size(data) in 1..@max_signal do
+  @closed_reasons ~w(leave session denied expired authority full replaced unavailable protocol)
+
+  @doc """
+  Decode one text frame. `from` is the sender and `seq` the next number expected
+  from it: 1 for its first frame, then one more each time. Close the connection
+  on any error.
+  """
+  def decode(data, from, seq)
+      when is_binary(data) and byte_size(data) in 1..@max_signal and from in [:client, :gateway] and
+             is_integer(seq) and seq in 1..@max_seq do
     with {:ok, %Jason.OrderedObject{} = document} <- Jason.decode(data, objects: :ordered_objects),
-         {:ok, value} <- normalize(document),
-         {:ok, message} <- parse(value) do
+         {:ok, %{"version" => 1, "seq" => ^seq, "type" => type} = message} <- normalize(document),
+         true <- valid?(from, type, Map.drop(message, ["version", "seq", "type"])) do
       {:ok, message}
     else
       _ -> {:error, :invalid}
     end
   end
 
-  def decode(_), do: {:error, :invalid}
+  def decode(_, _, _), do: {:error, :invalid}
 
   defp normalize(%Jason.OrderedObject{values: pairs}) do
     keys = Enum.map(pairs, &elem(&1, 0))
@@ -53,63 +73,109 @@ defmodule Intercord.Gateway.VoiceSignal do
 
   defp normalize(value), do: {:ok, value}
 
-  defp parse(%{"version" => 1, "type" => "join", "channel_id" => channel, "seat" => seat} = message)
-       when map_size(message) == 4 do
-    if valid_channel?(channel) and seat in ["listen", "publish"], do: {:ok, message}, else: :error
+  # The last argument holds every field except version, seq and type.
+  defp valid?(:client, "join", %{"channel_id" => channel, "seat" => seat} = fields)
+       when map_size(fields) == 2,
+       do: matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"]
+
+  defp valid?(from, type, %{"sdp" => sdp} = fields)
+       when {from, type} in [{:client, "offer"}, {:gateway, "answer"}] and map_size(fields) == 1,
+       do: bounded_text?(sdp, @max_sdp)
+
+  defp valid?(_, "candidate", %{"candidate" => candidate} = fields) do
+    Enum.all?(Map.keys(fields), &(&1 in ["candidate", "sdp_mid", "sdp_mline_index"])) and
+      bounded_text?(candidate, @max_candidate) and not String.contains?(candidate, "://") and
+      (not Map.has_key?(fields, "sdp_mid") or bounded_text?(fields["sdp_mid"], @max_sdp_mid)) and
+      (not Map.has_key?(fields, "sdp_mline_index") or
+         integer?(fields["sdp_mline_index"], 0, @max_slots))
   end
 
-  defp parse(%{"version" => 1, "type" => type, "sdp" => sdp} = message)
-       when type in ["offer", "answer"] and map_size(message) == 3 do
-    if bounded_text?(sdp, @max_sdp), do: {:ok, message}, else: :error
+  defp valid?(:client, "mute", %{"muted" => muted} = fields) when map_size(fields) == 1,
+    do: is_boolean(muted)
+
+  defp valid?(:client, "deafen", %{"deafened" => deafened} = fields) when map_size(fields) == 1,
+    do: is_boolean(deafened)
+
+  defp valid?(:client, type, fields) when type in ["renew", "leave"] and map_size(fields) == 0,
+    do: true
+
+  defp valid?(:gateway, "ready", %{"expires_in_ms" => expires, "turn" => turn} = fields)
+       when map_size(fields) == 2,
+       do: integer?(expires, 1, @max_lease_ms) and valid_turn?(turn)
+
+  defp valid?(:gateway, "participants", %{"set" => set, "left" => left} = fields)
+       when map_size(fields) == 2 do
+    unique_list?(set, 0, @max_participants, &valid_participant?/1) and
+      unique_list?(left, 0, @max_participants, &valid_member?/1) and set ++ left != [] and
+      unique?(for %{"slot" => slot} <- set, slot != nil, do: slot) and
+      unique?(Enum.map(set, & &1["member"]) ++ left)
   end
 
-  defp parse(%{"version" => 1, "type" => "candidate", "candidate" => candidate} = message)
-       when map_size(message) in 3..5 do
-    if valid_candidate?(candidate) and optional_candidate_fields?(message),
-      do: {:ok, message},
-      else: :error
+  defp valid?(:gateway, "speaking", %{"members" => members} = fields) when map_size(fields) == 1,
+    do: unique_list?(members, 0, @max_slots + 1, &valid_member?/1)
+
+  defp valid?(:gateway, "closed", %{"reason" => reason} = fields) when map_size(fields) == 1,
+    do: reason in @closed_reasons
+
+  defp valid?(_, _, _), do: false
+
+  defp valid_turn?(
+         %{"urls" => urls, "username" => username, "credential" => credential} = turn
+       )
+       when map_size(turn) == 4 do
+    unique_list?(urls, 1, @max_turn_urls, &valid_turn_url?/1) and
+      matches?(username, ~r/\A[0-9]{10}:[A-Za-z0-9_-]{1,64}\z/) and
+      matches?(credential, ~r/\A[A-Za-z0-9+\/=_-]{16,128}\z/) and
+      integer?(turn["expires_in_ms"], 1, @max_turn_ms)
   end
 
-  defp parse(%{"version" => 1, "type" => type} = message)
-       when type in ["renew", "leave"] and map_size(message) == 2,
-       do: {:ok, message}
+  defp valid_turn?(_), do: false
 
-  defp parse(%{"version" => 1, "type" => "mute", "muted" => muted} = message)
-       when map_size(message) == 3 and is_boolean(muted),
-       do: {:ok, message}
+  defp valid_turn_url?(url) when is_binary(url) do
+    pattern = ~r/\A(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)\z/
 
-  defp parse(%{"version" => 1, "type" => "error", "code" => code} = message)
-       when map_size(message) == 3 do
-    if bounded_text?(code, @max_error_code) and Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, code),
-      do: {:ok, message},
-      else: :error
-  end
+    case Regex.run(pattern, url, capture: :all_but_first) do
+      ["turns", _, _, "udp"] ->
+        false
 
-  defp parse(_), do: :error
+      [_, host, port, _] ->
+        String.to_integer(port) <= 65_535 and
+          Enum.all?(
+            String.split(host, "."),
+            &matches?(&1, ~r/\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z/)
+          )
 
-  defp valid_channel?(value),
-    do: is_binary(value) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)
-
-  defp valid_candidate?(value),
-    do: bounded_text?(value, @max_candidate) and not String.contains?(value, "://")
-
-  defp optional_candidate_fields?(message) do
-    keys = Map.keys(message)
-
-    Enum.all?(keys, &(&1 in ["version", "type", "candidate", "sdp_mid", "sdp_mline_index"])) and
-      optional_text?(message, "sdp_mid", 256) and optional_index?(message, "sdp_mline_index")
-  end
-
-  defp optional_text?(message, key, maximum) do
-    not Map.has_key?(message, key) or bounded_text?(Map.fetch!(message, key), maximum)
-  end
-
-  defp optional_index?(message, key) do
-    case Map.fetch(message, key) do
-      :error -> true
-      {:ok, value} -> is_integer(value) and value in 0..128
+      nil ->
+        false
     end
   end
+
+  defp valid_turn_url?(_), do: false
+
+  defp valid_participant?(
+         %{"member" => member, "muted" => muted, "deafened" => deafened, "slot" => slot} = entry
+       )
+       when map_size(entry) == 4 and is_boolean(muted) and is_boolean(deafened),
+       do:
+         valid_member?(member) and (muted or not deafened) and
+           (slot == nil or integer?(slot, 0, @max_slots - 1))
+
+  defp valid_participant?(_), do: false
+
+  # The last character of 32 encoded bytes has only sixteen canonical values.
+  defp valid_member?(value),
+    do: matches?(value, ~r/\Am_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z/)
+
+  defp unique_list?(values, minimum, maximum, valid) do
+    is_list(values) and length(values) in minimum..maximum and Enum.all?(values, valid) and
+      unique?(values)
+  end
+
+  defp unique?(values), do: length(values) == length(Enum.uniq(values))
+
+  defp integer?(value, minimum, maximum), do: is_integer(value) and value in minimum..maximum
+
+  defp matches?(value, pattern), do: is_binary(value) and Regex.match?(pattern, value)
 
   defp bounded_text?(value, maximum) when is_binary(value) do
     byte_size(value) > 0 and byte_size(value) <= maximum and
