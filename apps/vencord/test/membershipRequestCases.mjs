@@ -39,6 +39,21 @@ export const requests = [
     ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]
 ];
 
+const live = base + "/channels/live";
+export const refusedLivePaths = [
+    "/v1/communities/other/channels/live", "/v1/communities/other/channels/live?epoch=e&seq=1",
+    "/v1/communities/Retro/channels/live", "/v1/communities/retro2/channels/live",
+    "/v1/communities/%72etro/channels/live", "/v1/communities/retro%2Fchannels/live", base + "/channels%2Flive",
+    base + "/channels/liv%65", live + "%2F..", live + "%3Fepoch=e&seq=1", live + "%00",
+    live + "/", live + "/extra", live + "/../../../other/channels/live", base + "/../other/channels/live",
+    base + "/x/channels/live", "/x" + live, "/" + live, base + "//channels/live", base + "/./channels/live",
+    base + "/channels", base + "/ownership", "/v1/channels/general/live",
+    live + "?", live + "?epoch=e", live + "?seq=1", live + "?seq=1&epoch=e", live + "?epoch=e&seq=1&extra=1",
+    live + "?epoch=e&seq=-1", live + "?epoch=e&seq=01", live + "?epoch=a/b&seq=1", live + "?epoch=e%26&seq=1",
+    live + "?epoch=" + "e".repeat(129) + "&seq=1", live + "#x", live + "\n", live + " ", live + "\\..",
+    "https://intercord.test" + live, "@evil.test" + live, "", undefined, null, [live]
+];
+
 // The chat client checks the fields of a plain message before it sends one, so
 // its rule accepts any object without "replyTo" or "attachments".
 const plainMessage = (method, path, body) => method === "POST" && path === messages && !("attachments" in body);

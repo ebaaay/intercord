@@ -1,16 +1,16 @@
 import { ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
-import { type FeatureSession, fields, noBody, type RequestRule, route, validGeneration, validMember } from "./membershipFeature";
+import { type FeatureSession, fields, noBody, requestTable, route, validGeneration, validMember } from "./membershipFeature";
 import { record } from "./validation";
 
 export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
 export type OwnershipConsent = { memberId: string; targetGeneration: number; revision: number; };
 export type OwnershipTransfer = { member: string; revision: number; retry: boolean; };
 
-export const ownershipRequests: RequestRule[] = [
+export const ownershipRequests = requestTable(
     route("GET", "/ownership", noBody),
     route("POST", "/ownership/consent", fields("revision")),
     route("POST", "/ownership/transfer", fields("target", "target_generation", "revision"))
-];
+);
 
 function ownershipState(doc: unknown, memberId: string): OwnershipState {
     if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validMember(doc.owner) ||
