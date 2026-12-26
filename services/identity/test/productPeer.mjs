@@ -42,8 +42,9 @@ export async function local({ ca, port, servername = host }, path, headers = {},
 
 export function browser(client) {
     const jar = new Map();
+    const origin = "https://" + (client.servername ?? host);
     async function page(url, fields, extra = {}) {
-        const headers = fields ? { origin: issuer, "content-type": "application/x-www-form-urlencoded" } : {};
+        const headers = fields ? { origin, "content-type": "application/x-www-form-urlencoded" } : {};
         if (jar.size) headers.cookie = [...jar].map(([key, value]) => key + "=" + value).join("; ");
         const body = fields ? new URLSearchParams(fields).toString() : "";
         const res = await local(client, url, { ...headers, ...extra }, body);
@@ -62,9 +63,11 @@ export function browser(client) {
 
 // A browser supplies a test account only to the simulated authorization server.
 // The product transport has no configurable provider, fixture switch or user.
-export async function provider(t, clientId) {
+export async function provider(t, clientId, site = issuer) {
     const { ca, cert, key } = ephemeralTls("discord.com");
-    const codes = new Map(), tokens = new Map();
+    const codes = new Map(), tokens = new Map(), challenges = new Set();
+    // Every secret of an exchange, so that a caller can look for leaks.
+    const secrets = new Set();
     const people = new Map([
         ["alice", { id: "810000000000000001", username: "alice" }],
         ["bob", { id: "810000000000000002", username: "bob" }]
@@ -88,29 +91,44 @@ export async function provider(t, clientId) {
             const query = new URL(url, discord).searchParams;
             const person = people.get(headers["x-fixture-user"]);
             if (!person || query.size !== 8 || query.get("client_id") !== clientId ||
-                query.get("redirect_uri") !== issuer + callback || query.get("response_type") !== "code" ||
+                query.get("redirect_uri") !== site + callback || query.get("response_type") !== "code" ||
                 query.get("scope") !== "identify" || query.get("prompt") !== "consent" ||
                 query.get("code_challenge_method") !== "S256" || !/^[\w-]{43}$/.test(query.get("code_challenge")) ||
+                challenges.has(query.get("code_challenge")) ||
                 !/^[\w-]{43}$/.test(query.get("state"))) return fail();
             stats.authorize++;
+            challenges.add(query.get("code_challenge"));
+            secrets.add(query.get("state"));
+            if (headers["x-fixture-decision"] === "cancel") {
+                const q = new URLSearchParams({
+                    error: "access_denied", error_description: "The resource owner or authorization server denied the request",
+                    iss: discord, state: query.get("state")
+                });
+                res.writeHead(303, { location: site + callback + "?" + q });
+                return res.end();
+            }
             const code = random();
+            secrets.add(code);
             codes.set(code, { person, digest: query.get("code_challenge") });
             const q = new URLSearchParams({ code, iss: discord, state: query.get("state") });
-            res.writeHead(303, { location: issuer + callback + "?" + q });
+            res.writeHead(303, { location: site + callback + "?" + q });
             return res.end();
         }
         if (headers["x-fixture-user"] || !headers["user-agent"]?.startsWith("DiscordBot (")) return fail();
         if (method === "POST" && url === "/api/oauth2/token") {
             stats.grant++;
             const fields = new URLSearchParams(await text(req));
+            const verifier = fields.get("code_verifier");
+            if (verifier) secrets.add(verifier);
             const record = codes.get(fields.get("code"));
             codes.delete(fields.get("code"));
             if (!record || headers.authorization || headers["content-type"] !== "application/x-www-form-urlencoded" ||
                 fields.size !== 5 || fields.get("grant_type") !== "authorization_code" || fields.get("client_id") !== clientId ||
-                fields.get("redirect_uri") !== issuer + callback || challenge(fields.get("code_verifier") ?? "") !== record.digest) return fail();
+                fields.get("redirect_uri") !== site + callback || challenge(verifier ?? "") !== record.digest) return fail();
             const token = random();
             tokens.set(token, record.person);
             const grant = { access_token: token, scope: "identify", token_type: "Bearer", expires_in: 300, refresh_token: random() };
+            for (const secret of [token, grant.refresh_token]) secrets.add(secret);
             if (control.mode === "scope") grant.scope = "identify email";
             if (Object.hasOwn(control, "expiresIn")) grant.expires_in = control.expiresIn;
             if (control.mode === "duplicate") return answer('{"scope":"other",' + JSON.stringify(grant).slice(1));
@@ -160,13 +178,13 @@ export async function provider(t, clientId) {
             throw new Error("Test exchange stopped");
         }
     });
-    async function authorize(location, actor) {
+    async function authorize(location, actor, decision = "approve") {
         const url = new URL(location);
         assert.ok(url.origin + url.pathname === discord + "/api/oauth2/authorize");
-        const result = await local(peer, url.pathname + url.search, { "x-fixture-user": actor });
+        const result = await local(peer, url.pathname + url.search, { "x-fixture-user": actor, "x-fixture-decision": decision });
         assert.equal(result.status, 303);
-        assert.ok(result.headers.location.startsWith(issuer + callback + "?"));
-        return result.headers.location.slice(issuer.length);
+        assert.ok(result.headers.location.startsWith(site + callback + "?"));
+        return result.headers.location.slice(site.length);
     }
-    return { authorize, stats, control, waiting, hold };
+    return { authorize, stats, control, waiting, hold, secrets };
 }
