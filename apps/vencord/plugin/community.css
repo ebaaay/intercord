@@ -10,9 +10,25 @@
     container-type: inline-size;
 }
 
-.ic-community :is(button, [role="button"], [tabindex="0"]):focus-visible {
+/* Discord already draws a ring around its own rows. */
+.ic-community :is(button, [role="button"], [tabindex="0"]):not(.ic-message [role="article"], .ic-members [role="listitem"]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;
+}
+
+/* Read by screen readers only. */
+.ic-announcements {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* Focus moves here when a view opens. It is a heading, not a control. */
+.ic-community :is(h1, h2)[tabindex="-1"]:focus {
+    outline: none;
 }
 
 .ic-ellipsis {
@@ -209,6 +225,7 @@
     overflow-wrap: anywhere;
 }
 
+/* Disabling the button for real would drop focus. */
 .ic-status [aria-disabled="true"] {
     cursor: default;
     opacity: 0.5;
