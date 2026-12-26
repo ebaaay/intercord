@@ -12,9 +12,11 @@ pub const MAX_ROOM: usize = 64;
 /// People who may speak in one room. A listener has a slot for each of them.
 pub const MAX_PUBLISHERS: usize = SLOTS;
 
-/// What the TURN server carries to one listener, in bytes a second. This is
-/// `max-bps` in `deploy/coturn/turnserver.conf`. That file assumes the two
-/// limits below, or higher ones up to 200 packets.
+/// What the TURN server carries to one listener, in bytes a second.
+///
+/// This is a copy of `max-bps` in `deploy/coturn/turnserver.conf`, which is in
+/// turn computed from the limits below (it allows for up to 200 packets).
+/// Whoever changes one of the two files must change the other.
 const RELAY_BYTES: usize = 360_000;
 /// Audio that one speaker may send in a second: Opus at 96 kbit/s.
 pub const SPEAKER_BYTES: usize = 12_000;
