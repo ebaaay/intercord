@@ -90,44 +90,23 @@ grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result
 # single-member replicas. Each test owns its database and verifies the worker
 # from a clean process, so role and channel regressions cannot hide behind a
 # previous test's state.
-TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
-    timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
-        --test port -- --ignored --exact two_members_and_restart --color never | tee "$work/port-two-members.result"
-grep -Fxq 'test two_members_and_restart ... ok' "$work/port-two-members.result"
-grep -q '^test result: ok\. 1 passed;' "$work/port-two-members.result"
+#
+# tests.txt must name exactly the ignored tests, so a test that is missing,
+# renamed, no longer ignored or not listed fails here. The gateway supervisor
+# is not a test: desktop::two_members starts it.
+port_tests=services/storage-mongo/tests/port/tests.txt
+LC_ALL=C sort --check --unique "$port_tests"
+cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
+    --test port -- --ignored --list >"$work/port-tests.list"
+sed -n 's/: test$//p' "$work/port-tests.list" | grep -Fxv desktop::supervisor::gateway |
+    LC_ALL=C sort >"$work/port-tests.found"
+if ! diff -u "$port_tests" "$work/port-tests.found" >&2; then
+    echo "Update $port_tests to match the ignored tests." >&2
+    exit 1
+fi
+mapfile -t port_test_names <"$port_tests"
 
-for test_name in \
-    canonical_discord_identity_binding \
-    durable_roles_update_permissions_atomically \
-    departure_strips_assignments_and_member_overwrites \
-    history_and_post_use_channel_local_sequences \
-    paginated_member_history_uses_sequences_and_keeps_departed_authors \
-    owner_can_replace_channel_catalog_and_restart_preserves_it \
-    durable_member_timeouts \
-    consent_race::a_consent_waits_for_a_timeout_or_departure consent_race::a_repeated_consent_writes_nothing consent_race::a_consent_racing_a_timeout_never_outlives_it \
-    durable_member_kicks \
-    timeouts_survive_kick_and_rejoin \
-    durable_forum_posts_replies_and_lifecycle \
-    forum_listing_filters_sorts_and_binds_cursors \
-    forum_restart_generation_and_binding_enforcement \
-    forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle \
-    attachments_require_current_channel_access_and_replay_nonces \
-    attachment_limits_apply_to_new_writes_after_restart \
-    denied_operations_do_not_report_an_invalid_session \
-    two_communities::communities_sharing_a_database_stay_separate \
-    voice_channels_are_listed_without_message_history \
-    voice_admission_checks_one_snapshot \
-    forum_limits::burst_is_shared_by_posts_and_replies \
-    forum_limits::slowmode_is_per_member_and_channel \
-    forum_limits::concurrent_writes_cannot_both_pass \
-    forum_limits::readiness_requires_the_audit_index \
-    forum_limits::threads_ahead_of_the_clock_do_not_extend_limits \
-    forum_private_threads_are_author_and_moderator_only \
-    schema::readiness_requires_every_listed_collection_and_index \
-    schema::readiness_requires_index_keys_in_order \
-    desktop::forced_cleanup \
-    desktop::two_members; do
-
+for test_name in "${port_test_names[@]}"; do
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
             --test port -- --ignored --exact "$test_name" --color never | tee "$work/port-$test_name.result"
