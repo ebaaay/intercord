@@ -1,11 +1,5 @@
 defmodule Intercord.Gateway.VoiceGatewayTest do
-  # Every test runs for the sample community's ID and for another one, so no
-  # member route can depend on a compiled ID.
-  @communities [
-    %{community: Intercord.Gateway.Retro.id()},
-    %{community: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
-  ]
-  use ExUnit.Case, async: false, parameterize: @communities
+  use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
 
   import Phoenix.ConnTest
   import Plug.Conn
