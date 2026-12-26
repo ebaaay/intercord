@@ -201,7 +201,7 @@ test("the thread opens on the newest replies and keeps the reader's place", asyn
     for (let page = 0; page < 3; page++) await view.press("Load older replies");
     assert.deepEqual(view.shown(), sequence(2, 210));
     assert.equal(view.top(158), place);
-    assert.equal(view.ui.button("Load older replies").props.disabled, true, "it stays, as in text channels");
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], true, "it stays, as in text channels");
     assert.match(view.ui.text(), /Beginning of thread/);
     const short = await open(async () => serve(20));
     assert.equal(short.ui.button("Load older replies"), undefined);
@@ -212,13 +212,13 @@ test("an older page that lost its place changes neither the replies nor the scro
     const pending = Promise.withResolvers();
     const view = await open((...args) => args[6] ? pending.promise : Promise.resolve(serve(last)));
     await view.press("Load older replies");
-    assert.equal(view.ui.button("Load older replies").props.disabled, true);
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], true);
     last = 300;
     await view.refresh();
     pending.resolve(serve(207, 158));
     await view.ui.settle();
     assert.deepEqual(view.shown(), [2, ...sequence(251, 300)]);
-    assert.equal(view.ui.button("Load older replies").props.disabled, false);
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], false);
     view.scroller.scrollTop = 900;
     last = 301;
     await view.refresh();
@@ -256,9 +256,14 @@ test("a cursor from an old host key starts the thread again from its newest repl
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(160, 209)]);
     assert.doesNotMatch(view.ui.text(), /Couldn’t load older replies|Loading/);
+    const notice = "This list started again from the newest replies.";
+    assert.ok(view.ui.text().includes(notice));
+    await view.refresh();
+    assert.ok(view.ui.text().includes(notice), "a refresh does not hide it");
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(110, 209)]);
-    assert.equal(reads.length, 5, "one refused read, one restart");
+    assert.ok(!view.ui.text().includes(notice));
+    assert.equal(reads.length, 6, "one refused read, one restart, one refresh");
     assert.deepEqual(view.ended, []);
 });
 
@@ -268,7 +273,7 @@ test("an expired cursor frees the button, also when the host gives out the same 
     const view = await open(async (...args) => { reads.push(args[6]); return args[6] && refuse ? "expired" : serve(207, args[6] && below(args[6])); });
     for (let i = 1; i <= 2; i++) {
         await view.press("Load older replies");
-        assert.equal(view.ui.button("Load older replies").props.disabled, false);
+        assert.equal(view.ui.button("Load older replies").props["aria-disabled"], false);
         assert.equal(reads.filter(Boolean).length, i, "one read for each click");
     }
     refuse = false;
@@ -290,6 +295,31 @@ test("a quiet thread sends the newest cursor after a refresh that changed no rep
     assert.deepEqual(view.shown(), [2, ...sequence(108, 207)]);
     assert.ok(reads.at(-1).endsWith("E"));
     assert.equal(reads.length, 3);
+});
+
+test("a restart that fails says only that, and the button does nothing while it is dimmed", async () => {
+    const pending = Promise.withResolvers();
+    let reads = 0, offline = false;
+    const view = await open(async (...args) => {
+        reads++;
+        if (args[6]) return pending.promise;
+        if (offline) throw new Error("offline");
+        return serve(100);
+    });
+    offline = true;
+    await view.press("Load older replies");
+    const button = () => view.ui.button("Load older replies").props;
+    assert.equal(button()["aria-disabled"], true);
+    assert.equal(button().disabled, undefined, "it keeps keyboard focus");
+    button().onClick();
+    await view.ui.settle();
+    assert.equal(reads, 2);
+    pending.resolve("expired");
+    await view.ui.settle();
+    assert.equal(reads, 3);
+    assert.match(view.ui.text(), /Can’t refresh this thread/);
+    assert.doesNotMatch(view.ui.text(), /started again/);
+    assert.equal(button()["aria-disabled"], false);
 });
 
 test("an older page that arrives after the thread was closed does nothing", async () => {
