@@ -133,7 +133,7 @@ A `left` for a member the client does not know changes nothing.
 | `authority` | A kick, timeout, role, channel or other catalog change, also when it happens during a `join` (409) | Retry once |
 | `full` | The room has no free place | Wait for the member |
 | `replaced` | The member joined again elsewhere | Wait for the member |
-| `unavailable` | The worker could not be reached during a `join`, or the SFU or TURN service was lost | Retry with a growing delay |
+| `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), or the SFU or TURN service was lost | Retry with a growing delay |
 | `protocol` | The gateway refused a message or a limit was passed, or the SFU refused the SDP | Wait for the member. The same offer would fail again |
 
 Every end stops capture and closes the peer connection before anything else. "Wait for the member" means that only a new action by the member joins again.
