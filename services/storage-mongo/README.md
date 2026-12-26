@@ -208,6 +208,8 @@ setting to the gateway service environment. The supplied systemd unit reads
 | `INTERCORD_ATTACHMENT_MAX_BYTES` | 8388608 (8 MiB) | 1–8388608 decoded bytes per new upload |
 | `INTERCORD_ATTACHMENT_MAX_FILES` | 4 | 1–4 references per new text-channel message |
 | `INTERCORD_ATTACHMENT_UNUSED_HOURS` | 24 | 1–720 hours that a file may wait for its message |
+| `INTERCORD_ATTACHMENT_MEMBER_BYTES` | 1073741824 (1 GiB) | 1–9007199254740991 bytes that one member may store, or 0 for no limit |
+| `INTERCORD_ATTACHMENT_COMMUNITY_BYTES` | 21474836480 (20 GiB) | 1–9007199254740991 bytes that the whole community may store, or 0 for no limit |
 
 Use unsigned decimal integers without whitespace or leading zeroes. Unset
 settings use their defaults independently. Invalid values prevent worker
@@ -216,6 +218,15 @@ restart the gateway to apply changes. The gateway advertises the effective
 limits in `attachmentLimits` for compatible clients. A write over the limit
 returns HTTP 422. Previously stored files and messages remain accessible to
 authorized members, and already committed exact retries can still replay.
+
+### Space for files
+
+An upload that does not fit the space of its member or community is refused with HTTP 413 and `"reason": "member_storage"` or `"community_storage"`, before its file is written. Nothing that is stored already is removed, also when a limit is lowered below it.
+
+- Every upload counts with its full size, even if it shares its file with another one. A total that did not grow would tell a member that someone else has the same file. The directory can therefore be smaller than the community's total.
+- An upload counts until it is [removed](#removing-files), so deleting a message frees its space a day later. Otherwise, uploading and deleting in turn could fill the disk.
+- `attachment_usage` holds the totals, which change in the same transaction as the upload. `--upgrade` counts everything anew. Run it after an older worker has stored files.
+- The limits are for one community. Communities that share a disk need limits that fit it together.
 
 ### Removing files
 
@@ -321,6 +332,7 @@ It works through a list of steps in order, and `upgrades` holds one row for each
 
 - **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
 - **`attachment-clean-up`.** Adds the two indexes on `attachments` that the [clean-up](#removing-files) uses. The database user needs the right to create an index, so give it `readWrite` for this run. From the next start on, uploads that nobody posted are set aside after a day and removed a day later. **Files that were uploaded long ago and never posted are due at once.**
+- **`attachment-usage`.** Creates `attachment_usage` and counts what each member and the community store. Every run counts again.
 - **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. **After a rollback, run the command again before you return to this version**, also if it had finished before. Files that an older worker stored or posted meanwhile are otherwise readable only by their uploaders, and `--check` does not notice, because looking for them would read every file's row.
 
 An older worker ignores the new permission, the state and the `upgrades` collection, so going back needs no database change. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
@@ -401,7 +413,8 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |
 | outbox | origin, community, event, thread, plus message or revision where applicable | type, ordering, actor/actorGeneration, channel/thread, BSON datetime createdAt and event details; written in the same transaction as the matching audit row |
 | attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt, revoked boolean, BSON datetime `removeAfter` once it is [set aside](#removing-files), and `state`: `pending` until a message uses the file, then `attached`. Rows from older workers lack it and count as pending |
-| upgrades | origin, community, upgrade (the name of a step, `attach-files` or `attachment-clean-up`) | int32 oldestWorker and BSON datetime appliedAt; later versions may add fields. Written once by `--upgrade` or `--init` and required by every start |
+| attachment_usage | origin, community, and member for a member's own total | nonnegative int64 bytes: the sizes of all stored uploads together |
+| upgrades | origin, community, upgrade (the name of a step, `attach-files`, `attachment-clean-up` or `attachment-usage`) | int32 oldestWorker and BSON datetime appliedAt; later versions may add fields. Written once by `--upgrade` or `--init` and required by every start |
 | attachment_nonces | origin, community, member, nonce | request hash and the ID of the file; exact retries only |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure so the canonical mapping remains reserved. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.

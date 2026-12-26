@@ -369,6 +369,10 @@ pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
         max_file_bytes: 1,
         max_files_per_message: 1,
         unused_hours: 24,
+        quota: super::attachment_usage::Quota {
+            member: None,
+            community: None,
+        },
     };
     test(&mut Worker::new(
         Store::new(&client, "intercord", scope),

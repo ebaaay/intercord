@@ -4,6 +4,7 @@
 mod access;
 mod announcements;
 mod attachment_permission;
+mod attachment_usage;
 mod attachments;
 mod catalog;
 mod clean_up;

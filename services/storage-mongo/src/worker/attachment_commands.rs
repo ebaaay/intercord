@@ -3,7 +3,7 @@ use super::{
     access::{Access, Policy},
     attachment,
     attachment_objects::AttachmentObjects,
-    corrupt,
+    attachment_usage, corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::{collection, indexed, Index, Kind},
     wire::{request, Digest},
@@ -54,6 +54,7 @@ pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AttachmentGet>(), member::<AttachmentUpload>()],
     collections: &[
         collection("attachment_nonces"),
+        attachment_usage::COLLECTION,
         indexed(
             "attachments",
             &[

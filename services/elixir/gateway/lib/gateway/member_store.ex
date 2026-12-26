@@ -43,7 +43,8 @@ defmodule Intercord.Gateway.MemberStore do
   Send one command. `{:error, :not_sent}` means the worker never received it,
   so nothing can have changed. `{:error, 503}` means the outcome is unknown.
   Clients see both as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}` is a
-  429 whose wait is known.
+  429 whose wait is known. `{:error, {:storage_full, whose}}` is a 413 for a file
+  that fits the size limit but not the space of the "member" or "community".
   """
   def request(command) do
     max_request = request_limit(command)
@@ -58,6 +59,9 @@ defmodule Intercord.Gateway.MemberStore do
       case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 500) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
+        %{"ok" => false, "error" => "storage_full", "of" => of} when of in ["member", "community"] ->
+          {:error, {:storage_full, of}}
+
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         _ -> @unavailable

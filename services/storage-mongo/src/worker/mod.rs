@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod attachment_usage;
 mod catalog;
 mod chat;
 mod chat_commands;
@@ -62,6 +63,9 @@ enum Failure {
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// No room for another file. See `Failure::reply`.
+    #[serde(skip)]
+    StorageFull(attachment_usage::Full),
     Invalid,
     Unavailable,
     Unknown,
@@ -75,6 +79,9 @@ impl Failure {
             Self::RateLimited(limit) => json!({
                 "ok": false, "error": "rate_limited",
                 "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
+            }),
+            Self::StorageFull(full) => json!({
+                "ok": false, "error": "storage_full", "of": full.name()
             }),
             error => json!({"ok": false, "error": error}),
         }

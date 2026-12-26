@@ -128,6 +128,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          {:error, {:storage_full, whose}} ->
+            conn
+            |> put_status(413)
+            |> json(%{error: Plug.Conn.Status.reason_phrase(413), reason: whose <> "_storage"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -211,6 +216,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
       # Also a refusal: the worker stored nothing and says when to try again.
       {:error, {:rate_limited, _, _}} = refused ->
+        refused
+
+      {:error, {:storage_full, _}} = refused ->
         refused
 
       unclear ->

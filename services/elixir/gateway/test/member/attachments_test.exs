@@ -133,4 +133,36 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
       if status == 200, do: assert(json_response(conn, 200) == %{"attachment" => valid})
     end
   end
+
+  test "a full space is a 413 that says whose, and nothing else about it" do
+    token = random()
+
+    upload = fn reply ->
+      body = %{
+        channel: "general",
+        nonce: "n",
+        filename: "a.txt",
+        contentType: "text/plain",
+        data: "aGVsbG8="
+      }
+
+      task =
+        Task.async(fn ->
+          post(auth(token), community() <> "/attachments", Jason.encode!(body))
+        end)
+
+      {from, %{"op" => "attachment_upload"}} = command()
+      respond(from, Map.put(reply, :ok, false))
+      Task.await(task)
+    end
+
+    for whose <- ["member", "community"] do
+      assert upload.(%{error: "storage_full", of: whose, used: 5}) |> json_response(413) ==
+               %{"error" => "Request Entity Too Large", "reason" => whose <> "_storage"}
+    end
+
+    for odd <- [%{error: "storage_full"}, %{error: "storage_full", of: "secret"}] do
+      assert upload.(odd) |> json_response(503) == %{"error" => "Service Unavailable"}
+    end
+  end
 end

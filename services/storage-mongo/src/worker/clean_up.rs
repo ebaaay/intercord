@@ -351,6 +351,7 @@ impl Store<'_> {
         key: &Document,
         row: &Document,
     ) -> MongoResult<()> {
+        self.subtract_usage(session, row)?;
         if row.contains_key("nonce") {
             let receipt = attachment::nonce_key(
                 self,

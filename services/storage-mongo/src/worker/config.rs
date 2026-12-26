@@ -1,4 +1,4 @@
-use super::{attachment, digest};
+use super::{attachment, attachment_usage::Quota, digest};
 use mongodb::{
     options::{ClientOptions, WriteConcern},
     sync::Client,
@@ -22,10 +22,16 @@ pub(super) struct AttachmentLimits {
     pub(super) max_files_per_message: usize,
     /// How long a file may wait for its message.
     pub(super) unused_hours: usize,
+    pub(super) quota: Quota,
 }
 
 const DEFAULT_UNUSED_HOURS: usize = 24;
 const MAX_UNUSED_HOURS: usize = 720;
+const GIB: i64 = 1 << 30;
+const DEFAULT_MEMBER_BYTES: i64 = GIB;
+const DEFAULT_COMMUNITY_BYTES: i64 = 20 * GIB;
+/// The largest whole number that JSON and JavaScript keep exact.
+const MAX_QUOTA_BYTES: i64 = (1 << 53) - 1;
 
 impl AttachmentLimits {
     /// Or the name of the setting that is not valid.
@@ -38,6 +44,10 @@ impl AttachmentLimits {
             None => Ok(default),
             Some(raw) => limit(raw, ceiling).ok_or(name),
         };
+        let space = |name, default| match env(name) {
+            None => Ok(Some(default)),
+            Some(raw) => quota(raw).ok_or(name),
+        };
         let (bytes, files) = (attachment::MAX_BYTES, attachment::MAX_REFERENCES);
         Ok(Self {
             max_file_bytes: read("INTERCORD_ATTACHMENT_MAX_BYTES", bytes, bytes)?,
@@ -47,8 +57,25 @@ impl AttachmentLimits {
                 MAX_UNUSED_HOURS,
                 DEFAULT_UNUSED_HOURS,
             )?,
+            quota: Quota {
+                member: space("INTERCORD_ATTACHMENT_MEMBER_BYTES", DEFAULT_MEMBER_BYTES)?,
+                community: space(
+                    "INTERCORD_ATTACHMENT_COMMUNITY_BYTES",
+                    DEFAULT_COMMUNITY_BYTES,
+                )?,
+            },
         })
     }
+}
+
+/// Bytes, or 0 for no limit. The outer option is None for an invalid value.
+fn quota(raw: OsString) -> Option<Option<i64>> {
+    let raw = raw.into_string().ok()?;
+    let value = raw.parse::<i64>().ok()?;
+    if raw != value.to_string() || !(0..=MAX_QUOTA_BYTES).contains(&value) {
+        return None;
+    }
+    Some((value > 0).then_some(value))
 }
 
 fn limit(raw: OsString, ceiling: usize) -> Option<usize> {
@@ -150,12 +177,44 @@ mod tests {
 
     #[test]
     fn operators_may_lower_each_limit_independently_using_canonical_decimal() {
+        let default_quota = Quota {
+            member: Some(1_073_741_824),
+            community: Some(21_474_836_480),
+        };
+        for (bytes, expected) in [
+            ("0", Some(None)),
+            ("1", Some(Some(1))),
+            ("9007199254740991", Some(Some(MAX_QUOTA_BYTES))),
+            ("9007199254740992", None),
+            ("-1", None),
+            ("01", None),
+            ("1GiB", None),
+            ("", None),
+        ] {
+            let read = |setting| {
+                AttachmentLimits::from_env(|name| (name == setting).then(|| bytes.into()))
+                    .map(|limits| limits.quota)
+            };
+            let setting = "INTERCORD_ATTACHMENT_MEMBER_BYTES";
+            let changed = expected.map(|member| Quota {
+                member,
+                ..default_quota
+            });
+            assert_eq!(read(setting), changed.ok_or(setting));
+            let setting = "INTERCORD_ATTACHMENT_COMMUNITY_BYTES";
+            let changed = expected.map(|community| Quota {
+                community,
+                ..default_quota
+            });
+            assert_eq!(read(setting), changed.ok_or(setting));
+        }
         assert_eq!(
             AttachmentLimits::from_env(|_| None).unwrap(),
             AttachmentLimits {
                 max_file_bytes: 8_388_608,
                 max_files_per_message: 4,
                 unused_hours: 24,
+                quota: default_quota,
             }
         );
         assert_eq!(
@@ -167,6 +226,7 @@ mod tests {
                 max_file_bytes: 1,
                 max_files_per_message: 4,
                 unused_hours: 24,
+                quota: default_quota,
             }
         );
         for invalid in [

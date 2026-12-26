@@ -181,7 +181,7 @@ fn upgrade_grants_attach_files_once() {
             .checked(),
         done
     );
-    assert_counts(&db, &[("upgrades", 2)]);
+    assert_counts(&db, &[("upgrades", 3)]);
 
     // Later versions can add fields and steps that this one does not know.
     let mut later = key();

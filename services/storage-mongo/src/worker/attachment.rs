@@ -378,11 +378,15 @@ pub(super) fn is_new_object(ctx: &mut Context<'_>, upload: &Upload) -> MongoResu
     let (member, nonce) = (&ctx.actor.member, &upload.request.nonce);
     let receipt = nonce_key(ctx.store, member, nonce);
     let row = key(ctx.store, &own_id(ctx.store, member, nonce, hash)?);
+    let size = i64::try_from(bytes.len()).map_err(|_| corrupt())?;
+    let quota = ctx.attachment_limits.quota;
+    // Without room, `upload` refuses it, and no file must stay behind.
     Ok(ctx
         .store
         .read(ctx.session, "attachment_nonces", receipt)?
         .is_none()
-        && ctx.store.read(ctx.session, "attachments", row)?.is_none())
+        && ctx.store.read(ctx.session, "attachments", row)?.is_none()
+        && ctx.store.full(ctx.session, member, size, quota)?.is_none())
 }
 
 /// Write the bytes before the transaction that stores the row. Inside it, every
@@ -495,6 +499,16 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
     if bytes.len() > ctx.attachment_limits.max_file_bytes {
         return Ok(Err(Failure::Invalid));
     }
+    let size = i64::try_from(bytes.len()).map_err(|_| super::corrupt())?;
+    // Before the file is written, so that a refused one leaves nothing behind.
+    if let Some(full) = ctx.store.add_usage(
+        ctx.session,
+        &grant.member,
+        size,
+        ctx.attachment_limits.quota,
+    )? {
+        return Ok(Err(Failure::StorageFull(full)));
+    }
     let collection = ctx.store.db.collection::<Document>("attachments");
     let now = DateTime::now();
     let mut row = doc! {
@@ -504,7 +518,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         "author": &grant.member,
         "filename": &filename,
         "contentType": &content_type,
-        "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
+        "size": size,
         "sha256": &digest,
         "createdAt": now,
         "revoked": false,

@@ -303,7 +303,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
             {%{error: "invalid"}, 422},
             # With the wait, and as workers from before it answer.
             {%{error: "rate_limited", retryAfterMs: 5_000, slowmode: true}, 429},
-            {%{error: "rate_limited"}, 429}
+            {%{error: "rate_limited"}, 429},
+            {%{error: "storage_full", of: "member"}, 413}
           ] do
         assert outcome(method, route, body, Map.put(reply, :ok, false)) == {status, 1, :not_told},
                "#{method} #{inspect(route)} #{inspect(reply)}"

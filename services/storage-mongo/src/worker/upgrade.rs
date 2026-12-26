@@ -6,7 +6,7 @@
 //! that lacks such a row, so a skipped upgrade cannot go unnoticed, and reading
 //! never changes anything. Running the command again is safe.
 use super::{
-    configured, corrupt,
+    attachment_usage, configured, corrupt,
     dispatch::Feature,
     init::{report, Refusal},
     rows,
@@ -75,6 +75,15 @@ const STEPS: &[Step] = &[
         collections: &[],
         indexes: &["attachments"],
         repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
+    },
+    // The limits need to know what is stored already.
+    Step {
+        name: "attachment-usage",
+        oldest_worker: 1,
+        collections: &[attachment_usage::USAGE],
+        indexes: &[],
+        repeat: |store| store.recount_usage(),
         once: |_, _| Ok(()),
     },
 ];
