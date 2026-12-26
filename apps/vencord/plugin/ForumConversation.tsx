@@ -1,6 +1,7 @@
 import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
 import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+import type { ReactNode } from "react";
 
 import { ChannelView, useChannelRecord } from "./ChannelView";
 import { MemberList } from "./MemberList";
@@ -11,6 +12,11 @@ import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import type { Room } from "./room";
 import { forumMemberName, useForum } from "./forumList";
 import { ForumThreadView } from "./ForumThreadView";
+import { RowList, useListItem } from "./listNavigator";
+
+function ThreadRow({ id, open, children }: { id: string; open: () => void; children: ReactNode; }) {
+    return <li><button {...useListItem(id)} role={undefined} className="ic-forum-thread" onClick={open}>{children}</button></li>;
+}
 
 export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
     room: Room; expanded: boolean; toggle: () => void; restoreAdmissionFocus?: (title: HTMLElement | null) => void;
@@ -37,6 +43,16 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     const archivedView = archived && canModerate;
     const forum = useForum(room, tag, sort, visibility, archivedView);
     const titleText = useRef<HTMLElement>(null);
+    const threads = useRef<HTMLOListElement | null>(null);
+    // Going back returns to the thread that was open, as closing a dialog would.
+    const closedThread = useRef<string | undefined>(undefined);
+    useLayoutEffect(() => {
+        if (openThread || !closedThread.current || !threads.current) return;
+        const rows = Array.from(threads.current.querySelectorAll<HTMLElement>(".ic-forum-thread"));
+        const index = forum.page?.threads.findIndex(({ thread }) => thread.id === closedThread.current) ?? -1;
+        closedThread.current = undefined;
+        (rows[index] ?? rows[0])?.focus();
+    });
     const reloadRef = useRef(forum.reload);
     reloadRef.current = forum.reload;
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
@@ -132,11 +148,11 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     if (openThread) return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
-            onBack={() => { setOpenThread(undefined); reloadRef.current.current(); }}
+            onBack={() => { closedThread.current = openThread.id; setOpenThread(undefined); reloadRef.current.current(); }}
             onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
-        chat={<main className={chat.chatContent}>
+        chat={<main className={chat.chatContent} aria-label={channel.name + " (forum)"}>
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
@@ -165,10 +181,9 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                 {available && forum.offline && <div className="ic-status" role="alert">Can’t refresh forum threads. <Button size="small" onClick={() => reloadRef.current.current()}>Retry</Button></div>}
                 {available && forum.loading && !forum.page && <div className="ic-loading" role="status">Loading threads…</div>}
                 {forum.page ? <>
-                    <ol className="ic-forum-threads">
-                        {forum.page.threads.map(({ thread, starter }) => <li key={thread.id}>
-                            <button className="ic-forum-thread" onClick={() => setOpenThread(thread)}>
-                                <span className="ic-forum-title">{thread.pinned ? "📌 " : ""}{thread.title}</span>
+                    <RowList id="intercord-threads" label="Threads" className="ic-forum-threads" listRef={threads}>
+                        {forum.page.threads.map(({ thread, starter }) => <ThreadRow key={thread.id} id={thread.id} open={() => setOpenThread(thread)}>
+                                <span className="ic-forum-title">{thread.pinned && <span role="img" aria-label="Pinned">📌 </span>}{thread.title}</span>
                                 <span className="ic-forum-meta">
                                     {thread.tags.map(id => <span className="ic-forum-tag" key={id}>
                                         {config?.tags.find(item => item.id === id)?.name ?? id}
@@ -179,9 +194,8 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                                 </span>
                                 <span className="ic-forum-sub">{forumMemberName(people, starter.authorId)} · {new Date(starter.createdAt).toLocaleString()}</span>
                                 <span className="ic-forum-preview">{starter.content}</span>
-                            </button>
-                        </li>)}
-                    </ol>
+                        </ThreadRow>)}
+                    </RowList>
                     {!forum.page.threads.length && <div className="ic-status">{
                         archivedView
                             ? visibility === "private" ? "No archived private threads." : "No archived threads."

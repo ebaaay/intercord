@@ -1,11 +1,25 @@
 import { Button } from "@components/Button";
-import { useEffect, useRef, useState } from "@webpack/common";
+import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
 
 import { forum as ForumApi } from "./api";
 import { parseForumThreadDetail, type ForumTag, type ForumThread, type ForumThreadDetail } from "./forum";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
+import { RowList, useListItem } from "./listNavigator";
+import { focusHeading } from "./rowFocus";
+
+function ThreadMessage({ message, author }: { message: ForumThreadDetail["messages"][number]; author: string; }) {
+    const id = "ic-thread-post-" + message.id;
+    const date = new Date(message.createdAt);
+    return <li className="ic-forum-message">
+        <div {...useListItem(message.id)} role="article" aria-labelledby={`${id}-author ${id}-time ${id}-text`}>
+            <strong id={id + "-author"}>{author}</strong>
+            <time id={id + "-time"} className="ic-forum-time" dateTime={date.toISOString()}>{date.toLocaleString()}</time>
+            <p id={id + "-text"}>{message.content}</p>
+        </div>
+    </li>;
+}
 
 export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }: {
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
@@ -20,6 +34,16 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const replyAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const updateAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const page = useRef<HTMLElement>(null);
+    const heading = useRef<HTMLHeadingElement>(null);
+    const focusReply = () => page.current?.querySelector<HTMLElement>(".ic-forum-composer textarea")?.focus();
+    useLayoutEffect(() => focusHeading(heading.current), []);
+    // Sending disables the form, which drops focus.
+    const wasSending = useRef(false);
+    useLayoutEffect(() => {
+        if (wasSending.current && !busy && document.activeElement === document.body) focusReply();
+        if (!busy) wasSending.current = false;
+    }, [busy]);
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const offline = offlineThreadId === thread.id;
     const errorMessage = error?.threadId === thread.id ? error.message : undefined;
@@ -64,6 +88,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         const attempt = replyAttempt.current;
         const nonce = attempt?.key === text ? attempt.nonce : crypto.randomUUID();
         replyAttempt.current = { key: text, nonce };
+        wasSending.current = true;
         setBusy(true);
         setError(undefined);
         try {
@@ -110,10 +135,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     }
     const shown = detail?.thread ?? thread;
     const tagName = (id: string) => tags.find(tag => tag.id === id)?.name ?? id;
-    return <main className="ic-forum">
+    return <main className="ic-forum" ref={page} aria-label={shown.title + " (thread)"}>
         <div className="ic-forum-toolbar">
             <Button size="small" variant="secondary" onClick={onBack}>Back to threads</Button>
-            <h2 className="ic-ellipsis">{shown.title}</h2>
+            <h2 className="ic-ellipsis" ref={heading}>{shown.title}</h2>
         </div>
         <div className="ic-forum-meta">
             {shown.tags.map(tag => <span className="ic-forum-tag" key={tag}>{tagName(tag)}</span>)}
@@ -135,13 +160,11 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         </div>}
         {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
         {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
-        {detail ? <ol className="ic-forum-messages">
-            {detail.messages.map(message => <li key={message.id} className="ic-forum-message">
-                <strong>{forumMemberName(members, message.authorId)}</strong>
-                <span className="ic-forum-time">{new Date(message.createdAt).toLocaleString()}</span>
-                <p>{message.content}</p>
-            </li>)}
-        </ol> : !!session && !!ForumApi && !offline && !errorMessage &&
+        {detail ? <RowList id="intercord-thread" label={"Messages in " + shown.title} className="ic-forum-messages"
+            onNavigateNextAtEnd={focusReply}>
+            {detail.messages.map(message => <ThreadMessage key={message.id} message={message}
+                author={forumMemberName(members, message.authorId)} />)}
+        </RowList> : !!session && !!ForumApi && !offline && !errorMessage &&
             <div className="ic-loading" role="status">Loading thread…</div>}
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
             <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
