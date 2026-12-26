@@ -1060,6 +1060,58 @@ impl Worker<'_> {
             Command::Auth { session } => {
                 self.authorized(session, |_, grant| Ok(Ok(grant.response())))
             }
+            // Decide one voice seat in the transaction that proved the exact
+            // active generation and the absence of a timeout. The reply names
+            // that generation so the gateway never combines two snapshots.
+            Command::VoiceAdmit {
+                session,
+                channel,
+                seat,
+            } => {
+                if !valid_id(&channel) {
+                    return Err(Failure::Invalid);
+                }
+                let (name, required) = match seat {
+                    roles::VoiceSeat::Listen => ("listen", roles::VIEW_CHANNEL | roles::CONNECT),
+                    roles::VoiceSeat::Publish => (
+                        "publish",
+                        roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
+                    ),
+                };
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    if owner == grant.member && owner_generation != grant.revision {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    if !config
+                        .channels
+                        .iter()
+                        .any(|entry| entry.id == channel && entry.kind == "voice")
+                    {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let permissions = roles::voice_permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(&owner),
+                        &channel,
+                        seat,
+                    )
+                    .map_err(|_| corrupt())?;
+                    if permissions & required != required {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    Ok(Ok(json!({
+                        "ok": true,
+                        "member": grant.member,
+                        "generation": grant.revision,
+                        "channel": &channel,
+                        "seat": name,
+                        "expires": grant.deadline.expires
+                    })))
+                })
+            }
             Command::Ownership { session } => {
                 self.authorized(session, |session, grant| {
                     let state = self.store.ownership_state(session)?;

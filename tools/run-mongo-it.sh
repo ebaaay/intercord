@@ -113,6 +113,7 @@ for test_name in \
     attachment_limits_apply_to_new_writes_after_restart \
     denied_operations_do_not_report_an_invalid_session \
     voice_channels_are_listed_without_message_history \
+    voice_admission_checks_one_snapshot \
     forum_private_threads_are_author_and_moderator_only; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
