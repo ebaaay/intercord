@@ -16,11 +16,16 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:publish, channel, kind})
   end
 
+  # Returns an error when the voice seats of the community may still be live. A
+  # caller that changed someone's authority must not report success then.
   def publish_catalog(origin, community) when is_binary(origin) and is_binary(community) do
-    if Process.whereis(VoiceLeases),
-      do: :ok = VoiceLeases.revoke_scope({origin, community})
+    revoked =
+      if Process.whereis(VoiceLeases),
+        do: VoiceLeases.revoke_scope({origin, community}),
+        else: :ok
 
     GenServer.cast(__MODULE__, {:publish, {:catalog, {origin, community}}, :update})
+    revoked
   end
 
   def subscribe(channel, cursor) do

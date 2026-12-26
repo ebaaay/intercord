@@ -4,6 +4,7 @@ import type { HTMLAttributes, MouseEvent } from "react";
 import { Community } from "./Community";
 import { Membership } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
+import { SidebarLoader } from "./SidebarLoader";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
 import type { MembershipObservation } from "./desktopMembership";
@@ -51,7 +52,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
         const navigate = (e: Event) => {
             if (e.target instanceof Element && !e.target.closest(".ic-rail-item")) onClose();
         };
-        const escape = workspaceEscape(page, sidebar, rail, onClose);
+        const stopEscape = workspaceEscape(page, sidebar, rail, onClose);
         const navigation = window.navigation;
         let backKey: string | undefined;
         const trackTraversal = (event: NavigateEvent) => {
@@ -103,23 +104,22 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
         navigation?.addEventListener("navigate", trackTraversal);
         rail.addEventListener("click", navigate, true);
         window.addEventListener("popstate", closeOnHistory);
-        window.addEventListener("keydown", escape);
         return () => {
             selected = false;
             listeners.forEach(fn => fn());
             rail.removeEventListener("click", navigate, true);
             navigation?.removeEventListener("navigate", trackTraversal);
             window.removeEventListener("popstate", closeOnHistory);
-            window.removeEventListener("keydown", escape);
+            stopEscape();
         };
     }, [onClose]);
 
     if (!slots) return null;
     return <>
-        {ReactDOM.createPortal(<Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
+        {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} />}
-        </Membership>, slots.page)}
+        </Membership></SidebarLoader>, slots.page)}
         {slots.title && ReactDOM.createPortal(<span className="ic-window-title">{pin.name} · Intercord</span>, slots.title)}
     </>;
 }
