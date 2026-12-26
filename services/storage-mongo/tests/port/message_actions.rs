@@ -1257,15 +1257,24 @@ fn deleted_messages_do_not_slow_down_the_others() {
         .unwrap();
     messages.drop_index(live).run().checked();
     assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
-    assert_eq!(requests().map(|request| port.send(request)), with);
-    messages.create_index(index).run().checked();
-    assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
-
     let reads = fixture.profiled_reads("messages", || {
         assert_eq!(requests().map(|request| port.send(request)), with);
     });
     assert!(reads.len() >= 5);
+    // They walk along the index on `_id`, and never sort the whole channel.
     for read in &reads {
+        assert!(!read.contains_key("hasSortStage"), "{read}");
+        assert_eq!(read.get_str("planSummary"), Ok("IXSCAN { _id: 1 }"));
+    }
+    messages.create_index(index).run().checked();
+    assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
+
+    let before = reads.len();
+    let reads = fixture.profiled_reads("messages", || {
+        assert_eq!(requests().map(|request| port.send(request)), with);
+    });
+    assert!(reads.len() >= before + 5);
+    for read in &reads[before..] {
         let examined = ["keysExamined", "docsExamined"].map(|name| {
             let count = read.get(name).unwrap();
             count.as_i64().or(count.as_i32().map(i64::from)).unwrap()
