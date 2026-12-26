@@ -103,6 +103,10 @@ pub enum Request {
 
 /// Decode one body. Anything but the exact format is `None`.
 pub fn decode(body: &[u8]) -> Option<(u64, Request)> {
+    // serde would also read the fields from an array.
+    if body.first() != Some(&b'{') {
+        return None;
+    }
     let (version, id, request) = match serde_json::from_slice(body).ok()? {
         Message::Open {
             version,
@@ -201,6 +205,8 @@ pub enum Refusal {
     Offer,
     /// A room, seat, member or memory limit is reached.
     Limit,
+    /// This connection has not sent `close_community` for the community yet.
+    Unsynced,
     /// No such seat or community.
     Unknown,
 }
@@ -353,6 +359,8 @@ mod tests {
             r#"{"version":1,"id":4,"type":"close","seat_id":null}"#,
             r#"{"version":1,"id":5,"type":"close_community","origin":"o","community":"c","before":9,"keep":["short"]}"#,
             "[]",
+            r#"["health",1,7]"#,
+            r#" {"version":1,"id":6,"type":"health"}"#,
             "",
         ] {
             assert!(decode(bad.as_bytes()).is_none(), "{bad}");

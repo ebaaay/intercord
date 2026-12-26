@@ -8,19 +8,29 @@ Nothing in the gateway uses this protocol yet.
 
 - The SFU holds one Ed25519 **public** key for each community it serves. It has no signing key, member bearer, admission key or database access.
 - It verifies every grant itself, even though the gateway forwards it. A gateway bug cannot open a seat without a signed grant.
-- It accepts commands from one place, a Unix socket that only its own user can open. The gateway must run as that user.
+- It accepts commands from one place, a Unix socket, and only from the gateway's user.
+- **It must run as its own user.** It reads packets from strangers. If it were taken over while it ran as the gateway's user, it could read the admission key and every other secret of the gateway.
 - **The gateway and the SFU must run on the same host.** Grant times are compared with the system clock exactly, without any tolerance. On two hosts with different clocks, valid grants would be refused or live too long.
 - It handles decrypted audio. This is transport encryption, not end-to-end encryption.
 
 ## Connection
 
-The SFU listens on the configured path. The directory must have mode `0700` and belong to the SFU's user, and the socket gets mode `0600`. The SFU serves one connection at a time. Another one waits until the first closes.
+The SFU listens on the configured path. The two users meet in a group that exists only for this socket:
 
-Every message is one JSON object in UTF-8 behind a 4-byte big-endian length. In Erlang this is `packet: 4` on a `:local` socket. A body from the gateway has 1 to 76,800 bytes, twice the SDP limit and 16 KiB for the rest.
+- The SFU runs as its own user with this group as its main group. The gateway's user is a member of it.
+- The directory belongs to that user and group and has mode `0750`. The SFU refuses to start if others can enter it or the group can change it.
+- The SFU gives the socket mode `0660`.
+- The SFU asks the kernel for the user at the other end and closes the connection unless it is the configured `gateway_uid`.
+
+No other file should belong to this group, because the SFU could read it.
+
+The SFU serves one connection at a time. Another one waits until the first closes.
+
+Every message is one JSON object in UTF-8 behind a 4-byte big-endian length. The body starts with `{`. In Erlang this is `packet: 4` on a `:local` socket. A body from the gateway has 1 to 76,800 bytes, twice the SDP limit and 16 KiB for the rest.
 
 Every object has `"version": 1` and a `type`. A request also has an `id`, an integer from 0 to 2^53 - 1. Exactly one reply carries the same `id`, and replies keep the order of the requests. Messages without an `id` are events.
 
-The SFU closes the connection on a wrong length, an unknown type or version, or a missing, unknown or duplicate field. It does the same when more than 1 MiB of output is waiting to be read. The gateway must check client text against the limits below before it forwards it, so that a client cannot cause this.
+The SFU closes the connection on a wrong length, an unknown type or version, or a missing, unknown or duplicate field. It does the same when more than 1 MiB of output is waiting to be read, so no reply or event is ever dropped on a connection that stays open. The gateway must check client text against the limits below before it forwards it, so that a client cannot cause this.
 
 ## Requests
 
@@ -42,6 +52,7 @@ The reply can also be `refused` with a `code`, except for `close` and `health`, 
 | `ended` | The grant is genuine, but its seat was already opened or has ended. The client needs a fresh admission |
 | `offer` | The SDP offer breaks the rules below |
 | `limit` | The SFU, room or member has no free place |
+| `unsynced` | This connection has not sent `close_community` for the community yet |
 | `unknown` | The SFU does not have this seat or does not serve this community |
 
 For example:
@@ -77,7 +88,7 @@ Without a renewal, the SFU closes the seat when its grant expires.
 
 ### Restarting ICE
 
-`restart` answers a new offer for a live seat, for example after the client has changed networks. The offer must have the same sections. The seat, its grant, its slots and its flags stay as they are. It must reach the SFU before the old connection has been silent for 15 seconds, because the seat ends then.
+`restart` answers a new offer for a live seat, for example after the client has changed networks. The offer must have the same sections. The seat, its grant, its slots and its flags stay as they are. New ICE credentials in the offer restart ICE, and the client then has 20 seconds to connect again. With the same credentials nothing is restarted and the connection goes on. The offer must reach the SFU before the old connection has been silent for 15 seconds, because the seat ends then.
 
 `offer` as the refusal means that the SFU did not accept the offer. If str0m had already applied a part of it, `seat_closed` follows.
 
@@ -106,8 +117,8 @@ If the connection breaks before the reply, the outcome is unknown. Before it rep
 | `type` | Fields | Meaning |
 | --- | --- | --- |
 | `hello` | `seats` | Always the first message. The seat IDs that are live now |
-| `connected` | `seat_id` | The client's transport is up. Sent once, before any `speaking` |
-| `speaking` | `seat_id`, `speaking` | The seat started or stopped speaking |
+| `connected` | `seat_id` | The client's transport is up. Sent before any `speaking`, and again when a seat is kept |
+| `speaking` | `seat_id`, `speaking` | The seat started or stopped speaking. Sent again when a seat is kept |
 | `slot` | `seat_id`, `speaker_id`, `slot` | The listener `seat_id` now hears `speaker_id` in this slot. Sent only after an `open` that answered `null` for that listener |
 | `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds. `unconfirmed`: a new connection did not confirm it in time, as described below. Its slots are free |
 
@@ -115,19 +126,21 @@ A seat that the gateway closes has no `seat_closed` event, because the reply alr
 
 `speaking` follows the audio level that the client's packets carry, so a modified client can hide its own indicator. A muted or deafened seat is never speaking.
 
-Events are not repeated on a later connection.
+Events that were not delivered are lost with the connection. What a gateway needs from them comes again when it keeps a seat, as described next.
 
 ### Starting a connection
 
-After `hello`, and before the first `open`, the gateway must send `close_community` for each of its communities with the current time as `before` and the seats it still wants in `keep`. It may keep a seat only if `hello` listed it, its lease is live and the gateway knows its slots. The gateway must already receive lease cancellations when it reads those leases.
+After `hello`, the gateway must send `close_community` for each of its communities with the current time as `before` and the seats it still wants in `keep`. It may keep a seat only if `hello` listed it, its lease is live and the gateway knows its slots. The gateway must already receive lease cancellations when it reads those leases. Until then the SFU refuses every `open` for that community as `unsynced`.
 
 What happens to the seats from the earlier connection:
 
 | The gateway | The seat |
 | --- | --- |
-| names it in `keep` | Goes on without a break |
+| names it in `keep` | Goes on without a break. If it is connected, `connected` and `speaking` with its current state follow the reply |
 | sends `close_community` for its community without naming it | Ends before the reply |
 | sends nothing about its community | Ends 10 seconds after the earlier connection was lost, with `seat_closed` and `unconfirmed` |
+
+The gateway must then send `set` for every kept seat with the member's current flags, because an earlier `set` may have been lost with the connection.
 
 Only `keep` confirms a seat. Renewing it or changing its flags does not. A grant from before the connection opens nothing, so a client whose `open` was cut off needs a fresh admission.
 
@@ -149,7 +162,9 @@ Every offer has the same [17 audio sections](voice-chat.md): first the one that 
 - the other sections are `recvonly`, and
 - it offers Opus, with one payload type for all sections.
 
-**The SFU ignores every candidate in an offer**, so a client cannot make it contact an address. It is an ICE-lite agent. It never starts a connectivity check, only answers those that carry the seat's credentials, and it hears only the configured relay. The gateway does not need to forward `candidate` messages, and this protocol has none. The answer contains the SFU's only address. A client behind TURN needs it to ask the relay for that peer.
+**The SFU reads only the lines it needs.** It drops every other line of an offer before it parses the rest, above all candidates and stream IDs (`ssrc`). So a client cannot make it contact an address or keep state for streams that do not exist. It is an ICE-lite agent. It never starts a connectivity check, only answers those that carry the seat's credentials, and it hears only the configured relay. The gateway does not need to forward `candidate` messages, and this protocol has none. The answer contains the SFU's only address. A client behind TURN needs it to ask the relay for that peer.
+
+The answer asks for discontinuous transmission (`usedtx=1`). A browser then sends about five small packets a second while its user is silent, not fifty. Most of a large room is silent most of the time.
 
 **Slots.** A publisher holds one slot at every other seat from `open` until the seat ends, whether they speak or not. A freed slot is silent at once and then stays empty for two seconds, so that late audio of the one who left is not heard under the next name. The slot that has been empty the longest is used first. A room has at most 16 publishers, so every listener has a slot for all of them. The wait never refuses a seat.
 
@@ -164,17 +179,17 @@ Media uses one configured UDP address, which must be private or loopback. The SF
 | Seats | 128, configurable up to 1,024 |
 | Rooms with a seat | 32, configurable up to 1,024 |
 | Seats in one room | 64, and at most 16 of them publish. The 64 can be lowered |
-| Seats of one member in one community | 3, configurable up to 8. A reconnect may overlap the seat it replaces |
+| Seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
 | Audio from one seat | 200 packets and 64,000 bytes per second, with a quarter of a second in a burst. The rest is dropped |
 | Remote addresses of one seat | 8 for each ICE restart |
-| Audio streams of one seat | 16 over its whole life |
-| Remembered seat IDs | 65,536. When full, the SFU opens no seats, and closing an unknown ID refuses every grant issued so far |
+| Audio streams of one seat | 16 that it really sends, over its whole life. Streams that an offer names do not count, because they are dropped |
+| Remembered seat IDs | 65,536. When full, the SFU says so in its log, refuses every `open` as `limit`, and closing an unknown ID also refuses every grant issued so far |
 
-Media is never queued. If the network cannot take a packet, it is lost.
+At most one `open` or `restart` is handled between two rounds of audio, however many arrive together. Media is never queued. If the network cannot take a packet, it is lost.
 
 ## Logs
 
-The SFU logs when it starts, when the gateway connects or leaves and how many seats are live. It never logs a grant, SDP, address, key, message, or the ID of a seat, member or community.
+The SFU logs when it starts, when the gateway connects or leaves and how many seats are live, when another user tries to connect, and when it cannot remember more ended seats. It never logs a grant, SDP, address, key, message, or the ID of a seat, member or community.
 
 ## Later versions
 
