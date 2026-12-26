@@ -55,4 +55,4 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 
-Keep plugin files flat in `plugin/`. A `.ts` file that imports Vencord modules must be excluded in [tsconfig.json](../../tsconfig.json). UI tests load any plugin file with [pluginLoader.mjs](test/pluginLoader.mjs): it uses the test's stubs first and the real plugin files for everything else, except `./api`, which always comes from the test. Importing a name that a plugin file does not export fails the test.
+Keep plugin files flat in `plugin/`. A `.ts` file that imports Vencord modules must be excluded in [tsconfig.json](../../tsconfig.json). `npm run typecheck:plugin` checks those files and all TSX against a pinned Vencord. UI tests load any plugin file with [pluginLoader.mjs](test/pluginLoader.mjs): it uses the test's stubs first and the real plugin files for everything else, except `./api`, which always comes from the test. Importing a name that a plugin file does not export fails the test.

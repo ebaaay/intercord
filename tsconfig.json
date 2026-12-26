@@ -8,7 +8,7 @@
     "noEmit": true
   },
   "include": ["apps/vencord/**/*.ts", "packages/protocol/**/*.ts"],
-  // The UI (.tsx) and these modules need Vencord's aliases and host types.
+  // The UI (.tsx) and these modules need Vencord's aliases and host types. `npm run typecheck:plugin` checks them.
   "exclude": [
     "apps/vencord/plugin/api.ts",
     "apps/vencord/plugin/discordParts.ts",

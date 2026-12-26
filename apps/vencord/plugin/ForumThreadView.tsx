@@ -17,8 +17,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const [error, setError] = useState<{ threadId: string; message: string; }>();
     const [reply, setReply] = useState("");
     const [busy, setBusy] = useState(false);
-    const replyAttempt = useRef<{ key: string; nonce: string }>();
-    const updateAttempt = useRef<{ key: string; nonce: string }>();
+    const replyAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
+    const updateAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const reload = useRef<(failedOnly?: boolean) => void>(() => {});
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const offline = offlineThreadId === thread.id;
@@ -69,7 +69,6 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         try {
             const result = await ForumApi!.forumReply(address, origin, id, channel.id, thread.id,
                 { nonce, content: text }, session!.visit);
-            if (result === "revoked") return revoked();
             if (session && result.message.authorId !== session.memberId) {
                 session.disconnect();
                 throw new Error("Unexpected sender");
@@ -97,7 +96,6 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         setError(undefined);
         try {
             const result = await ForumApi!.forumUpdate(address, origin, id, channel.id, thread.id, body, session!.visit);
-            if (result === "revoked") return revoked();
             updateAttempt.current = undefined;
             onUpdated(result.thread);
             reload.current();

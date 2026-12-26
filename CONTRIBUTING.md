@@ -56,7 +56,7 @@ Run the affected suite once before editing. Record existing failures in the issu
 | [Protocol](packages/protocol) | Run both client and gateway suites. Compare the [sample discovery document](packages/protocol/examples/discovery.json) with the producer and consumer. |
 | Docs or setup | Follow the edited steps in a clean environment where practical. Check the links and state what you could verify. |
 
-The standalone TypeScript check covers protocol and client modules that build without Vencord. The [configuration](tsconfig.json) excludes TSX and four modules that require the host. Run the [Vencord build](apps/vencord/README.md) for those changes. ESLint checks the client, protocol, services and tools, including TSX.
+`npm run typecheck` covers protocol and client modules that build without Vencord. The [configuration](tsconfig.json) excludes TSX and the modules that import Vencord. After changing any plugin file, also run `npm run typecheck:plugin`. It checks all of them, TSX included, against the Vencord commit pinned in [check.mjs](tools/plugin-types/check.mjs). The first run downloads that commit and its locked dependencies to your user cache directory, or to `INTERCORD_TYPES_CACHE` if you set it. No install scripts run. A type check does not show that the plugin works, so still run the [Vencord build](apps/vencord/README.md) for those changes. ESLint checks the client, protocol, services and tools, including TSX.
 
 For a gateway smoke test run `mix run --no-halt`, then open [local discovery](http://127.0.0.1:4000/.well-known/communities). For a live UI check, follow the [plugin setup](apps/vencord/README.md) and use synthetic communities. The [private lab](deploy/README.md) is optional and shares one guest identity across clients.
 
