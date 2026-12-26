@@ -113,7 +113,9 @@ for test_name in \
     attachments_require_current_channel_access_and_replay_nonces \
     attachment_limits_apply_to_new_writes_after_restart \
     denied_operations_do_not_report_an_invalid_session \
+    two_communities::communities_sharing_a_database_stay_separate \
     voice_channels_are_listed_without_message_history \
+    voice_admission_checks_one_snapshot \
     forum_limits::burst_is_shared_by_posts_and_replies \
     forum_limits::slowmode_is_per_member_and_channel \
     forum_limits::concurrent_writes_cannot_both_pass \

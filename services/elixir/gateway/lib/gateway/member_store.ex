@@ -23,6 +23,11 @@ defmodule Intercord.Gateway.MemberStore do
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
+  @doc """
+  Send one command. `{:error, :not_sent}` means the worker never received it,
+  so nothing can have changed. `{:error, 503}` means the outcome is unknown.
+  Clients see both as 503.
+  """
   def request(command) do
     max_request = request_limit(command)
     max_reply = reply_limit(command)
@@ -36,13 +41,15 @@ defmodule Intercord.Gateway.MemberStore do
       case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 500) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
+        :not_sent -> {:error, :not_sent}
         _ -> @unavailable
       end
     else
       false -> {:error, 413}
-      _ -> @unavailable
+      _ -> {:error, :not_sent}
     end
   catch
+    :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> @unavailable
   end
 
@@ -88,11 +95,11 @@ defmodule Intercord.Gateway.MemberStore do
 
     if state.port && remaining > 0 do
       case exchange(state.port, bytes, remaining, max_reply) do
-        nil -> {:reply, nil, disconnect(state)}
+        failed when failed in [nil, :not_sent] -> {:reply, failed, disconnect(state)}
         reply -> {:reply, reply, state}
       end
     else
-      {:reply, nil, state}
+      {:reply, :not_sent, state}
     end
   end
 
@@ -108,7 +115,7 @@ defmodule Intercord.Gateway.MemberStore do
   end
 
   defp exchange(port, bytes, timeout, max_reply \\ @max_reply) do
-    if Port.command(port, bytes, [:nosuspend]) do
+    if send_frame(port, bytes) do
       receive do
         {^port, {:data, data}} when byte_size(data) <= max_reply ->
           case Jason.decode(data) do
@@ -124,9 +131,16 @@ defmodule Intercord.Gateway.MemberStore do
       after
         timeout -> nil
       end
+    else
+      :not_sent
     end
+  end
+
+  # A closed port raises and a busy one returns false. Neither took the frame.
+  defp send_frame(port, bytes) do
+    Port.command(port, bytes, [:nosuspend])
   rescue
-    _ -> nil
+    ArgumentError -> false
   end
 
   defp request_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
