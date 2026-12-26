@@ -28,7 +28,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_attachment_body 12 * 1024 * 1024
   @max_attachment_bytes 8 * 1024 * 1024
   @max_message_attachments 4
-  @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
+  @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   @impl true
   def init(opts), do: opts

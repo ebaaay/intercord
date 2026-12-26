@@ -5,6 +5,9 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   alias Intercord.Gateway.{LiveFeed, MemberStore}
 
   @max_frame 256
+  @max_retries 5
+  @retry_ms 250
+  @max_pending 32
 
   @impl true
   def init({origin, community, session, cursor}) do
@@ -47,6 +50,9 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     deliver(event, %{state | seq: event.seq})
   end
 
+  def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
+    do: flush(frames, attempt, Map.delete(state, :pending))
+
   def handle_info({:DOWN, ref, :process, _, _}, %{monitor: ref} = state),
     do: {:stop, {:shutdown, :restart}, state}
 
@@ -60,11 +66,31 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     end
   end
 
-  defp deliver(frame, state) do
+  # While a retry is pending, later frames wait behind it so that the sequence
+  # stays in order. Only the retry itself starts another timer.
+  defp deliver(frame, %{pending: frames} = state) when length(frames) < @max_pending,
+    do: {:ok, %{state | pending: frames ++ [frame]}}
+
+  defp deliver(_, %{pending: _} = state), do: {:stop, :normal, 1013, state}
+  defp deliver(frame, state), do: flush([frame], 0, state)
+
+  # One event makes every socket ask the store at once, which can fill its
+  # queue. A random wait spreads them out. Nothing is sent before the check.
+  defp flush(frames, attempt, state) do
     case authorize(state.session) do
-      :ok -> {:push, encode(frame), state}
-      {:error, :revoked} -> {:stop, :normal, 1008, state}
-      {:error, :temporary} -> {:stop, :normal, 1013, state}
+      :ok ->
+        {:push, Enum.map(frames, &encode/1), state}
+
+      {:error, :revoked} ->
+        {:stop, :normal, 1008, state}
+
+      {:error, :temporary} when attempt < @max_retries ->
+        wait = :rand.uniform(@retry_ms * (attempt + 1))
+        Process.send_after(self(), {:reauthorize, attempt + 1}, wait)
+        {:ok, Map.put(state, :pending, frames)}
+
+      {:error, :temporary} ->
+        {:stop, :normal, 1013, state}
     end
   end
 

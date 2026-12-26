@@ -1401,6 +1401,39 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "owner channel replacement accepts emoji newer than the OTP Unicode tables" do
+    token = random()
+
+    forum = %{
+      guidelines: "Be kind \u{1FAE0}",
+      tags: [%{id: "new", name: "\u{1F972} \u{1FAE9}", required: false, restricted: false}]
+    }
+
+    channel = %{
+      id: "help",
+      name: "help",
+      type: "forum",
+      parentId: nil,
+      position: 0,
+      topic: nil,
+      slowmode: 0,
+      forum: forum
+    }
+
+    task =
+      Task.async(fn ->
+        put(
+          auth(token),
+          @community <> "/channels",
+          Jason.encode!(%{revision: 0, channels: [channel]})
+        )
+      end)
+
+    {from, %{"op" => "replace_channels"}} = command()
+    respond(from, %{revision: 1})
+    assert json_response(Task.await(task), 200) == %{"revision" => 1}
+  end
+
   test "forum mutations publish catalog invalidation only after validated worker responses" do
     member = "m_" <> random()
     token = random()
@@ -3510,6 +3543,83 @@ test "moderation timeout routes forward exact commands, validate state and publi
     answer(%{"op" => "auth", "session" => sha(token)}, %{ok: false, error: "unauthorized"})
     assert {:stop, :normal, 1008, stopped} = Task.await(socket)
     assert stopped == %{state | seq: next2}
+  end
+
+  test "a live socket waits out a busy store without losing order or authorization" do
+    session = sha(random())
+    member = "m_" <> random()
+    parent = self()
+    event = &%{op: "event", epoch: "e", seq: &1, kind: "update"}
+
+    socket = fn ->
+      state = %{
+        origin: @origin,
+        community: @id,
+        session: session,
+        epoch: "e",
+        seq: 0,
+        monitor: make_ref()
+      }
+
+      spawn_link(fn ->
+        Stream.repeatedly(fn -> receive do: (message -> message) end)
+        |> Enum.reduce_while(state, fn message, state ->
+          result =
+            if message == :ping,
+              do: ChannelLiveSocket.handle_in({~s({"op":"ping"}), opcode: :text}, state),
+              else: ChannelLiveSocket.handle_info(message, state)
+
+          case result do
+            {:ok, state} ->
+              {:cont, state}
+
+            {:push, frames, state} ->
+              frames = for {:text, text} <- List.wrap(frames), do: Jason.decode!(text)
+              send(parent, {:pushed, Enum.map(frames, &{&1["op"], &1["seq"]})})
+              {:cont, state}
+
+            {:stop, _, code, _} ->
+              send(parent, {:closed, code})
+              {:halt, state}
+          end
+        end)
+      end)
+    end
+
+    check = fn reply ->
+      assert_receive {:"$gen_call", from, {_, bytes, _}}, 3_000
+      assert Jason.decode!(bytes) == %{"op" => "auth", "session" => session}
+      respond(from, reply)
+    end
+
+    busy = %{ok: false, error: "unavailable"}
+
+    pid = socket.()
+    send(pid, {:live, event.(1)})
+    check.(busy)
+    send(pid, {:live, event.(2)})
+    send(pid, :ping)
+    send(pid, {:live, event.(3)})
+    check.(busy)
+    refute_received {:pushed, _}
+    check.(active(member))
+    assert_receive {:pushed, [{"event", 1}, {"event", 2}, {"pong", 2}, {"event", 3}]}, 1_000
+    refute_receive {:"$gen_call", _, _}, 600
+    send(pid, {:live, event.(4)})
+    check.(active(member))
+    assert_receive {:pushed, [{"event", 4}]}, 1_000
+
+    pid = socket.()
+    send(pid, {:live, event.(1)})
+    check.(busy)
+    check.(%{ok: false, error: "unauthorized"})
+    assert_receive {:closed, 1008}, 1_000
+
+    pid = socket.()
+    send(pid, {:live, event.(1)})
+    for _ <- 1..6, do: check.(busy)
+    assert_receive {:closed, 1013}, 1_000
+    refute_received {:pushed, _}
   end
 
   test "moderation timeout input fails closed before any worker dispatch" do
