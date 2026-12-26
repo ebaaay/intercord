@@ -36,7 +36,6 @@ mod linux {
 
     use super::support::*;
 
-    const CLIENT_THREADS: usize = 2;
     const RUNNING: u8 = 1;
     const DONE: u8 = 2;
 
@@ -106,7 +105,10 @@ mod linux {
         let mut gateway = Gateway::new(stream.expect("the program opens its socket"));
         gateway.sync("one", &json!([]));
 
-        let mut groups: [Vec<Client>; CLIENT_THREADS] = Default::default();
+        // One core for the SFU, the others for the clients.
+        let cores = std::thread::available_parallelism().unwrap().get();
+        let threads = cores.saturating_sub(1).max(1);
+        let mut groups: Vec<Vec<Client>> = (0..threads).map(|_| Vec::new()).collect();
         let mut opens = Vec::new();
         for room in 0..rooms {
             for index in 0..speakers + listeners {
@@ -118,7 +120,7 @@ mod linux {
                 opens.push(start.elapsed());
                 client.accept(&reply);
                 client.talking = speaks;
-                groups[(room + index) % CLIENT_THREADS].push(client);
+                groups[(room + index) % threads].push(client);
             }
         }
         opens.sort();
@@ -126,7 +128,7 @@ mod linux {
         let phase = AtomicU8::new(0);
         let mut answers = Vec::new();
         let (results, ticks, wall) = std::thread::scope(|scope| {
-            let threads = groups.map(|mut clients| {
+            let spawn = |mut clients: Vec<Client>| {
                 let phase = &phase;
                 scope.spawn(move || {
                     let mut started = false;
@@ -145,7 +147,8 @@ mod linux {
                     let connected = clients.iter().filter(|client| client.connected).count();
                     (said, heard, connected)
                 })
-            });
+            };
+            let threads: Vec<_> = groups.into_iter().map(spawn).collect();
             // Time to connect. All the handshakes run at once.
             std::thread::sleep(Duration::from_secs(5));
             phase.store(RUNNING, Ordering::Relaxed);
@@ -160,7 +163,7 @@ mod linux {
             let ticks = usage(program.0.id()).0 - before;
             let wall = start.elapsed();
             phase.store(DONE, Ordering::Relaxed);
-            let results = threads.map(|thread| thread.join().unwrap());
+            let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
             (results, ticks, wall)
         });
         answers.sort();

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use ed25519_dalek::SigningKey;
 use intercord_sfu::config::Limits;
+use intercord_sfu::contract::PACKET_OVERHEAD;
 use serde_json::json;
 use support::*;
 
@@ -279,29 +280,69 @@ fn nobody_is_admitted_who_would_not_be_heard() {
 fn a_flood_from_one_seat_is_cut_to_its_rate() {
     let sfu = Sfu::start(Limits::default());
     let mut gateway = sfu.gateway();
+    // Small packets run into the packet limit, large ones into the bytes.
+    for (room, frame, per_second) in [("small", 80, 100), ("large", 1_000, 15)] {
+        let mut clients = [
+            join(&mut gateway, 1, "one", room),
+            join(&mut gateway, 2, "one", room),
+            join(&mut gateway, 3, "one", room),
+        ];
+        clients[0].talking = false;
+        clients[0].frame = frame;
+        connect(&mut gateway, &mut clients);
+
+        let start = Instant::now();
+        for _ in 0..50 {
+            (0..10).for_each(|_| clients[0].say());
+            run(&mut gateway, &mut clients, Duration::from_millis(2));
+        }
+        run(&mut gateway, &mut clients, Duration::from_millis(100));
+        let seconds = 1.0 + start.elapsed().as_secs_f64();
+        let allowed = (seconds * f64::from(per_second)) as usize + 1;
+        let heard = clients[1].count(1);
+        assert!(
+            (per_second as usize - 1..=allowed).contains(&heard),
+            "{heard} of {allowed}"
+        );
+        until(
+            &mut gateway,
+            &mut clients,
+            "others are still heard",
+            |_, c| c[1].count(3) >= 20,
+        );
+    }
+}
+
+#[test]
+fn the_best_quality_passes_and_its_headers_are_as_small_as_assumed() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
     let mut clients = [
         join(&mut gateway, 1, "one", "voice"),
         join(&mut gateway, 2, "one", "voice"),
-        join(&mut gateway, 3, "one", "voice"),
     ];
-    clients[0].talking = false;
+    clients.iter_mut().for_each(|client| client.talking = false);
     connect(&mut gateway, &mut clients);
-
+    // 96 kbit/s for three seconds, and a stall in between that arrives at once.
+    clients[0].frame = 240;
     let start = Instant::now();
-    for _ in 0..100 {
-        (0..10).for_each(|_| clients[0].say());
-        run(&mut gateway, &mut clients, Duration::from_millis(2));
+    for frame in 0..150_u32 {
+        if !(50..75).contains(&frame) {
+            let due = Duration::from_millis(20) * frame;
+            run(
+                &mut gateway,
+                &mut clients,
+                due.saturating_sub(start.elapsed()),
+            );
+        }
+        clients[0].say();
     }
-    run(&mut gateway, &mut clients, Duration::from_millis(100));
-    let allowed = 50 + (start.elapsed().as_secs_f64() * 200.0) as usize + 1;
-    let heard = clients[1].count(1);
-    assert!((50..=allowed).contains(&heard), "{heard} of {allowed}");
-    until(
-        &mut gateway,
-        &mut clients,
-        "others are still heard",
-        |_, c| c[1].count(3) >= 20,
-    );
+    until(&mut gateway, &mut clients, "every frame", |_, c| {
+        c[1].count(1) == 150
+    });
+    // The relay adds at most four bytes to each packet of a channel.
+    let overhead = clients[1].largest - 240 + 4;
+    assert!(overhead <= PACKET_OVERHEAD, "{overhead} bytes");
 }
 
 #[test]

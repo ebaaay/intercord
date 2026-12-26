@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use str0m::rtp::RtpPacket;
 
 use crate::config::{Community, Limits};
-use crate::contract::{MAX_PUBLISHERS, SLOTS};
+use crate::contract::{MAX_PUBLISHERS, PACKET_OVERHEAD, SLOTS, SPEAKER_BYTES};
 use crate::ended::Ended;
 use crate::grant::{self, Binding, Role, Room, SeatId};
 use crate::meter::{Bucket, Voice};
@@ -21,9 +21,8 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 /// How long seats outlive the gateway connection. A short interruption drops
 /// nobody, and a kick during a longer one still takes effect soon.
 const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
-/// Opus in 5 ms frames, or 512 kbit/s. Nobody speaking needs more.
-const PACKETS_PER_SECOND: u32 = 200;
-const BYTES_PER_SECOND: u32 = 64_000;
+/// Twice what Opus sends in frames of 20 ms. The bytes have their own limit.
+const PACKETS_PER_SECOND: u32 = 100;
 
 #[derive(Clone, Copy)]
 pub struct Clock {
@@ -260,8 +259,9 @@ impl Engine {
             muted: open.muted,
             deafened: open.deafened,
             voice: Voice::default(),
-            packets: Bucket::new(PACKETS_PER_SECOND, PACKETS_PER_SECOND / 4, now.mono),
-            bytes: Bucket::new(BYTES_PER_SECOND, BYTES_PER_SECOND / 4, now.mono),
+            // A second in one go is what a short network stall delivers.
+            packets: Bucket::new(PACKETS_PER_SECOND, PACKETS_PER_SECOND, now.mono),
+            bytes: Bucket::new(SPEAKER_BYTES as u32, SPEAKER_BYTES as u32, now.mono),
             peer,
             slots,
             waiting: Vec::new(),
@@ -421,7 +421,11 @@ impl Engine {
             return;
         }
         let seat = &mut self.seats[from];
-        if !seat.packets.take(1, now.mono) || !seat.bytes.take(packet.payload.len(), now.mono) {
+        if !seat.packets.take(1, now.mono)
+            || !seat
+                .bytes
+                .take(packet.payload.len() + PACKET_OVERHEAD, now.mono)
+        {
             return;
         }
         let level = packet.header.ext_vals.audio_level;

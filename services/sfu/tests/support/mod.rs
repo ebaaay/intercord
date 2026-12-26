@@ -347,6 +347,9 @@ pub struct Client {
     pub level: i8,
     pub connected: bool,
     pub heard: Vec<Heard>,
+    /// How long each frame is, and the largest audio datagram so far.
+    pub frame: usize,
+    pub largest: usize,
     /// Everything that reached the socket, of any kind.
     pub datagrams: usize,
     pub rtc: Rtc,
@@ -395,6 +398,8 @@ impl Client {
             level: -20,
             connected: false,
             heard: Vec::new(),
+            frame: 80,
+            largest: 0,
             datagrams: 0,
             rtc,
             socket,
@@ -461,7 +466,8 @@ impl Client {
     }
 
     pub fn say_as(&mut self, mid: Mid, ssrc: Option<Ssrc>) {
-        let payload = [&[self.name, self.note][..], &[0x55; 78]].concat();
+        let mut payload = vec![0x55; self.frame];
+        payload[..2].copy_from_slice(&[self.name, self.note]);
         self.send(mid, ssrc, payload);
     }
 
@@ -503,6 +509,9 @@ impl Client {
             match self.socket.recv_from(&mut buffer) {
                 Ok((length, source)) => {
                     self.datagrams += 1;
+                    if buffer[0] >> 6 == 2 && !(192..=223).contains(&buffer[1]) {
+                        self.largest = self.largest.max(length);
+                    }
                     let receive = Receive {
                         proto: Protocol::Udp,
                         source,
