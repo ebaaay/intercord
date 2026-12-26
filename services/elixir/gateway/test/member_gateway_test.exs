@@ -1553,7 +1553,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
                  "version" => 1,
                  "description" => "A community for classic games, hardware and high scores."
                },
-               "membership" => %{"version" => 1, "direct" => false}
+               "membership" => %{"version" => 1, "direct" => false, "issuer" => @issuer}
              }
   end
 
@@ -1566,7 +1566,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "id" => @id,
              "name" => "Retro Games",
              "branding" => %{"version" => 1},
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true, "issuer" => @issuer}
            }
   end
 
@@ -1643,7 +1643,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
                "description" => "Stored description",
                "icon" => "https://intercord.test/icon.png"
              },
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true, "issuer" => @issuer}
            }
   end
 

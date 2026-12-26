@@ -14,6 +14,14 @@ export function domainName(host: string) {
     return domain;
 }
 
+// A canonical HTTPS origin on port 443, with nothing after the name.
+export function httpsOrigin(value: unknown) {
+    if (typeof value !== "string" || !value.startsWith("https://") || value !== `https://${domainName(value.slice(8))}`) {
+        throw new Error("Expected a canonical HTTPS origin on port 443");
+    }
+    return value;
+}
+
 export function parseAddress(address: string) {
     const [host, slug, ...rest] = address.split("/");
     if (rest.length || (slug !== undefined && !slugPattern.test(slug))) throw new Error("Invalid community slug");
@@ -30,9 +38,7 @@ export function parseDiscovery(doc: unknown, slug?: string) {
         throw new Error("Invalid discovery document or unsupported version");
     }
     const { origin, communities } = doc;
-    if (!origin.startsWith("https://") || origin !== `https://${domainName(origin.slice(8))}`) {
-        throw new Error("Expected a canonical HTTPS origin on port 443");
-    }
+    httpsOrigin(origin);
     for (const [key, id] of Object.entries(communities)) {
         if (!slugPattern.test(key) || typeof id !== "string" || !idPattern.test(id)) {
             throw new Error("Invalid community entry");
@@ -71,6 +77,23 @@ export function parseVoiceChatCapability(doc: unknown): VoiceChatCapability | un
         capability.version !== 1 || capability.transport !== "sfu" ||
         capability.encryption !== "dtls-srtp" || capability.audioOnly !== true) return undefined;
     return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+}
+
+export interface MembershipCapability { version: 1; direct: boolean; issuer?: string; }
+
+// `issuer` is the sign-in service the host accepts proofs from. Hosts from
+// before it was added omit it, and no public sign-in starts without it.
+export function parseMembership(doc: unknown): MembershipCapability | undefined {
+    if (!record(doc) || !("membership" in doc)) return undefined;
+    const capability = doc.membership;
+    if (!record(capability) || capability.version !== 1 || typeof capability.direct !== "boolean" ||
+        Object.keys(capability).some(key => !["version", "direct", "issuer"].includes(key))) {
+        throw new Error("Unsupported membership");
+    }
+    return {
+        version: 1, direct: capability.direct,
+        ..."issuer" in capability && { issuer: httpsOrigin(capability.issuer) }
+    };
 }
 
 export interface CommunityBranding { version: 1; description?: string; icon?: string; }

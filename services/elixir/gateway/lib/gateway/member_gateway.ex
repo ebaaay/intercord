@@ -189,7 +189,7 @@ defmodule Intercord.Gateway.MemberGateway do
         id: config.community,
         name: settings["name"],
         branding: settings["branding"],
-        membership: %{version: 1, direct: policy.direct}
+        membership: %{version: 1, direct: policy.direct, issuer: config.issuer}
       }
 
       metadata =
