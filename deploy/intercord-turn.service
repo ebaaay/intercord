@@ -1,0 +1,53 @@
+[Unit]
+Description=Intercord TURN relay (coturn)
+Wants=network-online.target
+After=network-online.target intercord-turn-link.service
+# Without the private link and its firewall there is nothing safe to relay to.
+BindsTo=intercord-turn-link.service
+
+[Service]
+Type=notify
+User=intercord-turn
+Group=intercord-turn
+EnvironmentFile=/etc/intercord/turn/turn.env
+LoadCredential=secret:/etc/intercord/turn/secret
+RuntimeDirectory=intercord-turn
+RuntimeDirectoryMode=0700
+ExecStart=/opt/intercord-turn/intercord-turn.sh serve
+# Reads a renewed certificate. Calls stay up.
+ExecReload=/bin/kill -USR2 $MAINPID
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=4096
+# A crash must not write the shared secret to disk.
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target
