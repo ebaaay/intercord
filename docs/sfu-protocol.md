@@ -42,7 +42,6 @@ The reply can also be `refused` with a `code`, except for `close` and `health`, 
 | `ended` | The grant is genuine, but its seat was already opened or has ended. The client needs a fresh admission |
 | `offer` | The SDP offer breaks the rules below |
 | `limit` | The SFU, room or member has no free place |
-| `busy` | A slot was freed less than a second ago. Try again after a second, with the same grant while it is valid |
 | `unknown` | The SFU does not have this seat or does not serve this community |
 
 For example:
@@ -64,9 +63,9 @@ For example:
 The answer also says who is heard where. Both lists hold `{"seat_id", "slot"}` objects:
 
 - `hears`: every publisher in the room, with the slot that carries them at the new seat.
-- `heard_by`: every other seat in the room, with the slot that carries the new seat there. Empty for a listen seat.
+- `heard_by`: every other seat in the room, with the slot that carries the new seat there. Empty for a listen seat. `slot` is `null` if that listener's free slots were all in use less than two seconds ago. A `slot` event follows, and until then the gateway leaves the new publisher out of that listener's `participants`.
 
-These slots are final until one of the two seats ends. The gateway can fill in `participants` messages from them without reading any SDP.
+A slot is final until one of the two seats ends. The gateway can fill in `participants` messages from them without reading any SDP.
 
 **A `seat_id` opens once.** The SFU remembers it for 15 minutes after the seat has ended, so neither the same grant nor a later one for that seat opens a second transport. A lost reply therefore needs a fresh admission.
 
@@ -109,19 +108,22 @@ If the connection breaks before the reply, the outcome is unknown. The gateway m
 | `hello` | `seats` | Always the first message. The seat IDs that are live now |
 | `connected` | `seat_id` | The client's transport is up. Sent once, before any `speaking` |
 | `speaking` | `seat_id`, `speaking` | The seat started or stopped speaking |
+| `slot` | `seat_id`, `speaker_id`, `slot` | The listener `seat_id` now hears `speaker_id` in this slot. Sent only after an `open` that answered `null` for that listener |
 | `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds. Its slots are free |
 
 A seat that the gateway closes has no `seat_closed` event, because the reply already says so.
 
 `speaking` follows the audio level that the client's packets carry, so a modified client can hide its own indicator. A muted or deafened seat is never speaking.
 
-Events are not repeated. After a reconnect, the gateway must close every listed seat that it has no lease for or whose slots it does not know. A seat missing from the list has ended.
+Events are not repeated on a later connection.
+
+### Starting a connection
+
+After `hello`, and before the first `open`, the gateway must send `close_community` for each of its communities with the current time as `before`. That ends what is left from an earlier connection and refuses every grant made before this one, whether the gateway or the SFU was restarted or only the connection broke. The gateway must already receive lease cancellations at that point.
 
 ## When the connection is lost
 
-No seat opens without it. Live seats keep their audio, but nothing can renew them, so each one ends when its last grant expires, within a minute. If the SFU stops, all seats have ended. It keeps nothing on disk.
-
-A restarted SFU does not remember ended seats. After `hello`, and before the first `open`, the gateway must send `close_community` for each community with the current time as `before`, unless it knows that the SFU did not restart.
+No seat opens without it. Live seats keep their audio, but nothing can renew them, so each one ends when its last grant expires, within a minute, or when the gateway connects again. If the SFU stops, all seats have ended. It keeps nothing on disk and does not remember ended seats.
 
 ## Offers
 
@@ -135,9 +137,7 @@ Every offer has the same [17 audio sections](voice-chat.md): first the one that 
 
 **The SFU ignores every candidate in an offer**, so a client cannot make it contact an address. It is an ICE-lite agent. It never starts a connectivity check, only answers those that carry the seat's credentials, and it hears only the configured relay. The gateway does not need to forward `candidate` messages, and this protocol has none. The answer contains the SFU's only address. A client behind TURN needs it to ask the relay for that peer.
 
-**Slots.** A publisher holds one slot at every other seat from `open` until the seat ends, whether they speak or not. A freed slot then stays empty for one second, so that late audio of the one who left is not heard under the next name. The slot that has been empty the longest is used first. A room has at most 16 publishers, so every listener can hear all of them.
-
-Nobody is admitted unheard. A new publisher is refused as `busy` if some listener's only free slots are still in that second.
+**Slots.** A publisher holds one slot at every other seat from `open` until the seat ends, whether they speak or not. A freed slot is silent at once and then stays empty for two seconds, so that late audio of the one who left is not heard under the next name. The slot that has been empty the longest is used first. A room has at most 16 publishers, so every listener has a slot for all of them. The wait never refuses a seat.
 
 ## Network
 

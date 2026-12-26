@@ -195,17 +195,16 @@ pub enum Refusal {
     Offer,
     /// A room, seat, member or memory limit is reached.
     Limit,
-    /// Every free slot at some listener is still resting. Try again in a second.
-    Busy,
     /// No such seat or community.
     Unknown,
 }
 
-/// One speaker and the slot, from 0, that carries it at one listener.
+/// The slot, from 0, that carries one speaker at one listener.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Place {
     pub seat_id: String,
-    pub slot: usize,
+    /// `None` until a recently used slot is free. A `slot` event follows.
+    pub slot: Option<usize>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -250,10 +249,26 @@ pub enum Reason {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
-    Hello { seats: Vec<String> },
-    Connected { seat_id: String },
-    Speaking { seat_id: String, speaking: bool },
-    SeatClosed { seat_id: String, reason: Reason },
+    Hello {
+        seats: Vec<String>,
+    },
+    Connected {
+        seat_id: String,
+    },
+    Speaking {
+        seat_id: String,
+        speaking: bool,
+    },
+    /// A speaker that had to wait now has a slot at the listener `seat_id`.
+    Slot {
+        seat_id: String,
+        speaker_id: String,
+        slot: usize,
+    },
+    SeatClosed {
+        seat_id: String,
+        reason: Reason,
+    },
 }
 
 #[derive(Serialize)]
