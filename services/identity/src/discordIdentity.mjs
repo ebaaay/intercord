@@ -216,7 +216,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
                 return redirect("/pair", [set(browserCookie, fresh.value)]);
             }
             if (method === "GET" && url === "/failed") {
-                return reply(200, '<h1>Sign-in not completed</h1><a href="/pair">Return to Intercord ID</a>');
+                return reply(200, '<h1>Sign-in not completed</h1><p>If this keeps happening, start again in the app.</p><a href="/pair">Return to Intercord ID</a>');
             }
             if (method === "GET" && (url === "/pair" || url === "/")) {
                 if (active || login) return reply(200, review(active ?? login));
