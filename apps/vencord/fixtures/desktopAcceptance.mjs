@@ -80,7 +80,11 @@ async function client(native, slot, expectedMember) {
         assert.ok(server.channels.some(entry => entry.id === channel));
         return {
             memberId, directory, close,
-            history: () => native.history(event, address, origin, id, channel, visit),
+            async history() {
+                const page = await native.history(event, address, origin, id, channel, visit);
+                assert.equal(page.nextCursor, null);
+                return page.messages;
+            },
             send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
             status: () => native.status(event, visit),
             signOut: () => native.signOut(event, visit)
@@ -142,7 +146,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal(clients.length, 2);
             gateway.ca = renewed;
             for (const c of clients) {
-                await assert.rejects(c.directory(), { message: "Unexpected HTTP status 401" });
+                await assert.rejects(c.directory(), { message: "Member access revoked" });
                 assert.deepEqual(await c.status(), { state: "disconnected" });
             }
             close();

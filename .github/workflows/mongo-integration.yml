@@ -1,6 +1,6 @@
 name: MongoDB integration
 
-# Run automatically only for the isolated adapter and its test harness.
+# Run automatically only for the isolated adapter, the storage crate it uses and its test harness.
 on:
   workflow_dispatch:
   pull_request:
@@ -8,6 +8,7 @@ on:
       - .github/workflows/mongo-integration.yml
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
+      - services/storage/**
       - services/storage-mongo/**
   push:
     branches: [main]
@@ -15,6 +16,7 @@ on:
       - .github/workflows/mongo-integration.yml
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
+      - services/storage/**
       - services/storage-mongo/**
 
 permissions:
