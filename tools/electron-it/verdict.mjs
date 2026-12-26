@@ -30,3 +30,12 @@ export function unproven(profiles, faults) {
   }
   return found;
 }
+
+// Says so when a run left profiles out, so that nobody takes it for the full check.
+export function partialRun(names, all, faults = false) {
+  const missing = all.filter(name => !names.includes(name));
+  if (!missing.length) return undefined;
+  const ran = new Set(names).size;
+  return `This is NOT the full check: only ${ran} of ${all.length} profiles ran (${[...new Set(names)].join(", ")}). `
+    + `Run npm ${faults ? "run test:faults" : "test"} for all of them.`;
+}

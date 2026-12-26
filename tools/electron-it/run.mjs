@@ -3,8 +3,8 @@
 //   --picker <folder>                  test another picker instead of app/stand-in
 //   --visible                          use the real display on Linux or macOS
 import {spawn} from "node:child_process";
-import {readFileSync, rmSync} from "node:fs";
-import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
+import {mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {cp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
@@ -13,7 +13,7 @@ import {parseArgs} from "node:util";
 import {display} from "./display.mjs";
 import {crashes, faults as hostFaults} from "./faults.mjs";
 import {alone, profiles, versions} from "./profiles.mjs";
-import {problems, unproven} from "./verdict.mjs";
+import {partialRun, problems, unproven} from "./verdict.mjs";
 
 const TIMEOUT_MS = 120_000;
 const root = import.meta.dirname;
@@ -62,7 +62,8 @@ async function stop() {
 }
 async function folder() {
   await unlessStopping();
-  const dir = await mkdtemp(join(tmpdir(), "electron-it-"));
+  // Synchronous, so that no signal can arrive between creating the folder and listing it.
+  const dir = mkdtempSync(join(tmpdir(), "electron-it-"));
   folders.add(dir);
   return dir;
 }
@@ -72,7 +73,13 @@ async function discard(dir) {
 }
 process.on("exit", () => {
   for (const child of children) kill(child);
-  for (const dir of folders) rmSync(dir, removal);
+  for (const dir of folders) {
+    try {
+      rmSync(dir, removal);
+    } catch (error) {
+      console.error(`Could not remove ${dir}: ${error.message}`);
+    }
+  }
 });
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop);
 
@@ -192,5 +199,8 @@ if (options.faults) {
 } else {
   for (const name of names) ok = await runProfile(name) && ok;
 }
+console.log("Not covered: system audio, real devices, operating system prompts, real Discord and Vesktop. See README.md.");
 console.log(ok ? "electron-it passed" : "electron-it failed");
+const partial = partialRun(names, Object.keys(profiles), options.faults);
+if (partial) console.log(partial);
 process.exit(ok ? 0 : 1);

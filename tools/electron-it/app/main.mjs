@@ -5,7 +5,7 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 import {config, report} from "./config.mjs";
 import {APP, hosts} from "./hosts.mjs";
-import {createChecks} from "./checks.mjs";
+import {createChecks, SECOND_COLOUR} from "./checks.mjs";
 
 const {host, order, inPage, checks: wanted, userData, picker: pickerDir} = config;
 const {load} = await import(pathToFileURL(join(pickerDir, "main.mjs")).href);
@@ -24,18 +24,25 @@ app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.on("window-all-closed", () => {});
 
 const bed = {
-  host, WINDOW: 0, SCREEN: windows ? 0 : 1, CANCEL: -1,
+  // Places in the list of getSources(). Windows has no screen source, so its first window stands in.
+  host, WINDOW: 0, SECOND: 1, REAL_WINDOW: windows ? undefined : 2, SCREEN: windows ? 0 : 3, CANCEL: -1,
   // On Windows the bed stays invisible and never lists or captures the user's screen.
   realScreen: !windows,
   major: Number(process.versions.electron.split(".")[0]),
-  requests: [], hostPicks: 0, adapted: false, target: undefined, standIn: undefined, until, open
+  requests: [], hostPicks: 0, adapted: false, trusting: false, target: undefined, second: undefined, standIn: undefined, until, open
 };
 
 async function getSources() {
-  const own = {name: "Test window", video: bed.target.webContents.mainFrame};
-  if (windows) return [own];
+  const frames = [
+    {name: "Test window", video: bed.target.webContents.mainFrame},
+    {name: "Second window", video: bed.second.webContents.mainFrame}
+  ];
+  if (windows) return frames;
+  // The operating system's own capture of one window. Its ID is known, so nothing lists other windows.
+  const name = "Second window, captured by the system";
+  const real = {name, video: {id: bed.second.getMediaSourceId(), name}};
   const [screen] = await desktopCapturer.getSources({types: ["screen"], thumbnailSize: {width: 0, height: 0}});
-  return [own, {name: "Entire screen", video: screen}];
+  return [...frames, real, {name: "Entire screen", video: screen}];
 }
 
 async function until(test, what) {
@@ -189,9 +196,12 @@ async function main() {
   for (const name of wanted) {
     const started = Date.now();
     try {
-      // A fresh window to capture, so a late release from one check cannot affect the next.
-      bed.target = createWindow(session.fromPartition("bare"));
-      await bed.target.loadURL(APP + "/");
+      // Fresh windows to capture, so a late release from one check cannot affect the next.
+      for (const key of ["target", "second"]) {
+        bed[key] = createWindow(session.fromPartition("bare"));
+        await bed[key].loadURL(APP + "/");
+      }
+      await bed.second.webContents.executeJavaScript(`document.body.style.background = "rgb(${SECOND_COLOUR})"; 0`);
       await checks[name]();
       report({name, pass: true, ms: Date.now() - started});
     } catch (error) {
@@ -203,7 +213,7 @@ async function main() {
   app.exit(0);
 }
 
-const options = {inPage, visible: !windows};
+const options = {inPage, visible: !windows, origin: APP};
 if (order === "early") bed.standIn = load(getSources, options);
 // entry.mjs reports a rejection and exits.
 app.whenReady().then(main);

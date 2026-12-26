@@ -9,6 +9,7 @@ const device = [
 ];
 const sharing = [
   "one real click gives exactly one capture",
+  "the chosen source is captured",
   "scripted click does not arm",
   "cancel gives no capture",
   "cancel uses up the armed click",
@@ -16,6 +17,7 @@ const sharing = [
   "unarmed request goes to the previous handler",
   "armed click is not usable by another window",
   "armed click is not usable by a frame",
+  "armed click is not usable by another origin",
   "armed click lasts at most 5 seconds",
   "armed click expires",
   "choosing a screen never opens the camera",
@@ -50,6 +52,7 @@ export const profiles = {
     package: "electron", host: "discord", order: "early", inPage: true,
     checks: [
       "one real click gives exactly one capture",
+      "the chosen source is captured",
       "cancel gives no capture",
       "cancel uses up the armed click",
       "scripted click on a source captures nothing",

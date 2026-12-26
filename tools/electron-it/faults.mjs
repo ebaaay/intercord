@@ -2,8 +2,8 @@
 // to fail on its assertion in every profile listed. The picker's own faults are in its folder.
 const file = "hosts.mjs";
 const discord = ["discord-44", "discord-45"], vesktop = ["vesktop-44", "vesktop-45", "vesktop-late-45"];
-const discordRule = "known && origin(details.requestingUrl) === APP";
-const vesktopRule = "known.has(permission) && mainFrame && origin(url) === APP";
+const discordRule = "known && ours(details.requestingUrl)";
+const vesktopRule = "known.has(permission) && mainFrame && ours(url)";
 const vesktopAnswer = "const allowed = allows(permission, details.requestingUrl, details.isMainFrame);";
 const refuses = type => ` && !details.mediaTypes.includes("${type}")`;
 
@@ -25,7 +25,7 @@ export const faults = [
   {check: "microphone refused for a frame of another origin", profiles: discord, file, from: discordRule, to: "known"},
   {check: "microphone refused for a frame of another origin", profiles: vesktop, file, from: vesktopRule, to: "known.has(permission)"},
   {check: "microphone refused for a frame of the app", profiles: vesktop, file, from: "mainFrame && ", to: ""},
-  {check: "unknown permission refused", profiles: discord, file, from: discordRule, to: "origin(details.requestingUrl) === APP"},
+  {check: "unknown permission refused", profiles: discord, file, from: discordRule, to: "ours(details.requestingUrl)"},
   {check: "unknown permission refused", profiles: vesktop, file, from: "known.has(permission) && ", to: ""},
   {
     // Only the display handler is wrong, so the permission request alone looks fine.

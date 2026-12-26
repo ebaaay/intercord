@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {display} from "./display.mjs";
-import {problems, unproven} from "./verdict.mjs";
+import {partialRun, problems, unproven} from "./verdict.mjs";
 
 const pass = name => ({name, pass: true});
 const done = {done: true, electron: "44.13.2"};
@@ -31,4 +31,9 @@ test("a real desktop needs an explicit choice", async () => {
   await assert.rejects(display("darwin", false), /--visible/);
   assert.deepEqual(await display("darwin", true), {});
   assert.deepEqual(await display("win32", false), {});
+});
+test("a run without every profile says so", () => {
+  assert.equal(partialRun(["a", "b"], ["a", "b"]), undefined);
+  assert.match(partialRun(["a"], ["a", "b"]), /NOT the full check: only 1 of 2 profiles ran \(a\)/);
+  assert.match(partialRun(["a", "a"], ["a", "b"]), /only 1 of 2/);
 });

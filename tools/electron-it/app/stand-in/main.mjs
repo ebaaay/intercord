@@ -5,18 +5,22 @@ import {join} from "node:path";
 
 const ARMED_MS = 5000;
 
-export function load(getSources, {inPage = false, visible = true} = {}) {
+export function load(getSources, {inPage = false, visible = true, origin} = {}) {
   // Electron cannot return a handler that is already set. If the host was first, leave its handler alone.
   const late = app.isReady();
   const previous = {display: [null], permission: [null]};
   const stats = {pickers: 0, granted: 0, handled: 0, asked: 0, late};
   let armed, open, ses, unloaded = false;
 
-  const isArmed = frame => Boolean(armed && frame && armed.token === frame.frameToken && Date.now() < armed.until);
+  // Any page can arm itself, so this decides who gets an answer. It never relies on the host for that:
+  // the armed top-level frame must show the app, and the request must come from the app's origin.
+  const ours = url => URL.canParse(url) && new URL(url).origin === origin;
+  const isArmed = (frame, requester) => Boolean(armed && frame && armed.token === frame.frameToken && Date.now() < armed.until
+    && ours(frame.url) && ours(requester));
 
   async function display(request, callback) {
     stats.handled++;
-    if (!isArmed(request.frame)) {
+    if (!isArmed(request.frame, request.securityOrigin)) {
       const handler = previous.display[0];
       return handler ? handler(request, callback) : callback(null);
     }
@@ -31,7 +35,9 @@ export function load(getSources, {inPage = false, visible = true} = {}) {
   // and not for a frame inside it.
   function permission(contents, name, callback, details) {
     stats.asked++;
-    if (name === "display-capture" && details.isMainFrame && isArmed(contents?.mainFrame)) return callback(true);
+    if (name === "display-capture" && details.isMainFrame && isArmed(contents?.mainFrame, details.requestingUrl)) {
+      return callback(true);
+    }
     const handler = previous.permission[0];
     return handler ? handler(contents, name, callback, details) : callback(true);
   }

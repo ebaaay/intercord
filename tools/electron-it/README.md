@@ -12,7 +12,7 @@ npm ci --ignore-scripts
 npm run electron                      # download Electron 44.13.2 and 45.8.2, verify SHA-256
 npm test                              # every profile
 npm run test:faults                   # break the app one way at a time and expect the named check to fail
-node run.mjs discord-44               # one profile
+node run.mjs discord-44               # one profile, which is not the full check
 node run.mjs --faults discord-44      # the faults of one profile
 ```
 
@@ -68,7 +68,7 @@ node run.mjs --faults --picker <folder>
 
 The folder needs these files. `app/stand-in` is the example.
 
-**`main.mjs`** exports `load(getSources, {inPage, visible})`. It runs before `ready` in the early profiles and after the host is set up in the late one. `getSources()` returns a list of `{name, video}`; pass the chosen `video` to Electron. Keep windows hidden when `visible` is false. `load` returns:
+**`main.mjs`** exports `load(getSources, {inPage, visible, origin})`. It runs before `ready` in the early profiles and after the host is set up in the late one. `getSources()` returns a list of `{name, video}`; pass the chosen `video` to Electron. Keep windows hidden when `visible` is false. `origin` is the app's origin. `load` returns:
 
 | Value | Meaning |
 | --- | --- |
@@ -83,17 +83,36 @@ The folder needs these files. `app/stand-in` is the example.
 
 The picker has one button per source with `data-source` set to its index, and `-1` for cancel. It must react only to trusted clicks.
 
+**The picker decides who may use an armed click. It must not leave that to the host.** Before it answers a permission or display-media request, all of this must hold:
+
+- The request comes from the top-level frame that was armed, within `armedMs`.
+- That frame's URL has the app's origin.
+- The request's own origin (`requestingUrl` or `securityOrigin`) is the app's origin too.
+
+Anything else goes to the previous handler. One check uses a careless host that lets every origin through.
+
 **`page.mjs`** exports `createSharing(native)`, which returns `arm()`, `stop()`, `microphone()`, `camera()` and `screen(event)`. The last three return a stream. `native.invoke(name, ...args)` calls `ipcMain.handle("picker:" + name)`, and `native.on(name, callback)` receives `picker:` messages from the main process. After `stop()`, a request that is still open must fail with `AbortError` and leave no live track.
 
 **`faults.mjs`** exports `faults`, one or more for each check in each profile. Every entry names an exact piece of code, so it changes with the code.
 
 An unarmed request without a previous handler must end in `AbortError`, which is what an empty answer to Electron gives. `discord-44-in-page` runs `load` with `inPage: true`. A picker with only one form can ignore the option.
 
+## System audio is not covered
+
+The stand-in never offers audio, and no check here says anything about it. Before screen sharing may carry sound, slices 16D and 16E must add it and test that:
+
+- audio is its own choice in the picker, next to the source, and **off by default**
+- without that choice, the capture has no audio track, also when the page asks for one
+- with it, exactly one audio track arrives, and it ends on stop, window close and unload
+- loopback audio is offered only on Windows, and other systems offer no such choice
+
+The runner repeats this gap at the end of every run.
+
 ## Limits
 
-- Fake devices only. Operating system prompts, real cameras and system audio are not covered.
+- Fake devices only. Operating system prompts and real cameras are not covered.
 - Clicks enter through Electron's `sendInputEvent`. The page sees a trusted event with a user gesture, but no physical mouse is involved.
-- On Windows all windows stay hidden, and the bed captures its own test window. It never lists or captures the user's screen, so real screen capture is tested only on Linux.
+- On Windows all windows stay hidden, and the bed captures its own two test windows as pages. It never lists or captures the user's screen, so real screen capture is tested only on Linux.
 - Frames get their user gesture from Electron's `executeJavaScript`, not from a click.
 - On Electron 45 the Discord-like host refuses the screen before any display-media handler runs. To test that handler anyway, two checks repeat the request with a host that allows it.
 - Stopping the runner with Ctrl+C or `SIGTERM` removes its temporary folders. A forced kill cannot.

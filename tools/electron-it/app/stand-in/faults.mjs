@@ -18,7 +18,7 @@ export const faults = [
   {
     // On Electron 45 the armed click must also answer `display-capture`.
     check: "one real click gives exactly one capture", profiles: ["discord-45"], file,
-    from: 'name === "display-capture" && details.isMainFrame && isArmed(contents?.mainFrame)', to: "false"
+    from: 'name === "display-capture" && details.isMainFrame && isArmed(contents?.mainFrame, details.requestingUrl)', to: "false"
   },
   {check: "scripted click does not arm", profiles: early, file: page, from: "if (event.isTrusted) await", to: "await"},
   {check: "cancel gives no capture", profiles: all, file, from: "resolve(sources[index]);", to: "resolve(sources[index] ?? sources[0]);"},
@@ -46,7 +46,7 @@ export const faults = [
   },
   {
     check: "unarmed request goes to the previous handler", profiles: ["discord-45", "vesktop-45"], file,
-    from: " && details.isMainFrame && isArmed(contents?.mainFrame)", to: ""
+    from: " && details.isMainFrame && isArmed(contents?.mainFrame, details.requestingUrl)", to: ""
   },
   {
     // Wrong only in the display handler, behind the permission that Discord refuses on Electron 45.
@@ -58,6 +58,11 @@ export const faults = [
   {
     check: "armed click is not usable by a frame", profiles: ["discord-45", "vesktop-45"], file,
     from: "details.isMainFrame && ", to: ""
+  },
+  {check: "armed click is not usable by another origin", profiles: early, file, from: "\n    && ours(frame.url) && ours(requester)", to: ""},
+  {
+    check: "the chosen source is captured", profiles: all, file,
+    from: "resolve(sources[index]);", to: "resolve(sources[index] && sources[(index + 1) % sources.length]);"
   },
   {check: "armed click lasts at most 5 seconds", profiles: early, file, from: "ARMED_MS = 5000", to: "ARMED_MS = 60_000"},
   {check: "armed click expires", profiles: early, file, from: " && Date.now() < armed.until", to: ""},

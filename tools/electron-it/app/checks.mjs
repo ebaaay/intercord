@@ -4,12 +4,15 @@ import {APP, OTHER} from "./hosts.mjs";
 
 // The background of page.html. Video colour conversion shifts it by up to about 20.
 const MARKER = [176, 48, 128];
+export const SECOND_COLOUR = [40, 90, 200];
 
 // How Chromium names each kind of refusal.
 const NO_PERMISSION = "NotAllowedError", NO_HANDLER = "NotSupportedError", NO_SOURCE = "AbortError";
 
 const granted = (outcome, kind) => assert.equal(outcome.kind, kind, `Expected a ${kind} track, got ${JSON.stringify(outcome)}`);
 const refused = (outcome, name) => assert.equal(outcome.error, name, `Expected ${name}, got ${JSON.stringify(outcome)}`);
+const shows = (colour, expected) => assert.ok(
+  colour.every((value, i) => Math.abs(value - expected[i]) < 32), `Wrong picture: ${colour}, expected ${expected}`);
 const ended = (states, count) => assert.deepEqual(states, Array(count).fill("ended"), "Every track must be ended");
 
 // Check names are also listed in profiles.mjs. The runner compares the two exactly.
@@ -115,11 +118,34 @@ export function createChecks(bed) {
       const outcome = await page.share(bed.SCREEN);
       granted(outcome, "video");
       if (bed.realScreen) assert.equal(outcome.surface, "monitor");
-      const colour = await page.run("bed.colour()");
-      assert.ok(colour.every((value, i) => Math.abs(value - MARKER[i]) < 32), `Wrong picture: ${colour}`);
+      shows(await page.run("bed.colour()"), MARKER);
       await reachesHost(() => page.act("raw"));
       assert.equal(standIn.stats.granted, before + 1, "The stand-in must grant one capture");
       assert.equal(standIn.stats.pickers, pickers + 1, "The stand-in must ask once");
+    },
+    async "the chosen source is captured"() {
+      const choices = [
+        {source: bed.WINDOW, colour: MARKER, captured: [true, false], surface: "browser"},
+        {source: bed.SECOND, colour: SECOND_COLOUR, captured: [false, true], surface: "browser"}
+      ];
+      if (bed.realScreen) {
+        choices.push(
+          {source: bed.REAL_WINDOW, colour: SECOND_COLOUR, captured: [false, false], surface: "window"},
+          {source: bed.SCREEN, colour: MARKER, captured: [false, false], surface: "monitor"}
+        );
+      }
+      for (const {source, colour, captured, surface} of choices) {
+        const page = await bed.open(APP);
+        const outcome = await page.share(source);
+        granted(outcome, "video");
+        assert.equal(outcome.surface, surface);
+        shows(await page.run("bed.colour()"), colour);
+        // Electron itself says which of the bed's windows it captures as a page.
+        const windows = [bed.target, bed.second];
+        assert.deepEqual(windows.map(window => window.webContents.isBeingCaptured()), captured);
+        await page.stop();
+        await bed.until(() => !windows.some(window => window.webContents.isBeingCaptured()), "Electron to release the capture");
+      }
     },
     async "scripted click does not arm"() {
       const page = await bed.open(APP);
@@ -166,6 +192,22 @@ export function createChecks(bed) {
       const page = await bed.open(APP);
       const ask = await page.frame(APP);
       await armedForPageOnly(page, () => ask("getDisplayMedia", {video: true}), {frame: true});
+    },
+    async "armed click is not usable by another origin"() {
+      const page = await bed.open(OTHER);
+      const {granted: before} = standIn.stats;
+      const {hostPicks} = bed;
+      // On Electron 45 the Discord-like host must also let the separate permission through.
+      bed.trusting = bed.adapted = true;
+      try {
+        await page.arm();
+        // The careless host allows the request, so only the picker itself can refuse it.
+        refused(await asksHost(screenRequest(true), () => page.act("raw")), NO_SOURCE);
+      } finally {
+        bed.trusting = bed.adapted = false;
+      }
+      assert.equal(standIn.stats.granted, before);
+      assert.equal(bed.hostPicks, hostPicks + (vesktop ? 1 : 0), "Wrong number of calls to the host's handler");
     },
     async "armed click lasts at most 5 seconds"() {
       assert.ok(standIn.armedMs > 0 && standIn.armedMs <= 5000, `The click stays valid for ${standIn.armedMs} ms`);
