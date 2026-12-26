@@ -282,9 +282,15 @@ ip rule delete pref 7704
 ip route add 10.213.77.2 dev icturn0 src 10.213.77.1
 # The way out for an SFU that found another route.
 ip -n intercord-sfu route add default via 10.213.77.1
-from_sfu() { ip netns exec intercord-sfu node -e "$sends_udp" "$1" 10.99.1.2 10.213.77.2; sleep 0.3; }
+from_sfu() { # TEXT, sent to a client and to the host's public address
+    for address in 10.99.1.2 10.99.1.1; do
+        ip netns exec intercord-sfu node -e "$sends_udp" "$1" "$address" 10.213.77.2
+    done
+    sleep 0.3
+}
 from_sfu sfu-guarded
 if arrived sfu-guarded client; then fail 'the firewall forwarded a packet of the SFU'; fi
+if arrived sfu-guarded host; then fail 'the SFU reached the public address of this host'; fi
 knock client-table "${as_client[@]}"
 if got client-table; then fail 'a client reached the SFU without the routing rules'; fi
 if (( ${#as_relay[@]} )); then
@@ -297,7 +303,7 @@ nft flush ruleset
 knock unguarded "${as_client[@]}"
 got unguarded || fail 'the checks above cannot fail: nobody reaches the SFU without the guards either'
 from_sfu sfu-unguarded
-arrived sfu-unguarded client || fail 'the SFU reaches no client without the guards either'
+arrived sfu-unguarded client && arrived sfu-unguarded host || fail 'the SFU reaches nobody without the guards either'
 echo 'ok: without both guards the SFU is reachable, so these checks can fail'
 
 "$turn" link-down
