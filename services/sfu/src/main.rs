@@ -30,7 +30,11 @@ fn run() -> Result<(), String> {
     use intercord_sfu::config::{Config, MAX_FILE};
     use intercord_sfu::server::{Server, listen};
 
-    let mut arguments = std::env::args_os().skip(1);
+    // Tests run everything as one user. Nobody else has a reason to.
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    let testing = arguments
+        .next_if(|argument| argument == "--same-user-for-tests")
+        .is_some();
     let (Some(path), None) = (arguments.next(), arguments.next()) else {
         return Err("usage: intercord-sfu CONFIG".into());
     };
@@ -39,6 +43,14 @@ fn run() -> Result<(), String> {
         .and_then(|file| file.take(MAX_FILE).read_to_end(&mut json))
         .map_err(|error| format!("cannot read the configuration: {}", error.kind()))?;
     let config = Config::parse(&json).map_err(|why| format!("invalid configuration: {why}"))?;
+
+    if !testing && config.gateway_uid == rustix::process::geteuid().as_raw() {
+        return Err(
+            "refusing to run as the gateway's user, because this service could then read \
+             the gateway's secrets. Give it a user of its own"
+                .into(),
+        );
+    }
 
     let media = UdpSocket::bind(config.media)
         .map_err(|error| format!("cannot bind the media address: {}", error.kind()))?;
@@ -53,11 +65,6 @@ fn run() -> Result<(), String> {
         config.limits,
     )
     .map_err(|error| format!("cannot start: {}", error.kind()))?;
-    if config.gateway_uid == rustix::process::geteuid().as_raw() {
-        eprintln!(
-            "sfu: warning: the gateway runs as the same user, so this service can read its secrets"
-        );
-    }
     eprintln!("sfu: ready");
     loop {
         server

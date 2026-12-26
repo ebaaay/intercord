@@ -68,6 +68,7 @@ impl Drop for Program {
 
 fn start(config: &Path) -> Program {
     let child = Command::new(env!("CARGO_BIN_EXE_intercord-sfu"))
+        .arg("--same-user-for-tests")
         .arg(config)
         .stderr(Stdio::piped())
         .stdout(Stdio::piped())
@@ -171,4 +172,23 @@ fn a_bad_configuration_stops_the_program() {
     assert!(!output.status.success());
     let log = String::from_utf8(output.stderr).unwrap();
     assert!(log.contains("invalid configuration") && !log.contains("hunter2"));
+}
+
+#[test]
+fn the_program_refuses_to_run_as_the_gateway_user() {
+    let directory = Directory::new("same-user", 0o750);
+    // A normal run of the tests writes the configuration, and then stops.
+    let (program, _, _) = run(&directory, uid());
+    drop(program);
+    let output = Command::new(env!("CARGO_BIN_EXE_intercord-sfu"))
+        .arg(directory.0.join("config.json"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.contains("refusing to run as the gateway's user"),
+        "{log}"
+    );
+    assert!(!log.contains("ready"));
 }

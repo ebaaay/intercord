@@ -97,7 +97,13 @@ mod linux {
             .parent()
             .unwrap()
             .join("intercord-sfu");
-        let program = Program(Command::new(binary).arg(&path).spawn().unwrap());
+        let program = Program(
+            Command::new(binary)
+                .arg("--same-user-for-tests")
+                .arg(&path)
+                .spawn()
+                .unwrap(),
+        );
         let stream = (0..200).find_map(|_| {
             std::thread::sleep(Duration::from_millis(25));
             Stream::connect(&socket).ok()
