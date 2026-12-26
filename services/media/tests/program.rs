@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const READY: &[u8] = br#"{"version":1,"status":"ready"}"#;
 const VERSION_1: &[u8] = br#"{"version":1}"#;
 
 fn program() -> Command {
@@ -53,7 +54,7 @@ fn frames(output: &Output) -> Vec<&[u8]> {
 #[track_caller]
 fn refused(bytes: &[u8], reason: &str) {
     let expected = format!(r#"{{"version":1,"status":"refused","reason":"{reason}"}}"#);
-    assert_eq!(frames(&send(bytes)), [expected.as_bytes()]);
+    assert_eq!(frames(&send(bytes)), [READY, expected.as_bytes()]);
 }
 
 #[test]
@@ -62,17 +63,18 @@ fn answers_with_a_description_and_the_thumbnail() {
     request.extend(frame(&with_metadata(Format::WebP, 6)));
     let output = send(&request);
     let frames = frames(&output);
-    assert_eq!(frames.len(), 2);
-    let length = frames[1].len();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0], READY);
+    let length = frames[2].len();
     assert_eq!(
-        std::str::from_utf8(frames[0]).unwrap(),
+        std::str::from_utf8(frames[1]).unwrap(),
         format!(
             "{}{}{length}}}",
             r#"{"version":1,"status":"ok","original":{"type":"image/webp","width":600,"height":800},"#,
             r#""thumbnail":{"type":"image/jpeg","width":384,"height":512},"length":"#
         )
     );
-    let image = image::load_from_memory(frames[1]).unwrap();
+    let image = image::load_from_memory(frames[2]).unwrap();
     assert_eq!((image.width(), image.height()), (384, 512));
 }
 
@@ -112,7 +114,7 @@ fn refuses_images_with_a_reason() {
 }
 
 #[test]
-fn a_cut_request_gets_no_answer() {
+fn a_cut_request_gets_no_result() {
     let whole = [frame(VERSION_1), frame(&photo(Format::Png, 8, 8))].concat();
     for length in [0, 3, 10, 19, whole.len() - 1] {
         let mut child = program().spawn().unwrap();
@@ -124,7 +126,7 @@ fn a_cut_request_gets_no_answer() {
             .unwrap();
         let output = child.wait_with_output().unwrap();
         assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, frame(READY));
     }
 }
 
@@ -151,7 +153,7 @@ fn a_silent_caller_is_dropped() {
         .read_to_end(&mut output)
         .unwrap();
     assert_eq!(child.wait().unwrap().code(), Some(3));
-    assert!(output.is_empty());
+    assert_eq!(output, frame(READY));
     assert!(started.elapsed() < Duration::from_secs(15));
     drop(input);
 }

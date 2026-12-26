@@ -167,6 +167,125 @@ fn turns_photos_upright() {
 }
 
 #[test]
+fn finds_the_orientation_in_every_form() {
+    let picture = quarters(80, 60);
+    let turned = [BLUE, RED, WHITE, GREEN];
+    let plain = |format| encode(format, &picture.clone().into(), None);
+    let jpeg = |exif: &[u8]| {
+        let data = [&b"Exif\0\0"[..], exif].concat();
+        let length = (data.len() as u16 + 2).to_be_bytes();
+        let file = plain(Format::Jpeg);
+        [&file[..2], &[0xff, 0xe1], &length, &data, &file[2..]].concat()
+    };
+    let png = |exif: &[u8], late: bool| {
+        let file = plain(Format::Png);
+        let at = if late { file.len() - 12 } else { 33 };
+        [&file[..at], &png_chunk(b"eXIf", exif), &file[at..]].concat()
+    };
+    let webp = |exif: &[u8]| {
+        let mut out = webp_extended(8, 80, 60);
+        out.extend(&plain(Format::WebP)[12..]);
+        out.extend(webp_chunk(b"EXIF", exif));
+        webp_length(out)
+    };
+    for exif in exif_forms(6) {
+        let prefixed = [&b"Exif\0\0"[..], &exif].concat();
+        for input in [
+            jpeg(&exif),
+            png(&exif, false),
+            png(&exif, true),
+            png(&prefixed, false),
+            webp(&exif),
+            webp(&prefixed),
+        ] {
+            close(&corners(&check(&input).1), &turned);
+        }
+        // A cut or senseless one changes nothing.
+        for length in 0..exif.len().min(30) {
+            let input = webp(&exif[..length]);
+            assert!(thumbnail(&input).is_ok(), "{length}");
+        }
+    }
+    for wrong in [0, 9, 262, u16::MAX] {
+        for exif in exif_forms(wrong) {
+            let (_, image) = check(&webp(&exif));
+            close(&corners(&image), &[RED, GREEN, BLUE, WHITE]);
+        }
+    }
+}
+
+#[test]
+fn reads_lossy_webp_with_transparency() {
+    // Still and animated, whether the container announces transparency or not.
+    for flags in [0, 0x10, 0x02, 0x12] {
+        let (result, image) = check(&lossy_alpha(flags, (8, 8), None));
+        assert_eq!(result.info.kind, "image/png");
+        for (x, _, pixel) in image.pixels() {
+            if x < 4 {
+                close(&[[pixel[0], pixel[1], pixel[2]]], &[[200, 30, 40]]);
+                assert_eq!(pixel[3], 255);
+            } else {
+                assert_eq!(pixel, Rgba([0; 4]));
+            }
+        }
+    }
+}
+
+#[test]
+fn puts_a_small_first_frame_in_its_place() {
+    let frame = photo(Format::WebP, 40, 30);
+    let mut out = webp_extended(2, 160, 120);
+    out.extend(webp_chunk(b"ANIM", &[0; 6]));
+    out.extend(webp_frame((100, 60), (40, 30), &frame[12..]));
+    let (result, image) = check(&webp_length(out));
+    assert_eq!((result.original.width, result.original.height), (160, 120));
+    for (x, y, pixel) in image.pixels() {
+        let inside = (100..140).contains(&x) && (60..90).contains(&y);
+        assert_eq!(pixel[3], if inside { 255 } else { 0 });
+    }
+    close(
+        &corners(&image.crop_imm(100, 60, 40, 30)),
+        &[RED, GREEN, BLUE, WHITE],
+    );
+}
+
+/// The decoder goes by the canvas alone. The image inside may have another size.
+#[test]
+fn refuses_webp_images_that_do_not_fit_their_canvas() {
+    for flags in [0, 0x10, 0x02, 0x12] {
+        for huge in [(12_000, 6_000), (16_383, 16_383), (8_000, 5_001)] {
+            let input = lossy_alpha(flags, (8, 8), Some(huge));
+            assert_eq!(thumbnail(&input).unwrap_err(), Reason::TooManyPixels);
+        }
+        for (canvas, inner) in [
+            ((8, 8), (20, 20)),
+            ((8, 8), (4, 16)),
+            ((8, 8), (7, 8)),
+            ((64, 64), (20, 20)),
+            ((8, 8), (0, 8)),
+        ] {
+            let input = lossy_alpha(flags, canvas, Some(inner));
+            assert_eq!(thumbnail(&input).unwrap_err(), Reason::CannotDecode);
+        }
+    }
+    // The same for lossless images, and for a frame that hangs over the edge.
+    let small = photo(Format::WebP, 40, 30);
+    for (at, size) in [((0, 0), (41, 30)), ((0, 0), (80, 60)), ((42, 0), (40, 30))] {
+        let mut out = webp_extended(2, 80, 60);
+        out.extend(webp_chunk(b"ANIM", &[0; 6]));
+        out.extend(webp_frame(at, size, &small[12..]));
+        let reason = thumbnail(&webp_length(out)).unwrap_err();
+        assert_eq!(reason, Reason::CannotDecode);
+    }
+    let mut out = webp_extended(0, 80, 60);
+    out.extend(&small[12..]);
+    assert_eq!(
+        thumbnail(&webp_length(out)).unwrap_err(),
+        Reason::CannotDecode
+    );
+}
+
+#[test]
 fn keeps_transparency_and_hides_nothing_behind_it() {
     for format in [Format::Png, Format::WebP] {
         for (width, height) in [(1500, 900), (700, 600), (100, 60)] {
@@ -436,6 +555,10 @@ fn the_largest_result_is_bounded() {
 
 fn small_samples() -> Vec<Vec<u8>> {
     let mut out = vec![LOSSY_WEBP.to_vec()];
+    for flags in [0x10, 0x12] {
+        out.push(lossy_alpha(flags, (8, 8), None));
+        out.push(lossy_alpha(flags, (24, 24), Some((8, 8))));
+    }
     for format in FORMATS {
         out.push(photo(format, 40, 30));
         out.push(with_metadata(format, 6));
@@ -518,6 +641,7 @@ fn large_samples() -> Vec<(&'static str, Vec<u8>)> {
             let data = [&b"Raw profile type iptc\0\0"[..], &gigabytes()].concat();
             with_png_chunk(b"zTXt", &data)
         }),
+        ("tables.webp", huffman_bomb(width, height)),
         ("overlong.png", {
             let mut out = png_header(8, 8, 8, 2);
             out.extend(png_chunk(b"IDAT", &gigabytes()));

@@ -30,9 +30,20 @@ VALID = {
     "animated.webp",
 }
 
+# Asks the decoder for far more memory than the unit allows.
+TOO_COSTLY = "tables.webp"
+READY = {"version": 1, "status": "ready"}
+
+# What PrivateDevices leaves.
+HARMLESS_DEVICES = {
+    "char", "core", "fd", "full", "hugepages", "log", "mqueue", "null", "ptmx", "pts", "random",
+    "shm", "stderr", "stdin", "stdout", "tty", "urandom", "zero",
+}
+
 # Runs in place of the program, inside the same sandbox, and tries what it must not do.
 PROBE = r"""
 import ctypes, json, os, socket, sys
+
 report = {"uid": os.getuid(), "done": []}
 def attempt(name, action):
     try:
@@ -59,7 +70,19 @@ for folder in ("/etc", "/tmp", "/dev/shm", "/usr/lib", "/"):
     attempt("write to " + folder, lambda: write(folder + "/media-probe"))
 for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
     attempt(family, lambda: socket.socket(getattr(socket, family), socket.SOCK_DGRAM))
+def write_text(path, text):
+    with open(path, "w") as file:
+        file.write(text)
+attempt("lower its OOM score", lambda: write_text("/proc/self/oom_score_adj", "0"))
+attempt("change the kernel", lambda: write_text("/proc/sys/kernel/domainname", "x"))
+attempt("read the kernel", lambda: open("/proc/meminfo").read())
+attempt("read process 1", lambda: open("/proc/1/cmdline").read())
+attempt("list /sys", lambda: os.listdir("/sys/class"))
 if report["uid"] != 0:
+    report["oom"] = open("/proc/self/oom_score_adj").read().strip()
+    names = os.listdir("/proc")
+    report["proc"] = [name for name in names if name != str(os.getpid())]
+    report["dev"] = sorted(os.listdir("/dev"))
     # Everything it can see, apart from the system libraries and what the kernel provides.
     skip = {"/dev", "/lib", "/lib64", "/proc", "/sys", "/usr/lib", "/usr/lib64", "/usr/bin"}
     report["files"] = []
@@ -86,11 +109,14 @@ def talk(data):
         client.connect(SOCKET)
         try:
             client.sendall(data)
-        except BrokenPipeError:
+        except (BrokenPipeError, ConnectionResetError):
             pass
         answer = b""
-        while part := client.recv(65536):
-            answer += part
+        try:
+            while part := client.recv(65536):
+                answer += part
+        except ConnectionResetError:
+            pass
     return answer
 
 
@@ -104,8 +130,16 @@ def frames(answer):
 
 
 def ask(image):
-    out = frames(talk(frame(HEADER) + frame(image)))
-    assert out, "the unit sent no answer"
+    """Returns None if the unit accepted the request and then gave no result."""
+    for _ in range(100):
+        out = frames(talk(frame(HEADER) + frame(image)))
+        if out:
+            break
+        # The process of the last request has not left yet, so nobody saw this one.
+        time.sleep(0.05)
+    assert json.loads(out.pop(0)) == READY
+    if not out:
+        return None
     answer = json.loads(out[0])
     if answer["status"] == "ok":
         assert len(out) == 2 and len(out[1]) == answer["length"]
@@ -160,13 +194,40 @@ def check_samples(program, folder):
         print(
             f"{sample.name:16} {sample.stat().st_size / 2**20:5.2f} MiB in, {seconds:5.2f} s, "
             f"{memory / 2**20:4.0f} MiB peak, {unit_seconds:5.2f} s in the unit, "
-            f"{answer.get('reason', answer['status'])}",
+            f"{answer.get('reason', answer['status']) if answer else 'no answer'}",
             flush=True,
         )
         assert code == 0
+        if sample.name == TOO_COSTLY:
+            assert memory > MEMORY_MAX and answer is None
+            journal = subprocess.run(
+                ["journalctl", "--no-pager", "-u", "intercord-media@*"],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            assert "oom-kill" in journal
+            # Only that request is lost.
+            assert ask((pathlib.Path(folder) / "photo.jpg").read_bytes())["status"] == "ok"
+            continue
+        assert answer
         assert memory < MEMORY_MAX * 0.95
         if sample.name in VALID:
             assert answer["status"] == "ok"
+
+
+def check_busy():
+    """A caller can tell a busy unit from a bad image."""
+    for _ in range(100):
+        first = socket.socket(socket.AF_UNIX)
+        first.settimeout(5)
+        first.connect(SOCKET)
+        if first.recv(4):
+            break
+        first.close()
+        time.sleep(0.05)
+    assert talk(frame(HEADER) + frame(b"GIF89a")) == b""
+    first.close()
+    assert ask(b"GIF89a")["reason"] == "unsupported_type"
+    print("busy: closed without a ready frame")
 
 
 def check_sandbox():
@@ -176,7 +237,8 @@ def check_sandbox():
     outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
     print("outside:", outside)
     for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
-                 "list /var", "list /home", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
+                 "list /var", "list /home", "list /sys", "read the kernel",
+                 "read process 1", "lower its OOM score", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
         assert name in outside["done"], name
     drop_in = SYSTEM / "intercord-media@.service.d"
     drop_in.mkdir()
@@ -185,10 +247,14 @@ def check_sandbox():
         f"ExecStart=\nExecStart={' '.join(probe)}\n"
     )
     run("systemctl", "daemon-reload")
+    time.sleep(1)
     inside = json.loads(talk(b""))
     print("inside:", inside)
     assert inside["uid"] != 0
     assert inside["done"] == []
+    assert inside["oom"] == "1000"
+    assert set(inside["proc"]) <= {"self", "thread-self"}
+    assert set(inside["dev"]) <= HARMLESS_DEVICES
     # systemd adds os-release. The private /tmp takes empty files only, and they vanish with it.
     allowed = {
         str(LIBRARY / "intercord-media"), str(LIBRARY / "probe.py"), "/etc/ld.so.cache",
@@ -208,6 +274,7 @@ def main():
         assert stat.S_IMODE(mode.st_mode) == 0o660 and mode.st_uid == 0, oct(mode.st_mode)
         assert ask(b"GIF89a")["reason"] == "unsupported_type"
         check_samples(program, folder)
+        check_busy()
         check_sandbox()
     except BaseException:
         subprocess.run(["journalctl", "--no-pager", "-n", "60", "-u", "intercord-media*"])

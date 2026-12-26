@@ -230,12 +230,7 @@ pub fn animate(format: Format, width: u32, height: u32, frames: [DynamicImage; 2
             let mut out = webp_extended(if clear { 0x12 } else { 2 }, width, height);
             out.extend(webp_chunk(b"ANIM", &[0; 6]));
             for frame in frames {
-                let mut data = vec![0; 6];
-                data.extend(three_bytes(width - 1));
-                data.extend(three_bytes(height - 1));
-                data.extend([100, 0, 0, 0]);
-                data.extend(&frame[12..]);
-                out.extend(webp_chunk(b"ANMF", &data));
+                out.extend(webp_frame((0, 0), (width, height), &frame[12..]));
             }
             webp_length(out)
         }
@@ -278,3 +273,123 @@ pub fn sixteen_bits(width: u32, height: u32) -> DynamicImage {
 pub const LOSSY_WEBP: &[u8] = b"RIFF\x34\0\0\0WEBPVP8 \x28\0\0\0\x90\x01\0\x9d\x01\x2a\x08\0\x08\0\
 \x02\xc0\x4c\x25\xa0\x02\x74\xba\0\x03\x98\0\xfe\xed\x4d\xde\xbb\xc5\xa5\x1a\xff\xe7\xa6\x7f\x5b\
 \x7f\x1f\xf8\xc8\0";
+
+/// A lossy WebP of 8 by 8 pixels with its own transparency: the left half is opaque.
+/// `flags` is what the container announces, `canvas` how large it claims to be, and
+/// `inner` replaces the size in the lossy image.
+pub fn lossy_alpha(flags: u8, canvas: (u32, u32), inner: Option<(u16, u16)>) -> Vec<u8> {
+    let mut image = LOSSY_WEBP[12..].to_vec();
+    if let Some((width, height)) = inner {
+        image[14..16].copy_from_slice(&width.to_le_bytes());
+        image[16..18].copy_from_slice(&height.to_le_bytes());
+    }
+    // Uncompressed, as large as the canvas claims to be.
+    let mut alpha = vec![0];
+    alpha.extend((0..canvas.0 * canvas.1).map(|at| if at % 8 < 4 { 255 } else { 0 }));
+    let image = [webp_chunk(b"ALPH", &alpha), image].concat();
+    let mut out = webp_extended(flags, canvas.0, canvas.1);
+    if flags & 2 == 0 {
+        out.extend(image);
+    } else {
+        out.extend(webp_chunk(b"ANIM", &[0; 6]));
+        out.extend(webp_frame((0, 0), canvas, &image));
+        out.extend(webp_frame((0, 0), canvas, &image));
+    }
+    webp_length(out)
+}
+
+pub fn webp_frame(at: (u32, u32), size: (u32, u32), image: &[u8]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for value in [at.0 / 2, at.1 / 2, size.0 - 1, size.1 - 1, 100] {
+        data.extend(three_bytes(value));
+    }
+    data.push(0);
+    data.extend(image);
+    webp_chunk(b"ANMF", &data)
+}
+
+/// A lossless WebP with 65,536 sets of Huffman tables, which no pixel needs. The decoder
+/// builds all of them, at about 10 KiB each.
+pub fn huffman_bomb(width: u32, height: u32) -> Vec<u8> {
+    #[derive(Default)]
+    struct Bits(Vec<u8>, usize);
+    impl Bits {
+        fn put(&mut self, value: u32, count: usize) {
+            for bit in 0..count {
+                if self.1 % 8 == 0 {
+                    self.0.push(0);
+                }
+                *self.0.last_mut().unwrap() |= ((value >> bit & 1) as u8) << (self.1 % 8);
+                self.1 += 1;
+            }
+        }
+        /// A table with one symbol, which then takes no bits.
+        fn single(&mut self, symbol: u32) {
+            self.put(0b101, 3);
+            self.put(symbol, 8);
+        }
+        /// A table with codes of 1 to 10 bits.
+        fn table(&mut self) {
+            self.put(0, 1);
+            self.put(14 - 4, 4);
+            // Lengths of the codes for the lengths, in the order of the format.
+            for symbol in [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10] {
+                let length = match symbol {
+                    1..=6 => 3,
+                    7..=10 => 4,
+                    _ => 0,
+                };
+                self.put(length, 3);
+            }
+            self.put(1, 1);
+            self.put(1, 3);
+            self.put(9, 4);
+            for length in (1..=10).chain([10]) {
+                let (code, count) = if length <= 6 {
+                    (length - 1, 3)
+                } else {
+                    (12 + length - 7, 4)
+                };
+                // Huffman codes start with their highest bit.
+                for bit in (0..count).rev() {
+                    self.put(code >> bit, 1);
+                }
+            }
+        }
+    }
+    let mut bits = Bits::default();
+    bits.put(0x2f, 8);
+    bits.put(width - 1, 14);
+    bits.put(height - 1, 14);
+    // No alpha, version 0, no transform, no color cache, but an image that picks the tables.
+    bits.put(0, 1 + 3 + 1 + 1);
+    bits.put(1, 1);
+    bits.put(7, 3);
+    bits.put(0, 1);
+    for symbol in [255, 255, 0, 0, 0] {
+        bits.single(symbol);
+    }
+    for _ in 0..65_535 * 5 {
+        bits.table();
+    }
+    for symbol in [90, 10, 20, 255, 0] {
+        bits.single(symbol);
+    }
+    bits.put(0, 32);
+    bits.put(0, 32);
+    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+    out.extend(webp_chunk(b"VP8L", &bits.0));
+    webp_length(out)
+}
+
+/// The same data in the other forms that programs write.
+pub fn exif_forms(orientation: u16) -> [Vec<u8>; 3] {
+    let plain = exif(orientation);
+    let mut long = plain.clone();
+    // The type of the second entry.
+    long[24..26].copy_from_slice(&4u16.to_le_bytes());
+    let mut big = b"MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".to_vec();
+    big.extend(orientation.to_be_bytes());
+    big.extend([0; 6]);
+    [plain, long, big]
+}

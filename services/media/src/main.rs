@@ -5,7 +5,7 @@ use intercord_media::{thumbnail, Info, Reason, Thumbnail, MAX_INPUT};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
-    process, thread,
+    panic, process, thread,
     time::Duration,
 };
 
@@ -23,6 +23,8 @@ struct Request {
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Outcome {
+    /// Sent before anything is read. Without it, nobody has seen the request.
+    Ready,
     Ok {
         original: Size,
         thumbnail: Size,
@@ -49,7 +51,7 @@ struct Response {
 
 fn main() -> process::ExitCode {
     // A panic message could quote the image. Keep only the place.
-    std::panic::set_hook(Box::new(|info| {
+    panic::set_hook(Box::new(|info| {
         if let Some(place) = info.location() {
             eprintln!("intercord-media stopped at {place}");
         }
@@ -62,16 +64,25 @@ fn main() -> process::ExitCode {
         thread::sleep(PROCESS_TIME);
         process::exit(3);
     });
-    match serve(&mut io::stdin().lock(), &mut io::stdout().lock()) {
+    match serve(&mut io::stdin().lock(), &mut io::stdout().lock(), thumbnail) {
         Ok(()) => process::ExitCode::SUCCESS,
         Err(_) => process::ExitCode::FAILURE,
     }
 }
 
 /// One request in, one answer out. Each frame starts with its length in four bytes, big endian.
-fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
+fn serve(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    thumbnail: fn(&[u8]) -> Result<Thumbnail, Reason>,
+) -> io::Result<()> {
+    answer(output, Outcome::Ready)?;
+    output.flush()?;
     let result = match read_request(input)? {
-        Some(image) => thumbnail(&image),
+        // A decoder that panics has met a broken image.
+        Some(image) => {
+            panic::catch_unwind(|| thumbnail(&image)).unwrap_or(Err(Reason::CannotDecode))
+        }
         None => Err(Reason::InvalidRequest),
     };
     let size = |info: &Info| Size {
@@ -87,8 +98,7 @@ fn serve(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
         },
         Err(reason) => Outcome::Refused { reason: *reason },
     };
-    let version = VERSION;
-    write_frame(output, &serde_json::to_vec(&Response { version, outcome })?)?;
+    answer(output, outcome)?;
     if let Ok(Thumbnail { bytes, .. }) = &result {
         write_frame(output, bytes)?;
     }
@@ -118,8 +128,30 @@ fn read_frame(input: &mut impl Read, limit: usize) -> io::Result<Option<Vec<u8>>
     Ok(Some(frame))
 }
 
+fn answer(output: &mut impl Write, outcome: Outcome) -> io::Result<()> {
+    let version = VERSION;
+    write_frame(output, &serde_json::to_vec(&Response { version, outcome })?)
+}
+
 fn write_frame(output: &mut impl Write, frame: &[u8]) -> io::Result<()> {
     let length = u32::try_from(frame.len()).map_err(io::Error::other)?;
     output.write_all(&length.to_be_bytes())?;
     output.write_all(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_in_the_decoder_is_an_answer() {
+        let mut request = Vec::new();
+        write_frame(&mut request, br#"{"version":1}"#).unwrap();
+        write_frame(&mut request, b"image").unwrap();
+        let mut output = Vec::new();
+        serve(&mut &request[..], &mut output, |_| panic!("decoder")).unwrap();
+        let output = String::from_utf8_lossy(&output);
+        assert!(output.contains(r#""status":"ready""#));
+        assert!(output.ends_with(r#""reason":"cannot_decode"}"#));
+    }
 }

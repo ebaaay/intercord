@@ -1,16 +1,20 @@
 //! Turns one untrusted image into a small, freshly encoded one. See README.md for the limits.
 #![forbid(unsafe_code)]
 
+mod exif;
+mod webp;
+
 use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
     error::LimitErrorKind,
-    imageops::FilterType,
+    imageops::{self, FilterType},
     metadata::Orientation,
-    DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader, ImageResult,
-    Limits,
+    DynamicImage, GenericImageView, ImageDecoder, ImageEncoder, ImageError, ImageFormat,
+    ImageReader, ImageResult, Limits, RgbaImage,
 };
 use serde::Serialize;
 use std::io::Cursor;
+use webp::Frame;
 
 /// The attachment limit, 8 MiB.
 pub const MAX_INPUT: usize = 8 * 1024 * 1024;
@@ -61,24 +65,39 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
         _ => return Err(Reason::UnsupportedType),
     };
 
+    let frame = match format {
+        ImageFormat::WebP => Some(webp::first_frame(input)?),
+        _ => None,
+    };
+    let file = frame.as_ref().map_or(input, |frame| &frame.file);
+
     // The decoders check the sides themselves, before they reserve memory for a row.
     let mut limits = Limits::no_limits();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_METADATA);
-    let mut reader = ImageReader::with_format(Cursor::new(input), format);
+    let mut reader = ImageReader::with_format(Cursor::new(file), format);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(refusal)?;
-    let (width, height) = decoder.dimensions();
-    if width == 0 || height == 0 {
-        return Err(Reason::CannotDecode);
-    }
-    if u64::from(width) * u64::from(height) > MAX_PIXELS || decoder.total_bytes() > MAX_DECODED {
+    fits(decoder.dimensions())?;
+    if decoder.total_bytes() > MAX_DECODED {
         return Err(Reason::TooManyPixels);
     }
-    // Broken metadata does not make the picture unusable.
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let image = DynamicImage::from_decoder(decoder).map_err(refusal)?;
+    let orientation = match &frame {
+        Some(frame) => frame.orientation,
+        None if format == ImageFormat::Png => exif::orientation(exif::in_png(input)),
+        None => exif::orientation(decoder.exif_metadata().ok().flatten().as_deref()),
+    };
+    let mut image = DynamicImage::from_decoder(decoder).map_err(refusal)?;
+    if let Some(Frame { canvas, at, .. }) = frame {
+        if canvas != image.dimensions() {
+            // The first frame of an animation may cover a part of the canvas only.
+            let mut whole = RgbaImage::new(canvas.0, canvas.1);
+            imageops::replace(&mut whole, &image.into_rgba8(), at.0.into(), at.1.into());
+            image = whole.into();
+        }
+    }
+    let (width, height) = image.dimensions();
 
     let mut small = shrink(image);
     small.apply_orientation(orientation);
@@ -103,6 +122,16 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
         },
         bytes,
     })
+}
+
+fn fits((width, height): (u32, u32)) -> Result<(), Reason> {
+    if width == 0 || height == 0 {
+        return Err(Reason::CannotDecode);
+    }
+    if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(Reason::TooManyPixels);
+    }
+    Ok(())
 }
 
 fn refusal(error: ImageError) -> Reason {
