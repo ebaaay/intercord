@@ -92,6 +92,7 @@ async function ready(route) {
         invites: { version: 1 },
         messageAttachments: { version: 1 },
         forumPagination: { version: 1 },
+        memberDirectory: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }

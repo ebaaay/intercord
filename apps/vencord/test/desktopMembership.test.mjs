@@ -705,6 +705,20 @@ test("member history pagination authenticates each page, forwards opaque cursors
     assert.deepEqual((await native.community(e, address, aliceVisit)).members.map(({ id }) => id), [alice]);
 });
 
+test("a denied message keeps the session; only a 401 ends it", async t => {
+    for (const [messageStatus, message, state] of [
+        [403, /Unexpected HTTP status 403/, { state: "active", memberId: alice }],
+        [401, /Member access revoked/, { state: "disconnected" }]
+    ]) {
+        fixture(t, { messageStatus });
+        const e = { sender: new EventEmitter() };
+        await signIn(e, aliceVisit, alice);
+        await join(e, aliceVisit, alice);
+        await assert.rejects(native.send(e, address, origin, id, "general", "hi", "n", undefined, undefined, aliceVisit), message);
+        assert.deepEqual(await native.status(e, aliceVisit), state);
+    }
+});
+
 test("member history pagination revocations disconnect once and invalid cursors never reach the network", async t => {
     for (const status of [401, 403]) {
         const { requests } = fixture(t, { historyPagination: true, historyStatus: status });

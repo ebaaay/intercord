@@ -5,7 +5,7 @@
 //! the list cannot show it again and a copy of the database lets nobody in.
 use super::{
     access::{Access, Policy},
-    chat::RateLimit,
+    chat::{exact_key, RateLimit},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     pairwise, rows,
@@ -116,9 +116,9 @@ impl Policy for InviteAccess {
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<InviteGrant, Failure>> {
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let config = ctx.store.roles(ctx.session)?;
-        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let owner = Some((owner.as_str(), owner_generation));
-        let holds = |permission| roles::has_permission(&config, actor, owner, permission);
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let owner = (owner.as_str(), owner_generation);
+        let holds = |permission| roles::holds(&config, actor, owner, permission);
         let create = holds(roles::CREATE_INSTANT_INVITE);
         let everyones = holds(roles::MANAGE_GUILD);
         let allowed = match self {
@@ -189,12 +189,7 @@ impl Store<'_> {
         let digest = InviteDigest(digest.as_slice().try_into().map_err(|_| corrupt())?);
         // The shared parser checks the fields that a join relies on.
         rows::invite(self.scope, digest, row).map_err(Error::custom)?;
-        if !row
-            .get_document("_id")
-            .is_ok_and(|key| key.iter().eq(&rows::invite_key(self.scope, digest)))
-        {
-            return Err(corrupt());
-        }
+        exact_key(row, rows::invite_key(self.scope, digest))?;
         let expires = row.get_i64("expires").map_err(|_| corrupt())?;
         let remaining = row.get_i32("remaining").map_err(|_| corrupt())?;
         if !row.contains_key("id") {

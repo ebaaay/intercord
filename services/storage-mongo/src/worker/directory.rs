@@ -1,0 +1,539 @@
+//! The member directory: roles, channels and members as one viewer may see them.
+//!
+//! The answer is split into sections, and each section has a digest of exactly
+//! what this viewer receives. The caller sends the digests that it holds and
+//! gets the sections that differ. That one exchange is the unchanged check, the
+//! delta and the paging. A digest names content and never grants anything.
+use super::{
+    access::AnyMember,
+    catalog::{can_post_forum, forum_value, listed, posts, voice_seats},
+    chat::exact_key,
+    corrupt,
+    dispatch::{member, After, Context, Feature, MemberCommand},
+    pairwise, rows,
+    session::Grant,
+    wire::{request, Digest},
+    Failure, Reply,
+};
+use crate::Store;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use intercord_storage::{
+    admission::{Member, Membership},
+    roles::{self, Channel, Config},
+};
+use mongodb::{
+    bson::{doc, Document},
+    error::{Error, Result as MongoResult},
+    sync::ClientSession,
+};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+/// Members are grouped by the first character of their key, which is random.
+const BUCKETS: usize = 64;
+const ALPHABET: &[u8; BUCKETS] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/// The head, the latest messages and the buckets.
+const SECTIONS: usize = 2 + BUCKETS;
+/// 96 bits in base64url.
+const DIGEST_CHARS: usize = 16;
+/// The digest of an empty bucket, and what a caller sends for a missing section.
+const NOTHING: &str = "AAAAAAAAAAAAAAAA";
+/// More active members than this fail. The gateway and client use the same limit.
+const MAX_LISTED: usize = 5_000;
+/// Members in one answer, in bytes of JSON. A larger list takes several calls.
+const PAGE_BYTES: usize = 512 * 1024;
+/// Joins and departures move a counter that is part of the cache key. The age
+/// limit covers the changes that move none: a first Discord ID bound through
+/// another worker, and a row that someone edits in the database by hand.
+const MAX_AGE: Duration = Duration::from_secs(60);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Directory {
+    pub session: Digest,
+    #[serde(default, deserialize_with = "known")]
+    pub known: Option<String>,
+}
+
+request!(
+    Directory,
+    "directory",
+    optional: ["known"],
+    example: { "session": "b".repeat(64), "known": NOTHING.repeat(SECTIONS) }
+);
+
+fn known<'de, D: Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    let raw = String::deserialize(input)?;
+    if raw.len() == SECTIONS * DIGEST_CHARS && raw.bytes().all(|b| ALPHABET.contains(&b)) {
+        Ok(Some(raw))
+    } else {
+        Err(D::Error::custom("invalid directory digests"))
+    }
+}
+
+struct Person {
+    id: String,
+    discord_id: Option<String>,
+    generation: i64,
+}
+
+/// The member sections for one role revision. They do not depend on the viewer
+/// except for the generations, which only some viewers receive.
+struct Buckets {
+    revision: i64,
+    digests: Vec<String>,
+    members: Vec<Vec<Value>>,
+    bytes: Vec<usize>,
+}
+
+/// The active members at one point in the community's history.
+struct Roster {
+    joins: i64,
+    departures: i64,
+    read: Instant,
+    people: Vec<Person>,
+}
+
+/// What the worker remembers between directory reads, kept only after the
+/// transaction that read it has committed. Each transaction reads the counters
+/// again, so a join, departure, role change or message is never missed, also
+/// from another worker. `MAX_AGE` names the changes that can show up late.
+#[derive(Clone, Default)]
+pub(super) struct Cache {
+    roster: Option<Rc<Roster>>,
+    /// Without and with generations.
+    buckets: [Option<Rc<Buckets>>; 2],
+    /// Every accepted message moves this counter.
+    messages: i64,
+    latest: HashMap<String, i64>,
+}
+
+impl Cache {
+    /// Sign-in can add a Discord ID to an older member row. No counter moves
+    /// then, so this clears the cache of the worker that handled the sign-in.
+    pub(super) fn bound(&mut self, grant: &Grant) {
+        let (member, discord_id) = (&grant.member, grant.discord_id.as_deref());
+        let stale = self.roster.as_ref().is_some_and(|roster| {
+            roster
+                .people
+                .iter()
+                .any(|person| person.id == *member && person.discord_id.as_deref() != discord_id)
+        });
+        if stale && discord_id.is_some() {
+            *self = Self::default();
+        }
+    }
+}
+
+fn bucket(member: &str) -> MongoResult<usize> {
+    let first = member.as_bytes().get(2).ok_or_else(corrupt)?;
+    ALPHABET
+        .iter()
+        .position(|letter| letter == first)
+        .ok_or_else(corrupt)
+}
+
+impl Store<'_> {
+    /// The digest and size of one section. The scope is part of it, so that two
+    /// communities with the same rows never have the same digests.
+    fn section(&self, name: &str, content: &impl Serialize) -> MongoResult<(String, usize)> {
+        let scope = (self.scope.origin, self.scope.community_id, name);
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(&scope).map_err(|_| corrupt())?);
+        let body = serde_json::to_vec(content).map_err(|_| corrupt())?;
+        hash.update(&body);
+        let mut digest = URL_SAFE_NO_PAD.encode(hash.finalize());
+        digest.truncate(DIGEST_CHARS);
+        if digest == NOTHING {
+            return Err(corrupt());
+        }
+        Ok((digest, body.len()))
+    }
+
+    fn active_people(&self, session: &mut ClientSession) -> MongoResult<Vec<Person>> {
+        // A range over the whole key uses the `_id` index. A filter on its
+        // inner fields would read every row of every community.
+        let bound = |member: &str| {
+            let mut key = rows::key(self.scope);
+            key.insert("member", member);
+            key
+        };
+        let mut cursor = self
+            .db
+            .collection::<Document>("members")
+            .find(doc! {"_id":{"$gte":bound("m_"),"$lt":bound("m`")}, "active":true})
+            .sort(doc! {"_id":1})
+            .limit(MAX_LISTED as i64 + 1)
+            .session(&mut *session)
+            .run()?;
+        let mut people = Vec::new();
+        for row in cursor.iter(session) {
+            let row = row?;
+            let id = row
+                .get_document("_id")
+                .and_then(|key| key.get_str("member"))
+                .map_err(|_| corrupt())?;
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            exact_key(&row, rows::member_key(member))?;
+            let Membership::Active { generation, .. } =
+                rows::membership(member, Some(&row)).map_err(Error::custom)?
+            else {
+                return Err(corrupt());
+            };
+            if !pairwise(id) || people.len() >= MAX_LISTED {
+                return Err(corrupt());
+            }
+            people.push(Person {
+                id: id.to_owned(),
+                discord_id: rows::discord_id(&row).map_err(Error::custom)?,
+                generation,
+            });
+        }
+        Ok(people)
+    }
+
+    fn roster_now(
+        &self,
+        session: &mut ClientSession,
+        cache: &mut Cache,
+        departures: i64,
+    ) -> MongoResult<Rc<Roster>> {
+        let policy = self
+            .read(session, "policies", rows::key(self.scope))?
+            .ok_or_else(corrupt)?;
+        let (_, joins) = rows::policy(self.scope, &policy).map_err(Error::custom)?;
+        if let Some(roster) = &cache.roster {
+            if roster.joins == joins
+                && roster.departures == departures
+                && roster.read.elapsed() < MAX_AGE
+            {
+                return Ok(roster.clone());
+            }
+        }
+        let read = Instant::now();
+        let roster = Rc::new(Roster {
+            joins,
+            departures,
+            read,
+            people: self.active_people(session)?,
+        });
+        cache.roster = Some(roster.clone());
+        cache.buckets = [None, None];
+        Ok(roster)
+    }
+
+    fn buckets(&self, roster: &Roster, config: &Config, generations: bool) -> MongoResult<Buckets> {
+        let positions: HashMap<&str, u16> = config
+            .roles
+            .iter()
+            .map(|role| (role.id.as_str(), role.position))
+            .collect();
+        let assigned: HashMap<(&str, i64), &[String]> = config
+            .assignments
+            .iter()
+            .map(|entry| {
+                let member = (entry.member.as_str(), entry.generation);
+                (member, entry.role_ids.as_slice())
+            })
+            .collect();
+        let mut members = vec![Vec::new(); BUCKETS];
+        for person in &roster.people {
+            let mut held: Vec<&str> = assigned
+                .get(&(person.id.as_str(), person.generation))
+                .map(|ids| ids.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            // The stored order means nothing, so it must not change a digest.
+            held.sort_by_key(|id| std::cmp::Reverse(positions.get(id)));
+            let mut row = json!({"id": person.id, "roleIds": held});
+            if let Some(discord_id) = &person.discord_id {
+                row["discordId"] = json!(discord_id);
+            }
+            if generations {
+                row["generation"] = json!(person.generation);
+            }
+            members[bucket(&person.id)?].push(row);
+        }
+        let mut digests = Vec::with_capacity(BUCKETS);
+        let mut bytes = Vec::with_capacity(BUCKETS);
+        for (index, rows) in members.iter().enumerate() {
+            if rows.is_empty() {
+                digests.push(NOTHING.to_owned());
+                bytes.push(0);
+            } else {
+                let (digest, size) = self.section(&format!("members.{index}"), rows)?;
+                digests.push(digest);
+                bytes.push(size);
+            }
+        }
+        Ok(Buckets {
+            revision: config.revision,
+            digests,
+            members,
+            bytes,
+        })
+    }
+
+    /// Newest message per channel. Only channels that this viewer may read are
+    /// passed in, and the counter itself is never sent: it also moves for
+    /// channels that the viewer cannot see.
+    fn latest_messages(
+        &self,
+        session: &mut ClientSession,
+        cache: &mut Cache,
+        messages: i64,
+        channels: &[&Channel],
+    ) -> MongoResult<Value> {
+        if cache.messages != messages {
+            cache.latest.clear();
+            cache.messages = messages;
+        }
+        let mut latest = json!({});
+        for channel in channels {
+            if !matches!(channel.kind.as_str(), "text" | "announcement") {
+                continue;
+            }
+            let seq = match cache.latest.get(&channel.id) {
+                Some(seq) => *seq,
+                None => {
+                    let seq = self.channel_latest(session, &channel.id)?;
+                    cache.latest.insert(channel.id.clone(), seq);
+                    seq
+                }
+            };
+            if seq > 0 {
+                latest[&channel.id] = json!(format!("msg-{seq}"));
+            }
+        }
+        Ok(latest)
+    }
+}
+
+/// Whether a viewer sees a category that shows them no channel. Discord does
+/// this for people who manage channels, if they may see the category itself.
+fn sees_empty(config: &Config, grant: &Grant, owner: (&str, i64), category: &Channel) -> bool {
+    let viewer = Some((grant.member.as_str(), grant.revision));
+    roles::holds(
+        config,
+        (&grant.member, grant.revision),
+        owner,
+        roles::MANAGE_CHANNELS,
+    ) && roles::permissions(
+        config,
+        viewer,
+        Some(owner.0),
+        &category.id,
+        roles::Action::History,
+    )
+    .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
+}
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[member::<Directory>()],
+    collections: &[],
+};
+
+/// Every active member may ask. The answer holds only what they may see.
+impl MemberCommand for Directory {
+    type Input = Self;
+    type Policy = AnyMember;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> AnyMember {
+        AnyMember
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let mut cache = ctx.directory_cache.clone();
+        let nothing = NOTHING.repeat(SECTIONS);
+        let known = input.known.as_deref().unwrap_or(&nothing);
+        let reply = directory_response(ctx, known, &mut cache)?;
+        ctx.after = After::KeepDirectory(cache);
+        Ok(Ok(reply))
+    }
+}
+
+fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> MongoResult<Value> {
+    let (store, grant) = (ctx.store, ctx.actor);
+    let session = &mut *ctx.session;
+    let config = store.roles(session)?;
+    let (owner, owner_generation) = store.ownership_binding(session)?;
+    let (messages, departures) = store.counters(session)?;
+    let bound = (owner.as_str(), owner_generation);
+    let viewer = Some((grant.member.as_str(), grant.revision));
+    let moderate = roles::can_moderate(&config, viewer, Some(bound));
+    let kick = roles::holds(
+        &config,
+        (&grant.member, grant.revision),
+        bound,
+        roles::KICK_MEMBERS,
+    );
+    // The worker accepts role and channel changes from the owner only. Widen
+    // these two together with that rule, never before it.
+    let owns = viewer == Some(bound);
+
+    let mut channels = config
+        .channels
+        .iter()
+        .filter(|channel| {
+            if channel.kind != "category" {
+                return listed(&config, grant, &owner, channel);
+            }
+            sees_empty(&config, grant, bound, channel)
+                || config.channels.iter().any(|child| {
+                    child.parent_id.as_deref() == Some(channel.id.as_str())
+                        && listed(&config, grant, &owner, child)
+                })
+        })
+        .collect::<Vec<_>>();
+    // The order is all a viewer needs. Positions would show the gaps that
+    // hidden channels leave.
+    channels.sort_by_key(|channel| channel.position);
+    let mut head = json!({
+        "owner": owner,
+        "can": {"manageRoles": owns, "manageChannels": owns, "moderate": moderate, "kick": kick},
+        "roles": config.roles.iter().map(|role| {
+            let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
+                "color": role.color, "hoist": role.hoist});
+            if owns {
+                value["permissions"] = json!(role.permissions.to_string());
+            }
+            value
+        }).collect::<Vec<_>>(),
+        "channels": channels.iter()
+            .map(|channel| directory_channel(&config, grant, &owner, moderate, channel))
+            .collect::<MongoResult<Vec<_>>>()?,
+    });
+    if owns {
+        // Needed to save a change. For others it would reveal hidden changes.
+        head["revision"] = json!(config.revision);
+    }
+    let latest = store.latest_messages(session, cache, messages, &channels)?;
+
+    let roster = store.roster_now(session, cache, departures)?;
+    let generations = owns || moderate || kick;
+    let slot = &mut cache.buckets[usize::from(generations)];
+    let buckets = match slot {
+        Some(buckets) if buckets.revision == config.revision => buckets.clone(),
+        _ => {
+            let fresh = Rc::new(store.buckets(&roster, &config, generations)?);
+            *slot = Some(fresh.clone());
+            fresh
+        }
+    };
+
+    let mut digests = store.section("head", &head)?.0 + &store.section("latest", &latest)?.0;
+    digests.extend(buckets.digests.iter().map(String::as_str));
+    if digests == known {
+        return Ok(json!({"ok": true, "version": 1, "unchanged": true}));
+    }
+    let differs = |section: usize| {
+        let at = section * DIGEST_CHARS..(section + 1) * DIGEST_CHARS;
+        digests[at.clone()] != known[at]
+    };
+    let mut reply = json!({"ok": true, "version": 1, "digests": digests});
+    if differs(0) {
+        reply["head"] = head;
+    }
+    if differs(1) {
+        reply["latest"] = latest;
+    }
+    let mut size = 0;
+    let mut pages = Vec::new();
+    for (index, members) in buckets.members.iter().enumerate() {
+        // An empty section needs no page: its digest already says so.
+        if members.is_empty() || !differs(2 + index) {
+            continue;
+        }
+        if !pages.is_empty() && size + buckets.bytes[index] > PAGE_BYTES {
+            break;
+        }
+        size += buckets.bytes[index];
+        pages.push(json!({"index": index, "members": members}));
+    }
+    reply["buckets"] = json!(pages);
+    Ok(reply)
+}
+
+fn directory_channel(
+    config: &Config,
+    grant: &Grant,
+    owner: &str,
+    moderate: bool,
+    channel: &Channel,
+) -> MongoResult<Value> {
+    let mut value = json!({"id": channel.id, "name": channel.name, "type": channel.kind});
+    if channel.kind == "category" {
+        return Ok(value);
+    }
+    value["categoryId"] = json!(channel.parent_id);
+    value["topic"] = json!(channel.topic);
+    value["slowmode"] = json!(channel.slowmode_seconds);
+    match channel.kind.as_str() {
+        "voice" => {
+            let (connect, speak) =
+                voice_seats(config, grant, owner, &channel.id).ok_or_else(corrupt)?;
+            value["canConnect"] = json!(connect);
+            value["canSpeak"] = json!(speak);
+        }
+        "forum" => {
+            let forum = channel.forum.as_ref().ok_or_else(corrupt)?;
+            value["canPost"] = json!(can_post_forum(config, grant, owner, &channel.id));
+            value["canModerate"] = json!(moderate);
+            value["forum"] = forum_value(forum);
+        }
+        _ => {
+            value["canSend"] = json!(posts(config, grant, owner, channel));
+        }
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_digests_have_one_exact_form() {
+        let read = |known: Value| {
+            serde_json::from_value::<Directory>(json!({"session": "b".repeat(64), "known": known}))
+                .map(|command| command.known)
+        };
+        let good = NOTHING.repeat(SECTIONS);
+        assert_eq!(good.len(), 1056);
+        assert_eq!(read(json!(good)).unwrap(), Some(good.clone()));
+        for bad in [
+            Value::Null,
+            json!(""),
+            json!(good[1..]),
+            json!(format!("{good}A")),
+            json!(format!("{}=", &good[1..])),
+            json!(format!("{}\u{e9}", &good[2..])),
+            json!([good]),
+        ] {
+            assert!(read(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn members_are_grouped_by_the_first_character_of_their_key() {
+        for (index, letter) in ALPHABET.iter().enumerate() {
+            let id = format!("m_{}{}", *letter as char, "a".repeat(42));
+            assert_eq!(bucket(&id).unwrap(), index);
+        }
+        assert!(bucket("m_").is_err());
+        assert!(bucket("m_.").is_err());
+    }
+}
