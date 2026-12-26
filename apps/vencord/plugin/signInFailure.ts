@@ -12,14 +12,14 @@ export class SignInFailure extends Error {
 
 export const failureText: Record<FailureReason, [title: string, detail: string]> = {
     cancelled: ["Sign-in cancelled", "This community did not learn which account you use. Choose Check again when you want to start over."],
-    timeout: ["Sign-in took too long", "You have two minutes from starting to approving in your browser. Choose Check again to get a new code. " +
+    timeout: ["Sign-in took too long", "The two minutes for approving in your browser ran out, or a question in the app wasn't answered within a minute. Choose Check again to get a new code. " +
         "If no browser page opened, check your default browser first."],
-    unreachable: ["Couldn't reach the sign-in service", "Check your internet connection, then choose Check again. If other sites work, the " +
-        "service may be down, so try again later."],
+    unreachable: ["Couldn't reach the sign-in service", "If you had already approved in your browser, that didn't arrive here. " +
+        "Check your internet connection, then choose Check again. If other sites work, the service may be down, so try again later."],
     browser: ["Couldn't open your browser", "Set a default browser on this computer, then choose Check again to get a new code."],
-    // The service gives one answer for all three.
-    refused: ["Sign-in wasn't approved", "It was cancelled in the browser, or the code ran out or was already used. The service doesn't say " +
-        "which. Choose Check again to get a new code."],
+    // The service gives one answer for all of these.
+    refused: ["Sign-in wasn't approved", "It was cancelled in the browser, the code ran out or was already used, or the service restarted. It " +
+        "doesn't say which. Choose Check again to get a new code."],
     unlisted: ["Couldn't start sign-in", "The sign-in service refused to start one for this community. The community may not be registered " +
         "with it yet. Ask its operator."],
     account: ["Different account not used", "This community did not learn which account you use. In your browser, sign in to Discord with the account " +
