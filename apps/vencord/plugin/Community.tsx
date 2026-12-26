@@ -27,6 +27,7 @@ import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
 import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
+import { matchesSearch } from "./transcriptSearch";
 import {
     changeDraft, changeDraftAttachments, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
     uploadDraftAttachments, type ChannelDrafts, type Draft, type DraftAttachment, type DraftChange, type SendDraft
@@ -405,9 +406,9 @@ function Transcript({ ids, record, messages, channel, people, filter, authorId, 
     const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
     const [openGallery, setOpenGallery] = useState<string>();
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
-    const needle = filter.trim().toLocaleLowerCase();
+    const needle = filter.trim();
     const visible = authorId ? messages.filter(m => m.authorId === authorId)
-        : needle ? messages.filter(m => [m.content, authors.get(m.authorId)?.name].some(s => s?.toLocaleLowerCase().includes(needle)))
+        : needle ? messages.filter(m => matchesSearch(needle, m.content, authors.get(m.authorId)?.name))
             : messages;
 
     useLayoutEffect(() => {
