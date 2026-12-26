@@ -6,11 +6,16 @@
 //! and learns what became of the messages it still shows, however long it was
 //! away. The rows never hold content or an author.
 use super::{
-    chat::{exact_key, Message, MessageId, BURST_MS, BURST_WRITES},
+    attachment,
+    chat::{exact_key, rate_limit, Message, MessageId, RateLimit, BURST_MS, BURST_WRITES},
     corrupt, ClientSession, DateTime, Document, MongoResult, Store,
 };
-use mongodb::bson::{doc, Bson};
-use std::collections::{BTreeMap, BTreeSet};
+use mongodb::bson::{doc, oid::ObjectId, Bson};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 const CHANGES: &str = "message_changes";
 const LIMITS: &str = "message_limits";
@@ -20,6 +25,51 @@ const MAX_CHANGES: usize = 100;
 const MAX_CHANGED_BYTES: usize = 256 * 1024;
 /// The longest slowmode a channel can have.
 const MAX_SLOWMODE_MS: i64 = 21_600_000;
+
+/// A place in a channel's log: `0` for its start, or `8.` and the random mark of
+/// change 8. After a restore the same number can belong to another change, and
+/// the mark tells them apart. Clients pass it back unread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Marker {
+    change: i64,
+    mark: Option<ObjectId>,
+}
+
+impl fmt::Display for Marker {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.mark {
+            None => write!(formatter, "0"),
+            Some(mark) => write!(formatter, "{}.{mark}", self.change),
+        }
+    }
+}
+
+impl Serialize for Marker {
+    fn serialize<S: Serializer>(&self, output: S) -> Result<S::Ok, S::Error> {
+        output.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Marker {
+    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        const START: Marker = Marker {
+            change: 0,
+            mark: None,
+        };
+        let raw = String::deserialize(input)?;
+        let marker = raw.split_once('.').and_then(|(change, mark)| {
+            Some(Self {
+                change: change.parse().ok().filter(|change| *change > 0)?,
+                mark: Some(ObjectId::parse_str(mark).ok()?),
+            })
+        });
+        // One spelling only.
+        marker
+            .or(Some(START))
+            .filter(|marker| marker.to_string() == raw)
+            .ok_or_else(|| D::Error::custom("invalid change marker"))
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Change {
@@ -66,18 +116,28 @@ fn times(row: &Document, name: &str) -> MongoResult<Vec<DateTime>> {
 }
 
 /// The newest ten are enough for the burst limit, and the newest for slowmode.
-fn remember(times: &mut Vec<DateTime>, time: DateTime) {
+/// A time further ahead of `now` than any limit lasts comes from a wrong clock.
+fn remember(times: &mut Vec<DateTime>, time: DateTime, now: DateTime) {
     times.push(time);
+    times.retain(|time| time.timestamp_millis() - now.timestamp_millis() <= BURST_MS);
     times.sort_unstable();
     let extra = times.len().saturating_sub(BURST_WRITES as usize);
     times.drain(..extra);
 }
 
-fn within(times: &[DateTime], now: DateTime, millis: i64) -> u64 {
-    let after = now.timestamp_millis() - millis;
-    let recent = times.iter().filter(|time| time.timestamp_millis() > after);
-    recent.count() as u64
+/// The times inside a limit of this length, newest first. Clocks of two workers
+/// may differ a little, but not by more than the limit itself.
+fn within(times: &[DateTime], now: DateTime, millis: i64) -> Vec<i64> {
+    let mut recent: Vec<_> = times
+        .iter()
+        .map(|time| time.timestamp_millis())
+        .filter(|time| (time - now.timestamp_millis()).abs() < millis)
+        .collect();
+    recent.sort_unstable_by(|a, b| b.cmp(a));
+    recent
 }
+
+const TENTH: usize = BURST_WRITES as usize - 1;
 
 impl Store<'_> {
     fn change_key(&self, channel: &str, change: i64) -> Document {
@@ -86,12 +146,12 @@ impl Store<'_> {
         key
     }
 
-    /// The number of the channel's last change, or zero.
+    /// The channel's last change, or the start of its log.
     pub(super) fn latest_change(
         &self,
         session: &mut ClientSession,
         channel: &str,
-    ) -> MongoResult<i64> {
+    ) -> MongoResult<Marker> {
         let bounds = doc! {"_id":{
             "$gte":self.change_key(channel, 1), "$lte":self.change_key(channel, i64::MAX)
         }};
@@ -102,18 +162,23 @@ impl Store<'_> {
             .sort(doc! {"_id":-1})
             .session(session)
             .run()?;
-        row.map_or(Ok(0), |row| Ok(self.change(&row, channel)?.0))
+        let start = Marker {
+            change: 0,
+            mark: None,
+        };
+        row.map_or(Ok(start), |row| Ok(self.change(&row, channel)?.0))
     }
 
-    /// The change's number and its message.
-    fn change(&self, row: &Document, channel: &str) -> MongoResult<(i64, i64)> {
+    /// The change and its message.
+    fn change(&self, row: &Document, channel: &str) -> MongoResult<(Marker, i64)> {
         let change = row
             .get_document("_id")
             .and_then(|key| key.get_i64("change"))
             .map_err(|_| corrupt())?;
         exact_key(row, self.change_key(channel, change))?;
         let seq = row.get_i64("seq").map_err(|_| corrupt())?;
-        if row.len() != 4
+        let mark = row.get_object_id("mark").map_err(|_| corrupt())?;
+        if row.len() != 5
             || change <= 0
             || seq <= 0
             || !matches!(row.get_str("kind"), Ok("update" | "delete"))
@@ -121,7 +186,8 @@ impl Store<'_> {
         {
             return Err(corrupt());
         }
-        Ok((change, seq))
+        let mark = Some(mark);
+        Ok((Marker { change, mark }, seq))
     }
 
     /// The caller holds the scope's write fence, so numbers follow commit order.
@@ -135,6 +201,7 @@ impl Store<'_> {
     ) -> MongoResult<()> {
         let change = self
             .latest_change(session, channel)?
+            .change
             .checked_add(1)
             .ok_or_else(corrupt)?;
         let kind = match kind {
@@ -145,7 +212,7 @@ impl Store<'_> {
             .collection::<Document>(CHANGES)
             .insert_one(
                 doc! {"_id":self.change_key(channel, change), "seq":seq, "kind":kind,
-                "createdAt":now},
+                "mark":ObjectId::new(), "createdAt":now},
             )
             .session(session)
             .run()?;
@@ -157,18 +224,27 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         channel: &str,
-        since: i64,
-        latest: i64,
+        since: Marker,
+        latest: Marker,
     ) -> MongoResult<Changes> {
         if since == latest {
             return Ok(Changes::default());
         }
-        // A number from the future comes from a database that was restored.
-        if since > latest || latest - since > MAX_CHANGES as i64 {
+        if latest.change - since.change > MAX_CHANGES as i64 {
             return Ok(Changes::reset());
         }
+        // The change that the client knows is not in this log, or is another
+        // one, after the database was restored.
+        if since.change > 0 {
+            let known = self.read(session, CHANGES, self.change_key(channel, since.change))?;
+            let known = known.map(|row| self.change(&row, channel)).transpose()?;
+            if known.is_none_or(|(marker, _)| marker != since) {
+                return Ok(Changes::reset());
+            }
+        }
         let bounds = doc! {"_id":{
-            "$gt":self.change_key(channel, since), "$lte":self.change_key(channel, latest)
+            "$gt":self.change_key(channel, since.change),
+            "$lte":self.change_key(channel, latest.change)
         }};
         let mut cursor = self
             .db
@@ -204,7 +280,7 @@ impl Store<'_> {
             .iter()
             .map(|seq| self.message_key(channel, *seq))
             .collect();
-        doc! {"_id":{"$in":keys}, "deletedAt":{"$exists":false}}
+        doc! {"_id":{"$in":keys}, "author":{"$exists":true}}
     }
 
     fn existing_messages(
@@ -309,9 +385,10 @@ impl Store<'_> {
         channel: &str,
         member: &str,
         now: DateTime,
-    ) -> MongoResult<bool> {
+    ) -> MongoResult<Option<RateLimit>> {
         let recent = self.recent(session, channel, member)?;
-        Ok(within(&recent.changes, now, BURST_MS) >= BURST_WRITES)
+        let tenth = within(&recent.changes, now, BURST_MS).get(TENTH).copied();
+        Ok(rate_limit(tenth, None, 0, now.timestamp_millis()))
     }
 
     pub(super) fn count_change(
@@ -322,7 +399,7 @@ impl Store<'_> {
         now: DateTime,
     ) -> MongoResult<()> {
         let mut recent = self.recent(session, channel, member)?;
-        remember(&mut recent.changes, now);
+        remember(&mut recent.changes, now, now);
         self.save_recent(session, channel, member, recent)
     }
 
@@ -335,48 +412,62 @@ impl Store<'_> {
         posted: DateTime,
         now: DateTime,
     ) -> MongoResult<()> {
-        if within(&[posted], now, MAX_SLOWMODE_MS) == 0 {
+        if within(&[posted], now, MAX_SLOWMODE_MS).is_empty() {
             return Ok(());
         }
         let mut recent = self.recent(session, channel, author)?;
-        remember(&mut recent.posts, posted);
+        remember(&mut recent.posts, posted, now);
         self.save_recent(session, channel, author, recent)
     }
 
-    /// Whether posts that were deleted since still use up the allowance.
-    pub(super) fn deleted_posts_limit(
+    /// The limit that one more post now would break. Posts that were deleted
+    /// since still count, together with those in `messages`.
+    pub(super) fn post_limit(
         &self,
         session: &mut ClientSession,
         channel: &str,
         author: &str,
         slowmode_seconds: u32,
         now: DateTime,
-    ) -> MongoResult<bool> {
-        let posts = self.recent(session, channel, author)?.posts;
-        if within(&posts, now, i64::from(slowmode_seconds) * 1_000) > 0 {
-            return Ok(true);
-        }
-        let deleted = within(&posts, now, BURST_MS);
-        if deleted == 0 {
-            return Ok(false);
-        }
+    ) -> MongoResult<Option<RateLimit>> {
         let mut written = self.scope_filter();
         written.insert("_id.channel", channel);
         written.insert("author", author);
-        let after = DateTime::from_millis(now.timestamp_millis() - BURST_MS);
-        written.insert("createdAt", doc! {"$gt":after});
-        let kept = self
+        let deleted = self.recent(session, channel, author)?.posts;
+        if deleted.is_empty() {
+            return self.write_limited(session, "messages", &written, slowmode_seconds, now);
+        }
+        // The newest ten decide both limits, as in `write_limited`.
+        let mut cursor = self
             .db
             .collection::<Document>("messages")
-            .count_documents(written)
-            .limit(BURST_WRITES)
-            .session(session)
+            .find(written)
+            .projection(doc! {"createdAt":1})
+            .sort(doc! {"createdAt":-1})
+            .limit(BURST_WRITES as i64)
+            .session(&mut *session)
             .run()?;
-        Ok(kept + deleted >= BURST_WRITES)
+        let mut kept = Vec::new();
+        for row in cursor.iter(session) {
+            kept.push(*row?.get_datetime("createdAt").map_err(|_| corrupt())?);
+        }
+        let slowmode = i64::from(slowmode_seconds) * 1_000;
+        let mut burst = within(&deleted, now, BURST_MS);
+        let mut last = within(&deleted, now, slowmode);
+        // `rate_limit` alone judges the rows that are still there.
+        burst.extend(kept.iter().map(|time| time.timestamp_millis()));
+        last.extend(kept.iter().map(|time| time.timestamp_millis()));
+        burst.sort_unstable_by(|a, b| b.cmp(a));
+        let last = last.into_iter().max();
+        let now = now.timestamp_millis();
+        let tenth = burst.get(TENTH).copied();
+        Ok(rate_limit(tenth, last, slowmode_seconds, now))
     }
 
     /// Withdraw the files of a deleted message, except those that another
-    /// message of the same author still shows.
+    /// message of the same author still shows. Erase what the rows say about
+    /// them. A file in object storage keeps its digest, size and owner until a
+    /// clean-up has removed the object.
     pub(super) fn withdraw_files(
         &self,
         session: &mut ClientSession,
@@ -394,6 +485,7 @@ impl Store<'_> {
         let mut using = self.scope_filter();
         using.insert("_id.channel", channel);
         using.insert("author", &message.author_id);
+        using.insert("attachments", doc! {"$exists":true});
         let ids: Vec<_> = files.iter().map(|id| Bson::from(*id)).collect();
         using.insert("attachments.id", doc! {"$in":ids});
         let mut cursor = self
@@ -408,15 +500,40 @@ impl Store<'_> {
                 files.remove(file.id.as_str());
             }
         }
-        let keys: Vec<_> = files
-            .into_iter()
-            .map(|id| super::attachment::key(self, id))
-            .collect();
-        self.db
-            .collection::<Document>("attachments")
-            .update_many(doc! {"_id":{"$in":keys}}, doc! {"$set":{"revoked":true}})
-            .session(session)
-            .run()?;
+        let attachments = self.db.collection::<Document>("attachments");
+        for id in files {
+            let key = attachment::key(self, id);
+            let Some(row) = attachments
+                .find_one(doc! {"_id":&key})
+                .projection(doc! {"nonce":1, "storage":1})
+                .session(&mut *session)
+                .run()?
+            else {
+                continue;
+            };
+            let mut erased = doc! {"data":"", "filename":"", "contentType":"", "nonce":""};
+            if !row.contains_key("storage") {
+                erased.extend(
+                    doc! {"author":"", "channel":"", "size":"", "sha256":"", "createdAt":""},
+                );
+            }
+            attachments
+                .update_one(
+                    doc! {"_id":&key},
+                    doc! {"$set":{"revoked":true}, "$unset":erased},
+                )
+                .session(&mut *session)
+                .run()?;
+            // The upload's receipt has a hash of the whole request.
+            if let Ok(nonce) = row.get_str("nonce") {
+                let receipt = attachment::nonce_key(self, &message.author_id, nonce);
+                self.db
+                    .collection::<Document>("attachment_nonces")
+                    .delete_one(doc! {"_id":receipt})
+                    .session(&mut *session)
+                    .run()?;
+            }
+        }
         Ok(())
     }
 }
@@ -429,14 +546,54 @@ mod tests {
     fn only_the_newest_ten_times_are_kept() {
         let mut kept = vec![];
         for millis in [50, 10, 90, 20, 80, 30, 70, 40, 60, 100, 5, 110] {
-            remember(&mut kept, DateTime::from_millis(millis));
+            remember(
+                &mut kept,
+                DateTime::from_millis(millis),
+                DateTime::from_millis(110),
+            );
         }
         let millis: Vec<_> = kept.iter().map(|time| time.timestamp_millis()).collect();
         assert_eq!(millis, [20, 30, 40, 50, 60, 70, 80, 90, 100, 110]);
         // The edge itself is outside.
-        assert_eq!(within(&kept, DateTime::from_millis(110), 10), 1);
-        assert_eq!(within(&kept, DateTime::from_millis(110), 11), 2);
-        assert_eq!(within(&kept, DateTime::from_millis(110), 0), 0);
+        let now = DateTime::from_millis(110);
+        assert_eq!(within(&kept, now, 10), [110]);
+        assert_eq!(within(&kept, now, 11), [110, 100]);
+        assert!(within(&kept, now, 0).is_empty());
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_neither_keeps_nor_hides_a_limit() {
+        let hour = DateTime::from_millis(3_600_000);
+        let mut times = vec![hour; 10];
+        let now = DateTime::from_millis(1_000);
+        assert!(within(&times, now, BURST_MS).is_empty());
+        // The next change drops them, so that it is counted itself.
+        remember(&mut times, now, now);
+        assert_eq!(times, [now]);
+    }
+
+    #[test]
+    fn markers_have_one_spelling() {
+        let parse = |raw: &str| serde_json::from_value::<Marker>(serde_json::json!(raw)).ok();
+        let good = format!("8.{}", "0a".repeat(12));
+        for raw in ["0", &good] {
+            assert_eq!(parse(raw).unwrap().to_string(), raw);
+        }
+        for bad in [
+            "",
+            "8",
+            "00",
+            "0.",
+            "-1",
+            "8.",
+            "8.zz",
+            &format!("0.{}", "0a".repeat(12)),
+            &format!("08.{}", "0a".repeat(12)),
+            &format!("8.{}", "0A".repeat(12)),
+            &format!("8.{}", "0a".repeat(11)),
+        ] {
+            assert!(parse(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

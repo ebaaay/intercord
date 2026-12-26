@@ -5,8 +5,9 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
+import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
 
 export const TIMEOUT_MS = 5000;
 
@@ -46,9 +47,28 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
+// A refused write says how long to wait. Read no more than that needs.
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    let doc: unknown;
+    try {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of response) {
+            size += chunk.length;
+            if (size > 1024) throw new Error();
+            chunks.push(chunk);
+        }
+        doc = JSON.parse(Buffer.concat(chunks).toString());
+    } catch {
+        // The header alone may still answer.
+    }
+    const limit = parseRateLimit(doc, response.headers["retry-after"]);
+    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
+}
+
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
-        const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
+        const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
@@ -57,12 +77,20 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                 response.resume();
                 return;
             }
+            // Only the host limits a member's writes. A busy sign-in service gets
+            // no credential, and counts as unavailable below.
+            if (member && token && response.statusCode === 429) {
+                void limitedResponse(response).then(reject);
+                return;
+            }
             if (response.statusCode !== 200) {
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
                         member && response.statusCode === 413 ? TooLargeResponse :
                             member && response.statusCode === 422 ? InvalidResponse :
-                                member && response.statusCode === 409 ? NonceConflict : Error;
+                                member && response.statusCode === 409 ? NonceConflict :
+                                    member && response.statusCode === 400 ? BadRequestResponse :
+                                        response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }

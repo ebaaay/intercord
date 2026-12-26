@@ -2,6 +2,7 @@
 use super::{
     access::{Access, Policy},
     chat,
+    chat_commands::history_before,
     dispatch::{member, Context, Feature, MemberCommand},
     forum,
     schema::collection,
@@ -77,6 +78,22 @@ request!(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct ForumThreadPage {
+    pub session: Digest,
+    pub thread: String,
+    #[serde(default, deserialize_with = "history_before")]
+    pub before: Option<i64>,
+}
+
+request!(
+    ForumThreadPage,
+    "forum_thread_page",
+    optional: ["before"],
+    example: { "session": "b".repeat(64), "thread": "thread-1", "before": 50 }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ForumReply {
     pub session: Digest,
     pub thread: String,
@@ -128,9 +145,11 @@ pub(super) const FEATURE: Feature = Feature {
         member::<ForumPost>(),
         member::<ForumReply>(),
         member::<ForumThread>(),
+        member::<ForumThreadPage>(),
         member::<ForumUpdate>(),
     ],
     collections: &[
+        // Threads are read as a range of whole keys, which the `_id` index serves.
         collection("forum_messages"),
         collection("forum_nonces"),
         collection("forum_threads"),
@@ -391,6 +410,35 @@ impl MemberCommand for ForumThread {
         (_, thread): (ForumGrant, forum::ThreadRow),
     ) -> MongoResult<Reply> {
         ctx.store.forum_thread(ctx.session, &thread)
+    }
+}
+
+impl MemberCommand for ForumThreadPage {
+    type Input = Self;
+    type Policy = ForumPostAccess;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !forum::valid_thread_id(&self.thread) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> ForumPostAccess {
+        ForumPostAccess {
+            thread: input.thread.clone(),
+            write: false,
+            moderate: false,
+        }
+    }
+
+    fn run(
+        input: &Self,
+        ctx: &mut Context<'_>,
+        (_, thread): (ForumGrant, forum::ThreadRow),
+    ) -> MongoResult<Reply> {
+        ctx.store
+            .forum_thread_page(ctx.session, &thread, input.before)
     }
 }
 

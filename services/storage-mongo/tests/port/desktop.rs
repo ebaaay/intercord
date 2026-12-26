@@ -1,6 +1,6 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Fixture};
+use super::{persisted, Fixture, ORIGIN};
 use std::{
     env,
     io::{Read, Write},
@@ -14,16 +14,18 @@ use std::{
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port");
 
+#[path = "sign_in.rs"]
+mod sign_in;
 #[path = "supervisor.rs"]
 mod supervisor;
 
-struct Service {
+pub(super) struct Service {
     child: Child,
     output: UnixStream,
 }
 
 impl Service {
-    fn start(mut command: Command, home: &Path) -> Self {
+    pub(super) fn start(mut command: Command, home: &Path) -> Self {
         let (output, writer) = UnixStream::pair().unwrap();
         // The re-executed test runner writes its own status to stdout.
         if command.get_program() == "node" {
@@ -41,11 +43,11 @@ impl Service {
         Self { child, output }
     }
 
-    fn send(&mut self, line: &str) {
+    pub(super) fn send(&mut self, line: &str) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{line}").expect("control pipe failed");
     }
 
-    fn expect(&mut self, message: &str, seconds: u64) {
+    pub(super) fn expect(&mut self, message: &str, seconds: u64) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         for expected in message.bytes() {
             assert!(
@@ -92,7 +94,7 @@ impl Service {
         false
     }
 
-    fn finish(mut self) {
+    pub(super) fn finish(mut self) {
         assert!(self.shutdown(), "service shutdown failed");
     }
 }
@@ -151,7 +153,12 @@ fn forced_cleanup() {
     service.finish();
 }
 
-fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+/// The real gateway with the real worker, and the port it listens on.
+pub(super) fn gateway(host: &Fixture) -> (Service, u16) {
+    gateway_at(host, ORIGIN, "https://id.intercord.test")
+}
+
+fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
     let mut cmd = runner("gateway");
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
@@ -159,14 +166,24 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
             "INTERCORD_MEMBER_STORE",
             env!("CARGO_BIN_EXE_intercord-mongo"),
         )
-        .env("INTERCORD_ID_ISSUER", "https://id.intercord.test")
+        .env("INTERCORD_ID_ISSUER", issuer)
         .env("INTERCORD_ATTACHMENT_MAX_BYTES", "1048576")
         .env("INTERCORD_ATTACHMENT_MAX_FILES", "2")
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
     host.configure(&mut cmd);
+    cmd.env("INTERCORD_ORIGIN", origin);
     let mut gateway = Service::start(cmd, &host.dir);
     let port = gateway.gateway_port();
+    (gateway, port)
+}
+
+fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+    phase_at(host, desktop, name, ORIGIN, "https://id.intercord.test");
+}
+
+fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, issuer: &str) {
+    let (gateway, port) = gateway_at(host, origin, issuer);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
     desktop.expect(&format!("{name}\n"), 150);

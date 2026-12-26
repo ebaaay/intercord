@@ -15,9 +15,10 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_sequence Fields.max_sequence()
-  @max_revision Fields.max_revision()
   @page 50
   @max_changes 100
+  # The worker's marker of the last change. Only the worker reads it.
+  @marker ~r/\A[0-9a-f.]{1,64}\z/
 
   @impl true
   def dispatch(conn, config, method, {:community, "/channels/" <> path}) do
@@ -89,9 +90,9 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
           error -> {:halt, error}
         end
 
-      "since=" <> digits, {:ok, before, nil} ->
-        if Regex.match?(~r/\A(0|[1-9][0-9]{0,15})\z/, digits) and String.to_integer(digits) <= @max_revision,
-          do: {:cont, {:ok, before, String.to_integer(digits)}},
+      "since=" <> marker, {:ok, before, nil} ->
+        if marker =~ @marker,
+          do: {:cont, {:ok, before, marker}},
           else: {:halt, {:error, :bad_request}}
 
       _, _ ->
@@ -126,7 +127,8 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   defp command(:create, fields, nil) do
     {reply_to, fields} = Map.pop(fields, "replyTo", :none)
 
-    with {:ok, command} <- Messages.post_command(fields) do
+    # A repeated post answers with the message as it is now.
+    with {:ok, command} <- Messages.post_command(fields), command = Map.put(command, :current, true) do
       cond do
         reply_to == :none -> {:ok, command}
         sequence(reply_to) -> {:ok, Map.put(command, :replyTo, reply_to)}
@@ -191,7 +193,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
        )
        when map_size(reply) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
               is_list(updated) and length(updated) <= @max_changes and is_list(deleted) and
-              length(deleted) <= @max_changes and is_integer(change) and change in 0..@max_revision and
+              length(deleted) <= @max_changes and is_binary(change) and
               is_boolean(reset) do
     shown = messages ++ updated
 
@@ -199,7 +201,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          numbers = Enum.map(messages, &sequence(&1["id"])),
          changed = Enum.map(updated, &sequence(&1["id"])),
          gone = Enum.map(deleted, &sequence/1),
-         true <- Enum.all?(gone) and Enum.all?([numbers, changed, gone], &strictly_increasing?/1) do
+         true <- change =~ @marker and Enum.all?(gone) and Enum.all?([numbers, changed, gone], &strictly_increasing?/1) do
       existing = MapSet.new(numbers ++ changed)
 
       Enum.uniq(authors) == authors and MapSet.new(authors) == MapSet.new(shown, & &1["authorId"]) and

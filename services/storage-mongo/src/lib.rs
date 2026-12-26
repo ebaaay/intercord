@@ -5,7 +5,7 @@
 mod rows;
 mod worker;
 
-pub use worker::{commands, run_port, schema, Access, Command};
+pub use worker::{commands, run_init, run_owner_invite, run_port, schema, Access, Command};
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
@@ -50,14 +50,22 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// Whether the index over messages that still exist was there at the last
+    /// readiness check.
+    live_index: std::cell::Cell<bool>,
 }
 
 struct Snapshot<'a> {
     policy: Policy<'a>,
+    /// The stored join policy, which applies once the owner has joined.
+    direct: bool,
+    owner_invite: Option<rows::OwnerInvite>,
     joins: i64,
     membership: Membership<'a>,
     persisted: bool,
     discord_id: Option<String>,
+    /// The timeout that applies to this member. A running one is left out while
+    /// the member is exempt as the owner or an administrator.
     timeout: Option<rows::TimeoutRecord>,
 }
 
@@ -141,6 +149,7 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            live_index: Default::default(),
         }
     }
 
@@ -386,9 +395,39 @@ impl<'a> Store<'a> {
         Ok((owner.member.id.to_owned(), owner.generation))
     }
 
+    /// Whether a timeout is running for this member, also while they are exempt
+    /// from it as an administrator. Ownership does not move to such a member.
+    fn timeout_is_running(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        membership: Membership<'_>,
+    ) -> MongoResult<bool> {
+        let row = self.read(
+            session,
+            "member_timeouts",
+            rows::timeout_key(self.scope, member.id),
+        )?;
+        let timeout = row
+            .as_ref()
+            .map(|row| rows::timeout(self.scope, member.id, row))
+            .transpose()
+            .map_err(Error::custom)?;
+        let (Membership::Active { generation, .. } | Membership::Inactive { generation, .. }) =
+            membership;
+        if timeout
+            .as_ref()
+            .is_some_and(|entry| entry.generation > generation)
+        {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        Ok(active_timeout(&timeout, DateTime::now().timestamp_millis()))
+    }
+
     /// Persist the authenticated target's consent only while it matches the
-    /// current ownership revision and active target generation. A later
-    /// consent for the same target replaces the old one.
+    /// current ownership revision and active target generation, and no timeout
+    /// is running for them. A later consent for the same target replaces the
+    /// old one.
     pub(crate) fn consent_in_transaction(
         &self,
         session: &mut ClientSession,
@@ -411,6 +450,12 @@ impl<'a> Store<'a> {
             target_membership,
         )
         .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        // An administrator is exempt from a running timeout, but a consent
+        // given now would still count after they lose the role and the timeout
+        // ends. Refuse it, also when it repeats a stored one.
+        if self.timeout_is_running(session, target, target_membership)? {
+            return Err(Error::custom(StoreError::Denied));
+        }
         // Only one consent is valid for a member at a time, so a repeat of the
         // stored one writes nothing. Otherwise a member could repeat it to
         // hold up every post and role change that needs the fence below. This
@@ -468,27 +513,7 @@ impl<'a> Store<'a> {
         let target_row = self.read(session, "members", rows::member_key(target))?;
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
-        let target_timeout_row = self.read(
-            session,
-            "member_timeouts",
-            rows::timeout_key(self.scope, target.id),
-        )?;
-        let target_timeout = target_timeout_row
-            .as_ref()
-            .map(|row| rows::timeout(self.scope, target.id, row))
-            .transpose()
-            .map_err(Error::custom)?;
-        let target_current_generation = match target_membership {
-            Membership::Active { generation, .. } | Membership::Inactive { generation, .. } => {
-                generation
-            }
-        };
-        if target_timeout
-            .as_ref()
-            .is_some_and(|entry| entry.generation > target_current_generation)
-        {
-            return Err(Error::custom(StoreError::Corrupt));
-        }
+        let target_timed_out = self.timeout_is_running(session, target, target_membership)?;
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
@@ -521,10 +546,10 @@ impl<'a> Store<'a> {
             }));
         }
 
-        // An active timeout for the target prevents a new transfer. Parse and
-        // check the authoritative row before consuming consent, so that a
-        // denied attempt cannot spend it.
-        if active_timeout(&target_timeout, DateTime::now().timestamp_millis()) {
+        // An active timeout for the target prevents a new transfer, even while
+        // the target is exempt from it as an administrator. Check it before
+        // consuming consent, so that a denied attempt cannot spend it.
+        if target_timed_out {
             return Ok(None);
         }
 
@@ -632,8 +657,17 @@ impl<'a> Store<'a> {
                 self.bind_discord(session, request.member, discord_id, &mut state)?;
             }
             // An exact retry does not depend on the invite still existing.
-            let invite = match (state.membership, request.method) {
-                (Membership::Inactive { .. }, Method::Invite(digest)) => {
+            let invite = match (state.membership, request.method, state.owner_invite) {
+                // Until the owner has joined, no other invite admits anyone.
+                (Membership::Inactive { .. }, Method::Invite(digest), Some(owner)) => {
+                    (digest == owner.digest).then_some(Invite {
+                        scope: self.scope,
+                        digest,
+                        remaining: 1,
+                        expires_at_unix_ms: owner.expires,
+                    })
+                }
+                (Membership::Inactive { .. }, Method::Invite(digest), None) => {
                     let key = rows::invite_key(self.scope, digest);
                     let row = self
                         .read(session, "invites", key)?
@@ -711,6 +745,7 @@ impl<'a> Store<'a> {
                         .ok_or_else(|| Error::custom(StoreError::Denied))?;
                     let (policy, joins) =
                         rows::policy(self.scope, &scope).map_err(Error::custom)?;
+                    let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
                     let row = self.read(session, "members", rows::member_key(member))?;
                     let membership =
                         rows::membership(member, row.as_ref()).map_err(Error::custom)?;
@@ -740,10 +775,23 @@ impl<'a> Store<'a> {
                     {
                         return Err(Error::custom(StoreError::Corrupt));
                     }
+                    // As in Discord, a running timeout has no effect while the
+                    // member owns the community or is an administrator.
+                    let timeout = match membership {
+                        Membership::Active { generation, .. }
+                            if active_timeout(&timeout, DateTime::now().timestamp_millis())
+                                && self.exempt_from_timeouts(session, member.id, generation)? =>
+                        {
+                            None
+                        }
+                        _ => timeout,
+                    };
                     operation(
                         session,
                         Snapshot {
                             policy,
+                            direct: scope.get_bool("direct") == Ok(true),
+                            owner_invite,
                             joins,
                             membership,
                             persisted: row.is_some(),
@@ -776,18 +824,34 @@ impl<'a> Store<'a> {
         if state.joins == i64::MAX {
             return Err(Error::custom(StoreError::Unavailable));
         }
-        let policy = doc! {
-            "_id": rows::key(self.scope), "direct": state.policy.allow_direct, "joins": state.joins
+        let mut policy = doc! {
+            "_id": rows::key(self.scope), "direct": state.direct, "joins": state.joins
         };
+        let mut change = doc! { "$inc": { "joins": 1 } };
+        match state.owner_invite {
+            None => {
+                policy.insert("owner_invite", doc! { "$exists": false });
+            }
+            // The plan already matched the digest. The same write spends the
+            // invite and opens the community to the stored policy.
+            Some(invite) => {
+                policy.insert("owner_invite", rows::owner_invite_row(invite));
+                policy.insert(
+                    "$expr",
+                    doc! { "$gt": ["$owner_invite.expires", { "$toLong": "$$NOW" }] },
+                );
+                change.insert("$unset", doc! { "owner_invite": "" });
+            }
+        }
         changed(
             self.db
                 .collection::<Document>("policies")
-                .update_one(policy, doc! { "$inc": { "joins": 1 } })
+                .update_one(policy, change)
                 .session(&mut *session)
                 .run()?,
         )?;
 
-        if let Some(invite) = spend {
+        if let Some(invite) = spend.filter(|_| state.owner_invite.is_none()) {
             // Recheck expiration on the server at debit, not just at planning.
             let current = doc! {
                 "_id": rows::invite_key(invite.scope, invite.digest),
@@ -846,6 +910,9 @@ impl<'a> Store<'a> {
             match self.read(session, "ownership", rows::key(self.scope))? {
                 Some(row) => {
                     rows::ownership(self.scope, &row).map_err(Error::custom)?;
+                    if state.owner_invite.is_some() {
+                        return Err(Error::custom(StoreError::Corrupt));
+                    }
                 }
                 None => {
                     self.db
