@@ -1,0 +1,233 @@
+# TURN relay for voice
+
+Voice traffic reaches the SFU only through a TURN relay on the same host. This page is for the operator who runs that relay. It covers coturn, the private link behind it and the credentials that the gateway issues.
+
+**Voice does not work yet.** No gateway route hands out these credentials, and the SFU and the client audio are separate, unfinished parts of the [voice contract](voice-chat.md).
+
+**You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
+
+> **Voice makes this host's real address public.** Members' apps send sound straight to it, so the relay's DNS name has to point at it, and anyone who knows the name can look the address up. The name is easy to find: public CAs publish the name in every certificate they issue. A proxy or tunnel in front of your website, such as Cloudflare's, does not carry this traffic and does not hide the address. Once people know it, they can find your rough location and send unwanted traffic to your connection. If you host at home, or if you rely on the proxy for protection, do not run voice on that host. Rent a small server for the whole community instead: the relay, the SFU and the gateway have to run on the same machine.
+
+```
+ member ── 3478 or 5349 ──> coturn ── private link ──> SFU
+                            public address   10.213.77.1    10.213.77.2, no other network
+```
+
+- **The network forces the relay, not the client.** The SFU has one private address in its own network namespace. Only coturn's user has a route to it, and a firewall table repeats that rule. Either one is enough to keep members and other local users out.
+- **Coturn relays to one address.** Every other peer is refused: other members, loopback, this host and the internet.
+- **A credential is for one seat.** It ends with the voice lease, which lasts one minute, and never lasts longer than five minutes. Each renewal needs a new one.
+
+## Ports
+
+| Port | Protocol | Open to the internet | Used for |
+| --- | --- | --- | --- |
+| 3478 | UDP | Yes | Normal calls |
+| 3478 | TCP | Yes | Networks that block UDP but allow other TCP ports |
+| 5349 | TCP | Yes, if you use a certificate | `turns:` URLs, for networks that allow TCP to this port only when it carries TLS |
+| 50000–50999 | UDP | **No** | Relay side, only on the private link |
+
+The host needs a firewall that you control before the relay starts. If it drops incoming traffic by default, it must also accept UDP that arrives on the `icturn0` interface. Behind a NAT, forward the first three ports. Coturn needs no `external-ip` setting, because the relay address is private on purpose.
+
+### Strict networks
+
+**These ports do not get through every network.** Many offices, schools and hotels allow only port 443, and there a call will not connect. TLS on port 5349 does not change that.
+
+Reaching those members needs TURN over TLS on port 443, which Caddy already uses for the website. You would need one of these:
+
+- a second public address for this host, with port 443 of that address going to the relay
+- a front end on port 443 that reads the server name of each connection and passes it to Caddy or to the relay. The relay then sees every member at the front end's address, so the limit of 64 connections applies to all of them together
+
+The files here set up neither, and neither has been tested.
+
+## Install on Debian 13
+
+These steps need root, except where noted. Run them from the root of an Intercord checkout.
+
+1. Build coturn 4.19.2 as a normal user. Debian ships an older version. The script checks the SHA-256 of the upstream archive before it unpacks it.
+
+   ```sh
+   apt install build-essential curl pkg-config libssl-dev libevent-dev libsystemd-dev nftables iproute2
+   deploy/coturn/build.sh "$HOME/coturn-build"    # as a normal user
+   ```
+
+2. Install the files and create the user. Replace `/path/to/coturn-build` with the directory from step 1. The settings have their own directory, because the [lab guide](../deploy/README.md) closes `/etc/intercord` to every user except root.
+
+   ```sh
+   useradd --system --no-create-home --shell /usr/sbin/nologin intercord-turn
+   install -d -m 755 /opt/intercord-turn /etc/intercord-turn /etc/intercord-turn/tls
+   install -m 755 /path/to/coturn-build/turnserver deploy/coturn/intercord-turn.sh /opt/intercord-turn/
+   install -m 644 deploy/coturn/turnserver.conf /opt/intercord-turn/
+   install -m 644 deploy/coturn/turn.env.example /etc/intercord-turn/turn.env
+   install -m 644 deploy/intercord-turn.service deploy/intercord-turn-link.service /etc/systemd/system/
+   install -D -m 644 deploy/intercord-turn-guard.conf /etc/systemd/system/nftables.service.d/intercord-turn.conf
+   systemctl daemon-reload
+   ```
+
+   If `systemctl is-active systemd-networkd` says `active`, install one more file. Otherwise that service removes the relay's routing rules whenever an interface changes, which ends all calls. **The setting is for the whole host:** systemd-networkd then keeps the routing rules of every other program too.
+
+   ```sh
+   install -D -m 644 deploy/intercord-turn-networkd.conf /etc/systemd/networkd.conf.d/intercord-turn.conf
+   systemctl restart systemd-networkd
+   ```
+
+3. Edit `/etc/intercord-turn/turn.env`. Set the public address, which the host must already have, the DNS name and a private /30 that nothing else on the host uses. The link refuses to start on a network that the host already has an address in or a route to.
+
+4. Create the shared secret. Coturn and the gateway each need a copy that only their own user can read. This assumes that the gateway runs as `intercord`.
+
+   ```sh
+   (umask 077; openssl rand -hex 32 > /etc/intercord-turn/secret)
+   install -o intercord -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
+   ```
+
+5. Add the [certificate](#certificate). The DNS name does not point at this host before step 8, so ask your CA for a DNS-01 challenge. It proves control of the name with a TXT record and needs no open port.
+
+6. Set up your firewall for the [ports](#ports) and check that it is active. Keep the public ports closed for now.
+
+7. Start the relay and look at its log.
+
+   ```sh
+   systemctl start intercord-turn
+   systemctl status intercord-turn intercord-turn-link
+   journalctl -u intercord-turn
+   ```
+
+8. When you decide to offer voice, take these steps in this order.
+
+   1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point straight at the public address. A record that goes through a proxy, such as Cloudflare's orange cloud, does not work.
+   2. Open the public [ports](#ports).
+   3. Let the relay start with the host: `systemctl enable intercord-turn-link intercord-turn`.
+   4. Set the two [gateway variables](#gateway-settings) and restart the gateway.
+
+The relay refuses to start if a setting, the secret or the certificate is missing. That is deliberate: coturn itself would start without a password when it finds no configuration. The journal names the setting.
+
+### Gateway settings
+
+| Variable | Value |
+| --- | --- |
+| `INTERCORD_TURN_URLS` | One to four URLs, separated by commas without spaces |
+| `INTERCORD_TURN_SECRET_FILE` | `/etc/intercord-turn/gateway-secret` |
+
+```sh
+INTERCORD_TURN_URLS=turn:turn.example.org:3478?transport=udp,turn:turn.example.org:3478?transport=tcp,turns:turn.example.org:5349?transport=tcp
+```
+
+Each URL needs its port and transport. The secret file must have mode `0400` and must not be a symbolic link. If a setting is missing or wrong, voice stays off and the rest of the gateway keeps working.
+
+## Certificate
+
+`turns:` URLs need a certificate for the DNS name in `INTERCORD_TURN_REALM`, from a public CA. Caddy does not serve this port, so give coturn its own copy. Install the full chain and the key so that the relay's user can read them, and repeat this after every renewal, for example from the deploy hook of your ACME client.
+
+```sh
+install -m 640 -g intercord-turn fullchain.pem /etc/intercord-turn/tls/cert.pem
+install -m 640 -g intercord-turn privkey.pem /etc/intercord-turn/tls/key.pem
+systemctl reload intercord-turn
+```
+
+A reload keeps calls connected. To run without TLS, set `INTERCORD_TURN_CERT=none`, remove the key line and leave out the `turns:` URL. Voice is encrypted between the member and the SFU either way. TLS here only helps on some networks, see [strict networks](#strict-networks).
+
+## Change the secret
+
+Do this on a schedule you choose, and at once if either copy may have leaked. **It ends current calls.** Clients have to join again.
+
+1. Repeat step 4 of the installation.
+2. Run `systemctl restart intercord-turn`. Coturn now refuses every credential made with the old secret.
+3. Restart the gateway. Until then, new credentials do not work.
+
+Someone who has the secret can make their own credentials and use your bandwidth to send data to the SFU. They reach no other address, and they cannot join a call, because the SFU asks for a grant that this secret cannot make.
+
+## Update
+
+**`apt upgrade` does not update this coturn.** It updates OpenSSL and libevent, which the relay uses only after a restart. For coturn itself, watch its [releases](https://github.com/coturn/coturn/releases) and [security advisories](https://github.com/coturn/coturn/security/advisories).
+
+1. Take an Intercord version that pins the coturn release you want. Do not change only the version number in `build.sh`: the options in `turnserver.conf` are tested with one release.
+2. Repeat step 1 of the installation and the `install` lines for `/opt/intercord-turn` and `/etc/systemd/system`. Leave `turn.env` as it is.
+3. Run `systemctl daemon-reload`, then `systemctl restart intercord-turn-link intercord-turn`. **This ends current calls.**
+
+## Remove
+
+Go in this order, so that nobody is sent to a relay that is gone and no open port outlives it.
+
+1. Remove both `INTERCORD_TURN_` variables from the gateway and restart it. Voice is now off.
+2. Close the public ports in the firewall and the NAT, and remove the DNS record.
+3. Stop the relay, then its link. Stopping the link also stops an SFU that is bound to it.
+
+   ```sh
+   systemctl disable --now intercord-turn
+   systemctl disable --now intercord-turn-link
+   ```
+
+4. Remove the files and the user.
+
+   ```sh
+   rm /etc/systemd/system/intercord-turn.service /etc/systemd/system/intercord-turn-link.service
+   rm /etc/systemd/system/nftables.service.d/intercord-turn.conf
+   rm -f /etc/systemd/networkd.conf.d/intercord-turn.conf
+   systemctl daemon-reload
+   rm -r /opt/intercord-turn /etc/intercord-turn
+   userdel intercord-turn
+   ```
+
+## What the relay can see
+
+| Coturn sees | Coturn does not see |
+| --- | --- |
+| The IP address and port of each member | Who the member is: no Discord ID, member key, session or room |
+| When a relay starts and ends, and how much it carries | The sound. It is encrypted between the member and the SFU |
+| A user name made of an expiry time and a random relay ID | What the relay ID stands for. Only the gateway's memory connects it to a member |
+| **Which relays belong to the same member**, because they share the relay ID | The member behind a relay ID after the gateway has restarted and made new ones |
+
+The shared ID is needed for the limit on relays for each member. It lets coturn follow one unnamed member from one IP address to another while the ID is in use.
+
+The journal keeps less than coturn sees:
+
+- **Dropped:** the address of a member whose connection breaks or sends data that makes no sense. Coturn writes it as an error, so the systemd unit filters it. If you run coturn without this unit, the address is in its output.
+- **Kept:** the relay ID of a failed sign-in, and the address of any refused peer that a client asked for. A client can ask for its own address.
+
+The SFU sees only the relay's address, never a member's.
+
+**The host as a whole sees more.** The gateway knows the member, coturn knows the address and the SFU handles the unencrypted sound. An operator who controls all three can put them together. See the [privacy model](voice-chat.md#privacy-model).
+
+## Limits
+
+- **An expired credential does not end a call.** Coturn checks the time only when a relay is opened, and a client can keep an open relay alive after that. Removing the seat from the SFU is what stops the media. The relay then leads to an SFU that ignores it.
+- **Capacity.** The relay opens 800 relays in total and 24 for each member. A browser needs about three to six, so a room of 64 needs up to 384. Each relay carries about 2.9 Mbit/s in each direction. That is enough to hear 16 people at once at 96 kbit/s, and a member who floods their own relays does not take from the others. This is meant for audio. Video needs higher values in `turnserver.conf`. If you change the relay ports, change them in `intercord-turn.sh` too.
+- **Your upload.** Each person who talks costs about 0.1 Mbit/s for every listener at 64 kbit/s, and about 0.13 Mbit/s at 96 kbit/s. Ten listeners and two speakers need about 2 Mbit/s. The worst case, 64 members with 16 talking at once, needs about 95 Mbit/s at 64 kbit/s and 130 Mbit/s at 96 kbit/s. Coturn does not limit the total.
+- **Idle connections.** The firewall table allows 64 TCP connections from one IPv4 address or one IPv6 /64, and 256 from one IPv6 /56. The last limit is needed because a home line often has a whole /56, which contains 256 networks of size /64. In a test, 160 of those with 64 connections each filled the relay in three seconds. Someone with about a hundred IPv4 addresses, or with a /48 or more, still can. Members who share an address, such as a school network, also share the 64. Calls over UDP do not count.
+- **IPv4 on the private link.** Members can connect over IPv6 if you list an IPv6 address of the host.
+- **Other programs that change the network.** The routing rules keep members and other local users away from the SFU even when the firewall table is gone. **Without the table three things are open:** root on this host can reach the SFU, the SFU can reach any service on this host that listens on the relay's address or on all addresses, and one address can open any number of connections.
+
+  | What happens | What you do |
+  | --- | --- |
+  | `nftables.service` starts, restarts or reloads | Nothing. The drop-in sets both guards again, and calls go on |
+  | `nftables.service` is stopped | The table is gone until you start the service again |
+  | `nft -f /etc/nftables.conf` or `nft flush ruleset` by hand | Run `systemctl reload intercord-turn-link` |
+  | Another program removes the routing rules, such as systemd-networkd without the file from step 2 | Calls stop, and the SFU stays closed. Run `systemctl reload intercord-turn-link` |
+  | The address of `icturn0` is removed | Run `systemctl restart intercord-turn-link`. This ends current calls. A reload is not enough |
+
+## The SFU's side of the link
+
+The unit of the SFU must join the namespace and stop with the link.
+
+```ini
+[Unit]
+BindsTo=intercord-turn-link.service
+After=intercord-turn-link.service
+
+[Service]
+NetworkNamespacePath=/run/netns/intercord-sfu
+```
+
+It binds its media socket to the third address of the /30, `10.213.77.2` by default. Its Unix socket to the gateway is a file, so the namespace does not affect it.
+
+**Nothing else may listen on that address.** Coturn lets a member send UDP to every port of it, so any other service in the namespace would be open to all members.
+
+## Repeat the checks
+
+`deploy/coturn/test/run.sh` starts the real coturn with the shipped configuration in network namespaces that disappear afterwards. The gateway's own code issues the credentials. It needs Linux, Elixir, Node.js 24, nftables, iproute2 and OpenSSL, but neither root nor a change to the system.
+
+```sh
+mix deps.get --check-locked
+deploy/coturn/test/run.sh /path/to/coturn-build/turnserver
+```
+
+`deploy/coturn/test/units.sh` installs the systemd units and checks them. It refuses to run anywhere except on a disposable CI runner. No real browser, member or public network is part of either check.

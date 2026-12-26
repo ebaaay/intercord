@@ -6,7 +6,7 @@ defmodule Intercord.Gateway.LiveFeed do
   """
   use GenServer
 
-  alias Intercord.Gateway.{Retro, VoiceLeases}
+  alias Intercord.Gateway.Retro
 
   @window 32
 
@@ -16,16 +16,11 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:publish, channel, kind})
   end
 
-  # Returns an error when the voice seats of the community may still be live. A
-  # caller that changed someone's authority must not report success then.
+  # Only tells clients to reload. It takes nobody out of a call: a route that
+  # can take rights away is marked `:ends_voice`, and the member gateway ends
+  # the seats before it calls this.
   def publish_catalog(origin, community) when is_binary(origin) and is_binary(community) do
-    revoked =
-      if Process.whereis(VoiceLeases),
-        do: VoiceLeases.revoke_scope({origin, community}),
-        else: :ok
-
     GenServer.cast(__MODULE__, {:publish, {:catalog, {origin, community}}, :update})
-    revoked
   end
 
   def subscribe(channel, cursor) do
