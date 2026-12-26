@@ -150,6 +150,71 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     end
   end
 
+  # Runs `request` while another member is in a call, and counts the seats left.
+  defp seats_after(request, replies \\ []) do
+    scope = {"https://intercord.test", id()}
+    :ok = VoiceLeases.revoke_scope(scope)
+    {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
+    expires = System.system_time(:millisecond) + 60_000
+    seat = %{member: "m_" <> random(), generation: 1, channel: "voice", seat: "listen", session_expires: expires}
+    {:ok, _} = VoiceLeases.admit(reservation, seat)
+    task = Task.async(request)
+
+    for reply <- replies do
+      {from, _} = command()
+      if reply, do: respond(from, reply), else: GenServer.reply(from, nil)
+    end
+
+    status = Task.await(task).status
+    refute_received {:"$gen_call", _, _}
+    {status, map_size(:sys.get_state(VoiceLeases).leases)}
+  end
+
+  test "a malformed request ends nobody's voice seat, whoever sends it" do
+    for {method, route, body, _} <- samples(), body != nil do
+      valid = Jason.encode!(body)
+      plain = &put_req_header(&1, "content-type", "text/plain")
+
+      for {conn, body, status} <- [
+            {auth(random()), "", 400},
+            {auth(random()), String.slice(valid, 0..-2//1), 400},
+            {auth(random()), valid <> String.duplicate(" ", 262_144), 413},
+            {plain.(auth(random())), valid, 415},
+            {request(), valid, 401}
+          ] do
+        assert seats_after(fn -> dispatch(conn, @endpoint, method, url(route), body) end) == {status, 1},
+               "#{method} #{inspect(route)} #{status}"
+      end
+    end
+  end
+
+  test "reading changes no rights, so it ends nobody's voice seat" do
+    member = "m_" <> random()
+
+    for path <- [
+          "",
+          "/channels",
+          "/channels/live",
+          "/roles",
+          "/ownership",
+          "/moderation/timeouts",
+          "/attachments/att-" <> String.duplicate("a", 64),
+          "/forums/help/threads",
+          "/threads/thread-1"
+        ] do
+      # The worker's answer is lost, as it is when its queue is slow.
+      assert seats_after(fn -> get(auth(random()), community() <> path) end, [nil]) == {503, 1}, path
+    end
+
+    for {path, reply} <- [
+          {community() <> "/ownership", %{owner: member, revision: 1, targets: []}},
+          {community() <> "/channels", %{revision: 1, channels: [], members: [member]}},
+          {"/v1/channels/general/messages", %{members: [member], messages: []}}
+        ] do
+      assert seats_after(fn -> get(auth(random()), path) end, [reply]) == {200, 1}, path
+    end
+  end
+
   test "a refusal changed nothing, so it ends nobody's voice seat" do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
