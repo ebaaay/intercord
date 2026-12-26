@@ -1,94 +1,51 @@
-// One deliberate fault per check: replace `from` with `to` in a copy of app/, then expect
-// exactly that check to fail on its assertion. This is how the bed proves its checks can fail.
-const HOST = "hosts.mjs", MAIN = "stand-in/main.mjs", PAGE = "stand-in/page.mjs";
-const discordAllows = 'permission === "media" && origin(details.requestingUrl) === APP';
+// Deliberate faults in the hosts: replace `from` with `to` in a copy of app/, then expect `check`
+// to fail on its assertion in every profile listed. The picker's own faults are in its folder.
+const file = "hosts.mjs";
+const discord = ["discord-44", "discord-45"], vesktop = ["vesktop-44", "vesktop-45", "vesktop-late-45"];
+const discordRule = "known && origin(details.requestingUrl) === APP";
+const vesktopRule = "known.has(permission) && mainFrame && origin(url) === APP";
+const vesktopAnswer = "const allowed = allows(permission, details.requestingUrl, details.isMainFrame);";
+const refuses = type => ` && !details.mediaTypes.includes("${type}")`;
 
 export const faults = [
+  {check: "microphone allowed for the app", profiles: discord, file, from: discordRule, to: discordRule + refuses("audio")},
   {
-    check: "microphone allowed for the app", profile: "discord-44", file: HOST,
-    from: discordAllows, to: discordAllows + ' && !details.mediaTypes.includes("audio")'
+    check: "microphone allowed for the app", profiles: vesktop, file,
+    from: vesktopAnswer, to: vesktopAnswer.replace(";", refuses("audio") + ";")
   },
+  {check: "camera allowed for the app", profiles: discord, file, from: discordRule, to: discordRule + refuses("video")},
   {
-    check: "camera allowed for the app", profile: "discord-44", file: HOST,
-    from: discordAllows, to: discordAllows + ' && !details.mediaTypes.includes("video")'
+    check: "camera allowed for the app", profiles: vesktop, file,
+    from: vesktopAnswer, to: vesktopAnswer.replace(";", refuses("video") + ";")
   },
+  ...["microphone", "camera"].flatMap(device => [
+    {check: `${device} refused for another origin`, profiles: discord, file, from: discordRule, to: "known"},
+    {check: `${device} refused for another origin`, profiles: vesktop, file, from: vesktopRule, to: "known.has(permission) && mainFrame"}
+  ]),
+  {check: "microphone refused for a frame of another origin", profiles: discord, file, from: discordRule, to: "known"},
+  {check: "microphone refused for a frame of another origin", profiles: vesktop, file, from: vesktopRule, to: "known.has(permission)"},
+  {check: "microphone refused for a frame of the app", profiles: vesktop, file, from: "mainFrame && ", to: ""},
+  {check: "unknown permission refused", profiles: discord, file, from: discordRule, to: "origin(details.requestingUrl) === APP"},
+  {check: "unknown permission refused", profiles: vesktop, file, from: "known.has(permission) && ", to: ""},
   {
-    check: "microphone refused for another origin", profile: "discord-44", file: HOST,
-    from: discordAllows, to: 'permission === "media"'
-  },
-  {
-    check: "camera refused for another origin", profile: "discord-44", file: HOST,
-    from: discordAllows, to: 'permission === "media"'
-  },
-  {
-    check: "unknown permission refused", profile: "discord-44", file: HOST,
-    from: discordAllows, to: "origin(details.requestingUrl) === APP"
-  },
-  {
-    check: "screen refused without a handler", profile: "discord-44", file: HOST,
+    // Only the display handler is wrong, so the permission request alone looks fine.
+    check: "screen refused without a handler", profiles: ["discord-44"], file,
     from: "function discord(session, bed) {",
     to: "function discord(session, bed) {\n  session.setDisplayMediaRequestHandler((_request, callback) => callback({video: bed.target.webContents.mainFrame}));"
   },
   {
     // A host that treats Electron 45's separate permission like `media`.
-    check: "screen refused without a handler", profile: "discord-45", file: HOST,
-    from: 'permission === "media" &&', to: '["media", "display-capture"].includes(permission) &&'
+    check: "screen refused without a handler", profiles: ["discord-45"], file,
+    from: "(bed.adapted && permission", to: "(permission"
   },
-  {
-    check: "host handler works without the stand-in", profile: "vesktop-45", file: HOST,
-    from: '"media", "display-capture", "fullscreen"', to: '"media", "fullscreen"'
-  },
-  {
-    // The click stays armed, so a second request opens the picker's source again.
-    check: "one real click gives exactly one capture", profile: "vesktop-44", file: MAIN,
-    from: "    armed = undefined;\n    const source = await pick(await getSources());",
-    to: "    const source = stats.granted ? (await getSources())[0] : await pick(await getSources());"
-  },
-  {
-    // On Electron 45 the armed click must also answer `display-capture`.
-    check: "one real click gives exactly one capture", profile: "discord-45", file: MAIN,
-    from: 'name === "display-capture" && isArmed(contents?.mainFrame)', to: "false"
-  },
-  {
-    check: "scripted click does not arm", profile: "discord-44", file: PAGE,
-    from: "if (event.isTrusted) await", to: "await"
-  },
-  {
-    check: "cancel gives no capture", profile: "discord-44", file: MAIN,
-    from: "resolve(choice);", to: "resolve(choice ?? sources[0]);"
-  },
-  {
-    check: "unarmed request goes to the previous handler", profile: "vesktop-44", file: MAIN,
-    from: "return handler ? handler(request, callback) : callback(null);", to: "return callback(null);"
-  },
-  {
-    check: "host handler works after a capture", profile: "vesktop-44", file: MAIN,
-    from: "    stats.granted++;", to: "    stats.granted++;\n    previous.display = [null];"
-  },
-  {
-    check: "choosing a screen never opens the camera", profile: "discord-44", file: PAGE,
-    from: "      return keep(await navigator.mediaDevices.getDisplayMedia({video: true}));",
-    to: "      const screen = keep(await navigator.mediaDevices.getDisplayMedia({video: true}));\n      await navigator.mediaDevices.getUserMedia({video: true});\n      return screen;"
-  },
-  {
-    // Forgets one kind of track.
-    check: "tracks ended after stop", profile: "discord-44", file: PAGE,
-    from: "for (const track of tracks) track.stop();", to: 'for (const track of tracks) if (track.kind === "video") track.stop();'
-  },
-  {
-    check: "tracks ended after window close", profile: "discord-44", file: PAGE,
-    from: '  window.addEventListener("pagehide", () => stop());\n', to: ""
-  },
-  {
-    check: "tracks ended after unload", profile: "discord-44", file: PAGE,
-    from: "  native.onUnload(() => stop());\n", to: ""
-  },
-  {
-    check: "previous handler restored on unload", profile: "vesktop-44", file: MAIN,
-    from: "ses.setDisplayMediaRequestHandler(...previous.display);", to: "ses.setDisplayMediaRequestHandler(null);"
-  },
-  {
-    check: "late load leaves the host handler in place", profile: "vesktop-late-45", file: MAIN,
-    from: 'if (!late) app.once("ready", install);', to: "install();"
-  }
+  {check: "host handler works without the stand-in", profiles: vesktop, file, from: "callback(allowed ? {", to: "callback(!allowed ? {"},
+  // On Electron 44 the host refuses a frame before the picker sees it, so its own rule must be broken.
+  {check: "armed click is not usable by a frame", profiles: ["vesktop-44", "vesktop-45"], file, from: "mainFrame && ", to: ""}
+];
+
+// Added to the end of main.mjs. The run must report each error and exit, without a dialog.
+export const crashes = [
+  {name: "failed import", code: 'await import("./missing.mjs");', expect: "missing.mjs"},
+  {name: "uncaught exception", code: 'setTimeout(() => { throw new Error("deliberate exception"); }, 0);', expect: "deliberate exception"},
+  {name: "unhandled rejection", code: 'Promise.reject(new Error("deliberate rejection"));', expect: "deliberate rejection"}
 ];

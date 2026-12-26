@@ -23,7 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: ['test', 'test:faults']
+        run:
+          - npm test
+          - npm run test:faults -- discord-44
+          - npm run test:faults -- discord-45
+          - npm run test:faults -- vesktop-44 discord-44-in-page
+          - npm run test:faults -- vesktop-45 vesktop-late-45
     defaults:
       run:
         working-directory: tools/electron-it
@@ -42,6 +47,5 @@ jobs:
         run: |
           sudo chown root:root node_modules/electron*/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron*/dist/chrome-sandbox
-      - run: xvfb-run --auto-servernum --server-args="-screen 0 1280x720x24" npm run "$SCRIPT"
-        env:
-          SCRIPT: ${{ matrix.script }}
+      # The runner starts its own Xvfb, which the hosted image includes.
+      - run: ${{ matrix.run }}

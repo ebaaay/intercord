@@ -1,19 +1,23 @@
 /* global document, window, ImageCapture, OffscreenCanvas */
-import {createSharing} from "/stand-in/page.mjs";
+import {createSharing} from "/picker/page.mjs";
 
-// Count the real browser calls below the stand-in, so it cannot hide one.
+// Record the real browser calls and every track below the picker's code, so it cannot hide one.
 const calls = {getUserMedia: 0, getDisplayMedia: 0};
+const tracks = [];
 for (const name of Object.keys(calls)) {
   const original = navigator.mediaDevices[name].bind(navigator.mediaDevices);
-  navigator.mediaDevices[name] = (...args) => {
+  navigator.mediaDevices[name] = async (...args) => {
     calls[name]++;
-    return original(...args);
+    const stream = await original(...args);
+    tracks.push(...stream.getTracks());
+    return stream;
   };
 }
 
 const sharing = createSharing(window.native);
 const outcomes = [];
-const states = () => [...sharing.tracks].map(track => track.readyState);
+let stops = 0;
+const states = () => tracks.map(track => track.readyState);
 const actions = {
   microphone: () => sharing.microphone(),
   camera: () => sharing.camera(),
@@ -32,12 +36,16 @@ for (const [id, action] of Object.entries(actions)) {
     }
   });
 }
-document.getElementById("stop").addEventListener("click", () => sharing.stop());
-// Registered after the stand-in, so it reports what the stand-in left behind.
+document.getElementById("stop").addEventListener("click", () => {
+  sharing.stop();
+  stops++;
+});
+// Registered after the picker's code, so it reports what that code left behind.
 window.addEventListener("pagehide", () => window.native.hidden(states()));
 
 window.bed = {
-  snapshot: () => ({calls: {...calls}, outcomes: [...outcomes], states: states()}),
+  snapshot: () => ({calls: {...calls}, outcomes: [...outcomes], states: states(), stops}),
+  arm: () => sharing.arm(),
   // The colour in the middle of the next decoded picture.
   async colour() {
     const bitmap = await new ImageCapture(window.bed.last).grabFrame();

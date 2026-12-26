@@ -16,3 +16,17 @@ export function problems(expected, version, lines) {
   else if (done[0].electron !== version) found.push(`ran Electron ${done[0].electron}, expected ${version}`);
   return found;
 }
+
+// Lists each check that no fault proves, per profile, and each fault that proves nothing.
+export function unproven(profiles, faults) {
+  const found = [];
+  for (const [name, {checks}] of Object.entries(profiles)) {
+    for (const check of checks) {
+      if (!faults.some(fault => fault.check === check && fault.profiles.includes(name))) found.push(`${name}: ${check}`);
+    }
+  }
+  for (const {check, profiles: names} of faults) {
+    for (const name of names) if (!profiles[name]?.checks.includes(check)) found.push(`unknown ${name}: ${check}`);
+  }
+  return found;
+}

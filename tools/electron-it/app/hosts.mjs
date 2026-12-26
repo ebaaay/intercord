@@ -8,13 +8,17 @@ const origin = url => URL.canParse(url) ? new URL(url).origin : "";
 // Discord stable: `media` for its own origin, nothing else, and no display-media handler.
 function discord(session, bed) {
   session.setPermissionRequestHandler((_contents, permission, callback, details) => {
-    const allowed = permission === "media" && origin(details.requestingUrl) === APP;
+    // `adapted` is a possible later Discord that lets Electron 45 requests through to the display handler.
+    const known = permission === "media" || (bed.adapted && permission === "display-capture");
+    const allowed = known && origin(details.requestingUrl) === APP;
     bed.requests.push({permission, allowed, types: details.mediaTypes ?? []});
     callback(allowed);
   });
 }
 
 // Vesktop: a short list of permissions for its own top-level page, and its own screen picker.
+// Frames inside the page get nothing. The permission handler refuses them first, so no check can
+// reach the same rule in the display handler.
 function vesktop(session, bed) {
   const known = new Set(["media", "display-capture", "fullscreen", "notifications"]);
   const allows = (permission, url, mainFrame) => known.has(permission) && mainFrame && origin(url) === APP;
@@ -28,7 +32,8 @@ function vesktop(session, bed) {
   session.setDisplayMediaRequestHandler((request, callback) => {
     bed.hostPicks++;
     // The real host asks the user here. The bed answers with its own test window.
-    callback(origin(request.securityOrigin) === APP ? {video: bed.target.webContents.mainFrame} : null);
+    const allowed = request.frame && !request.frame.parent && origin(request.securityOrigin) === APP;
+    callback(allowed ? {video: bed.target.webContents.mainFrame} : null);
   });
 }
 

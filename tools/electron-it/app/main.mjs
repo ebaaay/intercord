@@ -1,14 +1,14 @@
 import {app, BrowserWindow, desktopCapturer, ipcMain, net, session} from "electron";
 import {once} from "node:events";
-import {appendFileSync} from "node:fs";
 import {join} from "node:path";
 import {setTimeout as sleep} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
+import {config, report} from "./config.mjs";
 import {APP, hosts} from "./hosts.mjs";
 import {createChecks} from "./checks.mjs";
-import {load} from "./stand-in/main.mjs";
 
-const {host, order, checks: wanted, results, userData} = JSON.parse(process.env.ELECTRON_IT);
+const {host, order, inPage, checks: wanted, userData, picker: pickerDir} = config;
+const {load} = await import(pathToFileURL(join(pickerDir, "main.mjs")).href);
 const windows = process.platform === "win32";
 // Only an upper limit. A busy machine can need seconds to start one renderer process.
 const WAIT_MS = 20_000;
@@ -28,7 +28,7 @@ const bed = {
   // On Windows the bed stays invisible and never lists or captures the user's screen.
   realScreen: !windows,
   major: Number(process.versions.electron.split(".")[0]),
-  requests: [], hostPicks: 0, target: undefined, standIn: undefined, until, open
+  requests: [], hostPicks: 0, adapted: false, target: undefined, standIn: undefined, until, open
 };
 
 async function getSources() {
@@ -50,9 +50,11 @@ async function until(test, what) {
 function serve(ses) {
   ses.protocol.handle("https", request => {
     const {pathname} = new URL(request.url);
-    const file = {"/": "page.html", "/page.mjs": "page.mjs", "/stand-in/page.mjs": "stand-in/page.mjs"}[pathname];
-    if (!file) return new Response(null, {status: 404});
-    return net.fetch(pathToFileURL(join(import.meta.dirname, file)).href);
+    if (pathname === "/frame") return new Response("<!doctype html><title>Frame</title>", {headers: {"content-type": "text/html"}});
+    const own = {"/": "page.html", "/page.mjs": "page.mjs"}[pathname];
+    const module = /^\/picker\/([\w-]+\.mjs)$/.exec(pathname)?.[1];
+    if (!own && !module) return new Response(null, {status: 404});
+    return net.fetch(pathToFileURL(own ? join(import.meta.dirname, own) : join(pickerDir, module)).href);
   });
 }
 
@@ -98,29 +100,64 @@ async function open(origin, {bare = false} = {}) {
     await until(() => answered(count), "an answer");
     return (await snapshot()).outcomes[count];
   };
+  // Only share() expects the picker. Anywhere else it is a wrong answer.
+  const settle = async (test, answer) => {
+    await until(async () => bed.standIn?.picker() || await test(), "an answer");
+    return bed.standIn?.picker() ? {picker: "opened"} : answer();
+  };
+  const share = async () => {
+    const {length} = (await snapshot()).outcomes;
+    await press(contents, "#screen");
+    await until(async () => bed.standIn.picker() || await answered(length), "the picker");
+    return length;
+  };
+  // Works for a picker in its own window and for one inside the page.
+  const choose = async source => {
+    const picker = bed.standIn.picker();
+    await until(() => !picker.isLoading() && press(picker, `[data-source="${source}"]`), "the picker button");
+  };
   return {
-    run, snapshot,
-    async press(id) {
-      await press(contents, "#" + id);
-      // A later script runs after the click, because both use the page's main thread.
-      await sleep(100);
+    run, snapshot, choose,
+    arm: () => run("bed.arm()"),
+    async stop() {
+      const {stops} = await snapshot();
+      await press(contents, "#stop");
+      await until(async () => (await snapshot()).stops > stops, "the stop button");
+    },
+    // Starts sharing and leaves the picker open. The answer comes from the returned function.
+    async startSharing() {
+      const count = await share();
+      return () => outcome(count);
     },
     async act(id, {scripted = false} = {}) {
       const {length} = (await snapshot()).outcomes;
       if (scripted) await run(`document.getElementById(${JSON.stringify(id)}).click()`);
       else await press(contents, "#" + id);
-      // Only share() expects the picker. Anywhere else it is a wrong answer.
-      await until(async () => bed.standIn.picker() || await answered(length), "an answer");
-      return bed.standIn.picker() ? {picker: "opened"} : outcome(length);
+      return settle(() => answered(length), () => outcome(length));
     },
     async share(source) {
-      const {length} = (await snapshot()).outcomes;
-      await press(contents, "#screen");
-      await until(async () => bed.standIn.picker() || await answered(length), "the picker");
-      if (!bed.standIn.picker()) return outcome(length);
-      const picker = bed.standIn.picker().webContents;
-      await until(() => !picker.isLoading() && press(picker, `[data-source="${source}"]`), "the picker button");
-      return outcome(length);
+      const count = await share();
+      if (bed.standIn.picker()) await choose(source);
+      return outcome(count);
+    },
+    // A frame inside the page that asks for devices or the screen directly.
+    async frame(origin) {
+      await run(`new Promise(resolve => {
+        const frame = document.createElement("iframe");
+        frame.allow = "microphone; camera; display-capture";
+        frame.src = ${JSON.stringify(origin + "/frame")};
+        frame.onload = () => resolve();
+        document.body.append(frame);
+      })`);
+      const [frame] = contents.mainFrame.frames;
+      return async (method, constraints) => {
+        let answer;
+        // The second argument gives the frame a user gesture. sendInputEvent cannot reach every frame.
+        frame.executeJavaScript(`navigator.mediaDevices.${method}(${JSON.stringify(constraints)})
+          .then(stream => ({kind: stream.getTracks()[0].kind}), error => ({error: error.name}))`, true)
+          .then(value => answer = value, error => answer = {error: String(error)});
+        return settle(() => answer, () => answer);
+      };
     },
     async close() {
       const report = once(ipcMain, "bed:hidden", {signal: AbortSignal.timeout(WAIT_MS)});
@@ -128,10 +165,6 @@ async function open(origin, {bare = false} = {}) {
       return (await report)[1];
     }
   };
-}
-
-function report(line) {
-  appendFileSync(results, JSON.stringify(line) + "\n");
 }
 
 function startHost() {
@@ -143,7 +176,7 @@ function startHost() {
 
 async function main() {
   startHost();
-  if (order === "late") bed.standIn = load(getSources);
+  if (order === "late") bed.standIn = load(getSources, options);
   const checks = createChecks(bed);
   for (const name of wanted) {
     const started = Date.now();
@@ -162,8 +195,7 @@ async function main() {
   app.exit(0);
 }
 
-if (order === "early") bed.standIn = load(getSources);
-app.whenReady().then(main).catch(error => {
-  report({error: error.stack});
-  app.exit(1);
-});
+const options = {inPage, visible: !windows};
+if (order === "early") bed.standIn = load(getSources, options);
+// entry.mjs reports a rejection and exits.
+app.whenReady().then(main);
