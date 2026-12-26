@@ -294,6 +294,9 @@ defmodule Intercord.Gateway.MemberGateway do
           do: :ok,
           else: VoiceLeases.revoke_session({config.origin, config.community}, session)
 
+      # The same for its live sockets, which would otherwise find out later.
+      if result != {:error, 403}, do: LiveFeed.end_session(config.origin, config.community, session)
+
       case result do
         # Leaving ends every seat in the community, so `serve/5` reports a
         # lease process that does not answer.

@@ -957,40 +957,36 @@ fn a_page_and_its_changes_are_one_snapshot() {
     sign_in(&mut other, "-2");
     sent(&mut port, say("ann", "general", "p1", "one"));
     sent(&mut port, edit("ann", "general", "msg-1", "e1", "before"));
-    let before = port.send(page_since("bob", "general", "0"));
+    let mut before = port.send(page_since("bob", "general", "0"));
     for (round, slow) in ["messages", "message_changes"].into_iter().enumerate() {
-        for skip in 0..3 {
-            fixture.fail_commands(
-                doc! {"skip":skip},
-                doc! {"failCommands":["find"], "namespace":format!("intercord.{slow}"),
-                "blockConnection":true, "blockTimeMS":700},
+        // The transaction has its snapshot. Its first read of this collection
+        // waits, and the edit is saved meanwhile.
+        fixture.fail_commands(
+            doc! {"times":1},
+            doc! {"failCommands":["find"], "namespace":format!("intercord.{slow}"),
+            "blockConnection":true, "blockTimeMS":2_500},
+        );
+        let started = std::time::Instant::now();
+        let nonce = format!("s{round}");
+        let during = thread::scope(|scope| {
+            let port = &mut port;
+            let held = scope.spawn(move || port.send(page_since("bob", "general", "0")));
+            thread::sleep(std::time::Duration::from_millis(500));
+            let edited = other.send(edit("ann-2", "general", "msg-1", &nonce, "after"));
+            assert_eq!(edited["replay"], false, "{edited}");
+            assert!(
+                started.elapsed().as_millis() < 2_400,
+                "the edit came too late"
             );
-            let nonce = format!("s{round}{skip}");
-            let during = thread::scope(|scope| {
-                let port = &mut port;
-                let held = scope.spawn(move || port.send(page_since("bob", "general", "0")));
-                thread::sleep(std::time::Duration::from_millis(350));
-                fixture.fail_commands("off", doc! {});
-                let text = other.send(edit("ann-2", "general", "msg-1", &nonce, "after"));
-                assert_eq!(text["ok"], true);
-                held.join().unwrap()
-            });
-            // The whole answer is from before the edit or from after it.
-            let text = during["messages"][0]["content"].as_str().unwrap();
-            assert_eq!(during["updated"][0]["content"], text);
-            assert_eq!(text == "before", during["change"] == before["change"]);
-            sent(
-                &mut port,
-                edit("ann", "general", "msg-1", &(nonce + "b"), "before"),
-            );
-            let log = fixture.database();
-            forget_limits(&log);
-            let extra = doc! {"_id.change":{"$gt":1_i64}};
-            log.collection::<Document>("message_changes")
-                .delete_many(extra)
-                .run()
-                .checked();
-        }
+            held.join().unwrap()
+        });
+        assert!(started.elapsed().as_millis() >= 2_500, "nothing waited");
+        assert_eq!(during, before);
+        sent(
+            &mut port,
+            edit("ann", "general", "msg-1", &(nonce + "b"), "before"),
+        );
+        before = port.send(page_since("bob", "general", "0"));
     }
 }
 
@@ -1002,6 +998,7 @@ fn channels_without_readable_messages_refuse_every_action() {
     let db = fixture.database();
     let mut port = community(&fixture);
     sent(&mut port, say("ann", "other", "p1", "text"));
+    sent(&mut port, say("ann", "other", "p2", "second"));
     sent(&mut port, edit("ann", "other", "msg-1", "e1", "edited"));
     let (view, send, manage) = (1 << 10, 1 << 11, 1 << 13);
     let requests = |seed: &str| {
@@ -1051,7 +1048,10 @@ fn channels_without_readable_messages_refuse_every_action() {
     port.reject(edit("bob", "other", "msg-1", "e3", "forged"), "denied");
     port.reject(delete("bob", "other", "msg-1", "d3"), "denied");
 
-    for kind in ["forum", "voice", "category"] {
+    assert_eq!(port.send(delete("ann", "other", "msg-2", "d4"))["ok"], true);
+
+    // A forum keeps its settings, so it comes last.
+    for kind in ["voice", "category", "forum"] {
         turn_into(&mut port, kind);
         for request in requests("owner").into_iter().chain(requests("ann")) {
             let op = request["op"].clone();
@@ -1060,8 +1060,6 @@ fn channels_without_readable_messages_refuse_every_action() {
         }
     }
     assert_eq!(row(&db, "other", 1).get_str("content"), Ok("news"));
-    turn_into(&mut port, "announcement");
-    assert_eq!(port.send(delete("ann", "other", "msg-1", "d4"))["ok"], true);
 }
 
 /// A hash confirms a guessed text, so no request keeps one for a deleted

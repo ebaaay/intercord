@@ -148,7 +148,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 }
             } finally {
                 busy = false;
-                if (!stopped && (queued || !streaming && !announced.current || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
+                // A member's host may lose a notice, or have a second gateway that
+                // knows nothing of this one's, so still look once a minute.
+                const wait = queued ? 50 : announced.current && success ? 60_000 : 4000;
+                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, wait);
             }
         }
         let loading = false;
@@ -237,7 +240,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
 
     // A member's live socket belongs to the directory. While it announces this
-    // channel's changes, nothing polls. Otherwise the four-second poll goes on.
+    // channel's changes, one read a minute is enough. Otherwise the four-second
+    // poll goes on.
     useEffect(() => {
         const watch = messageLive;
         if (!watch || !session || !memberMessageActions || !liveKey) return;
