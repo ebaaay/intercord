@@ -47,6 +47,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Messages,
     Moderation,
     Ownership,
+    ReadState,
     Roles,
     Voice
   }
@@ -143,6 +144,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels" | _] -> {:ok, Directory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "read-state" | _] -> {:ok, ReadState}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}

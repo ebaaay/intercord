@@ -1,8 +1,11 @@
 defmodule Intercord.Gateway.ChannelLiveSocket do
-  @moduledoc "Authenticated, content-free channel catalog invalidations."
+  @moduledoc """
+  Authenticated, content-free notices: the channel catalog changed, or another
+  device of the same member changed what they have read (`ReadFeed`).
+  """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, ReadFeed}
 
   @max_frame 256
   @max_retries 5
@@ -38,6 +41,10 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       {:ok, %{"op" => "ping"} = ping} when map_size(ping) == 1 ->
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
 
+      # Only on request: an older client closes on a frame it does not know.
+      {:ok, %{"op" => "reads"} = ask} when map_size(ask) == 1 ->
+        handle_info(:follow_reads, state)
+
       _ ->
         {:stop, :normal, 1008, state}
     end
@@ -49,6 +56,25 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   def handle_info({:live, event}, state) do
     deliver(event, %{state | seq: event.seq})
   end
+
+  # The first frame says that later changes will be announced, so a client that
+  # reads its state now misses none.
+  def handle_info(:follow_reads, state) do
+    case ReadFeed.subscribe({state.origin, state.community}, state.session) do
+      :ok ->
+        {:push, [encode(%{op: "reads"})], state}
+
+      {:error, :revoked} ->
+        {:stop, :normal, 1008, state}
+
+      {:error, :temporary} ->
+        Process.send_after(self(), :follow_reads, :rand.uniform(@retry_ms * @max_retries))
+        {:ok, state}
+    end
+  end
+
+  def handle_info({:reads, session}, %{session: session} = state), do: {:ok, state}
+  def handle_info({:reads, _}, state), do: deliver(%{op: "reads"}, state)
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
     do: flush(frames, attempt, Map.delete(state, :pending))

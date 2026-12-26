@@ -1,0 +1,268 @@
+defmodule Intercord.Gateway.Member.ReadStateTest do
+  use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
+  use Intercord.Gateway.MemberCase
+
+  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, ReadFeed}
+
+  @origin "https://intercord.test"
+
+  defp path, do: community() <> "/read-state"
+
+  defp mark(channel \\ "general", message \\ "msg-5", unread \\ false),
+    do: %{"channel" => channel, "message" => message, "unread" => unread}
+
+  defp send_marks(token, fields), do: post(auth(token), path(), Jason.encode!(fields))
+
+  test "a member reads their positions" do
+    token = random()
+
+    positions = [
+      %{"channel" => "general", "message" => "msg-9223372036854775807"},
+      %{"channel" => "news", "message" => nil}
+    ]
+
+    task = Task.async(fn -> get(auth(token), path()) end)
+    answer(%{"op" => "read_state", "session" => sha(token)}, %{revision: 3, positions: positions})
+    assert Task.await(task) |> json_response(200) == %{"revision" => 3, "positions" => positions}
+  end
+
+  test "marks reach the worker as sent, and only the state comes back" do
+    token = random()
+    member = "m_" <> random()
+    marks = [mark(), mark("news", "msg-2", true)]
+    task = Task.async(fn -> send_marks(token, %{revision: 3, marks: marks}) end)
+
+    answer(
+      %{"op" => "mark_read", "session" => sha(token), "revision" => 3, "marks" => marks},
+      %{
+        member: member,
+        changed: true,
+        revision: 4,
+        positions: [%{channel: "general", message: "msg-5"}]
+      }
+    )
+
+    assert Task.await(task) |> json_response(200) == %{
+             "revision" => 4,
+             "positions" => [%{"channel" => "general", "message" => "msg-5"}]
+           }
+  end
+
+  test "a request that breaks a rule never reaches the worker" do
+    token = random()
+    assert get(request(), path()).status == 401
+    assert post(request(), path(), Jason.encode!(%{revision: 0, marks: [mark()]})).status == 401
+    assert get(auth(token), path() <> "?member=m_1").status == 400
+    assert get(auth(token), path() <> "/m_" <> random()).status == 404
+
+    for fields <- [
+          %{},
+          %{revision: 0},
+          %{marks: [mark()]},
+          %{revision: -1, marks: [mark()]},
+          %{revision: 9_007_199_254_740_992, marks: [mark()]},
+          %{revision: "0", marks: [mark()]},
+          %{revision: 0, marks: []},
+          %{revision: 0, marks: mark()},
+          %{revision: 0, marks: [mark()], member: "m_" <> random()},
+          %{revision: 0, marks: [mark(), mark("general", "msg-6")]},
+          %{revision: 0, marks: for(n <- 0..200, do: mark("c#{n}"))},
+          %{revision: 0, marks: [Map.delete(mark(), "unread")]},
+          %{revision: 0, marks: [Map.put(mark(), "extra", 1)]},
+          %{revision: 0, marks: [%{mark() | "unread" => nil}]},
+          %{revision: 0, marks: [mark("a/b")]},
+          %{revision: 0, marks: [mark(nil)]}
+          | for id <- [
+                  "",
+                  "5",
+                  "msg-",
+                  "msg-0",
+                  "msg-05",
+                  "msg-5\n",
+                  "msg-9223372036854775808",
+                  5,
+                  nil
+                ] do
+              %{revision: 0, marks: [mark("general", id)]}
+            end
+        ] do
+      assert send_marks(token, fields).status == 422, inspect(fields)
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "refusals keep their meaning and a strange worker reply is not passed on" do
+    token = random()
+
+    for {error, status} <- [{"unauthorized", 401}, {"rate_limited", 429}, {"unavailable", 503}] do
+      task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+      {from, _} = command()
+      respond(from, %{ok: false, error: error})
+      assert Task.await(task).status == status
+    end
+
+    good = %{member: "m_" <> random(), changed: false, revision: 1, positions: []}
+
+    for bad <- [
+          Map.delete(good, :member),
+          %{good | member: "someone"},
+          %{good | changed: nil},
+          %{good | revision: -1},
+          Map.put(good, :extra, 1),
+          %{good | positions: [%{channel: "general"}]},
+          %{good | positions: [%{channel: "general", message: "msg-0"}]},
+          %{good | positions: List.duplicate(%{channel: "general", message: nil}, 2)}
+        ] do
+      task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+      {from, _} = command()
+      respond(from, bad)
+      assert Task.await(task).status == 503, inspect(bad)
+    end
+  end
+
+  test "the community says whether it keeps read state" do
+    for {reply, expected} <- [{%{}, nil}, {%{readState: 1}, %{"version" => 1}}] do
+      task = Task.async(fn -> get(request(), community()) end)
+      {from, %{"op" => "ping"}} = command()
+      respond(from, Map.merge(%{origin: @origin, communityId: id(), direct: true}, reply))
+      {from, %{"op" => "settings"}} = command()
+      respond(from, %{name: "Retro", branding: %{version: 1}})
+      assert (Task.await(task) |> json_response(200))["readState"] == expected
+    end
+  end
+
+  # A socket process as the web server runs it. It asks for read notices.
+  defp device(member, session, scope \\ {@origin, id()}) do
+    parent = self()
+    {origin, community} = scope
+
+    state = %{
+      origin: origin,
+      community: community,
+      session: session,
+      epoch: "e",
+      seq: 0,
+      monitor: make_ref()
+    }
+
+    pid =
+      spawn_link(fn ->
+        {:push, [{:text, first}], state} =
+          ChannelLiveSocket.handle_in({~s({"op":"reads"}), opcode: :text}, state)
+
+        send(parent, {:pushed, self(), Jason.decode!(first)})
+
+        Stream.repeatedly(fn -> receive do: (message -> message) end)
+        |> Enum.reduce(state, fn message, state ->
+          case ChannelLiveSocket.handle_info(message, state) do
+            {:ok, state} ->
+              state
+
+            {:push, frames, state} ->
+              for {:text, text} <- frames,
+                  do: send(parent, {:pushed, self(), Jason.decode!(text)})
+
+              state
+
+            {:stop, _, code, state} ->
+              send(parent, {:closed, self(), code})
+              state
+          end
+        end)
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    assert_receive {:pushed, ^pid, %{"op" => "reads"} = frame}
+    assert map_size(frame) == 1
+    pid
+  end
+
+  test "only the member's other devices hear of a change, without its content" do
+    {me, token} = {"m_" <> random(), random()}
+    mine = device(me, sha(token))
+    other = device(me, sha(random()))
+    stranger = device("m_" <> random(), sha(random()))
+    elsewhere = device(me, sha(random()), {@origin, "another-community"})
+
+    marking = fn changed ->
+      task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+      {from, %{"op" => "mark_read"}} = command()
+      respond(from, %{member: me, changed: changed, revision: 1, positions: []})
+      assert Task.await(task).status == 200
+    end
+
+    marking.(true)
+    # The other device's session is checked again before anything is sent.
+    {from, %{"op" => "auth"}} = command()
+    respond(from, active(me))
+    assert_receive {:pushed, ^other, frame}
+    assert frame == %{"op" => "reads"}
+
+    marking.(false)
+    refute_receive {:pushed, _, _}, 50
+    refute_received {:"$gen_call", _, _}
+    for pid <- [mine, stranger, elsewhere], do: assert(Process.alive?(pid))
+
+    # A session that has ended learns nothing more.
+    marking.(true)
+    {from, %{"op" => "auth"}} = command()
+    respond(from, %{ok: false, error: "unauthorized"})
+    assert_receive {:closed, ^other, 1008}
+    refute_received {:pushed, _, _}
+  end
+
+  test "asking twice does not double the notices, and a busy worker is asked again" do
+    session = sha(random())
+    member = "m_" <> random()
+    scope = {@origin, id()}
+
+    tasks =
+      Task.async(fn ->
+        for _ <- 1..2, do: :ok = ReadFeed.subscribe(scope, session)
+        ReadFeed.publish(scope, member, "another")
+        assert_receive {:reads, "another"}
+        refute_receive {:reads, _}, 20
+      end)
+
+    for _ <- 1..2, do: answer(%{"op" => "auth", "session" => session}, active(member))
+    Task.await(tasks)
+
+    state = %{
+      origin: @origin,
+      community: id(),
+      session: session,
+      epoch: "e",
+      seq: 0,
+      monitor: make_ref()
+    }
+
+    ask = fn reply ->
+      task =
+        Task.async(fn ->
+          result = ChannelLiveSocket.handle_info(:follow_reads, state)
+          if match?({:ok, _}, result), do: assert_receive(:follow_reads, 2_000)
+          result
+        end)
+
+      {from, _} = command()
+      respond(from, reply)
+      Task.await(task)
+    end
+
+    assert {:ok, ^state} = ask.(%{ok: false, error: "unavailable"})
+    assert {:stop, :normal, 1008, ^state} = ask.(%{ok: false, error: "unauthorized"})
+  end
+
+  test "a socket that did not ask gets no frame, and members are not told to reload" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
+    token = random()
+    task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
+    {from, _} = command()
+    respond(from, %{member: "m_" <> random(), changed: true, revision: 1, positions: []})
+    assert Task.await(task).status == 200
+    :sys.get_state(LiveFeed)
+    refute_received {:live, _}
+    refute_received {:reads, _}
+  end
+end
