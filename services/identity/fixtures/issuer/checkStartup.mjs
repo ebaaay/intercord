@@ -1,4 +1,4 @@
-// Linux-only, opt-in process boundary check. No OAuth request: the service
+// Linux-only process boundary check. No OAuth request: the service
 // is probed through the signed-out page only. Use new disposable files only.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import { local, materials } from "../../test/productPeer.mjs";
 
+const totals = "intercord-id: Discord token revocations since start: 0 failed, 0 unknown, 0 succeeded\n";
 const script = fileURLToPath(new URL("../../src/startIdentity.mjs", import.meta.url));
 
 async function reservePort() {
@@ -23,7 +24,7 @@ async function reservePort() {
     return port;
 }
 
-test("standalone provider startup: pinned TLS entry, no output except a rejected field, rejected env and unsafe custody", { timeout: 30_000 }, async t => {
+test("standalone provider startup: pinned TLS entry, no output except totals and a rejected field, rejected env and unsafe custody", { timeout: 30_000 }, async t => {
     const directory = await mkdtemp(join(process.cwd(), ".identity-start-"));
     const files = [];
     t.after(async () => {
@@ -45,7 +46,7 @@ test("standalone provider startup: pinned TLS entry, no output except a rejected
     for (const key of Object.values(keys)) key.fill(0);
     await chmod(directory, 0o500);
 
-    async function run(env, accepted, form = 'action="/sign-in"', report = "") {
+    async function run(env, accepted, form = 'action="/sign-in"', report = accepted ? totals : "") {
         const child = spawn(process.execPath, [script, "--serve", directory], {
             env, stdio: ["ignore", "pipe", "pipe"], timeout: 5000, killSignal: "SIGKILL"
         });

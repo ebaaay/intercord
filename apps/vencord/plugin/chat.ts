@@ -7,7 +7,7 @@ import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectorySta
 import { parseAddress } from "./protocol";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
-import { color, identifier, label, record, snowflake } from "./validation";
+import { color, identifier, label, nameColor, record, snowflake } from "./validation";
 import {
     forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
@@ -209,7 +209,7 @@ function parseMember(doc: unknown, index?: Map<string, Role>): Member {
     return {
         ...identity, roles, roleIds: roles.map(role => role.id),
         roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
-        color: roles.find(role => role.color)?.color ?? "#C0C5CE"
+        color: nameColor(roles) ?? "#C0C5CE"
     };
 }
 
@@ -560,6 +560,9 @@ export function createChat(connect: (address: string) => Connection) {
         data: Community; expires: number; targets: ReturnType<typeof messageTargets>; directory?: DirectoryState;
     }>();
     const directoryReads = new Map<string, DirectoryOrder>();
+    // The pages of a member directory that arrived before a read ran out of time.
+    // The next read goes on from them, so a large one also loads on a slow line.
+    const unfinished = new Map<string, { info: CommunityInfo; state: DirectoryState; }>();
     let nextRevision = 0;
 
     function open(address: string) {
@@ -642,9 +645,14 @@ export function createChat(connect: (address: string) => Connection) {
             if (!member && info.membership) throw new Error("Membership required");
             const host = new URL(info.origin).hostname;
             const current = cache.get(key);
-            const held = current && !identityChanged(current.data, info) ? current.directory : undefined;
+            const partial = unfinished.get(key);
+            const held = partial && !identityChanged(partial.info, info) ? partial.state
+                : current && !identityChanged(current.data, info) ? current.directory : undefined;
             const read = member && info.memberDirectory ? await readMemberDirectory(held, query =>
-                connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT)) : undefined;
+                connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
+                if (state) unfinished.set(key, { info, state });
+                else unfinished.delete(key);
+            }) : undefined;
             const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
