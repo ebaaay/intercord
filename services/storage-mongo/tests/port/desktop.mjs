@@ -145,6 +145,7 @@ async function ready(route) {
         branding: { version: 1, description: "A community for classic games, hardware and high scores." },
         membership: { version: 1, direct: true },
         historyPagination: { version: 1 },
+        invites: { version: 1 },
         messageAttachments: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });

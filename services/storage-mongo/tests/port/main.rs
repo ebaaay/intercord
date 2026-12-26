@@ -11,6 +11,7 @@ mod forum;
 mod forum_limits;
 mod forum_listing;
 mod init;
+mod invites;
 mod messages;
 mod moderation;
 mod owner_invite;

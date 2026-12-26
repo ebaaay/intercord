@@ -39,6 +39,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Directory,
     Fields,
     Forum,
+    Invites,
     Messages,
     Moderation,
     Ownership,
@@ -121,6 +122,7 @@ defmodule Intercord.Gateway.MemberGateway do
     case String.split(path, "/", parts: 3) do
       ["", "channels" | _] -> {:ok, Directory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
+      ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}

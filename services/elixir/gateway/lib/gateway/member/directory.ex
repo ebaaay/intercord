@@ -47,6 +47,9 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if policy.invites, do: Map.put(metadata, :invites, %{version: 1}), else: metadata
+
+      metadata =
         if policy.message_attachments,
           do: Map.put(metadata, :messageAttachments, %{version: 1}),
           else: metadata
@@ -124,7 +127,8 @@ defmodule Intercord.Gateway.Member.Directory do
         pagination = Map.get(reply, "historyPagination", 0)
         attachments = Map.get(reply, "messageAttachments", 0)
 
-        with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
+        with true <- Map.get(reply, "invites", 1) === 1,
+             true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
@@ -132,6 +136,7 @@ defmodule Intercord.Gateway.Member.Directory do
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             invites: Map.has_key?(reply, "invites"),
              attachment_limits: limits
            }}
         else

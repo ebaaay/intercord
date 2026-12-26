@@ -71,7 +71,7 @@ intercord-mongo --check
 | Argument | Value |
 | --- | --- |
 | `--name` | 1 to 100 characters |
-| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
+| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an [invite](#invites), which the owner can create after joining. |
 | `--description` | Optional, 1 to 160 characters |
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
@@ -243,6 +243,27 @@ For rollback, switch the issuer back to legacy `icp1` emission first while dual-
 
 Retire dual-read only in a later controlled release after inventorying all legacy emitters and confirming there are no live `icp1`/`ica1` proofs or offers. Drain at least the 120-second proof and offer lifetime; operationally allow at least one full release train (24 hours). Update the worker and gateway atomically before removing legacy readers, and never drop persisted canonical mappings. See the [identity wire contract](../identity/discord-identity.md) and [maintenance policy](../../docs/maintaining.md).
 
+## Invites
+
+Members create, list and revoke invites through the gateway:
+
+| Route under `/v1/communities/{id}` | Who may use it |
+| --- | --- |
+| `POST /invites` with `max_age` (60 to 604800 seconds), `max_uses` (1 to 1000) and `request_id` | Owner, `ADMINISTRATOR`, `CREATE_INSTANT_INVITE` (bit 0) |
+| `GET /invites` | The same members, for the invites that they made. Owner, `ADMINISTRATOR` and `MANAGE_GUILD` (bit 5), for every invite |
+| `POST /invites/revoke` with `id` and `request_id` | As for `GET` |
+
+**Upgrades.** No role holds the two new permissions until the owner grants them, so at first only the owner and administrators can invite. New communities start the same way.
+
+- **The code** is 256 random bits. The gateway returns it once and stores only its SHA-256 digest, so neither the list nor a copy of the database can show it. The list names invites by a separate ID.
+- **Lost replies.** Repeat the exact request with the same `request_id`. The reply names the same invite. If nobody has used it, it gets a new code, and the first one stops working. Otherwise `code` is null, and the code in use keeps working.
+- **Limits.** 100 working invites for each community, 20 for each member, and 10 new ones for each member in 10 minutes. Beyond that the answer is 429.
+- **Joining** spends one use in the same transaction as the membership. A wrong, expired, used up or revoked code gets the same 403, and there is no route that tells a stranger about a code.
+- **Kicks.** A kick ends the invites that the kicked member made. Any other valid invite still lets them join again, as in Discord. A timeout keeps applying.
+- **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked.
+
+Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
+
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
@@ -267,8 +288,8 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
-| invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout, kick or invite request, or scoped forum event key | event: joined, left, kicked, invite_created, invite_revoked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |

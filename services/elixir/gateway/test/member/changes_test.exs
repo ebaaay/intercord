@@ -17,6 +17,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/ownership/transfer"}, :ends_voice},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
+    {"POST", {:community, "/invites"}, :keeps_voice},
+    {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
     {"POST", {:community, "/forums/:id/threads"}, :keeps_voice},
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},

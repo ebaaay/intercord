@@ -310,6 +310,7 @@ impl Store<'_> {
         // The timeout row is left alone. It keeps binding this member until its
         // original expiry, whatever generation a rejoin starts.
         let revision = self.depart(session, member, target_generation, "kicked")?;
+        self.end_invites_of(session, target)?;
         let receipt = rows::KickReceipt {
             actor: actor.to_owned(),
             actor_generation,

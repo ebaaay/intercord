@@ -30,7 +30,7 @@ impl PublicCommand for Ping {
         let direct = host.ready().map_err(|_| Failure::Unavailable)?;
         Ok(json!({"ok":true, "origin":host.scope().origin,
                     "communityId":host.scope().community_id, "direct":direct,
-                    "historyPagination":1, "messageAttachments":1,
+                    "historyPagination":1, "invites":1, "messageAttachments":1,
                     "attachmentLimits":{"version":1,
                         "maxFileBytes": host.attachment_limits().max_file_bytes,
                         "maxFilesPerMessage": host.attachment_limits().max_files_per_message}}))

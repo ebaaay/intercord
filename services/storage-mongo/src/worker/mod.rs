@@ -17,6 +17,7 @@ mod forum;
 mod forum_commands;
 mod host;
 mod init;
+mod invites;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -115,6 +116,7 @@ const FEATURES: &[Feature] = &[
     departure::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
+    invites::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,

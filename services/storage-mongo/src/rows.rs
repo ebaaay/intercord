@@ -829,7 +829,9 @@ pub(super) fn invite<'a>(
 ) -> Result<Option<Invite<'a>>, StoreError> {
     let remaining = row.get_i32("remaining").map_err(|_| Corrupt)?;
     let expires_at_unix_ms = row.get_i64("expires").map_err(|_| Corrupt)?;
-    if row.len() != 4 || !(0..=1000).contains(&remaining) || expires_at_unix_ms < 0 {
+    // Four fields from an operator, eight from the invite commands.
+    let fields = if row.contains_key("id") { 8 } else { 4 };
+    if row.len() != fields || !(0..=1000).contains(&remaining) || expires_at_unix_ms < 0 {
         return Err(Corrupt);
     }
     if row.get_bool("revoked").map_err(|_| Corrupt)? {
