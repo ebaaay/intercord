@@ -272,8 +272,11 @@ fn channels_are_created_changed_moved_and_deleted_and_survive_a_crash() {
     // Deleting a category keeps its channels. A deleted one is gone for good.
     done(one.send(delete("ann", &games, "Games")));
     done(one.send(delete("ann", &chess, "chess")));
-    let left = ["/general /Lobby /Questions", "", "", "Work"];
+    // Only who manages channels sees the category that is empty now.
+    let left = ["/general /Lobby /Questions", "", "", ""];
     assert_eq!(order(tree(&mut two, "bob")), left);
+    let all = ["/general /Lobby /Questions", "", "", "Work"];
+    assert_eq!(order(tree(&mut one, "ann")), all);
     let mut late = post("bob", "late");
     late["channel"] = json!(chess);
     assert_eq!(two.send(late)["ok"], false);

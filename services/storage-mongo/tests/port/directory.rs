@@ -369,8 +369,10 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
     let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
-    for view in [&b, &c] {
-        assert_eq!(view.head["can"], none);
+    let mut channels = none.clone();
+    channels["manageChannels"] = json!(true);
+    for (view, can) in [(&b, none), (&c, channels)] {
+        assert_eq!(view.head["can"], can);
         assert_eq!(view.latest, json!({}));
         assert_eq!(view.members().len(), 3);
         for word in [
