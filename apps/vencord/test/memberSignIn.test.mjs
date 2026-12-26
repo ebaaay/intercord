@@ -356,6 +356,30 @@ test("a short outage while the person approves in the browser does not end the s
     assert.ok(!w.service.requests.some(r => r.path.endsWith("/cancel")));
 });
 
+test("a refusal right after a lost answer is not blamed on the person", async t => {
+    let asked = 0;
+    // The service took the approval, then restarted and no longer knows the code.
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem")) return undefined;
+        if (++asked > 1) return [403, { state: "denied" }];
+        res.destroy();
+        return null;
+    } });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "unreachable" });
+    assert.equal(asked, 2);
+});
+
+test("a computer that slept past the deadline reads that it took too long", async t => {
+    const { now } = Date;
+    let slept = 0;
+    t.mock.method(Date, "now", () => now() + slept);
+    const w = await world(t, { service: path => {
+        if (path.endsWith("/redeem")) slept = 180_000;
+    } });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "timeout" });
+    assert.ok(!w.host.requests.some(r => r.path.includes("/membership/")));
+});
+
 test("the deadline ends a sign-in as too long, or as unreachable if the service was silent", async t => {
     const timeout = AbortSignal.timeout;
     t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 120_000 ? 1500 : ms));
