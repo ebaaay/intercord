@@ -235,7 +235,10 @@ got relay-user || fail "the relay's user lost the SFU with the firewall table"
 echo 'ok: without the firewall table there is still no route to the SFU'
 
 "$turn" guard
-while ip rule delete pref 7703 2>/dev/null; do :; done
+# Both rules that stop packets. A strict reverse path check applies the second
+# one to a client's packet as well.
+ip rule delete pref 7703
+ip rule delete pref 7704
 ip route add 10.213.77.2 dev icturn0 src 10.213.77.1
 knock client-table "${as_client[@]}"
 if got client-table; then fail 'a client reached the SFU without the routing rules'; fi

@@ -173,7 +173,6 @@ As configured, coturn does not log where a member connects from. It logs the ran
   | `nft -f /etc/nftables.conf` or `nft flush ruleset` by hand | Run `systemctl reload intercord-turn-link` |
   | `systemd-networkd` restarts or reloads | Nothing. It can remove the routing rules, and the drop-in sets them again |
 
-
 ## The SFU's side of the link
 
 The unit of the SFU must join the namespace and stop with the link.
