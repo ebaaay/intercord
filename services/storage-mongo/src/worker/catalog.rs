@@ -108,7 +108,8 @@ fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> boo
     .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
 }
 
-fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+/// Whether a member may write in a forum.
+fn can_post_forum(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),
@@ -271,7 +272,13 @@ impl Worker<'_> {
                     "position": channel.position,
                     "topic": channel.topic,
                     "slowmode": channel.slowmode_seconds,
-                    "canSend": channel.kind == "text" && can_send(&config, grant, owner, &channel.id)
+                    "canSend": roles::can_post(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(owner),
+                        &channel.id,
+                    )
+                    .map_err(|_| corrupt())?
                 });
                 if channel.kind == "voice" {
                     let connect = roles::voice_permissions(
@@ -302,7 +309,7 @@ impl Worker<'_> {
                     value["latestMessageId"] =
                         json!(self.store.latest_message_id(session, &channel.id)?);
                 } else {
-                    value["canPost"] = json!(can_send(&config, grant, owner, &channel.id));
+                    value["canPost"] = json!(can_post_forum(&config, grant, owner, &channel.id));
                     value["canModerate"] = json!(can_moderate);
                 }
                 if let Some(forum) = &channel.forum {

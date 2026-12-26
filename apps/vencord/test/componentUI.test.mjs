@@ -249,6 +249,25 @@ test("recorded ownership consent only hides the action for its own revision", as
     assert.equal(ui.button("Consent to ownership"), undefined);
 });
 
+test("the composer in an announcement channel follows the host's answer", () => {
+    const { ui, room } = setup();
+    const { Composer } = ui.load("Composer.tsx", "Composer");
+    const show = channel => ui.render(Composer, {
+        room: room({ id: "news", name: "news", type: "announcement", ...channel }), people: [], draft: { text: "", plain: true },
+        update() {}, send() {}, sent() {}
+    });
+    show({ canSend: true });
+    assert.equal(ui.all(({ type }) => type === "textarea").length, 1);
+    assert.doesNotMatch(ui.text(), /Only people who can manage messages/);
+    for (const canSend of [false, undefined]) {
+        show({ canSend });
+        assert.equal(ui.all(({ type }) => type === "textarea").length, 0);
+        assert.match(ui.text(), /Only people who can manage messages can post announcements here/);
+    }
+    show({ type: "text", canSend: false });
+    assert.match(ui.text(), /You don’t have permission to send messages in this channel/);
+});
+
 test("a live notice offers consent again after someone else becomes the owner", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));

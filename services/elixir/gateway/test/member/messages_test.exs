@@ -49,6 +49,26 @@ defmodule Intercord.Gateway.Member.MessagesTest do
     assert Task.await(history) |> json_response(200) == [sent]
   end
 
+  test "a refused announcement answers 403 and an allowed one is posted" do
+    author = "m_" <> random()
+    token = random()
+    session = sha(token)
+    message = member_message(1, author, %{"content" => "News"})
+    body = %{"nonce" => "news-1", "content" => "News"}
+    command = Map.merge(body, %{"op" => "post", "channel" => "news", "session" => session})
+
+    for {reply, status, expected} <- [
+          {%{ok: false, error: "denied"}, 403, nil},
+          {%{message: message, replay: false}, 200, message}
+        ] do
+      sent = Task.async(fn -> post(auth(token), "/v1/channels/news/messages", Jason.encode!(body)) end)
+      answer(%{"op" => "auth", "session" => session}, active(author))
+      answer(command, reply)
+      response = Task.await(sent) |> json_response(status)
+      if expected, do: assert(response == expected)
+    end
+  end
+
   test "member message attachments are checked against the post and projected only to opted-in history" do
     author = "m_" <> random()
     token = encode(:crypto.strong_rand_bytes(32))

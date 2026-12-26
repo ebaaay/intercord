@@ -1,6 +1,8 @@
 //! The worker process against a real MongoDB server, one file per feature.
 //! `port/tests.txt` lists every test for the integration workflow.
 #![cfg(target_os = "linux")]
+#[path = "port/announcements.rs"]
+mod announcements;
 #[path = "port/attachments.rs"]
 mod attachments;
 #[path = "port/catalog.rs"]

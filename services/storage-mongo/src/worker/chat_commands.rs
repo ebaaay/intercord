@@ -1,4 +1,4 @@
-//! The text-channel commands. `chat.rs` holds the queries and writes.
+//! The text and announcement channel commands. `chat.rs` holds the queries and writes.
 use super::{attachment, chat, corrupt, valid_id, wire::Digest, Failure, Reply, Worker};
 use intercord_storage::roles::{self, Action};
 use serde::{de::Error as _, Deserialize, Deserializer};
@@ -63,20 +63,13 @@ impl Worker<'_> {
             let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
                 return Ok(Err(Failure::Denied));
             };
-            if entry.kind != "text" {
-                return Ok(Err(Failure::Denied));
-            }
-            let permissions = roles::permissions(
+            if !roles::can_post(
                 &config,
                 Some((&grant.member, grant.revision)),
                 Some(&owner),
                 &channel,
-                Action::Send,
             )
-            .map_err(|_| corrupt())?;
-            if permissions
-                & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
-                != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
+            .map_err(|_| corrupt())?
             {
                 return Ok(Err(Failure::Denied));
             }

@@ -433,6 +433,7 @@ function fixture(t, options = {}) {
         assert.equal(path, "/v1/channels/general/messages");
         if (method === "GET") return [200, messages];
         assert.equal(method, "POST");
+        if (options.messageStatus) return error(options.messageStatus);
         assert.deepEqual(Object.keys(body).sort(), ["content", "nonce"]);
         const message = { id: "m-" + (messages.length + 1), content: body.content, authorId: member, createdAt: "2026-12-01T12:00:00Z" };
         messages.push(message);

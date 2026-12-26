@@ -248,8 +248,11 @@ export function canRead(channel: Channel) {
         (BigInt(channel.publicPermissions) & READ_PERMISSIONS) === READ_PERMISSIONS;
 }
 
+// Announcements need an explicit yes from the host. Hosts that never accept
+// them send no flag or false.
 export function canPost(channel: Channel) {
-    return channel.type === "text" && channel.canSend !== false && canRead(channel) && (channel.guestPermissions === undefined ||
+    const open = channel.type === "text" ? channel.canSend !== false : channel.type === "announcement" && channel.canSend === true;
+    return open && canRead(channel) && (channel.guestPermissions === undefined ||
         (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
 }
 
