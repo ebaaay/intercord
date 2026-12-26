@@ -65,7 +65,9 @@ if report["uid"] != 0:
     report["files"] = []
     for folder, folders, files in os.walk("/"):
         folders[:] = [name for name in folders if os.path.join(folder, name) not in skip]
-        report["files"] += [os.path.join(folder, name) for name in files]
+        for name in files:
+            path = os.path.join(folder, name)
+            report["files"].append([path, os.stat(path).st_size])
 print(json.dumps(report), flush=True)
 """
 
@@ -187,8 +189,13 @@ def check_sandbox():
     print("inside:", inside)
     assert inside["uid"] != 0
     assert inside["done"] == []
-    allowed = {str(LIBRARY / "intercord-media"), str(LIBRARY / "probe.py"), "/etc/ld.so.cache"}
-    assert set(inside["files"]) <= allowed
+    # systemd adds os-release. The private /tmp takes empty files only, and they vanish with it.
+    allowed = {
+        str(LIBRARY / "intercord-media"), str(LIBRARY / "probe.py"), "/etc/ld.so.cache",
+        "/run/host/os-release", "/run/host/.os-release-stage/os-release",
+    }
+    for path, size in inside["files"]:
+        assert path in allowed or (path == "/tmp/media-probe" and size == 0), path
 
 
 def main():
