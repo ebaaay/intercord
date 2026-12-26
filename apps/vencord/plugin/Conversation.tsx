@@ -35,9 +35,10 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
     const retryFocusScope = useRef<string | undefined>(undefined);
     const scope = JSON.stringify([room.address, server.origin, server.id, channel.id, channel.discordId,
         room.session?.visit, room.session?.memberId]);
-    const loadAttachment: LoadAttachment | undefined = room.session && server.messageAttachments && attachmentApi ? async id => {
+    const attachments = attachmentApi;
+    const loadAttachment: LoadAttachment | undefined = room.session && server.messageAttachments && attachments ? async id => {
         try {
-            const result = await attachmentApi.attachmentGet(room.address, server.origin, server.id, id, room.session?.visit);
+            const result = await attachments.attachmentGet(room.address, server.origin, server.id, id, room.session?.visit);
             if (result.channelId !== channel.id) throw new Error("Attachment is in a different channel");
             return result;
         } catch (error) {

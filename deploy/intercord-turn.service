@@ -1,0 +1,67 @@
+[Unit]
+Description=Intercord TURN relay (coturn)
+Wants=network-online.target
+After=network-online.target intercord-turn-link.service
+# Without the private link and its guards there is nothing safe to relay to.
+BindsTo=intercord-turn-link.service
+
+[Service]
+Type=notify
+User=intercord-turn
+Group=intercord-turn
+EnvironmentFile=/etc/intercord-turn/turn.env
+LoadCredential=secret:/etc/intercord-turn/secret
+RuntimeDirectory=intercord-turn
+RuntimeDirectoryMode=0700
+ExecStart=/opt/intercord-turn/intercord-turn.sh serve
+# Reads a renewed certificate. Calls stay up.
+ExecReload=/bin/kill -USR2 $MAINPID
+# Coturn writes a client's address when its connection breaks or sends nonsense,
+# at a level that its own configuration cannot hide. Match only those lines: a
+# listener that cannot open its socket also reports a "socket error".
+LogFilterPatterns=~socket error: .* socket, session [0-9]+[)]
+LogFilterPatterns=~socket event: .* remote .*[)] [(]session [0-9]+[)]
+LogFilterPatterns=~network error: address unreachable from .* to
+LogFilterPatterns=~from local addr .* to remote addr
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets without the calls that RestrictAddressFamilies checks.
+SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
+# The start script asks ip for the addresses of this host. For a normal user, ip
+# first gives up its capabilities. There are none here to gain.
+SystemCallFilter=capset
+SystemCallErrorNumber=EPERM
+TasksMax=64
+# 800 relays use up to 1600 files. The rest is for connections that have not
+# signed in, 64 for each address. With 800 relays and 7000 idle TLS connections
+# coturn used 414 MB.
+LimitNOFILE=8192
+MemoryMax=768M
+# A crash must not write the shared secret to disk.
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

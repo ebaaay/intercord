@@ -5,6 +5,7 @@
 //! The community's own rows are written last, in one transaction, so `--check`
 //! finds either all of them or none.
 use super::{
+    config::Problem,
     configured,
     owner_invite::{needs_terminal, Fresh},
     rows::{self, OwnerInvite},
@@ -26,10 +27,16 @@ use std::{
     ffi::OsString,
     fmt,
     io::{IsTerminal, Write},
+    path::PathBuf,
 };
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
-[--description <text>]\n       intercord-mongo --owner-invite";
+[--description <text>]
+       intercord-mongo --owner-invite
+
+--join applies once the owner has joined with the invite that --init shows:
+  --join open    anyone can join
+  --join invite  nobody else can join until a later version can create invites";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -40,17 +47,26 @@ const INDEX_OPTIONS_CONFLICT: i32 = 85;
 const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
 const DUPLICATE_KEY: i32 = 11000;
 
+/// Why a collection cannot be used.
+const NOT_A_COLLECTION: &str = "it is a view or another special kind";
+const HAS_OPTIONS: &str = "it has options, such as a validator, a collation or a size limit";
+const WRONG_INDEX: &str =
+    "a required index is missing although it holds data, or an index over the same fields is wrong";
+
 /// Why a command for the operator stopped. Never holds a driver error, because
 /// those can contain key material.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
+    NoSocket(PathBuf),
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
-    /// The named collection exists, but not as the worker needs it.
-    Unfit(&'static str),
+    /// The named collection cannot be used, and why.
+    Unfit(&'static str, &'static str),
+    /// The server refused the user or password.
+    SignIn,
     Unauthorized,
     Unavailable,
     /// The answer to the commit was lost.
@@ -61,6 +77,8 @@ pub(super) enum Refusal {
     /// The invite was stored, but could not be printed.
     NotShown,
     NoCommunity,
+    /// The stored rows of this community are not valid.
+    Damaged,
     /// Someone has joined, so the community has an owner.
     Joined,
     InviteUnknown,
@@ -74,6 +92,12 @@ impl fmt::Display for Refusal {
                 out,
                 "{setting} is missing or not valid. Use the same settings as for the worker."
             ),
+            Self::NoSocket(path) => write!(
+                out,
+                "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
+                 changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
+                path.display()
+            ),
             Self::Exists(collection) => write!(
                 out,
                 "This community already has data in the collection {collection}. \
@@ -84,10 +108,15 @@ impl fmt::Display for Refusal {
                 "INTERCORD_ATTACHMENT_OBJECT_DIR already holds files of this community, but the \
                  database does not hold its data. Restore the database, or use another directory."
             ),
-            Self::Unfit(collection) => write!(
+            Self::Unfit(collection, cause) => write!(
                 out,
-                "The collection {collection} exists in a form that the worker does not accept. \
-                 No community was created."
+                "The collection {collection} cannot be used for a new community: {cause}. No \
+                 community was created."
+            ),
+            Self::SignIn => write!(
+                out,
+                "MongoDB refused to sign in. Check the user and password in the file that \
+                 INTERCORD_MONGO_URI_FILE names, and that the user exists. Nothing was changed."
             ),
             Self::Unauthorized => write!(
                 out,
@@ -120,6 +149,11 @@ impl fmt::Display for Refusal {
                 "The owner invite could not be shown. Run intercord-mongo --owner-invite."
             ),
             Self::NoCommunity => write!(out, "This community does not exist. Run --init."),
+            Self::Damaged => write!(
+                out,
+                "The stored data of this community is damaged. Nothing was changed. Run --check, \
+                 and restore a backup if it fails."
+            ),
             Self::Joined => write!(
                 out,
                 "Someone has already joined this community, so it cannot get an owner invite. \
@@ -134,6 +168,15 @@ impl fmt::Display for Refusal {
     }
 }
 
+impl From<Problem> for Refusal {
+    fn from(problem: Problem) -> Self {
+        match problem {
+            Problem::Setting(name) => Self::Config(name),
+            Problem::NoSocket(path) => Self::NoSocket(path),
+        }
+    }
+}
+
 impl From<Error> for Refusal {
     fn from(error: Error) -> Self {
         if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
@@ -144,6 +187,7 @@ impl From<Error> for Refusal {
         }
         match error.kind.as_ref() {
             ErrorKind::Command(command) if command.code == UNAUTHORIZED => Self::Unauthorized,
+            ErrorKind::Authentication { .. } => Self::SignIn,
             _ => Self::Unavailable,
         }
     }
@@ -267,25 +311,32 @@ fn displayable(value: &str, max: usize) -> bool {
         c.is_control()
             || matches!(
                 c,
-                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'
+                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{200b}'
             )
             || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}')
             || matches!(
                 c,
                 '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
             )
-            || matches!(c, '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+            || matches!(c, '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}')
+            || matches!(c, '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
     };
-    // Allowed next to a visible character, as in emoji, but blank alone.
+    // Allowed next to a visible character, as in emoji, but blank alone. With
+    // the ones above, these are Unicode's Default_Ignorable_Code_Point.
     let blank = |c: char| {
         c.is_whitespace()
             || matches!(
                 c,
-                '\u{34f}' | '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}'
+                '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
+            )
+            || matches!(
+                c,
+                '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}'
             )
     };
     value == value.trim()
-        && value.chars().count() <= max
+        // The client's saved list of communities counts these, not characters.
+        && value.encode_utf16().count() <= max
         && !value.chars().any(hidden)
         && value.chars().any(|c| !blank(c))
 }
@@ -321,19 +372,24 @@ impl Store<'_> {
             .run()?
         {
             let entry = entry?;
-            // A view, a capped collection or one with a validator or collation
-            // accepts the worker's reads, but not all of its writes.
-            let plain = entry.get_str("type") == Ok("collection")
-                && entry.get_document("options").is_ok_and(Document::is_empty);
+            // The worker reads through these, but not all of its writes would
+            // work, and `--check` does not look for them.
+            let problem = if entry.get_str("type") != Ok("collection") {
+                Some(NOT_A_COLLECTION)
+            } else if !entry.get_document("options").is_ok_and(Document::is_empty) {
+                Some(HAS_OPTIONS)
+            } else {
+                None
+            };
             let name = entry.get_str("name").map_err(|_| Refusal::Unavailable)?;
-            existing.insert(name.to_owned(), plain);
+            existing.insert(name.to_owned(), problem);
         }
         let mut steps = Vec::new();
         for collection in collections() {
             let (create, indexes) = match existing.get(collection.name) {
                 None => (true, collection.indexes.iter().collect()),
-                Some(true) => (false, self.missing_indexes(collection)?),
-                Some(false) => return Err(Refusal::Unfit(collection.name)),
+                Some(None) => (false, self.missing_indexes(collection)?),
+                Some(Some(problem)) => return Err(Refusal::Unfit(collection.name, problem)),
             };
             steps.push((collection, create, indexes));
         }
@@ -352,7 +408,7 @@ impl Store<'_> {
         }
         // Another process may have created something else in the meantime.
         if let Some(name) = self.unfit()? {
-            return Err(Refusal::Unfit(name));
+            return Err(Refusal::Unfit(name, WRONG_INDEX));
         }
 
         session
@@ -393,7 +449,9 @@ impl Store<'_> {
             match self.index_state(collection.name, index)? {
                 IndexState::Accepted => {}
                 IndexState::Missing => missing.push(index),
-                IndexState::Wrong if index.required => return Err(Refusal::Unfit(collection.name)),
+                IndexState::Wrong if index.required => {
+                    return Err(Refusal::Unfit(collection.name, WRONG_INDEX))
+                }
                 IndexState::Wrong => {}
             }
         }
@@ -409,7 +467,7 @@ impl Store<'_> {
         match used {
             false => Ok(missing),
             true if missing.iter().any(|index| index.required) => {
-                Err(Refusal::Unfit(collection.name))
+                Err(Refusal::Unfit(collection.name, WRONG_INDEX))
             }
             true => Ok(Vec::new()),
         }
@@ -449,7 +507,7 @@ impl Store<'_> {
             .map(|_| ())
             .map_err(|error| match code(&error) {
                 Some(INDEX_OPTIONS_CONFLICT | INDEX_KEY_SPECS_CONFLICT) => {
-                    Refusal::Unfit(collection.name)
+                    Refusal::Unfit(collection.name, WRONG_INDEX)
                 }
                 _ => error.into(),
             })
@@ -486,11 +544,19 @@ pub fn run_init(
                 }
             }
             host.store.create_community(&community, invite.stored)
-        })
-        .map_err(Refusal::Config)??;
+        })??;
         writeln!(output, "Created the community {}.\n", community.name)
             .map_err(|_| Refusal::NotShown)?;
-        invite.show(&mut output)
+        invite.show(&mut output)?;
+        if !community.direct {
+            // The invite is out, so a failure here is no reason for a new one.
+            let _ = writeln!(
+                output,
+                "\nWith --join invite, nobody else can join after the owner until a later \
+                 version can create invites."
+            );
+        }
+        Ok(())
     };
     report(run(), errors)
 }
@@ -551,10 +617,12 @@ mod tests {
     #[test]
     fn names_that_a_client_or_reader_cannot_show_are_refused() {
         let exact = "é".repeat(100);
+        assert!(displayable(&"🟢".repeat(50), MAX_NAME));
         for good in ["A", "Retro Games", "日本語", "👩‍🚀 crew ❤️", "a·b", &exact] {
             assert!(displayable(good, MAX_NAME), "{good:?}");
         }
         let long = "a".repeat(101);
+        let emoji = "🟢".repeat(51);
         for bad in [
             "",
             " ",
@@ -576,8 +644,14 @@ mod tests {
             "\u{200d}",
             "\u{2800}",
             "\u{fe0f}",
+            "\u{17b4}",
+            "\u{180b}\u{180e}",
+            "\u{200d}\u{34f}\u{17b5}",
+            "\u{1d173}",
+            "a\u{1bca0}",
             "a\u{e0041}",
             &long,
+            &emoji,
         ] {
             assert!(!displayable(bad, MAX_NAME), "{bad:?}");
         }

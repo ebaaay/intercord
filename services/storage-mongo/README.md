@@ -61,18 +61,75 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 ## Create a community
 
-`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. Start MongoDB as a replica set named `intercord`, create the `intercord_app` user, and set the same variables as for [the worker](#running-the-private-port). `INTERCORD_COMMUNITY_ID` is a new lower-case UUID that you choose, for example from `uuidgen`. Then run:
+`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. It needs a running MongoDB, the `intercord_app` user and a private file with its address. If you have none of these yet, set them up first.
+
+### Prepare MongoDB
+
+**Run MongoDB and the gateway as the same system user.** The worker accepts only a socket that nobody else can open, so a packaged MongoDB that runs as `mongodb` does not work with a gateway that runs as `intercord`. Run all of this as the gateway's user, with your own directory:
 
 ```sh
+umask 077
+cd /srv/intercord
+mkdir db run objects
+openssl rand -hex 32 > keyfile
+mongod --replSet intercord --auth --keyFile keyfile --dbpath db --port 27017 \
+  --bind_ip 127.0.0.1 --unixSocketPrefix "$PWD/run" --filePermissions 0700
+```
+
+Leave it running and open a second shell as the same user. `%2F` stands for each `/` in the path of the socket.
+
+```sh
+cd /srv/intercord
+SOCKET=%2Fsrv%2Fintercord%2Frun%2Fmongodb-27017.sock
+mongosh "mongodb://$SOCKET/admin?directConnection=true"
+```
+
+Start the replica set, wait until the prompt says `primary`, and create an administrator for the users of this server:
+
+```js
+rs.initiate({ _id: "intercord", members: [{ _id: 0, host: "localhost:27017" }] })
+db.createUser({ user: "admin", pwd: passwordPrompt(), roles: ["userAdminAnyDatabase"] })
+exit
+```
+
+Now make the worker's password, its address file and its user. `mongosh` asks for the administrator's password.
+
+```sh
+export PASSWORD=$(openssl rand -hex 32)
+(umask 277; printf %s "mongodb://intercord_app:$PASSWORD@$SOCKET/intercord?authSource=intercord&replicaSet=intercord&directConnection=true" > mongo-uri)
+mongosh "mongodb://admin@$SOCKET/admin?directConnection=true" --eval '
+  db.getSiblingDB("intercord").createUser({
+    user: "intercord_app", pwd: process.env.PASSWORD, roles: ["readWrite"]
+  })'
+unset PASSWORD
+```
+
+The address must look exactly like this, with 64 lower-case hexadecimal characters as the password. `printf %s` matters, because a line break at the end of the file is refused.
+
+### Run `--init`
+
+Set the same variables as for [the worker](#running-the-private-port):
+
+```sh
+export INTERCORD_ORIGIN=https://community.example
+export INTERCORD_COMMUNITY_ID=$(uuidgen)
+export INTERCORD_MONGO_URI_FILE=/srv/intercord/mongo-uri
+export INTERCORD_ATTACHMENT_OBJECT_DIR=/srv/intercord/objects
+```
+
+`INTERCORD_COMMUNITY_ID` must be a new lower-case UUID for each community. It never changes: every stored row, member ID and session depends on it, and there is no way to rename it. `uuidgen` makes one on Linux. Save it in the gateway's configuration, then run `--init`:
+
+```sh
+echo "$INTERCORD_COMMUNITY_ID"
 intercord-mongo --init --name "Retro Games" --join open --description "Classic games and high scores."
 intercord-mongo --check
 ```
 
 | Argument | Value |
 | --- | --- |
-| `--name` | 1 to 100 characters |
+| `--name` | 1 to 100 characters. Most emoji count as two or more. |
 | `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
-| `--description` | Optional, 1 to 160 characters |
+| `--description` | Optional, 1 to 160 characters, counted in the same way |
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
 
@@ -80,9 +137,9 @@ The command creates every collection and index that is missing, then writes the 
 
 It refuses, with a reason on stderr and exit code 1, when:
 
-- a setting or argument is missing or not valid, or stdout is not a terminal,
+- a setting or argument is missing or not valid, MongoDB is not running, or stdout is not a terminal,
 - any collection holds a row of this community, or the attachment directory holds one of its files,
-- a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index.
+- a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index. `--init` is stricter than `--check` here, which does not look at options.
 
 Those refusals come before the first write. Rows of other communities are never read into the new one or changed. If the command is interrupted, run it again. What remains is at most empty collections, and `--check` fails until the community is complete. An interrupted run can leave a transaction open, which MongoDB ends after 60 seconds, so the next run may wait that long. When two runs create the same community at once, one succeeds and the other refuses. If a run was interrupted after it created the community but before it showed the owner invite, `--check` passes and `--owner-invite` makes a new one.
 
@@ -91,9 +148,11 @@ Those refusals come before the first write. Rows of other communities are never 
 The new community is closed, whatever `--join` says, so that a stranger cannot become the owner by joining first. `--init` shows one owner invite, a 43-character code. Start the worker and gateway, sign in from Discord as the future owner and enter the code. That person becomes the owner, the code stops working and the `--join` setting takes effect.
 
 - The code is shown only on a terminal, once. Over SSH use `ssh -t`. The command refuses to write it to a pipe, a file or the service journal, before it changes anything.
+- A terminal can be recorded too, and the command cannot detect that. Do not run it inside `script`, a tmux session that is logged or shared, `ssh -tt` with its output sent to a pipe, or `systemd-run --pty`. `docker run -t` keeps the code in `docker logs`. If the code may have been recorded, make a new one before anyone uses it.
 - The database holds only its SHA-256 digest, in the `policies` row.
-- It expires after 24 hours. The community stays closed until someone uses a valid one.
+- It expires after 23 hours and 55 minutes. The community stays closed until someone uses a valid one.
 - If it is lost or expired, run `intercord-mongo --owner-invite` on a terminal with the same settings. It shows a new code, and the old one stops working. It refuses once anyone has joined.
+- If somebody else used the code first, they are the owner, and both `--owner-invite` and `--init` refuse this community. Before anyone relies on it, run `--init` with a new community ID, or delete all data of this community and run it again.
 
 Communities made before this command keep their owner. In one that nobody has joined yet, the first person to join still becomes the owner. Run `intercord-mongo --owner-invite` to close it and choose the owner instead. Upgrade the worker first: an older worker refuses a community that has an owner invite.
 
@@ -110,15 +169,20 @@ Communities made before this command keep their owner. In one that nobody has jo
 In MongoDB, `insert` is enough to create a collection.
 
 ```js
-// In mongosh, as a user administrator, in the intercord database.
-db.createRole({ role: "intercord_worker", roles: [], privileges: [{
+// In mongosh, signed in as the administrator. createRole works only once.
+const intercord = db.getSiblingDB("intercord")
+intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
   resource: { db: "intercord", collection: "" },
   actions: ["find", "insert", "update", "remove", "listCollections", "listIndexes"]
 }] })
-db.updateUser("intercord_app", { roles: ["intercord_worker"] })
+intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-`--owner-invite` needs no more than the worker. Give the user `readWrite` again before the next `--init`, or before you create an index for an upgrade.
+`--owner-invite` needs no more than the worker. Before the next `--init`, or before you create an index for an upgrade, give the user `readWrite` again. Afterwards repeat only the last line above.
+
+```js
+db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
+```
 
 ## Running the private port
 
@@ -159,9 +223,14 @@ atomically deletes the consent, updates ownership and inserts one
 also consumes a matching consent, so the owner must obtain a fresh recipient
 decision. Repeating the exact request after a committed response returns the
 same revision without another event or consent check. A recipient departure
-removes any pending consent, so a rejoin requires a fresh decision. The former
-owner remains a member but has no owner-only authority until ownership is
-transferred back.
+removes any pending consent, so a rejoin requires a fresh decision. A timeout
+removes it too. Consent takes the same write fence as timeouts, departures and
+transfers. One that races a timeout or departure of the same member either
+commits first and is removed, or is refused. After a transfer to someone else,
+an older consent stays stored but is unusable, because it names the previous
+ownership revision. Repeating a stored consent succeeds without writing
+anything. The former owner remains a member but has no owner-only authority until
+ownership is transferred back.
 
 Existing databases need an explicit ownership backfill before this route can
 be used. When the `ownership` collection or its row is missing, members can still sign
@@ -197,13 +266,15 @@ fields and malformed parity fields fail closed.
 
 This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text channels, while announcement channels are read-only and the legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
-Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. A member cannot time out themselves or the current owner. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
+Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. Applying a timeout, and changing or ending one that is running, also follows the rank rule shared with `kick`: nobody can act on themselves or on the current owner, the owner can act on anyone else, and every other actor needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. As in Discord, nobody can time out a member who has `ADMINISTRATOR`, not even the owner: take the role away first, or kick them. If `@everyone` has `ADMINISTRATOR`, nobody can be timed out. The rule is checked inside the transaction from the current roles. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
 
-The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Each timeout is reported under the member's current generation, which is the one to use when changing it.
+The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The exact repeat still returns its receipt after a role change, as long as the actor keeps the permission to moderate. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Every moderator gets the same list, including members they cannot act on. The list does not say which members those are, and every refusal is a plain `denied`. A moderation screen needs the target's rank, owner and administrator state from the worker to explain why a member cannot be changed. Each timeout is reported under the member's current generation, which is the one to use when changing it.
 
-An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. An unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. There is no separate lift command: a moderator ends a timeout early by replacing it with a one-second one. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. This version applies that timeout to the owner too, and nobody can end it early. Before upgrading, check that the current owner has no unexpired `member_timeouts` row.
+An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. As in Discord, it has no effect while the member is the current owner or has `ADMINISTRATOR`. It keeps running and stays listed, and it applies again if the member loses the role before `until`. Meanwhile nobody can extend it, but anyone who may act on the member by rank can shorten or end it. Discord refuses that too. A member with a running timeout can neither consent to receive ownership nor receive it, administrator or not. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. For everyone else, an unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. There is no separate lift command: a moderator who outranks the member ends a timeout early by replacing it with a one-second one. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. An owner with such a row is exempt from it.
 
-The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. A non-owner also needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. Nobody can kick themselves or the current owner. An absent target is denied. An inactive target or another generation conflicts.
+When upgrading from a version without the rank rule, update every worker of a community, because older workers do not check it. Moderators whose permission comes only from `@everyone` can no longer time anyone out, and a moderator can no longer change or end a timeout on someone of equal or higher rank.
+
+The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. The rank rule described for timeouts applies too, without the exemption for administrators. An absent target is denied. An inactive target or another generation conflicts.
 
 A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a ban, so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
 

@@ -1,0 +1,41 @@
+name: Plugin types
+
+# Checks the plugin against the Vencord commit pinned in tools/plugin-types/check.mjs.
+# Nothing is cached, so a pull request cannot leave files behind for a later run.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - .github/workflows/plugin-types.yml
+      - tools/plugin-types/**
+      - apps/vencord/plugin/**
+      - apps/vencord/package.json
+      - package.json
+      - package-lock.json
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-types-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vencord:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck:plugin
+      - name: Check that mistakes are still reported
+        run: node --test tools/plugin-types/*.test.mjs

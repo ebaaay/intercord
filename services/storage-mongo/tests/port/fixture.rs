@@ -141,7 +141,6 @@ pub struct Fixture {
     pub dir: PathBuf,
     port: u16,
     server: Option<Child>,
-    parameters: &'static [&'static str],
     /// Manages users and roles. The worker never receives it.
     setup: String,
     faults: String,
@@ -150,7 +149,7 @@ pub struct Fixture {
 impl Fixture {
     /// A database with one community whose first member becomes the owner.
     pub fn create() -> Self {
-        let fixture = Self::empty(&[]);
+        let fixture = Self::empty(&["enableTestCommands=1"]);
         assert!(fixture.open(COMMUNITY, NAME), "init failed");
         fixture
     }
@@ -173,7 +172,7 @@ impl Fixture {
     }
 
     /// A server with an account for the worker and nothing else.
-    pub fn empty(parameters: &'static [&'static str]) -> Self {
+    pub fn empty(parameters: &[&str]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -185,7 +184,6 @@ impl Fixture {
             dir,
             port,
             server: None,
-            parameters,
             setup: String::new(),
             faults: String::new(),
         };
@@ -195,16 +193,24 @@ impl Fixture {
             .create(fixture.dir.join("objects"))
             .unwrap();
         secret(&fixture.dir.join("key"), &random());
-        fixture.start();
+        let extra: Vec<_> = parameters
+            .iter()
+            .flat_map(|parameter| ["--setParameter", parameter])
+            .collect();
+        fixture.start_with(&extra);
         fixture.initialize();
         fixture
     }
 
-    fn socket(&self) -> PathBuf {
+    pub fn socket(&self) -> PathBuf {
         self.dir.join(format!("mongodb-{}.sock", self.port))
     }
 
     pub fn start(&mut self) {
+        self.start_with(&[]);
+    }
+
+    pub fn start_with(&mut self, extra: &[&str]) {
         assert!(self.server.is_none());
         let bin =
             PathBuf::from(env::var_os("INTERCORD_TEST_MONGOD").expect("pinned mongod required"));
@@ -228,14 +234,12 @@ impl Fixture {
                 "--auth",
                 "--keyFile",
                 "key",
-                "--setParameter",
-                "enableTestCommands=1",
                 "--filePermissions",
                 "0700",
                 "--unixSocketPrefix",
             ])
             .arg(&self.dir)
-            .args(self.parameters.iter().flat_map(|p| ["--setParameter", p]))
+            .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

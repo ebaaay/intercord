@@ -8,7 +8,7 @@ use super::{
     now,
     rows::{self, OwnerInvite},
 };
-use crate::{changed, Store};
+use crate::{changed, Store, StoreError};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use intercord_storage::admission::InviteDigest;
 use mongodb::{
@@ -24,8 +24,9 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// The longest lifetime that the admission planner accepts for an invite.
-const LIFETIME_MS: i64 = 86_400_000;
+/// The admission planner refuses an invite with more than 24 hours left. Stay
+/// below that, so that a clock set back a little does not refuse a new one.
+const LIFETIME_MS: i64 = 86_400_000 - 300_000;
 
 /// The code itself exists only here and on the operator's screen.
 pub(super) struct Fresh {
@@ -56,7 +57,7 @@ impl Fresh {
         writeln!(
             output,
             "Owner invite:\n\n    {}\n\n\
-             It is shown only now, works once and expires in 24 hours. Whoever joins with it \
+             It is shown only now, works once and expires in just under 24 hours. Whoever joins with it \
              becomes the owner. Until then, nobody else can join. For a new one, run \
              intercord-mongo --owner-invite.",
             self.code.as_str()
@@ -106,9 +107,12 @@ impl Store<'_> {
                         .run()?,
                 )
             })
-            .map_err(|error| match Refusal::from(error) {
-                Refusal::Unknown => Refusal::InviteUnknown,
-                other => other,
+            .map_err(|error| match error.get_custom::<StoreError>() {
+                Some(StoreError::Corrupt) => Refusal::Damaged,
+                _ => match Refusal::from(error) {
+                    Refusal::Unknown => Refusal::InviteUnknown,
+                    other => other,
+                },
             })
     }
 }
@@ -125,8 +129,7 @@ pub fn run_owner_invite(
         }
         needs_terminal(&output)?;
         let invite = Fresh::new()?;
-        configured(|host| host.store.replace_owner_invite(invite.stored))
-            .map_err(Refusal::Config)??;
+        configured(|host| host.store.replace_owner_invite(invite.stored))??;
         invite.show(&mut output)
     };
     report(run(), errors)

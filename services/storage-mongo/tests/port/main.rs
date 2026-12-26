@@ -4,12 +4,14 @@
 mod access;
 mod attachments;
 mod catalog;
+mod consent_race;
 mod desktop;
 mod faults;
 mod fixture;
 mod forum;
 mod forum_limits;
 mod forum_listing;
+mod hierarchy;
 mod init;
 mod messages;
 mod moderation;
