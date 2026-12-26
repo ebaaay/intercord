@@ -57,6 +57,8 @@ The minimum control messages are `join`, `offer`, `answer`, `candidate`, `renew`
 
 The shared `@intercord/protocol/voice` package provides the first versioned decoder for these messages. `join` carries only a channel ID and requested `listen` or `publish` seat. SDP and ICE text have fixed bounds, candidate data cannot contain URLs, and the decoder rejects unknown fields, duplicate JSON object keys, malformed versions, and client-provided grant or authorization fields. The decoder validates wire shape only. It does not admit a member, issue a lease or select an SFU.
 
+The private gateway has the same strict decoder boundary in `Intercord.Gateway.VoiceSignal`. It is ready for the dedicated signaling socket and keeps lease admission separate from wire parsing.
+
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
 The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. These routes issue no media endpoint or SFU credential yet.
