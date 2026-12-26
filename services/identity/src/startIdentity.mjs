@@ -8,10 +8,18 @@ import { isAbsolute } from "node:path";
 import { createDiscordIdentity } from "./discordIdentity.mjs";
 import { destinationLimit } from "./intercordIssuer.mjs";
 
-const reject = () => { throw new Error("Identity startup rejected"); };
-const exact = (obj, fields) => obj && Object.getPrototypeOf(obj) === Object.prototype &&
-    Reflect.ownKeys(obj).length === fields.length &&
-    fields.every(field => Object.getOwnPropertyDescriptor(obj, field)?.value !== undefined);
+// `report` names a field of identity.json and its place in the list, counted
+// from one. Never include a value or an unexpected key.
+function reject(field, entry) {
+    const place = entry ? "entry " + entry + ", " : "";
+    throw Object.assign(new Error("Identity startup rejected"), field && { report: "identity.json rejected: " + place + field });
+}
+// The first missing field, "keys" for anything unexpected, or nothing.
+function misfit(obj, fields) {
+    if (!obj || Object.getPrototypeOf(obj) !== Object.prototype) return "keys";
+    return fields.find(field => Object.getOwnPropertyDescriptor(obj, field)?.value === undefined) ??
+        (Reflect.ownKeys(obj).length === fields.length ? undefined : "keys");
+}
 const digest = value => createHash("sha256").update(value).digest("hex");
 
 function domain(value) {
@@ -24,35 +32,42 @@ function domain(value) {
 const destinationKeys = ["origin", "domain", "communityId", "name"];
 
 // Either the four keys of one destination or a reviewed `destinations` list,
-// never both. The issuer rejects duplicates and an empty or oversized list.
+// never both. The issuer rejects duplicates, names and community IDs.
 function checkPins(config, keys) {
     const listed = Object.hasOwn(config ?? {}, "destinations");
     const required = ["mode", "issuer", "clientId", "port", "tlsSha256", "publicKeySha256",
         ...(listed ? ["destinations"] : destinationKeys)];
     const configKeys = Object.hasOwn(config ?? {}, "proofFormat") ? [...required, "proofFormat"] : required;
-    if (!exact(config, configKeys) || !exact(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
+    const wrong = misfit(config, configKeys);
+    if (wrong) reject(wrong);
+    if (misfit(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
     const { issuer, clientId, port, mode } = config;
-    if (listed && (!Array.isArray(config.destinations) || config.destinations.length > destinationLimit)) reject();
-    const destinations = (listed ? Array.from(config.destinations) : [config]).map(entry => {
-        if (listed && !exact(entry, destinationKeys)) reject();
-        const { origin, domain, communityId, name } = entry;
-        return Object.freeze({ origin, domain, communityId, name });
-    });
-    if (config.proofFormat !== undefined && !["icp1", "icp2"].includes(config.proofFormat)) reject();
-    const { signingSeed, memberKey, sessionKey, cert, key } = keys;
     const site = value => typeof value === "string" && value.startsWith("https://") && domain(value.slice(8));
-    if (mode !== "provider" || !site(issuer) || !destinations.every(entry => site(entry.origin) && domain(entry.domain) &&
-        issuer !== entry.origin && issuer.slice(8) !== entry.domain &&
-        typeof entry.name === "string" && entry.name === entry.name.trim()) ||
-        typeof clientId !== "string" || !/^[1-9]\d{0,19}$/.test(clientId) || BigInt(clientId) >= 1n << 64n ||
-        !Number.isInteger(port) || (port !== 0 && port < 1024) || port > 65535 ||
-        ![signingSeed, memberKey, sessionKey].every(v => Buffer.isBuffer(v) && v.length === 32 && v.some(Boolean)) ||
+    if (mode !== "provider") reject("mode");
+    if (!site(issuer)) reject("issuer");
+    if (typeof clientId !== "string" || !/^[1-9]\d{0,19}$/.test(clientId) || BigInt(clientId) >= 1n << 64n) reject("clientId");
+    if (!Number.isInteger(port) || (port !== 0 && port < 1024) || port > 65535) reject("port");
+    if (config.proofFormat !== undefined && !["icp1", "icp2"].includes(config.proofFormat)) reject("proofFormat");
+    if (listed && (!Array.isArray(config.destinations) || !config.destinations.length ||
+        config.destinations.length > destinationLimit)) reject("destinations");
+    const destinations = (listed ? Array.from(config.destinations) : [config]).map((entry, index) => {
+        const place = listed ? index + 1 : undefined;
+        const unfit = listed && misfit(entry, destinationKeys);
+        if (unfit) reject(unfit, place);
+        const { origin, domain: discovery, communityId, name } = entry;
+        if (!site(origin) || origin === issuer) reject("origin", place);
+        if (!domain(discovery) || discovery === issuer.slice(8)) reject("domain", place);
+        if (typeof name !== "string" || name !== name.trim()) reject("name", place);
+        return Object.freeze({ origin, domain: discovery, communityId, name });
+    });
+    const { signingSeed, memberKey, sessionKey, cert, key } = keys;
+    if (![signingSeed, memberKey, sessionKey].every(v => Buffer.isBuffer(v) && v.length === 32 && v.some(Boolean)) ||
         signingSeed.equals(memberKey) || signingSeed.equals(sessionKey) || memberKey.equals(sessionKey) ||
         ![cert, key].every(v => Buffer.isBuffer(v) && v.length && v.length <= 65_536)) reject();
     const leaf = new X509Certificate(cert);
     const host = issuer.slice(8);
-    if (leaf.ca || leaf.checkHost(host, { subject: "never", wildcards: false }) !== host ||
-        digest(leaf.raw) !== config.tlsSha256 || !(leaf.validFromDate <= Date.now() && Date.now() < leaf.validToDate)) reject();
+    if (digest(leaf.raw) !== config.tlsSha256) reject("tlsSha256");
+    if (leaf.ca || leaf.checkHost(host, { subject: "never", wildcards: false }) !== host || !(leaf.validFromDate <= Date.now() && Date.now() < leaf.validToDate)) reject();
     return { expires: leaf.validToDate.getTime(), destinations };
 }
 
@@ -103,7 +118,7 @@ export async function startIdentity(config, keys) {
             issuer, destinations, clientId, signingSeed, memberKey, sessionKey,
             proofFormat: proofFormat ?? "icp2", clock: createClock(expires, fail)
         });
-        if (digest(app.publicKey) !== config.publicKeySha256) reject();
+        if (digest(app.publicKey) !== config.publicKeySha256) reject("publicKeySha256");
         server = createServer({
             cert, key, minVersion: "TLSv1.3", maxVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"],
             maxHeaderSize: 16_384, requestTimeout: 15_000, headersTimeout: 5000, handshakeTimeout: 5000
@@ -128,9 +143,11 @@ export async function startIdentity(config, keys) {
         server.listen({ host: "127.0.0.1", port, exclusive: true });
         await once(server, "listening");
         return Object.freeze({ port: server.address().port, close, closed: done.promise });
-    } catch {
+    } catch (error) {
         close();
-        reject();
+        if (error?.report) throw error;
+        const { field, entry } = error?.destination ?? {};
+        reject(field, Object.hasOwn(config ?? {}, "destinations") ? entry : undefined);
     }
 }
 
@@ -141,12 +158,13 @@ function load(directory) {
     if (!isAbsolute(directory) || realpathSync(directory) !== directory) reject();
     const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
     const dir = openSync(directory, flags | constants.O_DIRECTORY);
-    function read(name, limit) {
+    function read(name, limit, oversized) {
         const fd = openSync("/proc/self/fd/" + dir + "/" + name, flags);
         try {
             const info = fstatSync(fd);
             if (!info.isFile() || info.uid !== uid || info.nlink !== 1 || (info.mode & 0o7777) !== 0o400 ||
-                info.size < 1 || info.size > limit) reject();
+                info.size < 1) reject();
+            if (info.size > limit) reject(oversized);
             const data = Buffer.alloc(info.size);
             if (readSync(fd, data) !== info.size || readSync(fd, Buffer.alloc(1)) !== 0) reject();
             return data;
@@ -158,9 +176,16 @@ function load(directory) {
         const info = fstatSync(dir);
         if (info.uid !== uid || (info.mode & 0o7777) !== 0o500) reject();
         // Sixteen destinations with the longest names and hosts still fit.
-        const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read("identity.json", 20_480));
-        const config = JSON.parse(raw);
-        if (JSON.stringify(config) + "\n" !== raw || !config?.port) reject();
+        const bytes = read("identity.json", 20_480, "size");
+        let raw, config;
+        try {
+            raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+            config = JSON.parse(raw);
+        } catch {
+            // The parser's own message quotes the file.
+        }
+        if (raw === undefined || JSON.stringify(config) + "\n" !== raw) reject("format");
+        if (!config?.port) reject("port");
         return {
             config, keys: {
                 signingSeed: read("signing-key", 32), memberKey: read("member-key", 32),
@@ -187,7 +212,8 @@ if (import.meta.main) {
         } finally {
             for (const data of Object.values(keys)) data.fill(0);
         }
-    } catch {
+    } catch (error) {
+        if (error?.report) process.stderr.write(error.report + "\n");
         process.exitCode = 1;
     }
 }

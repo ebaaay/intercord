@@ -333,21 +333,42 @@ test("destinations: startup accepts only a short, distinct and public reviewed l
     const { name, ...unnamed } = chess;
     const sparse = [retro];
     sparse[2] = chess;
-    for (const destinations of [
-        [], many(17), [retro, retro], [retro, { ...retro, name: "Again" }], [retro, { ...retro, domain: "other.unregisteredzone" }],
-        [retro, { ...chess, domain: retro.domain }],
-        ...[
-            { origin: "http://chess.unregisteredzone" }, { origin: chess.origin + "/" }, { origin: chess.origin + ":8443" },
-            { origin: "https://10.0.0.1" }, { origin: "https://chess.test" }, { origin: "https://chess.internal" },
-            { origin: "https://Chess.unregisteredzone" }, { origin: issuer }, { domain: issuer.slice(8) }, { domain: "chess.local" },
-            { communityId: "chess" }, { communityId: chess.communityId.toUpperCase() }, { name: " Chess" }, { name: "" },
-            { name: "\u202eChess" }, { clientSecret: "unsupported" }, { name: undefined }
-        ].map(change => [retro, { ...chess, ...change }]),
-        [retro, unnamed], [retro, null], [retro, [chess]], sparse, { 0: retro, length: 1 }, retro, null, undefined
-    ]) await assert.rejects(start({ destinations }), /Identity startup rejected/);
+    // The report is the whole line an operator sees, so compare all of it.
+    const rejects = (change, place) => assert.rejects(start(change), {
+        message: "Identity startup rejected", report: "identity.json rejected: " + place
+    });
+    for (const [field, ...changes] of [
+        ["origin", ...["http://chess.unregisteredzone", chess.origin + "/", chess.origin + ":8443", "https://10.0.0.1", "https://chess.test",
+            "https://chess.internal", "https://Chess.unregisteredzone", issuer].map(origin => ({ origin }))],
+        ["domain", { domain: issuer.slice(8) }, { domain: "chess.local" }, { domain: retro.domain }],
+        ["communityId", { communityId: "chess" }, { communityId: chess.communityId.toUpperCase() }, retro,
+            { ...retro, name: "Again" }, { ...retro, domain: "other.unregisteredzone" }],
+        ["name", { name: " Chess" }, { name: "" }, { name: "\u202eChess" }, { name: undefined }],
+        ["keys", { clientSecret: "unsupported" }]
+    ]) for (const change of changes) await rejects({ destinations: [retro, { ...chess, ...change }] }, "entry 2, " + field);
+    const last = many(16);
+    last[15].communityId = "wrong";
+    await rejects({ destinations: last }, "entry 16, communityId");
+    await rejects({ destinations: [retro, unnamed] }, "entry 2, name");
+    for (const entry of [null, [chess]]) await rejects({ destinations: [retro, entry] }, "entry 2, keys");
+    await rejects({ destinations: sparse }, "entry 2, keys");
+    for (const destinations of [[], many(17), { 0: retro, length: 1 }, retro, null, undefined]) await rejects({ destinations }, "destinations");
     // Both layouts at once would leave it unclear which was reviewed.
-    await assert.rejects(start(single), /Identity startup rejected/);
-    await assert.rejects(start({ origin: retro.origin }), /Identity startup rejected/);
+    await rejects(single, "keys");
+    await rejects({ origin: retro.origin }, "keys");
+    for (const [field, value] of Object.entries({
+        mode: "fixture", issuer: "https://id.test", clientId: "0", port: 443, proofFormat: "icp3",
+        tlsSha256: "0".repeat(64), publicKeySha256: "0".repeat(64)
+    })) await rejects({ [field]: value }, field);
+    // The original layout has no entries to count.
+    const { destinations: _, ...flat } = { ...config, ...single };
+    for (const [field, value] of Object.entries({ origin: issuer, domain: "chess.local", communityId: "chess", name: "" })) {
+        await assert.rejects(startIdentity({ ...flat, [field]: value }, { ...keys }).then(app => app.close()),
+            { report: "identity.json rejected: " + field });
+    }
+    // Private files are not part of identity.json, so nothing is reported.
+    await assert.rejects(startIdentity(config, { ...keys, sessionKey: keys.memberKey }).then(app => app.close()),
+        error => error.message === "Identity startup rejected" && error.report === undefined);
 
     const core = { issuer, signingSeed: randomBytes(32), memberKey: memberKey(), now: Date.now, verifySession: () => undefined };
     for (const change of [{}, { destination: retro, destinations: [retro] }, { destinations: retro }, { destinations: many(17) }]) {
