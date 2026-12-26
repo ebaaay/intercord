@@ -404,7 +404,9 @@ test("the member list has one section for each hoisted role, highest first", asy
     });
     MemberList({ people: directory.members, ids: {}, channel: {}, find: stub });
     const groups = Array.from(view.props.groups, (group, section) => {
-        const { title, count } = view.renderSection({ section });
+        // The heading may be inside a list item.
+        const heading = view.renderSection({ section });
+        const { title, count } = heading.title ? heading : [heading.children].flat()[0];
         return [title, count, Array.from(group.users, user => user.color)];
     });
     assert.deepEqual(groups, [["Blue", 1, ["#0000ff"]], ["Red", 1, ["#ff0000"]], ["Members", 2, ["", ""]]]);
