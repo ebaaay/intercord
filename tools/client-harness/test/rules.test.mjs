@@ -180,6 +180,8 @@ test("a failure names the part that was not ready", async () => {
   assert.match(log, /first/);
   const hung = await diagnose({operators: [], sessions: [{...session, page: {evaluate: () => new Promise(() => {})}}], patience: 20});
   assert.match(hung.lines.join("\n"), /page does not respond/);
+  const early = await diagnose({operators: [], sessions: [{...session, page: undefined}]});
+  assert.match(early.lines.join("\n"), /page was never created/);
 });
 
 test("base64 is found in a path too, with or without its own slashes", async () => {

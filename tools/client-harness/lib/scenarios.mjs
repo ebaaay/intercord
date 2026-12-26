@@ -71,7 +71,7 @@ export async function runScenario(scenario, {assets, build, transport}) {
         // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
         openWeb: async () => open({webPort: await operators[0].listen()})
       });
-    })());
+    })(), scenario.limit);
   } catch (error) {
     problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
     await mkdir(results, {recursive: true});
