@@ -12,7 +12,8 @@ mod moderation;
 mod wire;
 
 use super::{
-    changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError, TransferOutcome,
+    active_timeout, changed, rows, valid_discord_id, Admission, Snapshot, State, Store, StoreError,
+    TransferOutcome,
 };
 use intercord_storage::admission::{valid_member, Member, Membership, Method, Request, Scope};
 use intercord_storage::roles::{
@@ -1686,10 +1687,7 @@ impl Worker<'_> {
                 || grant.discord_id.as_deref().is_some_and(|discord_id| {
                     state.discord_id.as_deref() != Some(discord_id)
                 })
-                || state.timeout.as_ref().is_some_and(|timeout| {
-                    timeout.generation == grant.revision
-                        && now() < timeout.until
-                })
+                || active_timeout(&state.timeout, now())
             {
                 return Err(denied());
             }
@@ -1738,9 +1736,7 @@ impl Worker<'_> {
                         .discord_id
                         .as_deref()
                         .is_some_and(|discord_id| state.discord_id.as_deref() != Some(discord_id))
-                    || state.timeout.as_ref().is_some_and(|timeout| {
-                        timeout.generation == grant.revision && now() < timeout.until
-                    })
+                    || active_timeout(&state.timeout, now())
                 {
                     return Err(denied());
                 }
