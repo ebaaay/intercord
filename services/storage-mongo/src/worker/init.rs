@@ -23,7 +23,9 @@ use mongodb::{
 use std::{collections::HashMap, ffi::OsString, fmt, io::Write, path::PathBuf};
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
-[--description <text>]";
+[--description <text>]
+  --join open    anyone can join
+  --join invite  nobody can join until a later version can create invites";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -473,6 +475,13 @@ pub fn run_init(
                 "Created the community {}. It is ready for the worker.",
                 community.name
             );
+            if !community.direct {
+                let _ = writeln!(
+                    output,
+                    "Nobody can join it yet: --join invite needs invites, and only a later \
+                     version can create them."
+                );
+            }
             true
         }
         Err(refusal) => {
