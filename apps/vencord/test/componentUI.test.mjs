@@ -163,3 +163,20 @@ test("an idle notice rereads the open thread only after a failure", async () => 
     assert.equal(await settle(true), before + 2);
     assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
 });
+
+test("a late moderator response does not reopen a thread the user left", async () => {
+    const update = Promise.withResolvers();
+    const forum = await openForum({
+        forumList: async () => page(1, 2), forumUpdate: () => update.promise,
+        forumThread: async (...args) => detail(Number(args[4].slice("thread-".length)))
+    });
+    const { ui } = forum;
+    await forum.press(forum.threads()[0]);
+    await forum.press(ui.button("Pin"));
+    await forum.press(ui.button("Back to threads"));
+    await forum.press(forum.threads()[1]);
+    assert.equal(forum.title(), "Thread 2");
+    update.resolve({ thread: thread(1, { pinned: true }) });
+    await ui.settle();
+    assert.equal(forum.title(), "Thread 2");
+});

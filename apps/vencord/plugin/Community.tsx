@@ -1285,7 +1285,7 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
             onBack={() => { setOpenThread(undefined); reloadRef.current.current(); }}
-            onUpdated={updated => setOpenThread(updated)} />} />;
+            onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<main className={chat.chatContent}>
