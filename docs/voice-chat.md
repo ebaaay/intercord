@@ -137,7 +137,7 @@ A `left` for a member the client does not know changes nothing. `speaking` leave
 | `session` | The member session ended or was renewed, or a renewal got 401 | Join again if it already has a new session. Otherwise ask the member to sign in |
 | `denied` | Admission or renewal found no permission | Wait for the member |
 | `expired` | The lease ran out | Retry with a growing delay |
-| `authority` | A kick, timeout, role, channel or other catalog change, also when it happens during a `join` (409) | Retry once |
+| `authority` | A kick, timeout, or change of roles, channels or owner, or someone leaving the community, also when it happens during a `join` (409) | Retry once |
 | `full` | The room has no free place, or the SFU refused with `limit` | Wait for the member |
 | `replaced` | The member joined again elsewhere, or an automatic retry found a seat of another session | Wait for the member |
 | `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), the member joined too often, the SFU refused for another reason, or the SFU, its connection to this client or the TURN service was lost | Retry with a growing delay |
@@ -258,7 +258,7 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 | Logout or leaving the community | Every seat of the session, reason `session` |
 | Denied renewal | That seat, reason `denied` |
 | Lease or session expiry | That seat, reason `expired`, sent when it expires |
-| Kick, timeout, role, channel, owner or other catalog change | Every seat in the community, reason `authority` |
+| Kick, timeout, change of roles, channels or owner, or a member leaving the community | Every seat in the community, reason `authority` |
 
 Each event lists the ended seat IDs with their last expiry. No grant for a listed seat outlives that expiry, so the SFU refuses the ID until then even if the grant has not been presented yet. A community event also ends any seat the SFU holds that is not listed. The event is queued for the subscriber before the gateway answers the request that caused it.
 
@@ -266,14 +266,19 @@ The snapshot rule applies to every subscription, including the first: the SFU re
 
 If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway cannot hear cancellations. It opens no new seat, and after 10 seconds it closes every seat that the gateway has not named in the `keep` list of a new connection. See the [SFU protocol](sfu-protocol.md#starting-a-connection).
 
-Any authenticated catalog invalidation revokes every voice lease in that community before the invalidation is published. The gateway does the same when the worker's answer to a kick, timeout, role, channel, ownership or leave request is lost, because the change may have been committed. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
+A kick, timeout, role, channel, ownership or leave request ends every voice lease in that community before clients are told to reload. The gateway does the same when the worker's answer to such a request is lost, because the change may have been committed. Other requests that tell clients to reload, such as a join, a forum post, a reply or a thread edit, take no rights away and end no seat. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
+
+This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
+
+- **Slow:** the request waits up to five seconds, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
+- **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
 An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
 
 These parts are still open:
 
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
-- A community event is broader than needed. Joins and forum posts also invalidate the catalog, so they end every voice seat. This must be narrowed to the affected members before real calls use it.
+- A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
 - A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
 - A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
