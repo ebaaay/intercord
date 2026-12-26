@@ -73,4 +73,8 @@ A public address that belongs to the host itself is not special to this process.
 
 `cargo test` runs the fetcher against real TLS servers on loopback. The invented name lookup and trust root exist only under `#[cfg(test)]`, and `bash tests/release.sh` shows that they are missing from a release build. `tests/unit.py` runs the real unit on a disposable machine. CI does all three.
 
-Text in encodings other than UTF-8 loses its non-ASCII characters.
+## Known gaps
+
+- Text in encodings other than UTF-8 loses its non-ASCII characters.
+- Some sites put their tags below the first 512 KiB and get `nothing_found`. YouTube video pages did so in December 2026, at about 830 KB.
+- Links that lead straight to an image get no preview.

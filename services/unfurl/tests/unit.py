@@ -18,7 +18,7 @@ DEPLOY = pathlib.Path(__file__).resolve().parents[3] / "deploy"
 SYSTEM = pathlib.Path("/etc/systemd/system")
 LIBRARY = pathlib.Path("/usr/local/lib/intercord")
 SOCKET = "/run/intercord-unfurl.sock"
-SECRET = "/etc/intercord/unfurl-test-secret"
+HIDDEN = "/etc/intercord/unfurl-probe"
 
 # Runs in place of the program, inside the same sandbox, and tries what it must not do.
 PROBE = r"""
@@ -46,11 +46,11 @@ def attempt(name, action):
 def write(path):
     with open(path, "w") as file:
         file.write("x")
-attempt("read secret", lambda: open(sys.argv[2]).read())
+attempt("read hidden file", lambda: open(sys.argv[2]).read())
 attempt("write to /etc", lambda: write("/etc/unfurl-probe"))
 attempt("write to /tmp", lambda: write("/tmp/unfurl-probe"))
 attempt("unix socket", lambda: socket.socket(socket.AF_UNIX))
-attempt("listen", lambda: socket.socket().bind(("0.0.0.0", 8443)))
+attempt("bind", lambda: socket.socket().bind(("0.0.0.0", 8443)))
 print(json.dumps(report), flush=True)
 """
 
@@ -90,9 +90,9 @@ def install(program):
     config = pathlib.Path("/etc/intercord-unfurl")
     config.mkdir(exist_ok=True)
     (config / "resolv.conf").write_text("nameserver 1.1.1.1\nnameserver 8.8.8.8\n")
-    pathlib.Path(SECRET).parent.mkdir(exist_ok=True)
+    pathlib.Path(HIDDEN).parent.mkdir(exist_ok=True)
     # Readable by everyone, so only the sandbox can hide it.
-    pathlib.Path(SECRET).write_text("secret")
+    pathlib.Path(HIDDEN).write_text("hidden")
     for unit in ("intercord-unfurl.socket", "intercord-unfurl@.service"):
         shutil.copy(DEPLOY / unit, SYSTEM / unit)
     run("systemd-analyze", "verify", str(SYSTEM / "intercord-unfurl.socket"))
@@ -133,7 +133,7 @@ def check_sandbox():
     arguments = json.dumps(targets).replace(" ", "")
     (drop_in / "probe.conf").write_text(
         "[Service]\nExecPaths=/usr/bin\nExecStart=\n"
-        f"ExecStart=/usr/bin/python3 -I {LIBRARY}/probe.py '{arguments}' {SECRET}\n"
+        f"ExecStart=/usr/bin/python3 -I {LIBRARY}/probe.py '{arguments}' {HIDDEN}\n"
     )
     run("systemctl", "daemon-reload")
     report = json.loads(talk(b""))
