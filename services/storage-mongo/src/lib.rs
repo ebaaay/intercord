@@ -2,11 +2,13 @@
 //! database and scope, verifies identity, eligibility and consent, and hashes
 //! encoded invites. No Store result is itself proof of authorization.
 
+mod attempt;
 mod rows;
 mod worker;
 
 pub use worker::{commands, run_port, schema, Access, Command};
 
+use attempt::Attempt;
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
 };
@@ -16,12 +18,17 @@ use intercord_storage::ownership::{
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{
-        Error, ErrorKind, Result as MongoResult, WriteFailure, UNKNOWN_TRANSACTION_COMMIT_RESULT,
+        Error, ErrorKind, Result as MongoResult, WriteFailure, TRANSIENT_TRANSACTION_ERROR,
+        UNKNOWN_TRANSACTION_COMMIT_RESULT,
     },
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
 };
+use std::{thread, time::Duration};
+
+/// How long a caller without its own deadline waits, retries included.
+const DEFAULT_TIME: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -50,6 +57,8 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// The deadline of the command that uses this store.
+    attempt: Option<Attempt>,
 }
 
 struct Snapshot<'a> {
@@ -136,6 +145,60 @@ fn classify(error: Error) -> StoreError {
     }
 }
 
+/// Run and commit one transaction, with the driver's own retry rules but our
+/// deadline. The driver's version may retry for two minutes, long after the
+/// caller has gone.
+fn run_transaction<T>(
+    session: &mut ClientSession,
+    deadline: &Attempt,
+    mut operation: impl FnMut(&mut ClientSession) -> MongoResult<T>,
+) -> MongoResult<T> {
+    let mut pause = Duration::from_millis(2);
+    'transaction: loop {
+        session
+            .start_transaction()
+            .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .run()?;
+        let error = match operation(session) {
+            Ok(value) if deadline.begin_commit() => loop {
+                match session.commit_transaction().run() {
+                    Ok(()) => return Ok(value),
+                    Err(error)
+                        if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT)
+                            && deadline.live() => {}
+                    Err(error)
+                        if error.contains_label(TRANSIENT_TRANSACTION_ERROR)
+                            && !error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) =>
+                    {
+                        deadline.commit_failed();
+                        break error;
+                    }
+                    Err(error) => return Err(error),
+                }
+            },
+            Ok(_) => {
+                session.abort_transaction().run()?;
+                return Err(Error::custom(StoreError::Unavailable));
+            }
+            Err(error) => {
+                session.abort_transaction().run()?;
+                if !error.contains_label(TRANSIENT_TRANSACTION_ERROR) {
+                    return Err(error);
+                }
+                error
+            }
+        };
+        if deadline.remaining() <= pause || !deadline.live() {
+            return Err(error);
+        }
+        thread::sleep(pause);
+        pause = (pause * 3 / 2).min(Duration::from_millis(250));
+        continue 'transaction;
+    }
+}
+
 impl<'a> Store<'a> {
     /// Bind a configured scope independently of the member named by a request.
     pub fn new(client: &Client, database: &str, scope: Scope<'a>) -> Self {
@@ -143,6 +206,26 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            attempt: None,
+        }
+    }
+
+    /// The same store for one command with a deadline.
+    pub(crate) fn during(&self, attempt: &Attempt) -> Self {
+        Self {
+            client: self.client.clone(),
+            db: self.db.clone(),
+            scope: self.scope,
+            attempt: Some(attempt.clone()),
+        }
+    }
+
+    /// Refuse to start more work for a command that nobody waits for.
+    pub(crate) fn still_wanted(&self) -> MongoResult<()> {
+        if self.attempt.as_ref().is_none_or(Attempt::live) {
+            Ok(())
+        } else {
+            Err(Error::custom(StoreError::Unavailable))
         }
     }
 
@@ -674,6 +757,7 @@ impl<'a> Store<'a> {
         collection: &str,
         id: Document,
     ) -> MongoResult<Option<Document>> {
+        self.still_wanted()?;
         let row = self
             .db
             .collection::<Document>(collection)
@@ -701,63 +785,59 @@ impl<'a> Store<'a> {
             return Err(StoreError::Denied);
         }
         let mut session = self.client.start_session().run().map_err(classify)?;
+        let deadline = match &self.attempt {
+            Some(attempt) => attempt.clone(),
+            None => Attempt::within(DEFAULT_TIME),
+        };
         let mut attempt = || {
-            session
-                .start_transaction()
-                .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
-                .read_concern(ReadConcern::snapshot())
-                .write_concern(WriteConcern::majority())
-                .and_run(|session| {
-                    let scope = self
-                        .read(session, "policies", rows::key(self.scope))?
-                        .ok_or_else(|| Error::custom(StoreError::Denied))?;
-                    let (policy, joins) =
-                        rows::policy(self.scope, &scope).map_err(Error::custom)?;
-                    let row = self.read(session, "members", rows::member_key(member))?;
-                    let membership =
-                        rows::membership(member, row.as_ref()).map_err(Error::custom)?;
-                    let discord_id = row
-                        .as_ref()
-                        .map(rows::discord_id)
-                        .transpose()
-                        .map_err(Error::custom)?
-                        .flatten();
-                    let timeout_row = self.read(
-                        session,
-                        "member_timeouts",
-                        rows::timeout_key(self.scope, member.id),
-                    )?;
-                    let timeout = timeout_row
-                        .as_ref()
-                        .map(|row| rows::timeout(self.scope, member.id, row))
-                        .transpose()
-                        .map_err(Error::custom)?;
-                    let current_generation = match &membership {
-                        Membership::Active { generation, .. }
-                        | Membership::Inactive { generation, .. } => *generation,
-                    };
-                    if timeout
-                        .as_ref()
-                        .is_some_and(|entry| entry.generation > current_generation)
-                    {
-                        return Err(Error::custom(StoreError::Corrupt));
-                    }
-                    operation(
-                        session,
-                        Snapshot {
-                            policy,
-                            joins,
-                            membership,
-                            persisted: row.is_some(),
-                            discord_id,
-                            timeout,
-                        },
-                    )
-                })
+            run_transaction(&mut session, &deadline, |session| {
+                let scope = self
+                    .read(session, "policies", rows::key(self.scope))?
+                    .ok_or_else(|| Error::custom(StoreError::Denied))?;
+                let (policy, joins) = rows::policy(self.scope, &scope).map_err(Error::custom)?;
+                let row = self.read(session, "members", rows::member_key(member))?;
+                let membership = rows::membership(member, row.as_ref()).map_err(Error::custom)?;
+                let discord_id = row
+                    .as_ref()
+                    .map(rows::discord_id)
+                    .transpose()
+                    .map_err(Error::custom)?
+                    .flatten();
+                let timeout_row = self.read(
+                    session,
+                    "member_timeouts",
+                    rows::timeout_key(self.scope, member.id),
+                )?;
+                let timeout = timeout_row
+                    .as_ref()
+                    .map(|row| rows::timeout(self.scope, member.id, row))
+                    .transpose()
+                    .map_err(Error::custom)?;
+                let current_generation = match &membership {
+                    Membership::Active { generation, .. }
+                    | Membership::Inactive { generation, .. } => *generation,
+                };
+                if timeout
+                    .as_ref()
+                    .is_some_and(|entry| entry.generation > current_generation)
+                {
+                    return Err(Error::custom(StoreError::Corrupt));
+                }
+                operation(
+                    session,
+                    Snapshot {
+                        policy,
+                        joins,
+                        membership,
+                        persisted: row.is_some(),
+                        discord_id,
+                        timeout,
+                    },
+                )
+            })
         };
 
-        // The driver separately retries transient transactions and unknown
-        // commits. Only a failed comparison gets one fresh application attempt.
+        // Transient transactions and unknown commits are retried separately. Only a failed comparison gets one fresh application attempt.
         match attempt() {
             Err(error) if error.get_custom::<CompareMiss>().is_some() => attempt(),
             other => other,

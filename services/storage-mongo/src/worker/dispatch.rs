@@ -16,11 +16,21 @@ use super::{
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
-use crate::{active_timeout, rows::CommunitySettings, Store, StoreError};
+use crate::{active_timeout, attempt::Attempt, rows::CommunitySettings, Store, StoreError};
 use intercord_storage::admission::{Member, Membership, Scope};
 use mongodb::{error::Result as MongoResult, sync::ClientSession};
 use serde_json::Value;
-use std::{cell::Cell, collections::HashMap};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc::{sync_channel, RecvTimeoutError},
+        Arc, Mutex,
+    },
+    thread,
+    time::Duration,
+};
 
 /// What one feature adds to the worker.
 pub(super) struct Feature {
@@ -36,7 +46,7 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
-    run: fn(&mut Worker<'_>, &[u8]) -> Reply,
+    run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
     #[cfg(test)]
     pub(super) accepts: fn(&[u8]) -> bool,
 }
@@ -83,35 +93,39 @@ pub(super) trait MemberCommand: Request {
 }
 
 pub(super) const fn public<C: PublicCommand>() -> Command {
-    command::<C>(Access::Public, |worker, body| {
-        parse::<C>(body)?.run(&Host { worker })
+    command::<C>(Access::Public, |worker, store, body| {
+        parse::<C>(body)?.run(&Host { worker, store })
     })
 }
 
 pub(super) const fn proof<C: ProofCommand>() -> Command {
-    command::<C>(Access::Proof, |worker, body| {
+    command::<C>(Access::Proof, |worker, store, body| {
         let request = parse::<C>(body)?.admit();
-        establish(&worker.store, &mut worker.grants, request)
+        establish(store, &worker.grants, request)
     })
 }
 
 pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
-    command::<C>(Access::SignOut, |worker, body| {
-        worker.grants.remove(&parse::<C>(body)?.session().0);
+    command::<C>(Access::SignOut, |worker, _, body| {
+        let session = parse::<C>(body)?.session();
+        worker.grants.lock().unwrap().remove(&session.0);
         Ok(serde_json::json!({"ok":true}))
     })
 }
 
 pub(super) const fn member<C: MemberCommand>() -> Command {
-    command::<C>(<C::Policy as Policy>::ACCESS, |worker, body| {
+    command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
-        let (reply, after) = worker.authorized::<C>(session, &input)?;
+        let (reply, after) = worker.authorized::<C>(store, session, &input)?;
         worker.finish(session, after);
         Ok(reply)
     })
 }
 
-const fn command<C: Request>(access: Access, run: fn(&mut Worker<'_>, &[u8]) -> Reply) -> Command {
+const fn command<C: Request>(
+    access: Access,
+    run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
+) -> Command {
     Command {
         op: C::OP,
         access,
@@ -130,19 +144,20 @@ fn parse<C: Request>(body: &[u8]) -> Result<C, Failure> {
 /// The host as a public command sees it: no database and no sessions.
 pub(super) struct Host<'a> {
     worker: &'a Worker<'a>,
+    store: &'a Store<'a>,
 }
 
 impl Host<'_> {
     pub(super) fn ready(&self) -> MongoResult<bool> {
-        self.worker.store.ready()
+        self.store.ready()
     }
 
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
-        self.worker.store.settings()
+        self.store.settings()
     }
 
     pub(super) fn scope(&self) -> Scope<'_> {
-        self.worker.store.scope
+        self.store.scope
     }
 
     pub(super) fn attachment_limits(&self) -> &AttachmentLimits {
@@ -180,8 +195,8 @@ pub(super) struct Worker<'a> {
     attachment_limits: AttachmentLimits,
     attachment_objects: Option<AttachmentObjects>,
     // Never persist sessions. A worker restart requires a fresh assertion.
-    grants: Grants,
-    completed_transfers: HashMap<[u8; 32], TransferReceipt>,
+    grants: Mutex<Grants>,
+    completed_transfers: Mutex<HashMap<[u8; 32], TransferReceipt>>,
 }
 
 impl<'a> Worker<'a> {
@@ -194,8 +209,8 @@ impl<'a> Worker<'a> {
             store,
             attachment_limits,
             attachment_objects,
-            grants: HashMap::new(),
-            completed_transfers: HashMap::new(),
+            grants: Mutex::default(),
+            completed_transfers: Mutex::default(),
         }
     }
 }
@@ -205,19 +220,25 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
-    pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
+    pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
-        (command.ok_or(Failure::Invalid)?.run)(self, body)
+        (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body)
     }
 
     fn authorized<C: MemberCommand>(
         &self,
+        store: &Store<'_>,
         session: Digest,
         input: &C::Input,
     ) -> Result<(Value, After), Failure> {
-        let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
+        // Copies, so that no lock is held while the database works.
+        let grant = self.grants.lock().unwrap().get(&session.0).cloned();
+        let grant = &grant.ok_or(Failure::Unauthorized)?;
+        let transfers = self.completed_transfers.lock().unwrap();
+        let completed = transfers.get(&session.0).cloned();
+        drop(transfers);
         let member = Member {
-            scope: self.store.scope,
+            scope: store.scope,
             id: &grant.member,
         };
         // Set when the operation itself refused a live session. The error must
@@ -225,7 +246,7 @@ impl Worker<'_> {
         let refused = Cell::new(false);
         // A token alone is not authority. Reads and writes both check the
         // still-active revision in the same snapshot as the operation.
-        let (reply, after) = self.store.transaction(member, |s, state| {
+        let (reply, after) = store.transaction(member, |s, state| {
             refused.set(false);
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
@@ -240,16 +261,16 @@ impl Worker<'_> {
                 if state.discord_id.as_deref() != Some(discord_id) {
                     return Err(denied());
                 }
-                self.store.verify_discord_binding(s, member, discord_id)?;
+                store.verify_discord_binding(s, member, discord_id)?;
             }
             let mut ctx = Context {
-                store: &self.store,
+                store,
                 session: s,
                 actor: grant,
                 membership: state.membership,
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
-                completed_transfer: self.completed_transfers.get(&session.0),
+                completed_transfer: completed.as_ref(),
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
@@ -278,16 +299,69 @@ impl Worker<'_> {
         Ok((reply?, after))
     }
 
-    fn finish(&mut self, session: Digest, after: After) {
+    fn finish(&self, session: Digest, after: After) {
+        let mut grants = self.grants.lock().unwrap();
         match after {
             After::Nothing => {}
-            After::EndMember(member) => self.grants.retain(|_, grant| grant.member != member),
-            After::EndGeneration(member, generation) => self
-                .grants
-                .retain(|_, grant| grant.member != member || grant.revision != generation),
-            After::Transferred(receipt) => {
-                self.completed_transfers.insert(session.0, receipt);
+            After::EndMember(member) => grants.retain(|_, grant| grant.member != member),
+            After::EndGeneration(member, generation) => {
+                grants.retain(|_, grant| grant.member != member || grant.revision != generation)
             }
+            After::Transferred(receipt) => {
+                let mut transfers = self.completed_transfers.lock().unwrap();
+                transfers.insert(session.0, receipt);
+            }
+        }
+    }
+}
+
+/// How many commands may run at once. The gateway sends one at a time, so all
+/// but the newest have passed their deadline and still wait for the database.
+pub(super) const MAX_RUNNING: usize = 4;
+
+/// Runs each command on its own thread and answers by its deadline.
+pub(super) struct Runner {
+    worker: Arc<Worker<'static>>,
+    running: Arc<AtomicUsize>,
+}
+
+impl Runner {
+    pub(super) fn new(worker: Worker<'static>) -> Self {
+        Self {
+            worker: Arc::new(worker),
+            running: Arc::default(),
+        }
+    }
+
+    /// `Unavailable` means that nothing was committed. `Unknown` means that the
+    /// commit was under way.
+    pub(super) fn run(&self, within: Duration, op: &str, body: &[u8]) -> Reply {
+        struct Running(Arc<AtomicUsize>);
+        impl Drop for Running {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, SeqCst);
+            }
+        }
+        if self.running.load(SeqCst) >= MAX_RUNNING {
+            return Err(Failure::Unavailable);
+        }
+        self.running.fetch_add(1, SeqCst);
+        let running = Running(self.running.clone());
+        let attempt = Attempt::within(within);
+        let (sender, answer) = sync_channel(1);
+        let (worker, ours) = (self.worker.clone(), attempt.clone());
+        let (op, body) = (op.to_owned(), body.to_owned());
+        thread::spawn(move || {
+            let _running = running;
+            // Nobody listens after the deadline.
+            let _ = sender.send(worker.dispatch(&ours, &op, &body));
+        });
+        match answer.recv_timeout(attempt.remaining()) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) if attempt.abandon() => Err(Failure::Unavailable),
+            Err(RecvTimeoutError::Timeout) => Err(Failure::Unknown),
+            // The command panicked. End the process, as a panic always has.
+            Err(RecvTimeoutError::Disconnected) => panic!("a command panicked"),
         }
     }
 }
@@ -295,7 +369,7 @@ impl Worker<'_> {
 /// A worker without any session. Its client points at a closed port, so a
 /// command that reaches for the database fails.
 #[cfg(test)]
-pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
+pub(super) fn offline(test: impl FnOnce(&Worker<'_>)) {
     let client = mongodb::sync::Client::with_uri_str(
         "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=1&connectTimeoutMS=1",
     )
@@ -308,7 +382,7 @@ pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
         max_file_bytes: 1,
         max_files_per_message: 1,
     };
-    test(&mut Worker::new(
+    test(&Worker::new(
         Store::new(&client, "intercord", scope),
         limits,
         None,
@@ -321,9 +395,10 @@ mod tests {
     use serde_json::json;
     use std::collections::HashSet;
 
-    fn answer(worker: &mut Worker<'_>, request: &Value) -> Value {
+    fn answer(worker: &Worker<'_>, request: &Value) -> Value {
         worker
             .dispatch(
+                &Attempt::within(Duration::from_secs(5)),
                 request["op"].as_str().unwrap(),
                 request.to_string().as_bytes(),
             )

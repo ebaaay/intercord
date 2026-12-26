@@ -27,7 +27,7 @@ mod wire;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
-use dispatch::{Feature, Worker};
+use dispatch::{Feature, Runner, Worker};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -127,9 +127,10 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     ) else {
         return false;
     };
+    // Command threads need the scope for as long as the process lives.
     let scope = Scope {
-        origin: &origin,
-        community_id: &community,
+        origin: origin.leak(),
+        community_id: community.leak(),
     };
     if !valid_member(Member { scope, id: "check" }) {
         return false;
@@ -147,11 +148,18 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     let Some(client) = config::connect() else {
         return false;
     };
-    let mut worker = Worker::new(
+    let worker = Worker::new(
         Store::new(&client, "intercord", scope),
         attachment_limits,
         attachment_objects,
     );
-    worker.ready()
-        && (check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok())
+    if !worker.ready() {
+        return false;
+    }
+    let runner = Runner::new(worker);
+    check
+        || wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        })
+        .is_ok()
 }

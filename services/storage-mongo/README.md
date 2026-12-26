@@ -185,6 +185,20 @@ For rollback, switch the issuer back to legacy `icp1` emission first while dual-
 
 Retire dual-read only in a later controlled release after inventorying all legacy emitters and confirming there are no live `icp1`/`ica1` proofs or offers. Drain at least the 120-second proof and offer lifetime; operationally allow at least one full release train (24 hours). Update the worker and gateway atomically before removing legacy readers, and never drop persisted canonical mappings. See the [identity wire contract](../identity/discord-identity.md) and [maintenance policy](../../docs/maintaining.md).
 
+## Deadlines and lost answers
+
+The gateway waits at most five seconds for a command, including its time in the queue. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+
+The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
+
+| Outcome | Meaning |
+| --- | --- |
+| not sent | The worker never received the command. |
+| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
+| `unknown` | The commit was under way. Repeat the exact request to learn the result. |
+
+A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`.
+
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).

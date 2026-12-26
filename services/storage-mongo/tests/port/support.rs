@@ -43,7 +43,7 @@ impl Port {
             worker.send(json!({"op":"ping"}))
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
-                    "historyPagination":1, "messageAttachments":1,
+                    "historyPagination":1, "deadlines":1, "messageAttachments":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );

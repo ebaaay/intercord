@@ -1,4 +1,4 @@
-use super::{attachment, digest};
+use super::{attachment, digest, dispatch::MAX_RUNNING};
 use mongodb::{
     options::{ClientOptions, WriteConcern},
     sync::Client,
@@ -108,7 +108,7 @@ pub(super) fn connect() -> Option<Client> {
     let mut options = ClientOptions::parse(uri.as_str()).run().ok()?;
     options.connect_timeout = Some(Duration::from_secs(2));
     options.server_selection_timeout = Some(Duration::from_secs(2));
-    options.max_pool_size = Some(3);
+    options.max_pool_size = Some(MAX_RUNNING as u32);
     options.write_concern = Some(WriteConcern::majority());
     Client::with_options(options).ok()
 }

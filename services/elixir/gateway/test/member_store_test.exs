@@ -61,4 +61,91 @@ defmodule Intercord.Gateway.MemberStoreTest do
 
     assert MemberStore.request(%{op: "kick"}) == {:error, :not_sent}
   end
+
+  # A worker that answers by operation, started the way the gateway starts one.
+  defp fake(pid, deadlines) do
+    node = System.find_executable("node") || flunk("node is required")
+
+    :sys.replace_state(pid, fn state ->
+      port =
+        Port.open({:spawn_executable, String.to_charlist(node)}, [
+          :binary,
+          :use_stdio,
+          :exit_status,
+          {:packet, 4},
+          args: [Path.join(__DIR__, "support/fake_worker.mjs")]
+        ])
+
+      %{state | port: port, deadlines: deadlines}
+    end)
+
+    # Wait until it runs, so that no test measures its start.
+    assert {:ok, _} = MemberStore.request(%{op: "echo"})
+  end
+
+  test "64 callers at once cannot get past the queue limit" do
+    pid = store()
+    fake(pid, true)
+    test = self()
+
+    callers =
+      for _ <- 1..64 do
+        spawn_link(fn ->
+          receive do: (:go -> :ok)
+          send(test, {:answer, MemberStore.request(%{op: "never"})})
+        end)
+      end
+
+    for caller <- callers, do: send(caller, :go)
+
+    # One command is with the worker and 32 wait. The other 31 hear at once.
+    for _ <- 1..31, do: assert_receive({:answer, {:error, :not_sent}}, 1_000)
+    refute_receive {:answer, _}, 200
+    assert :queue.len(:sys.get_state(pid).waiting) == 32
+
+    # When the connection ends, only the sent command has an unknown outcome.
+    Port.close(:sys.get_state(pid).port)
+    send(pid, {:sys.get_state(pid).port, :closed})
+
+    answers =
+      for _ <- 1..33 do
+        assert_receive {:answer, answer}, 1_000
+        answer
+      end
+
+    assert Enum.frequencies(answers) == %{{:error, 503} => 1, {:error, :not_sent} => 32}
+  end
+
+  test "the worker learns how much time is left, queue included" do
+    pid = store()
+    fake(pid, true)
+    first = Task.async(fn -> MemberStore.request(%{op: "slow"}) end)
+    Process.sleep(50)
+    assert {:ok, %{"received" => received}} = MemberStore.request(%{op: "echo", word: "ä"})
+    assert {:ok, _} = Task.await(first)
+
+    assert %{"within_ms" => within, "command" => %{"op" => "echo", "word" => "ä"}} =
+             Jason.decode!(received)
+
+    # `slow` takes 400 ms.
+    assert within in 3_000..4_800
+  end
+
+  test "an older worker gets the bare command" do
+    pid = store()
+    fake(pid, false)
+    assert {:ok, %{"received" => received}} = MemberStore.request(%{op: "echo"})
+    assert Jason.decode!(received) == %{"op" => "echo"}
+  end
+
+  test "only a worker that knows its deadline can say that nothing was committed" do
+    pid = store()
+    fake(pid, true)
+    assert MemberStore.request(%{op: "unavailable"}) == {:error, :not_committed}
+    assert MemberStore.request(%{op: "unknown"}) == {:error, 503}
+    :sys.replace_state(pid, &%{&1 | deadlines: false})
+    assert MemberStore.request(%{op: "unavailable"}) == {:error, 503}
+    # None of these answers ended the connection.
+    assert {:ok, _} = MemberStore.request(%{op: "echo"})
+  end
 end

@@ -21,6 +21,7 @@ use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -118,6 +119,7 @@ fn optional_canonical_discord_id<'de, D: Deserializer<'de>>(
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Deadline {
     pub(super) expires: i64,
     until: Instant,
@@ -141,6 +143,7 @@ impl Deadline {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Grant {
     pub(super) member: String,
     pub(super) discord_id: Option<String>,
@@ -160,6 +163,7 @@ impl Store<'_> {
     // is spent even on denial or a lost response. A fresh proof can recover
     // or retry the original intent without duplicating membership writes.
     fn consume(&self, proof: Digest, deadline: &Deadline) -> Result<(), Failure> {
+        self.still_wanted().map_err(|_| Failure::Unavailable)?;
         self.check_ledger().map_err(|_| Failure::Unavailable)?;
         if !deadline.live() {
             return Err(Failure::Denied);
@@ -289,7 +293,7 @@ impl MemberCommand for Auth {
 }
 
 /// Spend the proof, then resume or join the member and start the session.
-pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) -> Reply {
+pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admit) -> Reply {
     let Admit {
         member: id,
         discord_id,
@@ -312,9 +316,12 @@ pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) 
     };
     let deadline = Deadline::new(expires, MAX_PROOF_MS)?;
     store.consume(proof, &deadline)?;
-    grants.retain(|_, grant| grant.deadline.live());
-    if grants.contains_key(&session.0) || grants.len() >= MAX_SESSIONS {
-        return Err(Failure::Denied);
+    {
+        let mut grants = grants.lock().unwrap();
+        grants.retain(|_, grant| grant.deadline.live());
+        if grants.contains_key(&session.0) || grants.len() >= MAX_SESSIONS {
+            return Err(Failure::Denied);
+        }
     }
     let status = if let Some((previous_generation, method)) = join {
         let request = Request {
@@ -357,7 +364,7 @@ pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) 
         deadline: Deadline::new(now() + SESSION_MS, SESSION_MS)?,
     };
     let reply = grant.response();
-    grants.insert(session.0, grant);
+    grants.lock().unwrap().insert(session.0, grant);
     Ok(reply)
 }
 
