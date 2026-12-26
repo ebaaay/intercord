@@ -339,10 +339,13 @@ fn race(ports: &mut [Port; 2], requests: [Value; 2]) {
             .map(|run| run.join().unwrap())
             .collect::<Vec<_>>()
     });
-    let limited = json!({"ok":false,"error":"rate_limited"});
     assert!(
         answers.iter().filter(|answer| answer["ok"] == true).count() == 1
-            && answers.iter().filter(|answer| **answer == limited).count() == 1,
+            && answers
+                .iter()
+                .filter(|answer| rate_limited(answer).is_some())
+                .count()
+                == 1,
         "{answers:?}"
     );
 }

@@ -89,19 +89,21 @@ impl Port {
         assert!(self.send(request) == json!({"ok":false,"error":expected}));
     }
 
-    /// A refused write, with the wait in milliseconds and whether slowmode is
-    /// the reason. Nothing else may be in the reply.
+    /// The wait in milliseconds of a refused write, and whether slowmode is
+    /// the reason.
     pub fn limited(&mut self, request: Value) -> (i64, bool) {
         let reply = self.send(request);
-        let wait = reply["retryAfterMs"].as_i64().unwrap();
-        let slowmode = reply["slowmode"].as_bool().unwrap();
-        assert!((1..=21_600_000).contains(&wait));
-        assert!(
-            reply
-                == json!({"ok":false,"error":"rate_limited","retryAfterMs":wait,"slowmode":slowmode})
-        );
-        (wait, slowmode)
+        rate_limited(&reply).unwrap_or_else(|| panic!("not a refused write: {reply}"))
     }
+}
+
+/// The wait and reason, if this is exactly the reply to a refused write.
+pub fn rate_limited(reply: &Value) -> Option<(i64, bool)> {
+    let wait = reply["retryAfterMs"].as_i64()?;
+    let slowmode = reply["slowmode"].as_bool()?;
+    let expected = json!({"ok":false,"error":"rate_limited","retryAfterMs":wait,
+        "slowmode":slowmode});
+    ((1..=21_600_000).contains(&wait) && *reply == expected).then_some((wait, slowmode))
 }
 
 impl Drop for Port {
