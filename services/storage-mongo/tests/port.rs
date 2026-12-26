@@ -231,6 +231,16 @@ fn apply_timeout(
     })
 }
 
+fn kick(seed: &str, target: &str, target_generation: i64, request_id: &str) -> Value {
+    json!({
+        "op": "kick",
+        "session": hash(seed),
+        "target": target,
+        "target_generation": target_generation,
+        "request_id": request_id
+    })
+}
+
 fn observe_timeouts(seed: &str) -> Value {
     json!({"op": "timeouts", "session": hash(seed)})
 }
@@ -2167,6 +2177,279 @@ fn durable_member_timeouts() {
             .checked(),
         0
     );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn durable_member_kicks() {
+    let fixture = Fixture::create();
+    let member = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let [a, b, c, d, e, f, g, h] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map(member);
+    let mut port = Port::start(&fixture);
+    let mut second = Port::start(&fixture);
+    for (id, seed) in [
+        (&a, "a"),
+        (&b, "b"),
+        (&c, "c"),
+        (&d, "d"),
+        (&e, "e"),
+        (&f, "f"),
+        (&g, "g"),
+        (&h, "h"),
+    ] {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(second.send(proof(&d, "d-second", None))["active"], true);
+
+    let db = fixture.database();
+    let members = db.collection::<Document>("members");
+    let audit = db.collection::<Document>("audit");
+    let consents = db.collection::<Document>("ownership_consents");
+    let timeouts_col = db.collection::<Document>("member_timeouts");
+    // Receipts and departure rows are counted together: one of each per kick.
+    let audited = || {
+        let count = |filter| audit.count_documents(filter).run().checked();
+        (
+            count(doc! {"_id.event": "member_kicked"}),
+            count(doc! {"event": "kicked"}),
+            count(doc! {"event": "left"}),
+        )
+    };
+    let kicked = |target: &str, revision: i64, retry: bool| {
+        json!({"ok": true, "member": target, "generation": revision - 1,
+               "revision": revision, "retry": retry})
+    };
+
+    // Malformed or ambiguous wire input is rejected before any mutation.
+    let mut malformed = vec![
+        kick("a", "guest", 1, "bad"),
+        kick("a", &d, 0, "bad"),
+        kick("a", &d, -1, "bad"),
+        kick("a", &d, 9_007_199_254_740_992, "bad"),
+        kick("a", &d, 1, ""),
+        kick("a", &d, 1, &"x".repeat(129)),
+        kick("a", &d, 1, "bad/id"),
+    ];
+    let mut extra = kick("a", &d, 1, "bad");
+    extra["duration_seconds"] = json!(60);
+    malformed.push(extra);
+    for request in malformed {
+        port.reject(request, "invalid");
+    }
+    let duplicate =
+        kick("a", &d, 1, "dup-1")
+            .to_string()
+            .replacen('{', r#"{"request_id":"dup-2","#, 1);
+    assert_eq!(
+        port.send_bytes(duplicate.as_bytes()),
+        json!({"ok": false, "error": "invalid"})
+    );
+
+    // KICK_MEMBERS from @everyone leaves the actor at position zero.
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a"),"revision":0,
+            "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68610"}],
+            "assignments":[],"channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 1})
+    );
+    port.reject(kick("b", &d, 1, "deny-everyone"), "denied");
+
+    let roles = json!([
+        {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+        {"id":"helper","name":"Helper","position":1,"color":null,"hoist":false,"permissions":"0"},
+        {"id":"mod","name":"Timeout moderator","position":2,"color":null,"hoist":false,"permissions":"1099511627776"},
+        {"id":"kicker","name":"Kicker","position":3,"color":null,"hoist":false,"permissions":"2"},
+        {"id":"admin","name":"Administrator","position":4,"color":null,"hoist":false,"permissions":"8"},
+        {"id":"top","name":"Top","position":5,"color":null,"hoist":false,"permissions":"0"}
+    ]);
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a"),"revision":1,"roles":&roles,
+            "assignments":[
+                {"member":&b,"generation":1,"roleIds":["kicker"]},
+                {"member":&c,"generation":1,"roleIds":["admin"]},
+                {"member":&d,"generation":1,"roleIds":["helper"]},
+                {"member":&e,"generation":1,"roleIds":["mod"]},
+                {"member":&f,"generation":1,"roleIds":["kicker"]},
+                {"member":&g,"generation":1,"roleIds":["top"]}
+            ],
+            "channels":[{"id":"general","overwrites":[
+                {"type":"role","id":"helper","generation":null,"allow":"2048","deny":"0"},
+                {"type":"member","id":&d,"generation":1,"allow":"2048","deny":"0"}
+            ]}]
+        })),
+        json!({"ok": true, "revision": 2})
+    );
+    for (actor, target, reason) in [
+        ("h", &d, "ordinary"),
+        ("e", &d, "moderate-members"),
+        ("b", &f, "equal-position"),
+        ("b", &c, "higher-position"),
+        ("c", &g, "administrator-hierarchy"),
+        ("b", &b, "self"),
+        ("a", &a, "self-owner"),
+        ("c", &a, "owner"),
+        ("a", &member('z'), "absent"),
+    ] {
+        port.reject(kick(actor, target, 1, reason), "denied");
+    }
+    port.reject(kick("a", &d, 2, "stale-generation"), "conflict");
+    assert_eq!(audited(), (0, 0, 0));
+
+    // A kick strips roles, overwrites and consent with the membership.
+    assert_eq!(
+        port.send(json!({"op":"consent_ownership","session":hash("d"),"revision":0}))["ok"],
+        true
+    );
+    assert_eq!(port.send(kick("b", &d, 1, "req-1")), kicked(&d, 2, false));
+    assert_eq!(
+        members
+            .find_one(doc! {"_id": member_key(&d)})
+            .run()
+            .checked()
+            .unwrap(),
+        doc! {"_id": member_key(&d), "active": false, "generation": 2_i64,
+        "discord_id": canonical(&d)}
+    );
+    assert_eq!(
+        audit
+            .find_one(doc! {"_id": {"member": member_key(&d), "generation": 2_i64}})
+            .run()
+            .checked()
+            .unwrap()
+            .get_str("event"),
+        Ok("kicked")
+    );
+    let receipt_id = doc! {"origin": ORIGIN, "community": COMMUNITY,
+    "event": "member_kicked", "request": "req-1"};
+    assert_eq!(
+        audit
+            .find_one(doc! {"_id": &receipt_id})
+            .run()
+            .checked()
+            .unwrap(),
+        doc! {"_id": &receipt_id, "event": "member_kicked", "actor": &b,
+        "actorGeneration": 1_i64, "target": &d, "targetGeneration": 1_i64,
+        "revision": 2_i64}
+    );
+    assert_eq!(audited(), (1, 1, 0));
+    assert_eq!(consents.count_documents(doc! {}).run().checked(), 0);
+    let config = port.send(json!({"op":"roles","session":hash("a")}));
+    assert_eq!(config["revision"], 3);
+    let assignments = config["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 5);
+    assert!(assignments.iter().all(|entry| entry["member"] != d));
+    let overwrites = config["channels"][0]["overwrites"].as_array().unwrap();
+    assert_eq!(overwrites.len(), 1);
+    assert_eq!(overwrites[0]["id"], "helper");
+
+    // Local sessions are retired and another worker rejects its stale grant.
+    port.reject(json!({"op":"auth","session":hash("d")}), "unauthorized");
+    second.reject(post("d-second", "blocked elsewhere"), "unauthorized");
+    second.reject(
+        json!({"op":"auth","session":hash("d-second")}),
+        "unauthorized",
+    );
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("b")}))["active"],
+        true
+    );
+
+    // Exact retries write nothing. Changed intent and spent generations conflict.
+    assert_eq!(port.send(kick("b", &d, 1, "req-1")), kicked(&d, 2, true));
+    for changed in [
+        kick("b", &e, 1, "req-1"),
+        kick("b", &d, 2, "req-1"),
+        kick("c", &d, 1, "req-1"),
+        kick("b", &d, 1, "inactive"),
+        kick("b", &d, 2, "inactive"),
+    ] {
+        port.reject(changed, "conflict");
+    }
+
+    // A kick is not a ban, and an old retry leaves the new generation alone.
+    let rejoined = port.send(proof(&d, "d-rejoined", Some(2)));
+    assert_eq!(rejoined["active"], true);
+    assert_eq!(rejoined["revision"], 3);
+    assert_eq!(port.send(kick("b", &d, 1, "req-1")), kicked(&d, 2, true));
+    port.reject(kick("b", &d, 1, "old-generation"), "conflict");
+    assert_eq!(
+        port.send(json!({"op":"auth","session":hash("d-rejoined")}))["revision"],
+        3
+    );
+    assert_eq!(audited(), (1, 1, 0));
+
+    // A timed-out member can be kicked and may rejoin. The retained timeout
+    // row stays valid for its old generation.
+    assert_eq!(
+        port.send(apply_timeout("c", &h, 1, 60, "timeout-h"))["ok"],
+        true
+    );
+    assert_eq!(port.send(kick("b", &h, 1, "req-h")), kicked(&h, 2, false));
+    let timeout = timeouts_col
+        .find_one(doc! {"_id": member_key(&h)})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(timeout.get_i64("generation"), Ok(1));
+    let observed = port.send(observe_timeouts("c"));
+    assert_eq!(observed["timeouts"], json!([]));
+    assert!(observed["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["member"] != h));
+    assert_eq!(port.send(proof(&h, "h-rejoined", Some(2)))["revision"], 3);
+    let observed = port.send(observe_timeouts("c"));
+    assert_eq!(observed["timeouts"], json!([]));
+    assert!(observed["members"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"member": &h, "generation": 3})));
+
+    // Receipts survive worker restarts, and racing workers commit once.
+    drop(port);
+    drop(second);
+    let mut port = Port::start(&fixture);
+    let mut right = Port::start(&fixture);
+    for (id, seed) in [(&a, "a2"), (&b, "b2"), (&c, "c2"), (&f, "f2")] {
+        assert_eq!(port.send(proof(id, seed, None))["active"], true);
+    }
+    assert_eq!(right.send(proof(&c, "c-right", None))["active"], true);
+    assert_eq!(port.send(kick("b2", &d, 1, "req-1")), kicked(&d, 2, true));
+    let left_request = kick("c2", &e, 1, "req-race");
+    let right_request = kick("c-right", &e, 1, "req-race");
+    let (left_reply, right_reply) = std::thread::scope(|scope| {
+        let left_task = scope.spawn(|| port.send(left_request));
+        let right_reply = right.send(right_request);
+        (left_task.join().unwrap(), right_reply)
+    });
+    let retry = left_reply["retry"].as_bool().unwrap();
+    assert_eq!(left_reply, kicked(&e, 2, retry));
+    assert_eq!(right_reply, kicked(&e, 2, !retry));
+    assert_eq!(audited(), (3, 3, 0));
+
+    // Losing the role denies even an exact retry. The owner needs no role.
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("a2"),"revision":4,"roles":&roles,
+            "assignments":[{"member":&g,"generation":1,"roleIds":["top"]}],
+            "channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 5})
+    );
+    port.reject(kick("b2", &d, 1, "req-1"), "denied");
+    assert_eq!(port.send(kick("a2", &g, 1, "req-g")), kicked(&g, 2, false));
+    assert_eq!(audited(), (4, 4, 0));
+
+    // Voluntary departures keep their own audit event.
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("f2")})),
+        json!({"ok": true})
+    );
+    assert_eq!(audited(), (4, 4, 1));
 }
 
 fn forum_catalog_fixture() -> Value {
