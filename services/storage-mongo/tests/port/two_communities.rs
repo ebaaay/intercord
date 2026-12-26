@@ -744,10 +744,13 @@ fn communities_sharing_a_database_stay_separate() {
         cmd.output().unwrap()
     };
     for name in COLLECTIONS {
-        let rows = db.collection::<RawDocumentBuf>(name);
-        rows.insert_one(&before[1][name][0]).run().checked();
-        init::refused(without_files(), &format!("in the collection {name}."));
-        rows.delete_many(doc! {}).run().checked();
+        // The audit log has several kinds of keys.
+        for row in &before[1][name] {
+            let rows = db.collection::<RawDocumentBuf>(name);
+            rows.insert_one(row).run().checked();
+            init::refused(without_files(), &format!("in the collection {name}."));
+            rows.delete_many(doc! {}).run().checked();
+        }
     }
     // The other community's rows do not stand in its way.
     for name in COLLECTIONS {
