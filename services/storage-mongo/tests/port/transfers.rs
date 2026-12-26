@@ -49,6 +49,7 @@ fn a_repeat_after_a_restart_returns_the_first_result() {
     drop(port);
     fixture.stop();
     fixture.start();
+    fixture.database(); // Waits until it accepts writes.
     let mut port = Port::start(&fixture);
     for (member, seed) in [
         (OWNER, "again"),

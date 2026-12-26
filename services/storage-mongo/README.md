@@ -236,7 +236,10 @@ owner can repeat the exact request after a lost reply or a restart, from any
 session of the same membership generation, and gets the same revision with
 `retry: true`. Reusing the ID for another transfer answers `conflict` to the
 owner and `denied` to anyone else. Without a `request_id`, only the session that
-made the transfer can repeat it, and only until the worker restarts. A recipient departure
+made the transfer can repeat it, and only until the worker restarts. Adding a
+`request_id` to such a repeat stores no receipt, so that is also denied after a
+restart. A repeat ends voice seats only if this gateway has seen no answer to
+the transfer since it started. A recipient departure
 removes any pending consent, so a rejoin requires a fresh decision. A timeout
 removes it too. Consent takes the same write fence as timeouts, departures and
 transfers. One that races a timeout or departure of the same member either

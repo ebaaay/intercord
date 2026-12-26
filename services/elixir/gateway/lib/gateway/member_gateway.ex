@@ -70,9 +70,12 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
-  something or may have. `:id` stands for one path segment.
+  something or may have. `:id` stands for one path segment. `:transfers` is
+  `:ends_voice` for the ownership transfer, which counts only once.
   """
-  @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
+  @callback changes() :: [
+              {method :: String.t(), path, :ends_voice | :transfers | :keeps_voice}
+            ]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
@@ -201,10 +204,10 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Any other label counts as `:ends_voice`, and any error that is not a known
   # refusal may be a change that was saved.
-  defp serve(conn, config, method, path, _) do
+  defp serve(conn, config, method, path, effect) do
     case dispatch(conn, config, method, path) do
       {:ok, data} ->
-        authority_changed(config, data)
+        authority_changed(config, data, effect)
 
       {:error, code} = refused when code in @refusals ->
         refused
@@ -263,8 +266,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Seats end first, whatever happens to the notice. An error from that means
   # they may still be live, so it is not a success.
-  defp authority_changed(config, data) do
-    ended = end_voice(config)
+  #
+  # The former owner can repeat a transfer from any session, long after it. Only
+  # the first answer that arrives here counts, also when it is a repeat because
+  # the one before it was lost.
+  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
+    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
+      {:ok, false} -> {:ok, data}
+      {:ok, true} -> changed(config, data, :ok)
+      error -> changed(config, data, error)
+    end
+  end
+
+  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+
+  defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
     with :ok <- ended, do: {:ok, data}
   end
