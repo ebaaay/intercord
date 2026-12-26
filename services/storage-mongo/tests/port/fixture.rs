@@ -1,10 +1,10 @@
 //! Private, synthetic, authenticated replica set. The caller supplies only the
 //! pinned mongod executable, never a URI, existing data directory, or account.
+use intercord_storage_mongo::schema::COLLECTIONS;
 use mongodb::{
     bson::{doc, Document},
-    options::{ClientOptions, IndexOptions},
+    options::ClientOptions,
     sync::{Client, Database},
-    IndexModel,
 };
 use std::{
     env,
@@ -184,87 +184,15 @@ impl Fixture {
         );
 
         let db = self.database();
-        for name in [
-            "policies",
-            "ownership",
-            "ownership_consents",
-            "member_timeouts",
-            "community_settings",
-            "role_config",
-            "channel_tombstones",
-            "members",
-            "audit",
-            "invites",
-            "proofs",
-            "messages",
-            "nonces",
-            "chat_counters",
-            "forum_threads",
-            "forum_messages",
-            "forum_nonces",
-            "outbox",
-            "attachments",
-            "attachment_nonces",
-        ] {
-            db.create_collection(name).run().checked();
+        for collection in COLLECTIONS {
+            db.create_collection(collection.name).run().checked();
+            for index in collection.indexes {
+                db.collection::<Document>(collection.name)
+                    .create_index(index.model())
+                    .run()
+                    .checked();
+            }
         }
-        db.collection::<Document>("proofs")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {"expires":1})
-                    .options(IndexOptions::builder().expire_after(Duration::ZERO).build())
-                    .build(),
-            )
-            .run()
-            .checked();
-        db.collection::<Document>("members")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {"_id.origin":1,"_id.community":1,"discord_id":1})
-                    .options(
-                        IndexOptions::builder()
-                            .unique(true)
-                            .partial_filter_expression(doc! {
-                                "discord_id": {"$type": "string"}
-                            })
-                            .build(),
-                    )
-                    .build(),
-            )
-            .run()
-            .checked();
-        db.collection::<Document>("messages")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {
-                        "_id.origin":1,"_id.community":1,"_id.channel":1,"author":1,"createdAt":-1
-                    })
-                    .build(),
-            )
-            .run()
-            .checked();
-        db.collection::<Document>("messages")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {
-                        "_id.origin":1,"_id.community":1,"_id.channel":1,
-                        "bucket":1,"messageId":-1
-                    })
-                    .build(),
-            )
-            .run()
-            .checked();
-        db.collection::<Document>("audit")
-            .create_index(
-                IndexModel::builder()
-                    .keys(doc! {
-                        "_id.origin":1,"_id.community":1,"channel":1,"actor":1,
-                        "event":1,"createdAt":-1
-                    })
-                    .build(),
-            )
-            .run()
-            .checked();
         db.collection::<Document>("policies")
             .insert_one(doc! {"_id":key(),"direct":true,"joins":0_i64})
             .run()
@@ -293,6 +221,17 @@ impl Fixture {
         let db = client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("intercord");
         wait_primary(&db);
         db
+    }
+
+    /// Rename a collection, which keeps its rows and indexes.
+    pub fn rename(&self, from: &str, to: &str) {
+        client(&fs::read_to_string(self.dir.join("uri")).unwrap())
+            .database("admin")
+            .run_command(doc! {
+                "renameCollection": format!("intercord.{from}"), "to": format!("intercord.{to}")
+            })
+            .run()
+            .checked();
     }
 
     pub fn configure(&self, cmd: &mut Command) {

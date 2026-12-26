@@ -17,7 +17,7 @@ mod moderation;
 mod moderation_commands;
 mod ownership;
 mod roles_ops;
-mod schema;
+pub mod schema;
 mod session;
 mod voice;
 mod wire;

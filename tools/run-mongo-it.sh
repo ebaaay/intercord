@@ -122,6 +122,8 @@ for test_name in \
     forum_limits::readiness_requires_the_audit_index \
     forum_limits::threads_ahead_of_the_clock_do_not_extend_limits \
     forum_private_threads_are_author_and_moderator_only \
+    schema::readiness_requires_every_listed_collection_and_index \
+    schema::readiness_requires_index_keys_in_order \
     desktop::forced_cleanup \
     desktop::two_members; do
 
