@@ -92,7 +92,7 @@ export interface MemberVisit {
     disconnect: () => void;
     signOut: () => void;
     leave: () => void;
-    ownership: () => Promise<OwnershipState | undefined>;
+    ownership: (background?: boolean) => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
     timeouts: () => Promise<TimeoutState | undefined>;
@@ -314,8 +314,11 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 confirmation = dialog;
                 display({ ...screen, confirmation });
             },
-            ownership() {
+            ownership(background = false) {
                 return refreshOwnership().catch(error => {
+                    // The view already has a verified owner. A brief outage must
+                    // not close the visit, only a session that really ended.
+                    if (background) return reconcileSession(error);
                     if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
                     throw error;
                 });

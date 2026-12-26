@@ -5,6 +5,7 @@ export interface VoiceChatCapability {
     audioOnly: true;
 }
 
+// Limits count UTF-8 bytes, like the gateway decoder.
 export const MAX_VOICE_SIGNAL_CHARS = 65_536;
 export const MAX_VOICE_SDP_CHARS = 16_384;
 export const MAX_VOICE_CANDIDATE_CHARS = 4_096;
@@ -36,8 +37,12 @@ function exact(value: Record<string, unknown>, keys: string[]): void {
     if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) invalid();
 }
 
+function byteLength(value: string): number {
+    return new TextEncoder().encode(value).length;
+}
+
 function boundedText(value: unknown, maximum: number): value is string {
-    return typeof value === "string" && value.length > 0 && value.length <= maximum &&
+    return typeof value === "string" && value.length > 0 && byteLength(value) <= maximum &&
         !value.includes("\u0000") && ![...value].some(character => {
         const code = character.codePointAt(0) ?? 0;
         return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
@@ -178,7 +183,7 @@ function jsonArrayEnd(value: string, start: number): number {
 }
 
 export function parseVoiceSignalJson(value: unknown): VoiceSignal {
-    if (typeof value !== "string" || value.length === 0 || value.length > MAX_VOICE_SIGNAL_CHARS) invalid();
+    if (typeof value !== "string" || value.length === 0 || byteLength(value) > MAX_VOICE_SIGNAL_CHARS) invalid();
     const start = whitespace(value, 0);
     const end = jsonValueEnd(value, start);
     if (whitespace(value, end) !== value.length) invalid();
