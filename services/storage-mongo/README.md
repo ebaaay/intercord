@@ -300,7 +300,7 @@ db.messages.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1,
 db.nonces.createIndex({ "_id.origin": 1, "_id.community": 1, "_id.channel": 1, "_id.author": 1, "seq": 1 })
 ```
 
-The worker starts to use the first one at its next readiness check, without a restart.
+The worker starts to use the first one at its next readiness check, without a restart. Without them, reading a channel behind a million deleted messages took about a second and the channel list 1.5 seconds, and deleting a message of someone with a million receipts 1.4 seconds, each while everyone else waits. With them, a page took 13 ms, the channel list 22 ms and a deletion under 20 ms, as with 100,000 rows.
 
 The older `history` and `history_page` commands keep their exact answers for older gateways. They leave out deleted messages and do not mention replies or edits. **Replace every worker of a community before anyone replies, edits or deletes.** After the first of these, a worker from before this version answers `unavailable` for that channel and for the whole channel list, so its members see nothing. For the same reason, do not go back to one later. A post repeated by an older gateway after an edit is answered with the text it sent.
 

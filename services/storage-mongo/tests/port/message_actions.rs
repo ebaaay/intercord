@@ -751,7 +751,8 @@ fn deleting_a_message_withdraws_its_files() {
         port.send(delete("ann", "general", "msg-1", "d1"))["ok"],
         true
     );
-    let again = attachment_upload("ann", "general", "f1", "a.txt", "text/plain", "b25l");
+    let mut again = attachment_upload("ann", "general", "f1", "a.txt", "text/plain", "b25l");
+    again["scoped"] = json!(true);
     port.reject(again, "denied");
     for seed in ["ann", "bob", "owner"] {
         port.reject(attachment_get(seed, &one), "denied");
@@ -1000,24 +1001,29 @@ fn channels_without_readable_messages_refuse_every_action() {
     let fixture = Fixture::create();
     let db = fixture.database();
     let mut port = community(&fixture);
-    sent(&mut port, say("ann", "general", "p1", "text"));
-    sent(&mut port, edit("ann", "general", "msg-1", "e1", "edited"));
+    sent(&mut port, say("ann", "other", "p1", "text"));
+    sent(&mut port, edit("ann", "other", "msg-1", "e1", "edited"));
     let (view, send, manage) = (1 << 10, 1 << 11, 1 << 13);
     let requests = |seed: &str| {
         [
-            page(seed, "general"),
-            edit(seed, "general", "msg-1", "e2", "late"),
+            page(seed, "other"),
+            edit(seed, "other", "msg-1", "e2", "late"),
             // Not even an earlier request is confirmed.
-            edit(seed, "general", "msg-1", "e1", "edited"),
-            delete(seed, "general", "msg-1", "d1"),
-            reply(seed, "general", "r1", "answer", "msg-1"),
+            edit(seed, "other", "msg-1", "e1", "edited"),
+            delete(seed, "other", "msg-1", "d1"),
+            reply(seed, "other", "r1", "answer", "msg-1"),
         ]
     };
     let overwrite = |deny: i64| {
         json!([{"type":"role","id":"everyone","generation":null,"allow":"0",
             "deny":deny.to_string()}])
     };
-    let hidden = moderators("owner", 1, &[BOB], manage, overwrite(view));
+    let hide_other = |revision: i64, mods: &[&str], overwrites: Value| {
+        let mut request = moderators("owner", revision, mods, manage, json!([]));
+        request["channels"][1]["overwrites"] = overwrites;
+        request
+    };
+    let hidden = hide_other(1, &[BOB], overwrite(view));
     assert_eq!(port.send(hidden)["ok"], true);
     for request in requests("ann").into_iter().chain(requests("bob")) {
         port.reject(request, "denied");
@@ -1025,14 +1031,14 @@ fn channels_without_readable_messages_refuse_every_action() {
 
     // The author corrects and removes an announcement, and nobody else edits.
     let channels = |kind: &str| {
-        let mut general = json!({"id":"general","name":"general","type":kind,"position":0});
+        let mut changing = json!({"id":"other","name":"other","type":kind,"position":0});
         if kind == "forum" {
-            general["forum"] = json!({"guidelines":"Be kind.",
+            changing["forum"] = json!({"guidelines":"Be kind.",
                 "tags":[{"id":"bug","name":"Bug","required":false,"restricted":false}]});
         }
-        json!([general, {"id":"other","name":"other","type":"text","position":1}])
+        json!([changing, {"id":"general","name":"general","type":"text","position":1}])
     };
-    let open = moderators("owner", 2, &[], manage, overwrite(send));
+    let open = hide_other(2, &[], overwrite(send));
     assert_eq!(port.send(open)["ok"], true);
     let mut revision = 3;
     let mut turn_into = |port: &mut Port, kind: &str| {
@@ -1041,9 +1047,9 @@ fn channels_without_readable_messages_refuse_every_action() {
         revision += 1;
     };
     turn_into(&mut port, "announcement");
-    sent(&mut port, edit("ann", "general", "msg-1", "e3", "news"));
-    port.reject(edit("bob", "general", "msg-1", "e3", "forged"), "denied");
-    port.reject(delete("bob", "general", "msg-1", "d3"), "denied");
+    sent(&mut port, edit("ann", "other", "msg-1", "e3", "news"));
+    port.reject(edit("bob", "other", "msg-1", "e3", "forged"), "denied");
+    port.reject(delete("bob", "other", "msg-1", "d3"), "denied");
 
     for kind in ["forum", "voice", "category"] {
         turn_into(&mut port, kind);
@@ -1053,12 +1059,9 @@ fn channels_without_readable_messages_refuse_every_action() {
             assert_eq!(reply["error"], "denied", "{op} in {kind}");
         }
     }
-    assert_eq!(row(&db, "general", 1).get_str("content"), Ok("news"));
+    assert_eq!(row(&db, "other", 1).get_str("content"), Ok("news"));
     turn_into(&mut port, "announcement");
-    assert_eq!(
-        port.send(delete("ann", "general", "msg-1", "d4"))["ok"],
-        true
-    );
+    assert_eq!(port.send(delete("ann", "other", "msg-1", "d4"))["ok"], true);
 }
 
 /// A hash confirms a guessed text, so no request keeps one for a deleted
@@ -1128,8 +1131,13 @@ fn a_deleted_file_leaves_nothing_to_find() {
             let mut cmd = command(&fixture);
             cmd.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
             port = Port::start_configured(cmd, 8_388_608, 4);
-            sign_in(&mut port, "");
+            sign_in(&mut port, "-2");
         }
+        let [ann, bob] = if inline {
+            ["ann-2", "bob-2"]
+        } else {
+            ["ann", "bob"]
+        };
         let upload = |seed: &str, nonce: &str| {
             attachment_upload(
                 seed,
@@ -1140,20 +1148,17 @@ fn a_deleted_file_leaves_nothing_to_find() {
                 "c2VjcmV0",
             )
         };
-        let file = port.send(upload("ann", "f1"))["attachment"]["id"].clone();
-        let mut request = say("ann", "general", "p1", "");
+        let file = port.send(upload(ann, "f1"))["attachment"]["id"].clone();
+        let mut request = say(ann, "general", "p1", "");
         request["attachments"] = json!([file]);
         sent(&mut port, request);
         // While the file is there, and after it is gone, Bob learns nothing.
-        for (nonce, seed) in [("f1", "bob"), ("f2", "ann")] {
+        for (nonce, seed) in [("f1", bob), ("f2", ann)] {
             assert_eq!(port.send(upload(seed, nonce))["replay"], false);
         }
-        assert_eq!(
-            port.send(delete("ann", "general", "msg-1", "d1"))["ok"],
-            true
-        );
-        assert_eq!(port.send(upload("bob", "f3"))["replay"], false);
-        port.reject(upload("ann", "f1"), "denied");
+        assert_eq!(port.send(delete(ann, "general", "msg-1", "d1"))["ok"], true);
+        assert_eq!(port.send(upload(bob, "f3"))["replay"], false);
+        port.reject(upload(ann, "f1"), "denied");
 
         let mut id = key();
         id.insert("attachment", file.as_str().unwrap());
@@ -1282,6 +1287,30 @@ fn deleted_messages_do_not_slow_down_the_others() {
     let examined = updates[0].get("keysExamined").unwrap();
     let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
     assert!(examined.unwrap() <= 5, "{}", updates[0]);
+    // Nor does it read all of the author's messages to see who shows a file.
+    let file = doc! {"id":format!("att-{}", "a".repeat(64)), "filename":"a.txt",
+    "contentType":"text/plain", "size":1_i64, "sha256":"b".repeat(64)};
+    let rows = (1_i64..=3_000).map(|seq| {
+        let mut id = channel_key("seq", seq.into());
+        id.insert("channel", "other");
+        let at = DateTime::from_millis(now - 100_000_000 + seq);
+        let mut row = doc! {"_id":id, "author":ANN, "content":"text", "createdAt":at};
+        if seq == 5 {
+            row.insert("attachments", vec![file.clone()]);
+        }
+        row
+    });
+    messages.insert_many(rows).run().checked();
+    let before = fixture.profiled_reads("messages", || {}).len();
+    let reads = fixture.profiled_reads("messages", || {
+        assert_eq!(port.send(delete("ann", "other", "msg-5", "d2"))["ok"], true);
+    });
+    for read in &reads[before..] {
+        let examined = read.get("docsExamined").unwrap();
+        let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
+        assert!(examined.unwrap() <= 5, "{read}");
+    }
+
     // A post after them takes the next number.
     let next = sent(&mut port, say("bob", "general", "next", "text"));
     assert_eq!(next["id"], "msg-3061");
