@@ -20,10 +20,11 @@ TMPDIR=/tmp INTERCORD_TEST_MONGOD=/absolute/path/to/mongod \
   --test port -- --ignored --exact desktop::two_members
 ```
 
-Require one passing test. This is separate from the adapter CI command. Run
-only the Cargo entry point. It owns a private replica set, keys and child
-processes. The test keeps the ID service, native clients and loopback
-TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
+Require one passing test. The [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml)
+runs it and `desktop::forced_cleanup` when the adapter, gateway, ID service or
+client changes. Run only the Cargo entry point. It owns a private replica set,
+keys and child processes. The test keeps the ID service, native clients and
+loopback TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
 and recovery. It checks direct admission, author-scoped retries and conflicts,
 stale sessions, fresh sign-in without rejoining and both histories. Two messages
 and two nonce records must survive the crash. After Alice signs out, the host
