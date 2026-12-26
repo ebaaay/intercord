@@ -40,7 +40,7 @@ function setup() {
 async function openForum(forum) {
     const view = setup();
     const { ui, room } = view;
-    const { ForumConversation } = ui.load("Community.tsx", "ForumConversation", { forum });
+    const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum });
     const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
     show(forumChannel());
     await ui.settle();

@@ -12,6 +12,7 @@
   "exclude": [
     "apps/vencord/plugin/api.ts",
     "apps/vencord/plugin/discordParts.ts",
+    "apps/vencord/plugin/forumList.ts",
     "apps/vencord/plugin/history.ts",
     "apps/vencord/plugin/nativeMessage.ts",
     "apps/vencord/plugin/readState.ts",
