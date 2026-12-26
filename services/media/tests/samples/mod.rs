@@ -192,10 +192,13 @@ pub fn webp_extended(flags: u8, width: u32, height: u32) -> Vec<u8> {
 
 /// Two frames of one color each.
 pub fn animated(format: Format, width: u32, height: u32, colors: [[u8; 3]; 2]) -> Vec<u8> {
-    let frames = colors.map(|color| {
-        let frame = RgbImage::from_pixel(width, height, Rgb(color));
-        encode(format, &frame.into(), None)
-    });
+    let frames = colors.map(|color| RgbImage::from_pixel(width, height, Rgb(color)).into());
+    animate(format, width, height, frames)
+}
+
+pub fn animate(format: Format, width: u32, height: u32, frames: [DynamicImage; 2]) -> Vec<u8> {
+    let clear = frames[0].color().has_alpha();
+    let frames = frames.map(|frame| encode(format, &frame, None));
     match format {
         Format::Jpeg => panic!("JPEG has no animation"),
         Format::Png => {
@@ -214,7 +217,7 @@ pub fn animated(format: Format, width: u32, height: u32, colors: [[u8; 3]; 2]) -
             };
             let mut second = 2u32.to_be_bytes().to_vec();
             second.extend(data(&frames[1]));
-            let mut out = png_header(width, height, 8, 2);
+            let mut out = png_header(width, height, 8, if clear { 6 } else { 2 });
             out.extend(png_chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
             out.extend(control(0));
             out.extend(png_chunk(b"IDAT", &data(&frames[0])));
@@ -224,7 +227,7 @@ pub fn animated(format: Format, width: u32, height: u32, colors: [[u8; 3]; 2]) -
             out
         }
         Format::WebP => {
-            let mut out = webp_extended(2, width, height);
+            let mut out = webp_extended(if clear { 0x12 } else { 2 }, width, height);
             out.extend(webp_chunk(b"ANIM", &[0; 6]));
             for frame in frames {
                 let mut data = vec![0; 6];

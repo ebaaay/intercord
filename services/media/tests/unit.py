@@ -57,7 +57,7 @@ attempt("list /run", lambda: os.listdir("/run/systemd"))
 for folder in ("/etc", "/tmp", "/dev/shm", "/usr/lib", "/"):
     attempt("write to " + folder, lambda: write(folder + "/media-probe"))
 for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
-    attempt(family, lambda: socket.socket(getattr(socket, family)))
+    attempt(family, lambda: socket.socket(getattr(socket, family), socket.SOCK_DGRAM))
 print(json.dumps(report), flush=True)
 """
 

@@ -3,9 +3,11 @@
 
 use image::{
     codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    error::LimitErrorKind,
     imageops::FilterType,
     metadata::Orientation,
-    DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, ImageResult, Limits,
+    DynamicImage, ImageDecoder, ImageEncoder, ImageError, ImageFormat, ImageReader, ImageResult,
+    Limits,
 };
 use serde::Serialize;
 use std::io::Cursor;
@@ -18,6 +20,8 @@ const MAX_SIDE: u32 = 16_384;
 const MAX_PIXELS: u64 = 40_000_000;
 /// Four bytes for each pixel. Images with 16 bits per channel reach it earlier.
 const MAX_DECODED: u64 = 4 * MAX_PIXELS;
+/// For compressed metadata in a PNG, which could unpack to gigabytes. Pixels are not counted.
+const MAX_METADATA: u64 = 2 * MAX_INPUT as u64;
 const JPEG_QUALITY: u8 = 80;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -60,7 +64,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     let mut limits = Limits::no_limits();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_DECODED);
+    limits.max_alloc = Some(MAX_METADATA);
     let mut reader = ImageReader::with_format(Cursor::new(input), format);
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(refusal)?;
@@ -104,9 +108,11 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     })
 }
 
-fn refusal(error: image::ImageError) -> Reason {
+fn refusal(error: ImageError) -> Reason {
     match error {
-        image::ImageError::Limits(_) => Reason::TooManyPixels,
+        ImageError::Limits(error) if error.kind() == LimitErrorKind::DimensionError => {
+            Reason::TooManyPixels
+        }
         _ => Reason::CannotDecode,
     }
 }

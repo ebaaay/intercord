@@ -209,6 +209,12 @@ fn shows_the_first_frame_of_an_animation() {
             close(&corners(&image), &[GREEN; 4]);
             let (_, image) = check(&animated(format, size, size, [BLUE, GREEN]));
             close(&corners(&image), &[BLUE; 4]);
+
+            let clear = || half_transparent(size, size).into();
+            let (_, image) = check(&animate(format, size, size, [clear(), clear()]));
+            let middle = image.height() / 2;
+            assert_eq!(image.get_pixel(1, middle)[3], 255);
+            assert_eq!(image.get_pixel(image.width() - 2, middle)[3], 0);
         }
     }
 }
@@ -482,20 +488,31 @@ fn large_samples() -> Vec<(&'static str, Vec<u8>)> {
             "clear.png",
             encode(Format::Png, &clear.clone().into(), None),
         ),
-        ("clear.webp", encode(Format::WebP, &clear.into(), None)),
+        (
+            "clear.webp",
+            encode(Format::WebP, &clear.clone().into(), None),
+        ),
         ("deep.png", {
             let deep = sixteen_bits(5_000, 4_000).into_rgba16();
             encode(Format::Png, &deep.into(), None)
         }),
         (
             "animated.webp",
-            animated(Format::WebP, width, height, [RED, BLUE]),
+            animate(
+                Format::WebP,
+                width,
+                height,
+                [clear.clone(), clear.clone()].map(Into::into),
+            ),
         ),
         // Hostile on purpose. Whether they are refused or not, they must stay in bounds.
         ("scans.jpg", many_scans(image.as_raw(), size)),
         ("profile.png", {
+            // On the largest image, so that both costs come together.
             let data = [&b"icc\0\0"[..], &gigabytes()].concat();
-            with_png_chunk(b"iCCP", &data)
+            let large = encode(Format::Png, &clear.clone().into(), None);
+            let profile = png_chunk(b"iCCP", &data[..MAX_INPUT - large.len() - 12]);
+            [&large[..33], &profile, &large[33..]].concat()
         }),
         ("text.png", {
             let data = [&b"Raw profile type iptc\0\0"[..], &gigabytes()].concat();
@@ -552,7 +569,7 @@ fn noisy_photo() -> Vec<u8> {
     let mut state = 1u32;
     let image = image::RgbImage::from_fn(4_032, 3_024, |x, y| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        let noise = (state >> 28) as u8;
+        let noise = (state >> 26) as u8;
         image::Rgb([
             (x / 20) as u8 / 2 + noise,
             (y / 15) as u8 / 2 + noise,
