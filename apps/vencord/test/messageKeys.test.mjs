@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deliverDraft } from "../plugin/draft.ts";
-import { handleSearchKey, handleSubmitKey, quickDelete, workspaceEscape } from "../plugin/messageKeys.ts";
+import { escapeFirst, handleSearchKey, handleSubmitKey, quickDelete } from "../plugin/messageKeys.ts";
+import { workspace } from "./escapeFixture.mjs";
 
 test("Shift+Delete only applies to the focused message row", () => {
     const target = (role, focused = true) => ({
@@ -69,34 +70,11 @@ test("Escape clears a search only outside IME composition and passes through an 
     assert.deepEqual(press("ArrowLeft", "retro"), { stopped: true });
 });
 
-function workspace() {
-    const events = [];
-    const state = { busy: false, role: "" };
-    const field = {}, channel = {};
-    const sidebar = { contains: node => node === sidebar || node === channel };
-    const page = {
-        contains: node => node === page || node === field,
-        querySelector: selector => state.busy && selector === '.ic-composer[aria-busy="true"]',
-        ownerDocument: {
-            querySelector: selector => selector.includes(`[role="${state.role}"]`)
-        }
-    };
-    const pin = { contains: node => node === pin, focus: () => events.push("focus") };
-    const rail = {
-        querySelector: selector => selector === '.ic-rail-icon[aria-pressed="true"]' ? pin : null
-    };
-    const listener = workspaceEscape(page, sidebar, rail, () => events.push("close"));
-    function escape(event, path = [field, page], focus = path[0]) {
-        page.ownerDocument.activeElement = focus;
-        listener({ ...event, target: path[0], composedPath: () => path });
-    }
-    return { state, events, escape, field, page, channel, sidebar, pin, rail };
-}
-
 test("Escape outside Intercord does not close the workspace or steal focus", () => {
-    const { events, escape, field, page, rail } = workspace();
-    const host = {}, otherPin = {}, body = {};
+    const { events, escape, touch, field, page, rail, body } = workspace();
+    const host = {}, otherPin = {};
     const key = { key: "Escape" };
+    touch([host, body]);
     escape(key, [host, body]);
     escape(key, [otherPin, rail, body]);
     escape(key, [body]);
@@ -118,12 +96,10 @@ test("holding Escape after clearing search keeps the workspace open until a fres
     const { events, escape } = workspace();
     let filter = "retro";
     function press(repeat) {
-        const nativeEvent = { key: "Escape", repeat, defaultPrevented: false };
-        handleSearchKey({
+        escape({ key: "Escape", repeat }, undefined, undefined, nativeEvent => handleSearchKey({
             key: nativeEvent.key, nativeEvent,
-            preventDefault() { nativeEvent.defaultPrevented = true; }
-        }, filter, value => { filter = value; });
-        escape(nativeEvent);
+            preventDefault() { nativeEvent.preventDefault(); }
+        }, filter, value => { filter = value; }));
     }
 
     press(false);
@@ -151,4 +127,123 @@ test("Escape stays with dialogs, menus, the busy composer and IME before returni
     assert.deepEqual(events, []);
     escape({ key: "Escape" });
     assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("Escape returns before Discord's shortcut, which would cancel it or act on the restored chat", () => {
+    const { events, escape } = workspace();
+    let press;
+    assert.equal(escape({ key: "Escape" }, undefined, undefined, event => { press = event; }), false);
+    assert.deepEqual(events, ["close", "focus"]);
+    assert.equal(press.defaultPrevented, true);
+    // Discord's window listener runs even for a canceled key.
+    assert.equal(press.stopped, true);
+});
+
+test("Escape returns after a channel click leaves focus on body", () => {
+    const { events, escape, touch, body, channel, sidebar } = workspace();
+    // The pin was clicked to open the community, so body belongs to it at first.
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events.splice(0), ["close", "focus"]);
+    touch([channel, sidebar, body]);
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("Escape on body stays with Discord after the user last used Discord", () => {
+    const { events, escape, touch, body, channel, sidebar } = workspace();
+    const host = {};
+    for (const type of ["pointerdown", "focusin"]) {
+        touch([channel, sidebar, body]);
+        touch([host, body], type);
+        assert.equal(escape({ key: "Escape" }, [body]), true);
+    }
+    assert.deepEqual(events, []);
+});
+
+test("using a menu or dialog does not change which side owns body", () => {
+    const { events, escape, touch, body } = workspace();
+    const menu = { matches: selector => selector.includes('[role="menu"]') };
+    touch([{}, menu, body]);
+    escape({ key: "Escape" }, [body]);
+    assert.deepEqual(events, ["close", "focus"]);
+});
+
+test("an Escape that closes a dialog keeps the workspace even if the dialog is already gone", () => {
+    const { state, events, escape } = workspace();
+    state.role = "dialog";
+    escape({ key: "Escape" }, undefined, undefined, () => { state.role = ""; });
+    assert.deepEqual(events, []);
+});
+
+test("Discord receives every Escape once no community is open", () => {
+    const { events, listeners, escape, stop, body, pin, rail } = workspace();
+    stop();
+    assert.deepEqual(listeners, []);
+    assert.equal(escape({ key: "Escape" }, [pin, rail]), true);
+    assert.equal(escape({ key: "Escape" }, [body]), true);
+    assert.deepEqual(events, []);
+});
+
+for (const [label, end] of [
+    ["the key is released", ({ release }) => release("keyup", "Escape")],
+    ["the window loses focus", ({ release }) => release("blur")],
+    ["another key is pressed", ({ escape, body }) => assert.equal(escape({ key: "a", repeat: false }, [body]), true)]
+]) {
+    test("a held Escape that closed the community never reaches Discord until " + label, () => {
+        const view = workspace();
+        const { events, held, escape, stop, pin, rail } = view;
+        escape({ key: "Escape" });
+        // The workspace unmounts while the key is still down.
+        stop();
+        for (let i = 0; i < 3; i++) {
+            let seen = false;
+            assert.equal(escape({ key: "Escape", repeat: true }, [pin, rail], pin, () => { seen = true; }), false);
+            assert.equal(seen, false);
+        }
+        end(view);
+        assert.deepEqual(held, []);
+        assert.equal(escape({ key: "Escape" }, [pin, rail]), true);
+        assert.deepEqual(events, ["close", "focus"]);
+    });
+}
+
+test("releasing another key keeps swallowing a held Escape", () => {
+    const { escape, release, stop, pin, rail } = workspace();
+    escape({ key: "Escape" });
+    stop();
+    release("keyup", "Shift");
+    assert.equal(escape({ key: "Escape", repeat: true }, [pin, rail]), false);
+    assert.equal(escape({ key: "Escape" }, [pin, rail]), true);
+});
+
+test("holding Escape after it acted inside the community does not reach Discord", () => {
+    const { events, escape } = workspace();
+    const done = escapeFirst("reply", () => { events.push("reply"); done(); });
+    assert.equal(escape({ key: "Escape" }), false);
+    assert.equal(escape({ key: "Escape", repeat: true }), false);
+    assert.deepEqual(events, ["reply"]);
+});
+
+test("Escape finishes an open edit, then a reply, before it leaves the community", () => {
+    const { events, escape, body, channel, sidebar } = workspace();
+    const finish = kind => {
+        const done = escapeFirst(kind, () => { events.push(kind); done(); });
+    };
+    finish("edit");
+    finish("reply");
+    for (const path of [[body], [channel, sidebar], [body]]) assert.equal(escape({ key: "Escape" }, path), false);
+    assert.deepEqual(events, ["edit", "reply", "close", "focus"]);
+});
+
+test("an open edit leaves Escape to dialogs, IME input and Discord", () => {
+    const { state, events, escape, touch, body } = workspace();
+    const done = escapeFirst("edit", () => events.push("edit"));
+    state.role = "dialog";
+    assert.equal(escape({ key: "Escape" }), true);
+    state.role = "";
+    assert.equal(escape({ key: "Escape", isComposing: true }), true);
+    touch([{}, body]);
+    assert.equal(escape({ key: "Escape" }, [body]), true);
+    done();
+    assert.deepEqual(events, []);
 });
