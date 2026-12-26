@@ -124,16 +124,16 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
 pub(super) const fn renewal() -> Command {
     command::<Renew>(Access::Member, |worker, body| {
         let Renew { session, next } = parse::<Renew>(body)?;
-        let (grant, repeated) = match worker.grants.renewal(&session.0, &next.0) {
-            Renewal::Replace(grant) => (grant, false),
-            Renewal::Repeat(grant) => (grant, true),
+        let (grant, outcome) = match worker.grants.renewal(&session.0, &next.0) {
+            Renewal::Replace(grant) => (grant, Ok(true)),
+            Renewal::Repeat(grant) => (grant, Ok(false)),
+            Renewal::InUse(grant) => (grant, Err(Failure::Invalid)),
+            Renewal::TooSoon(grant) => (grant, Err(Failure::RateLimited)),
             Renewal::Reused => return worker.reused(session),
-            Renewal::InUse => return Err(Failure::Invalid),
-            Renewal::TooSoon => return Err(Failure::RateLimited),
             Renewal::Unknown => return Err(Failure::Unauthorized),
         };
         let (reply, _) = worker.authorized::<Auth>(grant, &Auth { session })?;
-        if repeated {
+        if !outcome? {
             return Ok(reply);
         }
         let renewed = worker.grants.replace(&session.0, next.0);

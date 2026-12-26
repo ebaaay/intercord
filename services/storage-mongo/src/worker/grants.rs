@@ -111,9 +111,10 @@ pub(super) enum Renewal<'a> {
     Replace(&'a Grant),
     /// The same request again. It changes nothing.
     Repeat(&'a Grant),
+    /// Refusals for a member in good standing, so the database is asked first.
+    InUse(&'a Grant),
+    TooSoon(&'a Grant),
     Reused,
-    InUse,
-    TooSoon,
     Unknown,
 }
 
@@ -157,9 +158,9 @@ impl Grants {
             };
         }
         if self.knows(next) {
-            Renewal::InUse
+            Renewal::InUse(grant)
         } else if grant.rested.is_some_and(|rested| rested.live()) {
-            Renewal::TooSoon
+            Renewal::TooSoon(grant)
         } else {
             Renewal::Replace(grant)
         }
@@ -363,16 +364,16 @@ mod tests {
         };
         grants.insert(C, "other".to_owned(), None, 1);
         for used in [A, C, id] {
-            assert!(matches!(grants.renewal(&A, &used), Renewal::InUse));
+            assert!(matches!(grants.renewal(&A, &used), Renewal::InUse(_)));
             assert!(grants.replace(&A, used).is_none());
         }
         assert!(matches!(grants.renewal(&id, &B), Renewal::Unknown));
         assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::Unknown));
         grants.replace(&A, B);
-        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon));
-        assert!(matches!(grants.renewal(&B, &A), Renewal::InUse));
+        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon(_)));
+        assert!(matches!(grants.renewal(&B, &A), Renewal::InUse(_)));
         grants.pass(PACE_MS - 1000, true, true);
-        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon));
+        assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::TooSoon(_)));
         grants.pass(1000, true, true);
         assert!(matches!(grants.renewal(&B, &[9; 32]), Renewal::Replace(_)));
         // The ID stays the same and works in place of a bearer.
