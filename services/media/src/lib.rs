@@ -61,6 +61,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
         _ => return Err(Reason::UnsupportedType),
     };
 
+    // The decoders check the sides themselves, before they reserve memory for a row.
     let mut limits = Limits::no_limits();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
@@ -72,11 +73,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     if width == 0 || height == 0 {
         return Err(Reason::CannotDecode);
     }
-    if width > MAX_SIDE
-        || height > MAX_SIDE
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
-        || decoder.total_bytes() > MAX_DECODED
-    {
+    if u64::from(width) * u64::from(height) > MAX_PIXELS || decoder.total_bytes() > MAX_DECODED {
         return Err(Reason::TooManyPixels);
     }
     // Broken metadata does not make the picture unusable.
