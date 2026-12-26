@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Runs the real systemd unit: unit.py --disposable-machine <program> <directory of samples>
+
+Needs root and installs files and a group, so it is for a CI machine only.
+`write_samples` in thumbnail.rs makes the samples.
+"""
+import json
+import os
+import pathlib
+import shutil
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+DEPLOY = pathlib.Path(__file__).resolve().parents[3] / "deploy"
+SYSTEM = pathlib.Path("/etc/systemd/system")
+LIBRARY = pathlib.Path("/usr/local/lib/intercord")
+SOCKET = "/run/intercord-media.sock"
+HIDDEN = "/etc/media-probe"
+MEMORY_MAX = 512 * 1024 * 1024
+HEADER = b'{"version":1}'
+
+# Samples that must give a thumbnail. The other ones may be refused, but always with an answer.
+VALID = {
+    "photo.jpg", "progressive.jpg", "cmyk.jpg", "clear.png", "clear.webp", "deep.png",
+    "animated.webp",
+}
+
+# Runs in place of the program, inside the same sandbox, and tries what it must not do.
+PROBE = r"""
+import ctypes, json, os, socket, sys
+report = {"uid": os.getuid(), "done": []}
+def attempt(name, action):
+    try:
+        action()
+        report["done"].append(name)
+    except OSError:
+        pass
+def write(path):
+    with open(path, "w") as file:
+        file.write("x")
+def io_uring(number):
+    # Without the filter the kernel gets this far and complains about the arguments.
+    library = ctypes.CDLL(None, use_errno=True)
+    if library.syscall(number, 0, 0, 0, 0, 0, 0) >= 0 or ctypes.get_errno() != 1:
+        return
+    raise PermissionError
+for number in (425, 426, 427):
+    attempt(f"io_uring {number}", lambda: io_uring(number))
+attempt("read hidden file", lambda: open(sys.argv[1]).read())
+attempt("read users", lambda: open("/etc/passwd").read())
+attempt("list /run", lambda: os.listdir("/run/systemd"))
+for folder in ("/etc", "/tmp", "/dev/shm", "/usr/lib", "/"):
+    attempt("write to " + folder, lambda: write(folder + "/media-probe"))
+for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
+    attempt(family, lambda: socket.socket(getattr(socket, family)))
+print(json.dumps(report), flush=True)
+"""
+
+
+def run(*command):
+    subprocess.run(command, check=True)
+
+
+def frame(data):
+    return struct.pack(">I", len(data)) + data
+
+
+def talk(data):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(20)
+        client.connect(SOCKET)
+        try:
+            client.sendall(data)
+        except BrokenPipeError:
+            pass
+        answer = b""
+        while part := client.recv(65536):
+            answer += part
+    return answer
+
+
+def frames(answer):
+    out = []
+    while answer:
+        length = struct.unpack(">I", answer[:4])[0]
+        out.append(answer[4 : 4 + length])
+        answer = answer[4 + length :]
+    return out
+
+
+def ask(image):
+    out = frames(talk(frame(HEADER) + frame(image)))
+    assert out, "the unit sent no answer"
+    answer = json.loads(out[0])
+    if answer["status"] == "ok":
+        assert len(out) == 2 and len(out[1]) == answer["length"]
+        size = answer["thumbnail"]
+        assert max(size["width"], size["height"]) <= 512
+    else:
+        assert len(out) == 1
+    return answer
+
+
+def install(program):
+    run("groupadd", "--system", "--force", "intercord")
+    LIBRARY.mkdir(parents=True, exist_ok=True)
+    shutil.copy(program, LIBRARY / "intercord-media")
+    os.chmod(LIBRARY / "intercord-media", 0o755)
+    (LIBRARY / "probe.py").write_text(PROBE)
+    # Readable by everyone, so only the sandbox can hide it.
+    pathlib.Path(HIDDEN).write_text("hidden")
+    for unit in ("intercord-media.socket", "intercord-media@.service"):
+        shutil.copy(DEPLOY / unit, SYSTEM / unit)
+    run("systemd-analyze", "verify", str(SYSTEM / "intercord-media.socket"))
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", "intercord-media.socket")
+
+
+def measure(program, sample):
+    """Runs the program without the unit, so that the kernel reports what it really used."""
+    with tempfile.TemporaryFile() as request, open(os.devnull, "w") as nowhere:
+        with open(sample, "rb") as image:
+            size = os.fstat(image.fileno()).st_size
+            request.write(frame(HEADER) + struct.pack(">I", size))
+            shutil.copyfileobj(image, request, 65536)
+        request.seek(0)
+        started = time.monotonic()
+        child = subprocess.Popen([program], stdin=request, stdout=nowhere)
+        _, status, usage = os.wait4(child.pid, 0)
+        child.returncode = os.waitstatus_to_exitcode(status)
+        return time.monotonic() - started, usage.ru_maxrss * 1024, child.returncode
+
+
+def check_samples(program, folder):
+    samples = sorted(pathlib.Path(folder).iterdir())
+    assert VALID < {sample.name for sample in samples}
+    # Measure before anything large enters this process.
+    measured = {sample.name: measure(program, sample) for sample in samples}
+    for sample in samples:
+        seconds, memory, code = measured[sample.name]
+        started = time.monotonic()
+        answer = ask(sample.read_bytes())
+        unit_seconds = time.monotonic() - started
+        print(
+            f"{sample.name:16} {sample.stat().st_size / 2**20:5.2f} MiB in, {seconds:5.2f} s, "
+            f"{memory / 2**20:4.0f} MiB peak, {unit_seconds:5.2f} s in the unit, "
+            f"{answer.get('reason', answer['status'])}",
+            flush=True,
+        )
+        assert code == 0
+        assert memory < MEMORY_MAX * 0.95
+        if sample.name in VALID:
+            assert answer["status"] == "ok"
+
+
+def check_sandbox():
+    # Outside the sandbox the same calls get past the filter.
+    run("sysctl", "-q", "-w", "kernel.io_uring_disabled=0")
+    probe = ["/usr/bin/python3", "-I", str(LIBRARY / "probe.py"), HIDDEN]
+    outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
+    print("outside:", outside)
+    for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
+                 "list /run", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
+        assert name in outside["done"], name
+    drop_in = SYSTEM / "intercord-media@.service.d"
+    drop_in.mkdir()
+    (drop_in / "probe.conf").write_text(
+        f"[Service]\nBindReadOnlyPaths=/usr/bin {LIBRARY}/probe.py\nExecPaths=/usr/bin\n"
+        f"ExecStart=\nExecStart={' '.join(probe)}\n"
+    )
+    run("systemctl", "daemon-reload")
+    inside = json.loads(talk(b""))
+    print("inside:", inside)
+    assert inside["uid"] != 0
+    assert inside["done"] == []
+
+
+def main():
+    if len(sys.argv) != 4 or sys.argv[1] != "--disposable-machine":
+        sys.exit(__doc__)
+    program, folder = sys.argv[2:]
+    install(program)
+    try:
+        mode = os.stat(SOCKET)
+        assert stat.S_IMODE(mode.st_mode) == 0o660 and mode.st_uid == 0, oct(mode.st_mode)
+        assert ask(b"GIF89a")["reason"] == "unsupported_type"
+        check_samples(program, folder)
+        check_sandbox()
+    except BaseException:
+        subprocess.run(["journalctl", "--no-pager", "-n", "60", "-u", "intercord-media*"])
+        raise
+
+
+main()

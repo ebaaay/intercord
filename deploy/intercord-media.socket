@@ -1,0 +1,16 @@
+# Off by default. Nothing calls it yet.
+[Unit]
+Description=Intercord thumbnail requests
+
+[Socket]
+ListenStream=/run/intercord-media.sock
+SocketUser=root
+SocketGroup=intercord
+SocketMode=0660
+# One process for each request, two at most. systemd closes further connections.
+Accept=yes
+MaxConnections=2
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

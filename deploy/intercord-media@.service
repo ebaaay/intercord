@@ -1,0 +1,69 @@
+[Unit]
+Description=Intercord thumbnail
+Documentation=https://github.com/ebaaay/intercord/blob/main/services/media/README.md
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/lib/intercord/intercord-media
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+
+# Its own user, which exists only while it runs and owns no files.
+DynamicUser=yes
+User=intercord-media
+
+# It sees the program and the system libraries, and no other file of the host.
+TemporaryFileSystem=/:ro
+BindReadOnlyPaths=/usr/local/lib/intercord/intercord-media
+BindReadOnlyPaths=/usr/lib -/usr/lib64 -/lib -/lib64 -/etc/ld.so.cache
+NoExecPaths=/
+ExecPaths=/usr/local/lib/intercord/intercord-media /usr/lib -/usr/lib64
+
+# No network of any kind. The request arrives on a socket that systemd already opened.
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=none
+
+# The program stops itself after 10 seconds. The costliest image needs less than this memory.
+RuntimeMaxSec=15
+TimeoutStopSec=1
+LimitCPU=10
+CPUQuota=100%
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=4
+LimitNOFILE=16
+LimitFSIZE=0
+LimitCORE=0
+OOMPolicy=kill
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring could open sockets and files behind the other rules, so @aio must stay here.
+SystemCallFilter=~@privileged @resources @network-io @ipc @keyring @aio
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+UMask=0777
