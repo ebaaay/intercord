@@ -14,6 +14,8 @@ const MAX_COMMUNITIES: usize = 64;
 
 pub struct Config {
     pub socket: PathBuf,
+    /// The only user that may connect to it.
+    pub gateway_uid: u32,
     /// The one private address that media uses.
     pub media: SocketAddr,
     /// The one address media may come from: the TURN server's relay address.
@@ -43,8 +45,8 @@ impl Default for Limits {
             seats: 128,
             rooms: 32,
             seats_per_room: MAX_ROOM,
-            // A reconnect may overlap the seat it replaces.
-            seats_per_member: 3,
+            // The gateway closes a member's old seat before it opens a new one.
+            seats_per_member: 1,
         }
     }
 }
@@ -54,6 +56,7 @@ impl Default for Limits {
 struct File {
     version: u8,
     socket: PathBuf,
+    gateway_uid: u32,
     media: SocketAddr,
     relay: IpAddr,
     communities: Vec<Entry>,
@@ -116,6 +119,7 @@ impl Config {
 
         Ok(Self {
             socket: file.socket,
+            gateway_uid: file.gateway_uid,
             media: file.media,
             relay: file.relay,
             communities,
@@ -149,6 +153,7 @@ mod tests {
         json!({
             "version": 1,
             "socket": socket,
+            "gateway_uid": 998,
             "media": "10.77.3.2:3479",
             "relay": "10.77.3.1",
             "communities": [{
@@ -175,10 +180,19 @@ mod tests {
     }
 
     #[test]
+    fn needs_the_gateway_user() {
+        let mut config = good();
+        config.as_object_mut().unwrap().remove("gateway_uid");
+        assert!(check(&config).is_err());
+    }
+
+    #[test]
     fn refuses_public_addresses_and_loose_values() {
         for (path, bad) in [
             ("/version", json!(2)),
             ("/socket", json!("sfu.sock")),
+            ("/gateway_uid", json!("intercord")),
+            ("/gateway_uid", json!(-1)),
             ("/media", json!("203.0.113.5:3479")),
             ("/media", json!("0.0.0.0:3479")),
             ("/media", json!("10.77.3.2:0")),
