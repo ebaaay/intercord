@@ -1,6 +1,6 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Checked, Fixture, ORIGIN};
+use super::{persisted_after, Checked, Fixture, ORIGIN};
 use mongodb::{
     bson::{doc, Document},
     sync::Database,
@@ -231,13 +231,13 @@ fn two_members() {
     let mut desktop = Service::start(cmd, &host.dir);
     desktop.expect("issuer\n", 20);
     phase(&host, &mut desktop, "before");
-    persisted(&host.database(), 2);
+    persisted_after(&host.database(), 2, 1);
     host.stop();
     host.start();
-    persisted(&host.database(), 2); // waits for writable primary and checks recovery
+    persisted_after(&host.database(), 2, 1); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
     renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
-    persisted(&host.database(), 3);
+    persisted_after(&host.database(), 3, 1);
     desktop.finish();
 }

@@ -110,6 +110,8 @@ async function client(native, slot, expectedMember) {
             status: () => native.status(event, visit),
             settings: () => native.readSettings(event, visit),
             save: (...change) => native.saveSettings(event, visit, ...change),
+            roles: () => native.ownerRoles(event, visit),
+            saveRoles: (revision, edits) => native.replaceRoles(event, visit, revision, edits),
             signOut: () => native.signOut(event, visit)
         };
     } catch {
@@ -141,6 +143,32 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
 
     async function checkHistories() {
         for (const c of clients) assert.deepEqual(await c.history(), messages);
+    }
+
+    const helpers = { id: "helpers", name: "Helpers", color: "#3498db", hoist: true, permissions: "2" };
+    function checkHelper({ members: people, roles }) {
+        const [alice, bob] = members.map(member => people.find(person => person.id === member));
+        assert.deepEqual([alice.role, bob.role, bob.color], ["Members", "Helpers", "#3498db"]);
+        assert.deepEqual(roles.map(role => role.id), ["helpers", "everyone"]);
+    }
+
+    // The owner makes a role and gives it to Bob while Bob is connected.
+    async function changeRoles(directory) {
+        const [alice, bob] = clients;
+        assert.equal(await bob.roles(), undefined);
+        const { revision, roles } = await alice.roles();
+        const { id: member, generation } = directory.members.find(person => person.id === members[1]);
+        const edits = { roles: [helpers, ...roles], assignments: [{ member, generation, roleIds: ["helpers"] }] };
+        assert.deepEqual(await bob.saveRoles(revision, edits), { state: "denied" });
+        const changed = bob.watch(({ roles: current }) => current.length === 2);
+        changed.catch(() => {});
+        // A membership that Bob does not have must not get the role.
+        const wrong = { ...edits, assignments: [{ member, generation: generation + 2, roleIds: ["helpers"] }] };
+        assert.deepEqual(await alice.saveRoles(revision, wrong), { state: "invalid" });
+        assert.deepEqual(await alice.saveRoles(revision, edits), { state: "saved", revision: revision + 1 });
+        assert.deepEqual(await alice.saveRoles(revision, edits), { state: "conflict" });
+        checkHelper(await changed);
+        checkHelper(await alice.directory());
     }
 
     return {
@@ -178,6 +206,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             }
             // Only the owner may change roles, so only the owner receives what they permit.
             assert.deepEqual([seen, other].map(({ can, roles }) => [can.manageRoles, "permissions" in roles[0]]), [[true, true], [false, false]]);
+            await changeRoles(seen);
             assert.notEqual(messages[0].id, messages[1].id);
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
@@ -193,6 +222,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
+            for (const c of clients) checkHelper(await c.directory());
 
             // Alice joined first, so she owns the community. Both members are
             // connected when she renames it. They hear of it and stay signed in.

@@ -656,3 +656,79 @@
     25% { transform: translateX(-6px); }
     75% { transform: translateX(6px); }
 }
+
+.ic-roles {
+    display: grid;
+    grid-template-columns: 180px minmax(0, 1fr);
+    gap: 16px;
+}
+
+/* The page scrolls as a whole. The list stays in view next to a long editor. */
+.ic-role-list {
+    position: sticky;
+    top: 0;
+    align-self: start;
+}
+
+.ic-role-list ul,
+.ic-role-members {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-role-list li button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 8px;
+    border-radius: var(--radius-sm, 4px);
+    background: none;
+    color: var(--text-default);
+    text-align: start;
+}
+
+.ic-role-list li button:hover {
+    background: var(--background-mod-subtle);
+}
+
+.ic-role-list li button[aria-current="true"] {
+    background: var(--background-mod-normal);
+}
+
+.ic-role-list li button:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+}
+
+.ic-role-dot {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+}
+
+.ic-role-editor {
+    display: grid;
+    gap: 12px;
+    align-content: start;
+    color: var(--text-default);
+}
+
+.ic-role-editor h3 {
+    font-weight: 600;
+}
+
+.ic-role-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.ic-role-members label {
+    display: flex;
+    gap: 8px;
+    padding: 4px 0;
+}

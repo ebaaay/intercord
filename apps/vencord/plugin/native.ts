@@ -115,6 +115,15 @@ export async function saveSettings({ sender }: Event, visit: string, revision: n
     return membership.saveSettings(sender, visit, revision, values, requestId);
 }
 
+export async function ownerRoles({ sender }: Event, visit: string) {
+    return membership.ownerRoles(sender, visit);
+}
+
+export async function replaceRoles({ sender }: Event, visit: string, revision: number, edits: unknown) {
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Invalid role replacement request");
+    return membership.replaceRoles(sender, visit, revision, edits);
+}
+
 export async function transfer(event: Event, visit: string, target: string) {
     if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||

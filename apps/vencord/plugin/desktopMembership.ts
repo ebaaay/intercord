@@ -14,6 +14,7 @@ import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
+import { createRoles } from "./membershipRoles";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
@@ -293,6 +294,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createSettings(feature("settings")),
+        ...createRoles(feature("channels")),
         ...createVoice(feature("voice")),
         start, status, stop, revoke, watch, chat: () => {
             const current = status();
@@ -485,6 +487,18 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.saveSettings(status.memberId, revision, values, requestId);
+        },
+        ownerRoles(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.ownerRoles(status.memberId);
+        },
+        replaceRoles(sender: Sender, visit: string, revision: number, edits: unknown) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.replaceRoles(status.memberId, revision, edits);
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
