@@ -36,7 +36,7 @@ function site(value) {
 }
 
 function validLabel(name) {
-    return typeof name === "string" && name.trim() && name.length <= 100 &&
+    return typeof name === "string" && name.trim() && Array.from(name).length <= 100 &&
         !/[\p{Cc}\p{Bidi_Control}\p{Cs}\p{Zl}\p{Zp}]/u.test(name);
 }
 
