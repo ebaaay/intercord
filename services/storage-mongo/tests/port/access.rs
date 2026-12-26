@@ -59,7 +59,7 @@ fn every_command_refuses_a_member_without_access() {
     let nothing = json!({"op":"replace_roles","session":hash("owner"),"revision":1,
         "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
             "permissions":"0"}],
-        "assignments":[],"channels":[]});
+        "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
     assert_eq!(port.send(nothing)["ok"], true);
 
     // Another worker ends these sessions, so this one still holds them and

@@ -338,7 +338,8 @@ impl Store<'_> {
         })
     }
 
-    /// Authoritative observation for a moderator, whom the policy has checked. Every scoped timeout row is parsed, including expired and
+    /// Authoritative observation for a moderator, whom the policy has checked.
+    /// Every scoped timeout row is parsed, including expired and
     /// older-generation rows. An unexpired timeout is returned under the
     /// member's current active generation, which is the one to change it for.
     pub(super) fn observe_timeouts(&self, session: &mut ClientSession) -> MongoResult<Value> {
