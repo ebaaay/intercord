@@ -8,6 +8,7 @@ mod attachments;
 mod catalog;
 mod consent_race;
 mod desktop;
+mod directory;
 mod faults;
 mod fixture;
 mod forum;

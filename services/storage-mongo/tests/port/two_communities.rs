@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, process::Stdio};
 
-const SECOND: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
+pub const SECOND: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
 /// Never served. It only fills the member collection.
 const THIRD: &str = "0194ad36-298f-7b7a-aee5-a860e50fef25";
 /// Created at the end, beside the others.
@@ -90,7 +90,7 @@ fn counts(db: &Database, collection: &str, field: &str) -> (i64, i64) {
     (read(COMMUNITY), read(SECOND))
 }
 
-fn start_second(host: &Fixture) -> Port {
+pub fn start_second(host: &Fixture) -> Port {
     let mut cmd = command(host);
     cmd.env("INTERCORD_COMMUNITY_ID", SECOND)
         .stdin(Stdio::piped())
