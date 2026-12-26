@@ -434,9 +434,12 @@ test("refusals, limits and lost answers to invite requests stay apart, and only 
         assert.deepEqual([(await call("invites")).state, (await call("revokeInvite", inviteId, "r")).state], [listed, revoked]);
         assert.equal(state(), "active");
     }
-    const { call, state } = await signedIn(fail(new UnauthorizedResponse()));
-    assert.deepEqual(await call("invites"), { state: "unavailable" });
-    assert.equal(state(), "disconnected");
-    await assert.rejects(call("createInvite", 60, 1, "r"), /No member session/);
+    // Not "unknown": the host refused before it did anything.
+    for (const request of [["invites"], ["createInvite", 60, 1, "r"], ["revokeInvite", inviteId, "r"]]) {
+        const { call, state } = await signedIn(fail(new UnauthorizedResponse()));
+        await assert.rejects(call(...request), /No member session/);
+        assert.equal(state(), "disconnected");
+        await assert.rejects(call("invites"), /No member session/);
+    }
 });
 

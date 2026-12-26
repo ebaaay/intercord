@@ -7,7 +7,7 @@ import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
-import { forgetInvite, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
+import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
@@ -59,8 +59,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         forgetInvite, splitInvite, waitingInvite
     };
     const load = createLoader({ host, globals: {
-        document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto,
-        React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
+        document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
+        React: { createElement: (type, props, ...children) => ({ ...props, inputType: props?.type, type, children }) },
         setTimeout(fn, ms) {
             const timer = { fn, ms };
             timers.add(timer);
@@ -448,6 +448,62 @@ test("a whole invite can be pasted as the code, and a refused one is explained w
     }
     assert.equal(ui.screen.session?.memberId, alice);
     ui.close();
+});
+
+test("an invite for another community is not sent to this one", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    const [domain] = address.split("/");
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    const sent = () => lab.requests.filter(request => JSON.stringify(request).includes(code)).length;
+    for (const [pasted, text] of [
+        ["other.example/club#" + code, /is for other\.example\/club, but you are joining intercord\.test\/retro\. It was not sent/],
+        [domain + "/other#" + code, /is for intercord\.test\/other/], ["sub." + address + "#" + code, /is for sub\.intercord/],
+        ["intеrcord.test/retro#" + code, /is for xn--/], ["https://" + address + "#" + code, /not a whole invite/],
+        ["other.example#" + code + "#" + code, /not a whole invite/]
+    ]) {
+        ui.action("Join with invite", pasted)();
+        await settle(ui);
+        assert.match(ui.screen.problem, text, pasted);
+        assert.ok(!JSON.stringify(ui.screen).includes(code));
+        assert.equal(ui.screen.title, "You're not a member yet");
+        assert.equal(sent(), 0);
+    }
+    assert.equal(ui.input().inputType, "password", "nobody nearby can read the code");
+    // The same community can be in the sidebar without its slug.
+    ui.action("Join with invite", domain + "#" + code)();
+    await settle(ui);
+    assert.equal(ui.screen.session?.memberId, alice);
+    assert.equal(sent(), 1);
+    ui.close();
+});
+
+test("a pasted code is gone after joining without it, and with another Discord account", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    hostFixture(t);
+    rememberInvite(address, code);
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.equal(waitingInvite(address), code);
+    ui.action("Join community")();
+    await settle(ui);
+    assert.equal(ui.screen.state, "active");
+    assert.equal(waitingInvite(address), undefined);
+    ui.close();
+
+    keepInvitesOf("101");
+    rememberInvite(address, code);
+    keepInvitesOf("101");
+    assert.equal(waitingInvite(address), code);
+    keepInvitesOf("102");
+    assert.equal(waitingInvite(address), undefined);
 });
 
 test("closed admission, failed discovery and expired sessions do not enter public or member chat", async () => {

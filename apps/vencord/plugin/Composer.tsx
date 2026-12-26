@@ -13,6 +13,7 @@ import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
 import { limitRules } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 
@@ -284,6 +285,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                 </li>)}
             </ul>}
         </div>}
+        {canSend && <InviteWarning text={text} />}
         {canSend && <ErrorBoundary key={sentCount} fallback={() => null} onError={() => update(current => ({ ...current, plain: true }))}>
             {!draft.plain && <div inert={sending}>
                 <DiscordComposer name={channel.name} audience={audience} draft={draft} change={text => update(changeDraft(draft, text, reply))}

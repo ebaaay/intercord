@@ -34,3 +34,16 @@ export function waitingInvite(address: string) {
 export function forgetInvite(address: string) {
     waiting.delete(address);
 }
+
+// A code belongs to the Discord account that was in use when it was pasted.
+let owner: string | undefined;
+
+export function keepInvitesOf(accountId: string) {
+    if (owner !== undefined && owner !== accountId) waiting.clear();
+    owner = accountId;
+}
+
+// Whether a text holds "#" and a code, as in a copied invite.
+export function hasInvite(text: string) {
+    return /#[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048](?![A-Za-z0-9_-])/.test(text);
+}

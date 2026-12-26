@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createRuntime, modules } from "./componentRuntime.mjs";
 
-const { rememberInvite, splitInvite, validInviteCode, waitingInvite, forgetInvite, inviteText } = modules["./inviteCodes"];
+const { hasInvite, rememberInvite, splitInvite, validInviteCode, waitingInvite, forgetInvite, inviteText } = modules["./inviteCodes"];
 const { inviteActions } = modules["./inviteActions"];
 const code = "c".repeat(42) + "A", alice = "m_" + "A".repeat(43), bob = "m_" + "B".repeat(42) + "A";
 const pin = { name: "Retro", address: "games.example/retro", after: 0 };
@@ -31,6 +32,41 @@ test("a pasted code waits for its own address, and old ones are dropped", () => 
     for (let i = 0; i < 40; i++) forgetInvite("a" + i + ".example");
 });
 
+test("an invite in a message is noticed", () => {
+    for (const text of ["games.example/retro#" + code, "Come: games.example#" + code + ".", "`#" + code + "`"]) assert.equal(hasInvite(text), true, text);
+    for (const text of ["", "#general", code, "#" + code + "A", "#" + code.slice(1), "x#" + "b".repeat(43)]) assert.equal(hasInvite(text), false, text);
+    const ui = createRuntime();
+    const { InviteWarning } = ui.load("InviteWarning.tsx", "InviteWarning");
+    ui.render(InviteWarning, { text: "games.example/retro#" + code });
+    assert.match(ui.text(), /Everyone who can read it can use the invite/);
+    assert.ok(!ui.text().includes(code));
+    ui.render(InviteWarning, { text: "Hello" });
+    assert.equal(ui.text(), "");
+});
+
+test("every message box warns about an invite before it is sent", () => {
+    const channel = { id: "general", name: "general", type: "text", canSend: true };
+    const server = { id: "retro", origin: "https://host.test", name: "Retro", canSend: true, members: [] };
+    const ui = createRuntime();
+    const { Composer } = ui.load("Composer.tsx", "Composer", { Tooltip: ({ children }) => children[0]({}) });
+    const show = text => ui.render(Composer, { room: { channel, server }, people: [], draft: { text, plain: true }, update() {}, send: assert.fail, sent() {} });
+    show("Hello");
+    assert.doesNotMatch(ui.text(), /contains an invite/);
+    show("games.example/retro#" + code);
+    assert.match(ui.text(), /contains an invite/);
+    for (const [file, text] of [["ForumConversation.tsx", "content"], ["ForumThreadView.tsx", "reply"]]) {
+        assert.ok(readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8").includes(`<InviteWarning text={${text}} />`), file);
+    }
+});
+
+test("no code is logged on its way to the dialog", async t => {
+    const logs = ["log", "info", "warn", "error", "debug"].map(name => t.mock.method(console, name, () => {}));
+    const answer = { state: "created", invite: invite(1), code };
+    const actions = inviteActions({ createInvite: async () => answer }, "visit", alice, () => true);
+    assert.equal(await actions.create(60, 1, "r"), answer);
+    assert.equal(logs.reduce((sum, log) => sum + log.mock.callCount(), 0), 0);
+});
+
 test("a dialog learns and does nothing once the visit has ended", async () => {
     let open = true;
     const calls = [], answer = Promise.withResolvers();
@@ -44,7 +80,9 @@ test("a dialog learns and does nothing once the visit has ended", async () => {
 });
 
 function dialog(name, actions, extra) {
-    const ui = createRuntime(), copied = [], closed = [], managed = [];
+    const time = { now: 10_000 }, logged = [];
+    const log = Object.fromEntries(["log", "info", "warn", "error", "debug"].map(name => [name, (...args) => logged.push(args)]));
+    const ui = createRuntime({ globals: { performance: { now: () => time.now }, console: log } }), copied = [], closed = [], managed = [];
     // The runtime expands elements, so give the stub modal's buttons as elements.
     const element = (type, props, ...children) => ({ type, key: props?.key, props: { ...props, children } });
     const module = ui.load("Invites.tsx", "CreateInvite, InviteManager", {
@@ -54,7 +92,7 @@ function dialog(name, actions, extra) {
     });
     ui.render(module[name], { modal: { onClose: () => closed.push(true) }, pin, actions: { memberId: alice, ...actions }, manage: () => managed.push(true) });
     return {
-        ui, copied, closed, managed,
+        ui, copied, closed, managed, time, logged,
         async press(label) { const node = ui.button(label); assert.ok(node, "no button " + label); assert.ok(!node.props.disabled, label + " is disabled"); node.props.onClick(); await ui.settle(); },
         async choose(label, value) { ui.find(label).props.select(value); await ui.settle(); }
     };
@@ -72,6 +110,11 @@ test("nothing is created before the click, and the code is shown and copied once
     assert.equal(view.ui.find("Invite").props.value, "games.example/retro#" + code);
     assert.equal(view.copied.length, 0, "nothing is copied without a click");
     await view.press("Copy invite");
+    assert.equal(view.copied.length, 0, "the second half of a double click on Create");
+    view.time.now += 500;
+    await view.press("Copy invite");
+    assert.deepEqual(view.logged, []);
+    assert.match(view.ui.text(), /Discord’s “Join a Server”, which would send it to Discord/);
     assert.deepEqual(view.copied, [["games.example/retro#" + code, "Invite copied"]]);
     await view.press("Create another");
     assert.equal(view.ui.find("Invite"), undefined);
@@ -86,10 +129,12 @@ test("an unclear answer repeats exactly the same request, and only then", async 
     const view = dialog("CreateInvite", { create: async (...args) => { calls.push(args); return answers.shift(); } });
     await view.press("Create invite");
     assert.match(view.ui.text(), /the invite may exist/);
-    assert.equal(view.ui.find("Expire after").props.isDisabled, true, "a changed request would conflict");
+    for (const label of ["Expire after", "Max number of uses"]) {
+        assert.equal(view.ui.find(label).props.isDisabled, true, "a changed request would conflict");
+    }
     await view.press("Try again");
     await view.press("Try again");
-    assert.match(view.ui.text(), /Someone has already joined/);
+    assert.match(view.ui.text(), /can’t be shown any more: it has been used or revoked, or it expired/);
     assert.deepEqual([calls[1], calls[2]], [calls[0], calls[0]]);
     await view.press("Create invite");
     assert.notEqual(calls[3][2], calls[0][2]);
@@ -124,10 +169,16 @@ test("the list names the maker, use and end of each invite, and revokes only aft
     assert.match(rows()[1], /Made by you0 of 1 used/);
     assert.match(rows()[2], /Added by the operator4 left/);
     const first = () => view.ui.all(({ props }) => props["aria-label"]?.startsWith("Revoke invite. Made by Member"))[0];
+    const buttons = () => view.ui.all(({ type }) => type === "li")[0].children.flat(9);
     first().props.onClick();
     await view.ui.settle();
     assert.equal(revoked.length, 0);
+    assert.equal(view.ui.all(({ type }) => type === "button", buttons()).map(node => view.ui.text(node)).join(), "Keep,Revoke now",
+        "the pressed button stays in place and keeps the focus");
     await view.press("Keep");
+    const status = view.ui.all(({ props }) => props.role === "status")[0];
+    let focused = 0;
+    status.props.ref.current = { focus() { focused++; } };
     first().props.onClick();
     await view.ui.settle();
     await view.press("Revoke now");
@@ -135,6 +186,7 @@ test("the list names the maker, use and end of each invite, and revokes only aft
     assert.equal(revoked[0][0], invite(3).id);
     assert.equal(rows().length, 2);
     assert.match(view.ui.text(), /was revoked/);
+    assert.deepEqual([focused, status.props.tabIndex], [1, -1], "the focus goes to the answer, not to Close");
 });
 
 test("an unclear revoke is repeated with the same request, and a finished one says so", async () => {
@@ -161,10 +213,12 @@ test("a member without permission sees no list, and a failed read keeps the last
     assert.match(denied.ui.text(), /don’t have permission to see/);
     assert.equal(denied.ui.all(({ type }) => type === "li").length, 0);
 
-    const answers = [{ state: "listed", all: true, invites: [invite(1)] }, { state: "unavailable" }];
+    const answers = [{ state: "listed", all: true, invites: [invite(1)] }, { state: "unavailable" }, { state: "denied" }];
     const view = dialog("InviteManager", { list: async () => answers.shift() });
     await view.ui.settle();
     await view.press("Refresh");
     assert.match(view.ui.text(), /Couldn’t load/);
     assert.equal(view.ui.all(({ type }) => type === "li").length, 1);
+    await view.press("Refresh");
+    assert.equal(view.ui.all(({ type }) => type === "li").length, 0, "nothing stays after the permission is gone");
 });

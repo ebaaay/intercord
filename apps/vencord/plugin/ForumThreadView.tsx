@@ -6,6 +6,7 @@ import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
@@ -238,6 +239,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                     const { value } = event.target;
                     update(current => ({ ...current, text: value }));
                 }} disabled={busy} />
+            <InviteWarning text={reply} />
             <RateLimitNotice limit={limited} seconds={waitSeconds} />
             <Button size="small" disabled={busy || waitSeconds > 0 || !reply.trim()} type="submit">Reply</Button>
         </form> : session && <div className="ic-status">

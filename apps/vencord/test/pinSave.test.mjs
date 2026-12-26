@@ -6,10 +6,10 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { splitInvite } from "../plugin/inviteCodes.ts";
-import { parseAddress } from "../plugin/protocol.ts";
+import { canonicalAddress } from "../plugin/protocol.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
-const start = source.indexOf("function canonicalAddress(");
+const start = source.indexOf("function Editor(");
 const end = source.indexOf("\n    return (\n        <Modal", start);
 assert.ok(start >= 0 && end > start);
 const editor = stripTypeScriptTypes(source.slice(start, end) + "\nreturn { error, save, setName, setInput };\n}\n") + "\nEditor;";
@@ -19,7 +19,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     const b = { name: "B", address: "b.example/retro", after: 2 };
     const c = { name: "C", address: "c.example/retro", after: 3 };
     let pins = [a, b], writes = 0, closes = 0, position = 0;
-    const state = [], remembered = [];
+    const state = [], remembered = [], forgotten = [];
     const settings = {
         plain: { get pins() { return pins; } },
         store: {
@@ -28,7 +28,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, parseAddress, splitInvite, rememberInvite: (...args) => remembered.push(args),
+        settings, canonicalAddress, splitInvite, forgetInvite: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;
@@ -68,6 +68,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.equal(draw().error, undefined);
     draw().save();
     assert.deepEqual(remembered, [["d.example/retro", code]]);
+    assert.deepEqual(forgotten, ["a.example/retro", "a.example/retro"], "the old address has no use for a code");
     assert.equal(pins[1].address, "d.example/retro");
     assert.ok(!JSON.stringify(pins).includes(code));
     draw().setInput("b.example/retro#" + code);
@@ -77,7 +78,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
 });
 
 const lookupStart = source.indexOf("type Preview =");
-const lookupEnd = source.indexOf("function canonicalAddress(", lookupStart);
+const lookupEnd = source.indexOf("function Editor(", lookupStart);
 assert.ok(lookupStart >= 0 && lookupEnd > lookupStart);
 const lookupSource = ts.transpileModule(source.slice(lookupStart, lookupEnd), {
     fileName: "Lookup.tsx",

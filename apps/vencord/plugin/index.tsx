@@ -12,9 +12,9 @@ import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, 
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
-import { rememberInvite, splitInvite } from "./inviteCodes";
+import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite } from "./inviteCodes";
 import { openCreateInvite, openInviteManager } from "./Invites";
-import { parseAddress } from "./protocol";
+import { canonicalAddress } from "./protocol";
 import { groupMap, interleave, type Pin } from "./rail";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { MouseEvent } from "react";
@@ -90,15 +90,6 @@ function Lookup({ address }: { address: string; }) {
     );
 }
 
-function canonicalAddress(input: string) {
-    try {
-        const { domain, slug } = parseAddress(input.trim());
-        return slug ? `${domain}/${slug}` : domain;
-    } catch {
-        return "";
-    }
-}
-
 function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [name, setName] = useState(pin?.name ?? "");
     const [input, setInput] = useState(pin?.address ?? "");
@@ -122,6 +113,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             refreshValidation(revision => revision + 1);
             return;
         }
+        if (pin && pin.address !== address) forgetInvite(pin.address);
         if (pasted.code) rememberInvite(address, pasted.code);
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
         modal.onClose();
@@ -143,7 +135,11 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                 <section>
                     <Paragraph weight="medium">Address or invite</Paragraph>
                     <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="games.example/retro" />
-                    <div role="status">{pasted.code && <Paragraph>This invite is used when you join, and is not saved.</Paragraph>}</div>
+                    <div role="status">
+                        {address && (pasted.code || address.includes("xn--")) && <Paragraph>{pasted.code ? "Invite for " : "Address: "}<bdi>{address}</bdi></Paragraph>}
+                        {address.includes("xn--") && <Paragraph>This name has letters that can look like others. Check that you trust where it came from.</Paragraph>}
+                        {pasted.code && <Paragraph>The invite is used when you join, and is not saved.</Paragraph>}
+                    </div>
                 </section>
                 <Lookup key={address} address={address} />
                 <section>
@@ -161,6 +157,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 }
 
 function unpin(pin: Pin) {
+    forgetInvite(pin.address);
     settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
 }
 
@@ -186,6 +183,7 @@ function serverMenu(event: MouseEvent, pin: Pin) {
         invite: () => invite(pin),
         invites: actions && (() => openInviteManager(pin, actions)),
         edit: () => edit(pin),
+        add: () => edit(),
         move: after => {
             settings.store.pins = settings.plain.pins.map(p => p.address === pin.address ? { ...p, after } : p);
         },
@@ -240,6 +238,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
             markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
     }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
+    useLayoutEffect(() => { if (accountId) keepInvitesOf(accountId); }, [accountId]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}

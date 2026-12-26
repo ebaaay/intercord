@@ -89,7 +89,11 @@ export function createInvites({ base, status, stop, currentMember, send }: Featu
             if (status().state !== "active") throw new Error("No member session");
             return parse(doc);
         } catch (error) {
-            if (error instanceof UnauthorizedResponse) stop("disconnected");
+            // Refused before it was looked at, so nothing was created or revoked.
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw new Error("No member session", { cause: error });
+            }
             if (error instanceof ForbiddenResponse) return { state: "denied" };
             if (error instanceof NotFoundResponse) return { state: "gone" };
             if (error instanceof RateLimitedResponse) return { state: "limited", retryAfterMs: error.limited.retryAfterMs };

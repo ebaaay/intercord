@@ -9,7 +9,8 @@ import {
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { type InviteActions, inviteActions } from "./inviteActions";
-import { forgetInvite, splitInvite, waitingInvite } from "./inviteCodes";
+import { forgetInvite, waitingInvite } from "./inviteCodes";
+import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -123,6 +124,8 @@ interface Prompt {
     title: string;
     detail: string;
     action?: { label: string; invite?: boolean; code?: string; run: (invite?: string) => void; };
+    // Why the last try sent nothing. The prompt stays open.
+    problem?: string;
     dismiss: () => void;
     cancel: boolean;
 }
@@ -234,13 +237,17 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
                     : { label: "Join with invite", invite: true, code, run: input => {
+                        const pasted = pastedInvite(input ?? "", address);
+                        if ("refused" in pasted) return display({ ...screen as Prompt, problem: pasted.refused });
                         // It works once at most, whatever the answer is.
                         forgetInvite(address);
-                        void exchange(host, memberId, input);
+                        void exchange(host, memberId, pasted.code);
                     } }, true);
             watch(screen, 5000, verify);
             return;
         }
+        // A member needs no invite.
+        forgetInvite(address);
 
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
@@ -512,12 +519,11 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
                     pattern="(?:.*#)?[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]\s*"
                     title="Paste the invite, or its 43-character code." />
             </label>}
+            <div role="alert">{screen.problem && <Paragraph>{screen.problem}</Paragraph>}</div>
             <div className="ic-membership-buttons">
                 {screen.action && <Button onClick={() => {
                     if (screen.action?.invite && !code.current?.reportValidity()) return;
-                    const typed = code.current?.value;
-                    // A whole invite has the community's address in front.
-                    screen.action?.run(typed === undefined ? undefined : splitInvite(typed).code ?? typed.trim());
+                    screen.action?.run(code.current?.value);
                 }}>{screen.action.label}</Button>}
                 <Button variant="secondary" onClick={screen.dismiss}>{screen.cancel ? "Cancel" : "Close"}</Button>
             </div>

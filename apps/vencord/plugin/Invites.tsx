@@ -46,6 +46,9 @@ export function CreateInvite({ modal, pin, actions, manage }: {
     const attempt = useRef<string | undefined>(undefined);
     const working = useRef(false);
     const unsure = result?.state === "unknown";
+    // The copy button takes the place of the create button. The second half of a
+    // double click must not replace what is on the clipboard.
+    const shown = useRef(0);
 
     async function create() {
         if (working.current) return;
@@ -56,6 +59,7 @@ export function CreateInvite({ modal, pin, actions, manage }: {
         if (next.state !== "unknown") attempt.current = undefined;
         working.current = false;
         setBusy(false);
+        shown.current = performance.now();
         setResult(next);
     }
 
@@ -64,7 +68,9 @@ export function CreateInvite({ modal, pin, actions, manage }: {
         const { maxUses, expires } = result.invite;
         return <Modal {...modal} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name} actions={[
             { text: "Create another", variant: "secondary", onClick: () => setResult(undefined) },
-            { text: "Copy invite", variant: "primary", onClick: () => copyWithToast(text, "Invite copied") }
+            { text: "Copy invite", variant: "primary", onClick: () => {
+                if (performance.now() - shown.current >= 500) copyWithToast(text, "Invite copied");
+            } }
         ]}>
             <Flex flexDirection="column" gap={12}>
                 <TextInput aria-label="Invite" value={text} readOnly spellCheck={false} onChange={() => {}} />
@@ -73,16 +79,17 @@ export function CreateInvite({ modal, pin, actions, manage }: {
                         until {new Date(expires).toLocaleString()}.</Paragraph>
                     <Paragraph>Copy it now. It is shown only this once.</Paragraph>
                 </div>
-                <Paragraph>Whoever gets it pastes it under “Add a server” in Intercord. Anyone who sees it can use it.</Paragraph>
+                <Paragraph>Anyone who sees it can use it. To join, they paste it in Intercord’s own settings: Vencord, Plugins, Intercord, “Add a server”.</Paragraph>
+                <Paragraph>It doesn’t work in Discord’s “Join a Server”, which would send it to Discord.</Paragraph>
             </Flex>
         </Modal>;
     }
 
     const message = !result || busy ? "" : {
         ended: ended(),
-        used: "Someone has already joined with this invite, so it was delivered. Create another one if you need it.",
-        denied: "You don’t have permission to create invites here.",
-        refused: "The community refused this invite. Nothing was created.",
+        used: "The invite was created, but its code can’t be shown any more: it has been used or revoked, or it expired. Create another one if you need it.",
+        denied: "You don’t have permission to create invites here. Ask someone who manages this community for one.",
+        refused: "The community refused this invite. Nothing was created. Choose a shorter time or fewer uses, or ask its operator.",
         limited: "There are too many invites right now. " + (result.state === "limited" && result.retryAfterMs
             ? `You can try again in ${formatWait(Math.ceil(result.retryAfterMs / 1000))}.`
             : "Revoke one that you no longer need, or try again later."),
@@ -108,6 +115,7 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
     const [busy, setBusy] = useState(false);
     const attempts = useRef(new Map<string, string>());
     const working = useRef(false);
+    const status = useRef<HTMLDivElement>(null);
 
     async function run(work: () => Promise<string>) {
         if (working.current) return;
@@ -128,6 +136,8 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
         return done;
     }
     function revoke(invite: Invite) {
+        // The row goes, and its buttons with it. Keep the focus in the dialog, on the answer.
+        status.current?.focus();
         void run(async () => {
             const { id } = invite;
             if (!attempts.current.has(id)) attempts.current.set(id, crypto.randomUUID());
@@ -147,23 +157,26 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
         { text: "Refresh", variant: "secondary", disabled: busy, onClick: () => void run(() => read()) },
         { text: "Done", variant: "primary", onClick: modal.onClose }
     ]}>
-        <div role="status"><Paragraph>{message}</Paragraph></div>
+        <div ref={status} role="status" tabIndex={-1}><Paragraph>{message}</Paragraph></div>
         {list && (list.invites.length ? <ul className="ic-invites" aria-label="Invites">
             {list.invites.map(invite => {
                 const who = invite.inviter === null ? "Added by the operator"
                     : invite.inviter === actions.memberId ? "Made by you" : "Made by Member " + invite.inviter.slice(2, 10);
                 const left = invite.maxUses === null ? `${invite.remaining} left`
                     : `${invite.maxUses - invite.remaining} of ${invite.maxUses} used`;
+                const asked = confirming === invite.id;
                 return <li key={invite.id}>
                     <div>
                         <Paragraph weight="medium">{who}</Paragraph>
                         <Paragraph>{left} · Expires {new Date(invite.expires).toLocaleString()}</Paragraph>
                     </div>
-                    {confirming === invite.id ? <Flex gap={8}>
-                        <Button autoFocus size="small" variant="secondary" disabled={busy} onClick={() => setConfirming(undefined)}>Keep</Button>
-                        <Button size="small" variant="dangerPrimary" disabled={busy} onClick={() => revoke(invite)}>Revoke now</Button>
-                    </Flex> : <Button size="small" variant="dangerSecondary" disabled={busy} aria-label={`Revoke invite. ${who}, ${left}`}
-                        onClick={() => setConfirming(invite.id)}>Revoke</Button>}
+                    {/* One button that changes keeps the focus. A second press changes it back. */}
+                    <Flex gap={8}>
+                        <Button size="small" variant={asked ? "secondary" : "dangerSecondary"} disabled={busy}
+                            aria-label={asked ? undefined : `Revoke invite. ${who}, ${left}`}
+                            onClick={() => setConfirming(asked ? undefined : invite.id)}>{asked ? "Keep" : "Revoke"}</Button>
+                        {asked && <Button size="small" variant="dangerPrimary" disabled={busy} onClick={() => revoke(invite)}>Revoke now</Button>}
+                    </Flex>
                 </li>;
             })}
         </ul> : <Paragraph>{list.all ? "There are no working invites." : "You have no working invites."}</Paragraph>)}

@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createRuntime, modules } from "./componentRuntime.mjs";
+
+const { rememberInvite, waitingInvite } = modules["./inviteCodes"];
+const code = "c".repeat(42) + "A", pin = { name: "Retro", address: "games.example/retro", after: 0 };
+
+// The real plugin entry, with the settings, the dialogs and the rail captured.
+function plugin(pins = []) {
+    const ui = createRuntime(), looked = [], opened = [], menus = [];
+    const store = { pins };
+    const definition = { store, plain: store, use: () => store }, account = { id: "101" };
+    const memberVisits = new Map();
+    const element = (type, props, ...children) => ({ type, key: props?.key, props: { ...props, children } });
+    const exports = ui.load("index.tsx", "Editor, Rail, serverMenu, invite, unpin", {
+        __esModule: true, default: value => value, definePluginSettings: () => definition, OptionType: {}, configured: true,
+        api: { discover: async address => { looked.push(address); return { name: "Retro", domain: "games.example", origin: "https://games.example" }; } },
+        Modal: props => [props.title, props.notice?.message, ...(props.actions ?? []).map(({ text, onClick, disabled }) => element("button", { key: text, onClick, disabled }, text)), props.children],
+        Flex: ({ children }) => children, openModal: render => opened.push(render), getIntlMessageFromHash: () => "Invite to Server", copyWithToast() {},
+        useStateFromStores: (_stores, read) => read(), useCallback: run => run, UserStore: { getCurrentUser: () => account },
+        SelectedGuildStore: { getGuildId() {} }, SelectedChannelStore: { getChannelId() {} },
+        openGuildMenu: (_event, actions) => menus.push(actions), openCreateInvite: (...args) => opened.push(["create", ...args]),
+        openInviteManager: (...args) => opened.push(["manage", ...args]), memberVisits,
+        ...Object.fromEntries(["nativeMessagePatches", "messageMenuPatches"].map(name => [name, []])),
+        ...Object.fromEntries(["replyBarPatch", "sidebarPatch", "memberListPatch", "channelMenuPatch", "channelExperimentPatch"].map(name => [name, {}])),
+        ...Object.fromEntries(["bindNativeMessage", "bindReplyBar", "bindMessageMenu", "bindChannelMenu", "bindMemberList", "bindSidebar", "bindGuildMenu",
+            "captureCategory", "bindChannelView", "bindList", "DiscordSlot", "Workspace", "groupMap", "interleave"].map(name => [name, () => null]))
+    });
+    return { ui, looked, opened, menus, store, account, memberVisits, ...exports };
+}
+
+test("a pasted invite shows where it leads, and only the address is looked up", async () => {
+    const { ui, Editor, looked } = plugin();
+    ui.render(Editor, { modal: { onClose() {} } });
+    const paste = async value => { ui.find("Address").props.onChange(value); await ui.settle(); };
+    await paste("Games.Example/retro#" + code);
+    assert.match(ui.text(), /Invite for games\.example\/retro/);
+    assert.doesNotMatch(ui.text(), /can look like others/);
+    assert.ok(!ui.text().includes(code));
+    ui.button("Look up server").props.onClick();
+    await ui.settle();
+    assert.deepEqual(looked, ["games.example/retro"]);
+    // The second letter is Cyrillic.
+    for (const [typed, text] of [["gаmes.example#" + code, /Invite for xn--gmes-53d\.example/], ["gаmes.example", /Address: xn--gmes-53d\.example/]]) {
+        await paste(typed);
+        assert.match(ui.text(), text);
+        assert.match(ui.text(), /can look like others/);
+    }
+});
+
+test("the server menu creates and lists invites only for a signed-in visit", () => {
+    const { serverMenu, menus, opened, memberVisits } = plugin([pin]);
+    serverMenu({}, pin);
+    assert.equal(menus[0].invites, undefined);
+    menus[0].invite();
+    assert.equal(typeof opened.pop(), "function", "without a session it only shares the address");
+    menus[0].add();
+    assert.equal(typeof opened.pop(), "function");
+    const invites = { memberId: "m" };
+    memberVisits.set(pin.address, { invites });
+    serverMenu({}, pin);
+    menus[1].invites();
+    menus[1].invite();
+    assert.deepEqual(opened, [["manage", pin, invites], ["create", pin, invites]]);
+});
+
+test("removing a server from the sidebar also drops its pasted code", () => {
+    const { unpin, store } = plugin([pin]);
+    rememberInvite(pin.address, code);
+    unpin(pin);
+    assert.deepEqual([...store.pins], []);
+    assert.equal(waitingInvite(pin.address), undefined);
+});
+
+test("a pasted code does not outlive a change of Discord account", () => {
+    const { ui, Rail, account } = plugin();
+    const show = () => ui.render(Rail, { entries: [] });
+    show();
+    rememberInvite(pin.address, code);
+    show();
+    assert.equal(waitingInvite(pin.address), code);
+    account.id = "102";
+    show();
+    assert.equal(waitingInvite(pin.address), undefined);
+});
+
+test("a visit is known to the menus only while it is open", async () => {
+    const ui = createRuntime();
+    const { OpenVisit, memberVisits } = ui.load("Workspace.tsx", "OpenVisit");
+    const first = {}, second = {};
+    ui.render(OpenVisit, { address: pin.address, session: first, children: null });
+    assert.equal(memberVisits.get(pin.address), first);
+    ui.render(OpenVisit, { address: pin.address, session: second, children: null });
+    assert.equal(memberVisits.get(pin.address), second);
+    ui.render(OpenVisit, { address: pin.address, children: null });
+    assert.equal(memberVisits.has(pin.address), false);
+});

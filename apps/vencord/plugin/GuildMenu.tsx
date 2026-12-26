@@ -18,6 +18,7 @@ interface Actions {
     // Set while a member is signed in to a host with invites.
     invites?: () => void;
     edit: () => void;
+    add: () => void;
     move: (position: number) => void;
     unpin: () => void;
 }
@@ -31,7 +32,7 @@ export function bindGuildMenu(render: typeof guildMenu) {
 const loadGuildMenu = menuLoader(() => !!guildMenu, () => extractAndLoadChunks(["guildHeaderDropdownButtonRef"],
     /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/));
 
-function Management({ edit, move, unpin, invites }: Actions) {
+function Management({ edit, add, move, unpin, invites }: Actions) {
     return <>
         <Menu.MenuGroup>
             {invites && <Menu.MenuItem id="intercord-invites" label="Invites" action={invites} />}
@@ -42,6 +43,7 @@ function Management({ edit, move, unpin, invites }: Actions) {
             </Menu.MenuItem>
         </Menu.MenuGroup>
         <Menu.MenuGroup>
+            <Menu.MenuItem id="intercord-add" label="Add another Intercord server" action={add} />
             <Menu.MenuItem id="intercord-unpin" label="Remove from sidebar" color="danger" action={unpin} />
         </Menu.MenuGroup>
     </>;
