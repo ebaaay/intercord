@@ -6,6 +6,8 @@ Voice traffic reaches the SFU only through a TURN relay on the same host. This p
 
 **You decide whether and when to deploy this.** Nothing in Intercord opens a port, creates a DNS record, requests a certificate or starts the relay for you. Do none of that before a release says that voice is ready.
 
+> **Voice shows this host's real address to every member who may join a call.** Their app sends sound straight to it. A proxy or tunnel in front of your website, such as Cloudflare's, does not carry this traffic and does not hide the address. Once people know it, they can find your rough location and send unwanted traffic to your connection. If you host at home, or if you rely on the proxy for protection, do not run voice on that host. Rent a small server for the whole community instead: the relay, the SFU and the gateway have to run on the same machine.
+
 ```
  member ── 3478 or 5349 ──> coturn ── private link ──> SFU
                             public address   10.213.77.1    10.213.77.2, no other network
@@ -20,11 +22,22 @@ Voice traffic reaches the SFU only through a TURN relay on the same host. This p
 | Port | Protocol | Open to the internet | Used for |
 | --- | --- | --- | --- |
 | 3478 | UDP | Yes | Normal calls |
-| 3478 | TCP | Yes | Networks that block UDP |
-| 5349 | TCP | Yes, if you use a certificate | `turns:` URLs, TURN inside TLS |
+| 3478 | TCP | Yes | Networks that block UDP but allow other TCP ports |
+| 5349 | TCP | Yes, if you use a certificate | `turns:` URLs, for networks that allow TCP to this port only when it carries TLS |
 | 50000–50999 | UDP | **No** | Relay side, only on the private link |
 
 The host needs a firewall that you control before the relay starts. If it drops incoming traffic by default, it must also accept UDP that arrives on the `icturn0` interface. Behind a NAT, forward the first three ports. Coturn needs no `external-ip` setting, because the relay address is private on purpose.
+
+### Strict networks
+
+**These ports do not get through every network.** Many offices, schools and hotels allow only port 443, and there a call will not connect. TLS on port 5349 does not change that.
+
+Reaching those members needs TURN over TLS on port 443, which Caddy already uses for the website. You would need one of these:
+
+- a second public address for this host, with port 443 of that address going to the relay
+- a front end on port 443 that reads the server name of each connection and passes it to Caddy or to the relay. The relay then sees every member at the front end's address, so the limit of 64 connections applies to all of them together
+
+The files here set up neither, and neither has been tested.
 
 ## Install on Debian 13
 
@@ -80,7 +93,7 @@ These steps need root, except where noted. Run them from the root of an Intercor
 
 8. When you decide to offer voice, take these steps in this order.
 
-   1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point at the public address.
+   1. Create the DNS record for the name in `INTERCORD_TURN_REALM`. It must point straight at the public address. A record that goes through a proxy, such as Cloudflare's orange cloud, does not work.
    2. Open the public [ports](#ports).
    3. Let the relay start with the host: `systemctl enable intercord-turn-link intercord-turn`.
    4. Set the two [gateway variables](#gateway-settings) and restart the gateway.
@@ -110,7 +123,7 @@ install -m 640 -g intercord-turn privkey.pem /etc/intercord-turn/tls/key.pem
 systemctl reload intercord-turn
 ```
 
-A reload keeps calls connected. To run without TLS, set `INTERCORD_TURN_CERT=none`, remove the key line and leave out the `turns:` URL. Voice is encrypted between the member and the SFU either way. TLS here helps on networks that only let TLS through.
+A reload keeps calls connected. To run without TLS, set `INTERCORD_TURN_CERT=none`, remove the key line and leave out the `turns:` URL. Voice is encrypted between the member and the SFU either way. TLS here only helps on some networks, see [strict networks](#strict-networks).
 
 ## Change the secret
 
@@ -177,7 +190,8 @@ The SFU sees only the relay's address, never a member's.
 ## Limits
 
 - **An expired credential does not end a call.** Coturn checks the time only when a relay is opened, and a client can keep an open relay alive after that. Removing the seat from the SFU is what stops the media. The relay then leads to an SFU that ignores it.
-- **Capacity.** The relay opens 800 relays in total and 24 for each member. A browser needs about three to six, so a room of 64 needs up to 384. Each relay carries about 2 Mbit/s in each direction. This is meant for audio. Video needs higher values in `turnserver.conf`. If you change the relay ports, change them in `intercord-turn.sh` too.
+- **Capacity.** The relay opens 800 relays in total and 24 for each member. A browser needs about three to six, so a room of 64 needs up to 384. Each relay carries about 2.9 Mbit/s in each direction. That is enough to hear 16 people at once at 96 kbit/s, and a member who floods their own relays does not take from the others. This is meant for audio. Video needs higher values in `turnserver.conf`. If you change the relay ports, change them in `intercord-turn.sh` too.
+- **Your upload.** Each person who talks costs about 0.1 Mbit/s for every listener at 64 kbit/s, and about 0.13 Mbit/s at 96 kbit/s. Ten listeners and two speakers need about 2 Mbit/s. The worst case, 64 members with 16 talking at once, needs about 95 Mbit/s at 64 kbit/s and 130 Mbit/s at 96 kbit/s. Coturn does not limit the total.
 - **Idle connections.** The firewall table allows 64 TCP connections from one IPv4 address or one IPv6 /64. This stops one stranger from filling the relay without a password. Someone with a hundred addresses still can. Members who share an address, such as a school network, also share the 64. Calls over UDP do not count.
 - **IPv4 on the private link.** Members can connect over IPv6 if you list an IPv6 address of the host.
 - **Other programs that change the network.** The routing rules keep members and other local users away from the SFU even when the firewall table is gone. **Without the table three things are open:** root on this host can reach the SFU, the SFU can reach any service on this host that listens on the relay's address or on all addresses, and one address can open any number of connections.
