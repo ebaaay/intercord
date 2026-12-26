@@ -18,9 +18,13 @@ const hooks = registerHooks({
     resolve(specifier, context, next) {
         if (!context.parentURL) return next(specifier, context);
         if (specifier === "./identityLab" && context.parentURL.endsWith("?private")) {
-            return next("data:text/javascript,export const identityLab = globalThis.testIdentityLab;");
+            const lab = new URL("../lab/labRoute.ts", import.meta.url).href;
+            return next("data:text/javascript," + encodeURIComponent("import { createLab } from " + JSON.stringify(lab) +
+                "; export const identityLab = createLab(globalThis.testIdentityLab);"));
         }
-        return next(context.parentURL.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+        const plugin = context.parentURL.includes("/vencord/plugin/") && /^\.\/\w+$/.test(specifier) ||
+            context.parentURL.includes("/vencord/lab/") && specifier.startsWith("../plugin/");
+        return next(plugin ? specifier + ".ts" : specifier, context);
     }
 });
 let ordinary, native;
