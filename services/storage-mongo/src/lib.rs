@@ -226,7 +226,9 @@ impl<'a> Store<'a> {
             .find(doc! {
                 "_id.origin": self.scope.origin,
                 "_id.community": self.scope.community_id,
-                "discord_id": discord_id,
+                // The index covers only rows where this is a string. MongoDB
+                // uses it only for a query that says so too.
+                "discord_id": {"$eq": discord_id, "$type": "string"},
             })
             .limit(2)
             .session(&mut *session)
