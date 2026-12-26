@@ -1,5 +1,6 @@
-// Decides what may leave the machine. Chromium itself has no route to the internet: Node fetches
-// the few permitted URLs without the page's headers, cookies or token and hands the bytes back.
+// Decides what may leave the machine. Node fetches the few permitted URLs without the page's headers,
+// cookies or token and hands the bytes back. Chromium's own connections end at trap.mjs, which records
+// them, and WebRTC is refused in the page and barred from direct UDP. See session.mjs.
 
 import {randomUUID} from "node:crypto";
 import {mkdir, readFile, rename, writeFile} from "node:fs/promises";
@@ -11,6 +12,10 @@ const types = {
 };
 const discordHost = /(?:^|\.)(?:discord\.(?:com|gg|media|dev|gift|new|status)|discordapp\.(?:com|net|io)|discordstatus\.com|dis\.gd|discordsays\.com|discordcdn\.com)$/;
 export const appDocument = "https://discord.com/app";
+
+export function buildNumber(html) {
+  return html.toString().match(/"BUILD_NUMBER":"(\d+)"/)?.[1];
+}
 
 export function isDiscord(url) {
   return discordHost.test(new URL(url).hostname);

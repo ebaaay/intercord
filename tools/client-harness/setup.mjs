@@ -3,7 +3,7 @@ import {existsSync} from "node:fs";
 import {mkdir, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {cache, checkout, harness, repository, vencord} from "./lib/config.mjs";
-import {run} from "./lib/exec.mjs";
+import {compileGateway, run} from "./lib/exec.mjs";
 
 async function prepareVencord() {
   const marker = join(checkout, ".git/intercord-ready");
@@ -24,7 +24,7 @@ async function prepareVencord() {
 async function prepareGateway() {
   const options = {cwd: repository, env: {...process.env, MIX_ENV: "prod", INTERCORD_ORIGIN: "https://intercord.test"}};
   await run("mix", ["deps.get", "--check-locked"], options);
-  await run("mix", ["compile"], options);
+  await compileGateway();
 }
 
 await mkdir(cache, {recursive: true});

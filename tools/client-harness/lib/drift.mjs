@@ -55,8 +55,10 @@ export async function checkDrift({assets, build}) {
     const report = await session.page.evaluate(inspect);
     assert.ok(report.modules > 10_000, `Only ${report.modules} modules loaded`);
     assert.ok(report.patches.length > 0, "The plugin has no patches");
-    return {...report, violations: session.violations, problems: driftProblems(report.patches)};
+    await session.finish();
+    return {...report, violations: [...session.violations], problems: driftProblems(report.patches)};
   } finally {
+    // Repeating this after finish is harmless, and a failure above must not leave a browser behind.
     await session.browser.close();
   }
 }

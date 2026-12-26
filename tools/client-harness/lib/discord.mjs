@@ -17,6 +17,14 @@ const user = {
 const joined = "2024-01-01T00:00:00.000Z";
 // View channels, send messages and read history.
 const permissions = String(1n << 10n | 1n << 11n | 1n << 16n);
+// A thread the account has joined, so Discord lists it under its channel.
+export const thread = {
+  id: "333333333333333335", type: 11, name: "invented-thread", guild_id: guild.id, parent_id: channel.id, owner_id: account.id,
+  last_message_id: null, message_count: 0, member_count: 1, total_message_sent: 0, rate_limit_per_user: 0, flags: 0,
+  thread_metadata: {archived: false, auto_archive_duration: 10080, archive_timestamp: new Date().toISOString(), locked: false},
+  member: {id: "333333333333333335", user_id: account.id, join_timestamp: joined, flags: 1, muted: false, mute_config: null},
+  member_ids_preview: [account.id]
+};
 const guildRecord = {
   id: guild.id, data_mode: "full", member_count: 1, joined_at: joined, large: false, lazy: true, premium_subscription_count: 0,
   properties: {
@@ -37,7 +45,7 @@ const guildRecord = {
     colors: {primary_color: 0, secondary_color: null, tertiary_color: null}, hoist: false, managed: false, mentionable: false,
     icon: null, unicode_emoji: null, flags: 0
   }],
-  emojis: [], stickers: [], threads: [], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [],
+  emojis: [], stickers: [], threads: [thread], stage_instances: [], guild_scheduled_events: [], soundboard_sounds: [],
   voice_states: [], presences: [], members: [], activity_instances: [], embedded_activities: [], version: 1
 };
 // UserContentSettings.dismissed_contents in Discord's settings message, with every bit set. Without it
@@ -69,6 +77,7 @@ export function answerApi(method, path) {
   const json = (status, value) => ({status, contentType: "application/json", body: JSON.stringify(value)});
   // Without this record the client treats the open channel as deleted and leaves it.
   if (method === "GET" && path.endsWith("/channels/" + channel.id)) return json(200, {...guildRecord.channels[0], guild_id: guild.id});
+  if (method === "GET" && path.endsWith("/channels/" + thread.id)) return json(200, thread);
   if (method === "GET" && /\/channels\/\d+\/messages$/.test(path)) return json(200, []);
   if (method === "POST" && /\/(?:science|metrics(?:\/v2)?)$/.test(path)) return {status: 204};
   return json(404, {message: "404: Not Found", code: 0});
@@ -80,7 +89,7 @@ export function isGateway(address) {
 }
 
 // sent collects every frame the client sends, so scenarios can search them for operator data.
-export function serveGateway(socket, sent, fail) {
+export function serveGateway(socket, sent, fail, activity = () => {}) {
   const query = new URL(socket.url()).searchParams;
   const compression = query.get("compress");
   if (query.get("encoding") !== "json" || (compression && compression !== "zlib-stream")) {
@@ -106,6 +115,7 @@ export function serveGateway(socket, sent, fail) {
   socket.onMessage(data => {
     const text = data.toString();
     sent.push(text);
+    activity();
     let frame;
     try {
       frame = JSON.parse(text);

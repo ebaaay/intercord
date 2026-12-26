@@ -22,9 +22,14 @@ export const pluginDirectory = join(repository, "apps/vencord/plugin");
 
 process.env.PLAYWRIGHT_BROWSERS_PATH ||= join(cache, "browsers");
 
-// A build is named after the plugin's content, so a run cannot test a stale one.
-export function buildDirectory(plugin) {
+export function pluginHash(plugin) {
   const hash = createHash("sha256");
   for (const name of readdirSync(plugin).sort()) hash.update(name + "\0").update(readFileSync(join(plugin, name))).update("\0");
+  return hash.digest("hex");
+}
+
+// Named after everything that decides its content, so a run cannot test a stale build.
+export function buildDirectory(plugin, {commit = vencord.commit, builder = readFileSync(join(harness, "lib/build.mjs"))} = {}) {
+  const hash = createHash("sha256").update(pluginHash(plugin)).update(commit).update(builder);
   return join(cache, "builds", hash.digest("hex").slice(0, 16));
 }

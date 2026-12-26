@@ -1,7 +1,7 @@
 // Runs the repository's real gateway as a disposable operator with its own store and guest token.
 import {randomBytes} from "node:crypto";
 import {once} from "node:events";
-import {mkdtemp, readFile, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {createServer as createTlsServer} from "node:https";
 import {createServer} from "node:net";
 import {tmpdir} from "node:os";
@@ -30,23 +30,20 @@ export async function startOperator(host) {
     INTERCORD_LAB_PATH: join(directory, "chat.dets"), INTERCORD_LAB_TOKEN: token
   };
   delete env.INTERCORD_RETRO_ROLES_PATH;
-  const child = start("elixir", [script], {cwd: repository, env, stdio: ["pipe", "pipe", "pipe"]});
-  const stopped = new Promise(resolve => child.once("close", resolve));
-  let log = "";
-  child.stderr.on("data", chunk => { log = (log + chunk).slice(-4000); });
   let front;
+  let halt = async () => {};
 
-  async function stop() {
-    front?.closeAllConnections();
-    front?.close();
-    child.stdin.end();
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
-    await stopped;
-    clearTimeout(timeout);
-    await rm(directory, {recursive: true, force: true, maxRetries: 5});
-  }
-
-  try {
+  async function boot() {
+    const child = start("elixir", [script], {cwd: repository, env, stdio: ["pipe", "pipe", "pipe"]});
+    const stopped = new Promise(resolve => child.once("close", resolve));
+    let log = "";
+    child.stderr.on("data", chunk => { log = (log + chunk).slice(-4000); });
+    halt = async () => {
+      child.stdin.end();
+      const timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
+      await stopped;
+      clearTimeout(timeout);
+    };
     const lines = createInterface({input: child.stdout});
     await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error("The gateway did not start in 120 seconds\n" + log)), 120_000);
@@ -61,6 +58,17 @@ export async function startOperator(host) {
     });
     const health = await fetch(`http://127.0.0.1:${port}/health`, {signal: AbortSignal.timeout(15_000)});
     if (!health.ok) throw new Error(`The gateway answered ${health.status} to a health check`);
+  }
+
+  async function stop() {
+    front?.closeAllConnections();
+    front?.close();
+    await halt();
+    await rm(directory, {recursive: true, force: true, maxRetries: 5});
+  }
+
+  try {
+    await boot();
   } catch (error) {
     await stop();
     throw error;
@@ -69,20 +77,31 @@ export async function startOperator(host) {
   const received = [];
   async function request(via, path, {method = "GET", headers = {}, body} = {}) {
     // Record before sending, including requests the gateway rejects.
-    received.push({via, method, path, headers, body: body?.toString()});
+    received.push({at: Date.now(), via, method, path, headers, body: body?.toString()});
     return fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
   }
 
   const sockets = [];
+  const events = [];
   const read = async path => (await request("check", path)).json();
   const community = async () => (await read("/.well-known/communities")).communities.retro;
   return {
-    host, token, received, sockets, stop, request, community, address: host + "/retro",
+    host, token, received, sockets, events, stop, request, community, address: host + "/retro",
     guild: async () => read("/api/v10/guilds/" + (await read("/v1/communities/" + await community())).guildSnapshot.id),
     socket(path) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
       sockets.push(socket);
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), ...JSON.parse(data)}));
       return socket;
+    },
+    // Newest first, with both the wire IDs and the operator's own.
+    history: id => read(`/api/v10/channels/${id}/messages?limit=50`),
+    // Operators load permissions at startup. The store, token and address stay the same.
+    async restart(permissionOverwrites) {
+      await halt();
+      env.INTERCORD_RETRO_ROLES_PATH = join(directory, "roles.json");
+      await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({permissionOverwrites}));
+      await boot();
     },
     // A second client of the same operator, with its own nonce for every post.
     async post(room, content) {

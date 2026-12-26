@@ -4,13 +4,18 @@ import {join, resolve} from "node:path";
 import {parseArgs} from "node:util";
 import {loadTransport} from "./lib/bridge.mjs";
 import {build as buildPlugin} from "./lib/build.mjs";
-import {cache, pluginDirectory, results, vencord} from "./lib/config.mjs";
+import {cache, pluginDirectory, pluginHash, repository, results, vencord} from "./lib/config.mjs";
 import {checkDrift} from "./lib/drift.mjs";
+import {capture, compileGateway} from "./lib/exec.mjs";
+import {failUnlessFinished} from "./lib/finish.mjs";
+import {checkGuard} from "./lib/guard.mjs";
 import {Assets} from "./lib/network.mjs";
 import {loadScenarios, runScenario, verdict, versions} from "./lib/scenarios.mjs";
 import {launch} from "./lib/session.mjs";
 import {required} from "./scenarios/index.mjs";
 
+// A scenario that ends the process must not look like a pass.
+const finish = failUnlessFinished(process);
 const {values} = parseArgs({options: {
   plugin: {type: "string", default: pluginDirectory}, only: {type: "string"}, jobs: {type: "string", default: "3"}
 }});
@@ -18,7 +23,7 @@ const started = Date.now();
 const plugin = resolve(values.plugin);
 const jobs = Number(values.jobs);
 if (!Number.isInteger(jobs) || jobs < 1) throw new Error("--jobs must be a positive number");
-const all = ["patch-drift", ...required];
+const all = ["patch-drift", "network-guard", ...required];
 const only = values.only?.split(",");
 const unknown = only?.filter(name => !all.includes(name)) ?? [];
 if (unknown.length) throw new Error("Unknown scenario " + unknown.join(", "));
@@ -29,7 +34,9 @@ await mkdir(results, {recursive: true});
 const browser = await launch();
 const pinned = await versions(browser.version());
 await browser.close();
-const [build, transport] = await Promise.all([buildPlugin(plugin), loadTransport(plugin)]);
+const [build, transport] = await Promise.all([buildPlugin(plugin), loadTransport(plugin), compileGateway()]);
+const git = (...args) => capture("git", args, {cwd: repository});
+const [commit, changes] = await Promise.all([git("rev-parse", "HEAD"), git("status", "--porcelain")]);
 const shared = {assets: new Assets(join(cache, "assets")), build, transport};
 
 async function drift() {
@@ -45,9 +52,15 @@ async function drift() {
   return {...outcome, passed: !outcome.problems.length, seconds: (Date.now() - begun) / 1000};
 }
 
+async function guard() {
+  const begun = Date.now();
+  const problems = await checkGuard(shared).catch(error => [error.message]);
+  return {name: "network-guard", title: "Every way out of the page is blocked and recorded", problems, passed: !problems.length, seconds: (Date.now() - begun) / 1000};
+}
+
 // The drift check needs the most memory and time, so it starts first.
-const queue = [drift, ...scenarios.map(scenario => Object.assign(() => runScenario(scenario, shared), {scenario: scenario.name}))]
-  .filter(task => !only || only.includes(task.scenario ?? "patch-drift"));
+const queue = [["patch-drift", drift], ["network-guard", guard], ...scenarios.map(scenario => [scenario.name, () => runScenario(scenario, shared)])]
+  .filter(([name]) => !only || only.includes(name)).map(([, task]) => task);
 const outcomes = [];
 async function worker() {
   for (let task = queue.shift(); task; task = queue.shift()) {
@@ -62,14 +75,18 @@ await Promise.all(Array.from({length: jobs}, worker));
 const {missing, passed} = verdict(all, outcomes);
 const failed = outcomes.filter(outcome => !outcome.passed).length;
 const seconds = (Date.now() - started) / 1000;
+const tested = {
+  plugin: pluginHash(plugin), commit, uncommittedChanges: changes !== "", discordBuild: shared.assets.discordBuild ?? null, vencord, ...pinned
+};
 const summary = `${outcomes.length - failed} passed, ${failed} failed, ${missing.length} not run in ${seconds.toFixed(0)} s. ` +
+  `Discord build ${tested.discordBuild}, plugin ${tested.plugin.slice(0, 12)}, commit ${commit.slice(0, 12)}${changes ? " with changes" : ""}, ` +
   `Vencord ${vencord.commit.slice(0, 12)}, Chromium ${pinned.chromium}, ${shared.assets.requests.length} files from Discord.`;
 console.log("\n" + summary);
 if (missing.length) console.log("Not run, so this is not a pass: " + missing.join(", "));
-await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, seconds, vencord, ...pinned, outcomes}, null, 2));
+await writeFile(join(results, "results.json"), JSON.stringify({passed, missing, seconds, ...tested, outcomes}, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY) {
   const cell = text => text.replaceAll("|", "\\|").replace(/\s+/g, " ").slice(0, 600);
   const rows = outcomes.map(outcome => `| ${outcome.name} | ${outcome.passed ? "pass" : "FAIL"} | ${cell(outcome.problems.join(" "))} |`);
   await appendFile(process.env.GITHUB_STEP_SUMMARY, ["## Client harness", "", "| Scenario | Result | Problems |", "| --- | --- | --- |", ...rows, "", summary, ""].join("\n"));
 }
-process.exitCode = passed ? 0 : 1;
+finish(passed);

@@ -1,6 +1,6 @@
 /* global document, location -- evaluated in the page */
 import assert from "node:assert/strict";
-import {channel, guild} from "./discord.mjs";
+import {channel, guild, thread} from "./discord.mjs";
 import {names} from "./session.mjs";
 
 const page = '[data-ic-slot="page"]';
@@ -32,6 +32,12 @@ export class Client {
   async discordChannel() {
     await this.discordReady();
     await this.page.locator(`${page} [role="textbox"][aria-label="Message #${channel.name}"]`).waitFor({timeout: 30_000});
+    return this.discordView();
+  }
+
+  async openFriends() {
+    await this.page.locator('[data-list-item-id="guildsnav___home"]').click();
+    await this.page.getByRole("tab", {name: "Add Friend"}).waitFor();
     return this.discordView();
   }
 
@@ -83,6 +89,33 @@ export class Client {
   async menuItems() {
     await this.menu.waitFor();
     return (await this.menu.getByRole("menuitem").or(this.menu.getByRole("menuitemcheckbox")).allInnerTexts()).map(text => text.trim());
+  }
+
+  async choose(item) {
+    await this.menu.getByRole("menuitem", {name: item, exact: true}).click();
+    await this.menu.waitFor({state: "hidden"});
+  }
+
+  clipboard() {
+    return this.page.evaluate(() => navigator.clipboard.readText());
+  }
+
+  // Discord names these states in its class names.
+  async roomState(name) {
+    const classes = await this.room(name).getAttribute("class");
+    return {muted: /modeMuted/.test(classes), unread: /modeUnread/.test(classes)};
+  }
+
+  async rooms() {
+    return (await this.page.locator(".ic-channel").allInnerTexts()).map(text => text.trim());
+  }
+
+  discordThread() {
+    return this.page.locator(`[data-list-item-id="channels___${thread.id}"]`);
+  }
+
+  focusIsOnPin(index = 0) {
+    return this.pin(index).evaluate(pin => pin === document.activeElement);
   }
 
   async closeMenu() {

@@ -7,38 +7,81 @@ function strings(value) {
   return value && typeof value === "object" ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]) : [];
 }
 
-function search(records, secrets, label) {
-  const found = [];
-  for (const record of records) {
-    const text = strings(record).join("\n");
-    for (const [name, value] of Object.entries(secrets)) {
-      if (value && [value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)].some(form => text.includes(form))) {
-        found.push(`${label}: ${name} in ${text.slice(0, 160)}`);
+// Also what a URL or base64 text says. Compressed or encrypted copies would not be found.
+function readable(record) {
+  const texts = strings(record);
+  for (const text of [...texts]) {
+    try {
+      if (text.includes("%")) texts.push(decodeURIComponent(text));
+    } catch {
+      // Not URL encoding.
+    }
+    for (const [run] of text.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)) {
+      const decoded = Buffer.from(run, "base64").toString();
+      if (decoded.includes("\ufffd")) continue;
+      texts.push(decoded);
+      try {
+        if (decoded.includes("%")) texts.push(decodeURIComponent(decoded));
+      } catch {
+        // Not URL encoding.
       }
     }
   }
-  return found;
+  return texts.join("\n");
+}
+
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Short values such as "ren" are parts of ordinary words, so all values must stand alone.
+function matcher(value) {
+  const forms = [...new Set([value, JSON.stringify(value).slice(1, -1)])].map(escape);
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${forms.join("|")})(?![\\p{L}\\p{N}_-])`, "u");
+}
+
+function search(records, secrets, label) {
+  const patterns = secrets.filter(([, value]) => value).map(([name, value]) => [name, matcher(value)]);
+  return records.flatMap(record => {
+    const text = readable(record);
+    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => `${label}: ${name} in ${text.slice(0, 160)}`);
+  });
+}
+
+// What an operator stores: names, topics and IDs of its community, channels, categories, roles and members,
+// and every message with its ID.
+export async function operatorData(operator) {
+  const community = await operator.community();
+  const guild = await operator.guild();
+  const data = [["host", operator.host], ["guest token", operator.token], ["community ID", community], ["community name", guild.name], ["guild ID", guild.id]];
+  for (const channel of guild.channels) {
+    data.push([`channel name ${channel.name}`, channel.name], [`channel ID of ${channel.name}`, channel.id], [`topic of ${channel.name}`, channel.topic]);
+    if (channel.type === 4) continue;
+    for (const message of await operator.history(channel.id)) {
+      data.push([`message ID ${message.intercord_id}`, message.intercord_id], [`message ID ${message.id}`, message.id], [`message "${message.content}"`, message.content]);
+    }
+  }
+  for (const {user} of guild.members) data.push([`member name ${user.global_name}`, user.global_name], [`member ID of ${user.global_name}`, user.id]);
+  for (const role of guild.roles) data.push([`role ID of ${role.name}`, role.id]);
+  // Includes messages that were edited or deleted later.
+  for (const {body} of operator.received) {
+    const content = body && JSON.parse(body).content;
+    if (content) data.push([`message "${content}"`, content]);
+  }
+  return data;
 }
 
 // The guest lab has no reason to learn who the user is. A member session will send the Discord user ID
 // on purpose, so a member scenario needs its own rule for that one value.
-// Plain, URL-encoded and JSON-escaped text only. Compressed or base64 copies would not be found.
-export function findLeaks({operators, communities, sessions, assets}) {
-  const written = operators.flatMap(({received}) => received.filter(({body}) => body).map(({body}) => JSON.parse(body).content)).filter(Boolean);
-  const operatorData = Object.fromEntries([
-    ...operators.flatMap(({host, token}) => [["operator host " + host, host], ["operator token", token]]),
-    ...communities.map(id => ["community ID", id]), ...names.map(name => ["community name", name]),
-    ...written.map(text => [`message "${text}"`, text])
-  ]);
+export function findLeaks({operators, data, sessions, assets}) {
+  const secrets = [...new Map([...data, ...names.map(name => ["pin name", name])].map(entry => [entry.join("\0"), entry])).values()];
   return [
-    ...operators.flatMap(({host, received}) => search(received, {
-      "Discord token": account.token, "Discord cookie": account.cookie, "Discord user ID": account.id,
-      "Discord email": account.email, "Discord username": account.username
-    }, "Discord data at " + host)),
+    ...operators.flatMap(({host, received}) => search(received, [
+      ["Discord token", account.token], ["Discord cookie", account.cookie], ["Discord user ID", account.id],
+      ["Discord email", account.email], ["Discord username", account.username]
+    ], "Discord data at " + host)),
     ...sessions.flatMap(({answered, frames}) => [
-      ...search(answered, operatorData, "Operator data in a Discord request"),
-      ...search(frames, operatorData, "Operator data in a Gateway frame")
+      ...search(answered, secrets, "Operator data in a Discord request"),
+      ...search(frames, secrets, "Operator data in a Gateway frame")
     ]),
-    ...search(assets.requests, operatorData, "Operator data in an asset request")
+    ...search(assets.requests, secrets, "Operator data in an asset request")
   ];
 }

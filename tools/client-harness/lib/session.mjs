@@ -3,34 +3,65 @@ import {readFile} from "node:fs/promises";
 import {join} from "node:path";
 import "./config.mjs";
 import {account, answerApi, channel, guild, isGateway, serveGateway} from "./discord.mjs";
-import {appDocument, classify} from "./network.mjs";
+import {appDocument, buildNumber, classify} from "./network.mjs";
+import {openTrap} from "./trap.mjs";
 
-export const names = ["Retro Games", "Second Host"];
+// Not the communities' own names, so a view cannot pass by showing the name of its pin.
+export const names = ["First pin", "Second pin"];
 const starts = {channel: `/channels/${guild.id}/${channel.id}`, friends: "/channels/@me", login: "/login"};
 
-// Each launch gets a new temporary profile. No name resolves inside it, except one operator's to loopback.
-export async function launch(operator) {
+// Each launch gets a new temporary profile. Every name and address leads to the trap, except one operator's.
+// WebRTC ignores that rule for addresses, so its own policy forbids direct UDP.
+export async function launch({trap, operator} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
   const {chromium} = await import("playwright-core");
   const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
-  return chromium.launch({headless: true, args: [`--host-resolver-rules=${loopback}MAP * ~NOTFOUND`]});
+  return chromium.launch({headless: true, args: [
+    `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap : "~NOTFOUND"}`,
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+  ]});
+}
+
+// Uncaught errors with Vencord's bundle, which contains the plugin, in the stack.
+const expectedErrors = [
+  // Vencord's NoTrack plugin stops Discord's error reporting by throwing in it.
+  /Sentry successfully disabled/
+];
+export function fromPlugin(stack) {
+  return stack.includes("file:///VencordWeb") && !expectedErrors.some(pattern => pattern.test(stack));
 }
 
 // holdModule keeps back every script containing that text until session.release(), like a slow network.
 // bridge selects the desktop transport. webPort selects Vencord Web's transport to operators[0].
 export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule}) {
   const web = webPort !== undefined;
-  const browser = await launch(web ? {host: operators[0].host, port: webPort} : undefined);
+  const violations = new Set();
+  const violation = text => violations.add(text);
+  const trap = await openTrap(violation);
+  const browser = await launch({trap: trap.port, operator: web ? {host: operators[0].host, port: webPort} : undefined});
   const context = await browser.newContext({
     bypassCSP: true, serviceWorkers: "block", ignoreHTTPSErrors: web, viewport: {width: 1400, height: 900}, locale: "en-US", reducedMotion: "reduce"
   });
-  const session = {browser, context, violations: [], answered: [], frames: [], log: [], held: [], page: undefined};
+  const session = {browser, context, violations, answered: [], frames: [], log: [], errors: [], held: [], page: undefined};
   const released = new Promise(resolve => { session.release = resolve; });
-  const violation = text => session.violations.push(text);
+  let last = Date.now();
+  const activity = () => { last = Date.now(); };
+  // Ends the page before its traffic is searched. A late request, or one sent on leaving, still counts.
+  session.finish = async () => {
+    const started = Date.now();
+    while (Date.now() - started < 1000 || (Date.now() - last < 1000 && Date.now() - started < 8000)) {
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await session.page.goto("about:blank", {timeout: 10_000}).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await browser.close();
+    await trap.close();
+  };
 
   await context.route("**/*", async route => {
     const request = route.request();
     const address = request.url();
+    activity();
     const kind = web && new URL(address).host === operators[0].host ? "operator" : classify(request.method(), address, request.resourceType());
     try {
       if (kind === "operator" || kind === "page") return await route.continue();
@@ -40,6 +71,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
       }
       if (kind === "document" || kind === "asset") {
         const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address);
+        if (kind === "document") assets.discordBuild ??= buildNumber(reply.body);
         if (holdModule && kind === "asset" && reply.body.includes(holdModule)) {
           session.held.push(address);
           await released;
@@ -55,7 +87,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
     }
   });
   await context.routeWebSocket(/.*/, socket => {
-    if (isGateway(socket.url())) return serveGateway(socket, session.frames, violation);
+    if (isGateway(socket.url())) return serveGateway(socket, session.frames, violation, activity);
     // The login page offers a QR code over this socket. It is never connected or answered.
     if (start === "login" && new URL(socket.url()).hostname === "remote-auth-gateway.discord.gg") return;
     violation("WebSocket " + socket.url().slice(0, 200));
@@ -65,8 +97,20 @@ export async function openDiscord({assets, build, start = "channel", operators =
   // Bait for the leak checks. Neither value has ever been valid.
   const cookie = {name: "harness", value: account.cookie, path: "/", secure: true, sameSite: "None"};
   await context.addCookies(["discord.com", ...operators.map(operator => operator.host)].map(domain => ({...cookie, domain})));
-  // The operator listens on loopback, which Chromium otherwise keeps from public pages.
-  if (web) await context.grantPermissions(["local-network-access"], {origin: "https://discord.com"});
+  // The operator and the trap listen on loopback, which Chromium otherwise keeps from public pages.
+  await context.grantPermissions(["local-network-access", "clipboard-read", "clipboard-write"], {origin: "https://discord.com"});
+  await context.exposeFunction("__harnessViolation", violation);
+  // WebRTC picks its own routes. Nothing in the plugin uses it yet, so refuse it in every frame.
+  await context.addInitScript(() => {
+    for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) {
+      window[name] = class {
+        constructor() {
+          window.__harnessViolation(name + " was used");
+          throw new DOMException("Blocked by the client harness", "NotSupportedError");
+        }
+      };
+    }
+  });
   if (bridge) await context.exposeFunction("__harnessCall", (name, args) => bridge.call(name, args));
   await context.addInitScript(({token, pins, methods, webHost}) => {
     if (window.top !== window || window.location.protocol !== "https:") return;
@@ -102,13 +146,18 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const page = session.page = await context.newPage();
   page.setDefaultTimeout(15_000);
   page.on("console", message => session.log.push(message.type() + ": " + message.text().replaceAll("%c", "").slice(0, 1000)));
-  page.on("pageerror", error => session.log.push("pageerror: " + (error.stack ?? error.message).slice(0, 1000)));
+  page.on("pageerror", error => {
+    const text = (error.stack ?? String(error)).slice(0, 1000);
+    session.log.push("pageerror: " + text);
+    if (fromPlugin(text)) session.errors.push(text.split("\n").slice(0, 3).join(" "));
+  });
   page.on("crash", () => violation("The page crashed"));
   try {
     await page.goto("https://discord.com" + starts[start], {waitUntil: "domcontentloaded", timeout: 60_000});
   } catch (error) {
     await browser.close();
-    throw new Error([error.message, ...session.violations].join("\n"), {cause: error});
+    await trap.close();
+    throw new Error([error.message, ...violations].join("\n"), {cause: error});
   }
   return session;
 }
