@@ -73,7 +73,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 
 ### Rules
 
-1. **Who.** The bearer must belong to a live sign-in. The worker checks in one transaction, as for every command, that the member is still active in the same generation with the same Discord account and is not timed out. Renewal needs no permission. A ban ends the generation, so the same check refuses it.
+1. **Who.** The bearer must belong to a live sign-in. The worker checks in one transaction, as for every command, that the member is still active in the same generation with the same Discord account and is not timed out. Renewal needs no permission. Whatever ends the generation, such as a kick, is refused by the same check, and bans must work that way too.
 2. **How long.** Each renewal gives 15 minutes from now, but the sign-in ends 7 days after its identity proof was accepted. Then a new proof is needed. The host measures every deadline with both a wall clock and a monotonic clock, and the earlier one counts.
 3. **Overlap.** The replaced bearer still works for 30 seconds, for requests already on their way. A retry never extends that.
 4. **Exact retry.** A replaced bearer that repeats the same `next` gets the same answer and changes nothing, even after the overlap, for as long as `next` is still the current bearer.
@@ -100,7 +100,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 
 ### Sign-in ID
 
-Live sockets and voice leases must outlive a renewal. The worker gives each sign-in a random-looking ID and accepts it from the gateway in place of a digest, for every command except renewal and starting a session. A live socket keeps this ID instead of a digest. The gateway's voice leases follow a renewal, so a call goes on. The ID is not a credential: a client sends bearers, which the gateway always hashes first, and the ID never leaves the gateway.
+Live sockets and voice leases must outlive a renewal. The worker gives each sign-in a random-looking ID and accepts it from the gateway in place of a digest, for every command except renewal and starting a session. A live socket keeps this ID instead of a digest. The gateway's voice leases follow a renewal, so a call goes on. If a renewal finds reuse, voice seats end at once. If another request finds it, they end within a minute, when their lease is not renewed. The ID is not a credential: a client sends bearers, which the gateway always hashes first, and the ID never leaves the gateway.
 
 ### What this protects, and what not
 
