@@ -13,6 +13,7 @@ import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
+import { focusComposer, focusHeading } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -187,6 +188,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [address, accountId, attempt, session]);
 
+    // As in Discord, choosing a channel continues in its message box.
+    const chosen = useRef<string | undefined>(undefined);
+    const page = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        if (!chosen.current || chosen.current !== channel?.id) return;
+        chosen.current = undefined;
+        if (!focusComposer(page.current)) focusHeading(page.current?.querySelector<HTMLElement>(".ic-channel-title bdi"));
+    });
+
     useEffect(() => {
         if (!server || !channel) return;
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
@@ -233,8 +243,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
+                    chosen.current = next.id;
                 }} />} />, sidebar)}
-        <div className="ic-community" onKeyDownCapture={event => {
+        <div className="ic-community" ref={page} onKeyDownCapture={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
             if (field) {

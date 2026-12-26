@@ -1,12 +1,13 @@
 import { classes } from "@utils/misc";
 import { findComponentByCodeLazy, findCssClassesLazy, findExportedComponentLazy } from "@webpack";
-import { useLayoutEffect, useRef, useState } from "@webpack/common";
-import type { MouseEvent, ReactNode } from "react";
+import { React, useLayoutEffect, useRef, useState } from "@webpack/common";
+import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
+import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
 import type { useReadState } from "./readState";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
@@ -26,14 +27,32 @@ interface Props {
 }
 
 interface Position { section: number; row: number; }
-interface Scroller { scrollToIndex(options: Position & { animate: boolean; }): void; }
+interface Scroller {
+    scrollToIndex(options: Position & { animate: boolean; }): void;
+    getScrollerNode?(): HTMLElement | null;
+    scrollToTop(options: { callback: () => void; }): void;
+    scrollToBottom(options: { callback: () => void; }): void;
+}
 
 // Reuse the guild list's virtualizer and its navigation/scroller composition.
 // Supply local rows in place of the Discord store and its acknowledgement callbacks.
 let renderList: (() => ReactNode) | undefined;
+
+// The virtualizer pads its list with boxes, which a ul may not hold. A div with
+// the list role may, and the rows stay list items.
+function plainList(list: ReactNode) {
+    const render = (list as ReactElement<{ children?: unknown; }>).props?.children;
+    if (typeof render !== "function") return list;
+    return React.cloneElement(list as ReactElement<{ children: unknown; }>, {
+        children: (props: unknown) => React.cloneElement(render(props), { innerTag: "div", innerRole: "list" })
+    });
+}
+
 export function bindList(render: () => ReactNode) {
     renderList = render;
 }
+
+const kinds: Partial<Record<Channel["type"], string>> = { announcement: "announcement", forum: "forum", voice: "voice" };
 
 export function GuildChannels({ ids, address, onInvite, read, channels, selected, select }: Props) {
     const [collapsed, setCollapsed] = useState(new Set<string>());
@@ -41,7 +60,8 @@ export function GuildChannels({ ids, address, onInvite, read, channels, selected
         key, name: items[0].category, items: items.filter(c => c.id === selected || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
     }));
-    const scroller = useRef<Scroller>(null);
+    const scroller = useRef<Scroller | null>(null);
+    const navigator = useRowNavigator({ id: "intercord-channels", scroller, defaultFocused: "ic-channel-" + selected });
     useLayoutEffect(() => {
         const section = groups.findIndex(g => g.items.some(c => c.id === selected));
         if (section < 0) return;
@@ -68,7 +88,8 @@ export function GuildChannels({ ids, address, onInvite, read, channels, selected
         const showUnread = unread && channel.id !== selected && !muted;
         const Icon = channel.type === "announcement" ? AnnouncementsIcon : TextIcon;
         return <BasicChannelRow key={channel.id} id={"ic-channel-" + channel.id} selected={channel.id === selected}
-            text={channel.name} aria-label={channel.name} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
+            text={channel.name} aria-label={`${showUnread ? "unread, " : ""}${channel.name} (${kinds[channel.type] ?? "text"} channel)`}
+            aria-current={channel.id === selected ? "page" : undefined} className={classes("ic-channel", muted && modes.modeMuted, showUnread && modes.modeUnreadImportant)}
             showUnread={showUnread}
             trailing={read.pinned.has(channel.id) && <PinIcon size="xs" color="currentColor" aria-hidden />}
             onContextMenu={(event: MouseEvent) => openChannelMenu(event, { address, channel, read, unread, onInvite })}
@@ -76,11 +97,18 @@ export function GuildChannels({ ids, address, onInvite, read, channels, selected
             onClick={() => select(channel)} />;
     };
     if (!renderList) throw new Error("Discord guild list renderer unavailable");
-    return renderList.call({
+    const { ref, tabIndex, onKeyDown } = navigator.containerProps;
+    const list = renderList.call({
         props: { guildChannels: { getSections: () => groups.map(g => Math.max(g.items.length, 1)) } },
-        context: {}, setListRef: scroller, renderSection, renderRow,
+        context: { tabIndex, onKeyDown },
+        setListRef: (list: Scroller | null) => {
+            scroller.current = list;
+            ref.current = list?.getScrollerNode?.() ?? null;
+        },
+        renderSection, renderRow,
         getSectionHeight: () => 40, getRowHeight: (section: number) => groups[section].items.length ? 34 : 0, getSectionFooterHeight: () => 0,
         renderSectionFooter: () => null,
         getAnchorId: (section: number, row?: number) => row == null ? groups[section]?.key : groups[section]?.items[row]?.id
     });
+    return <RowNavigatorProvider navigator={navigator}>{plainList(list)}</RowNavigatorProvider>;
 }
