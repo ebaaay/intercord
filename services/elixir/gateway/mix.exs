@@ -7,6 +7,7 @@ defmodule Intercord.Gateway.MixProject do
       package: [licenses: ["AGPL-3.0-only"]],
       version: "0.1.0",
       elixir: "~> 1.17",
+      elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       build_path: "../../../_build",
       config_path: "../../../config/config.exs",
       deps_path: "../../../deps",
