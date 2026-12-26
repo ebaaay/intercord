@@ -16,6 +16,10 @@ RuntimeDirectoryMode=0700
 ExecStart=/opt/intercord-turn/intercord-turn.sh serve
 # Reads a renewed certificate. Calls stay up.
 ExecReload=/bin/kill -USR2 $MAINPID
+# Coturn writes a client's address when its connection breaks, at a level that
+# its own configuration cannot hide.
+LogFilterPatterns=~socket error:
+LogFilterPatterns=~to remote addr
 Restart=on-failure
 RestartSec=5
 
@@ -44,9 +48,11 @@ SystemCallFilter=@system-service
 # io_uring opens sockets without the calls that RestrictAddressFamilies checks.
 SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
 SystemCallErrorNumber=EPERM
-MemoryMax=256M
 TasksMax=64
-LimitNOFILE=4096
+# 800 relays use up to 1600 files. The rest is for connections that have not
+# signed in, 64 for each address. Each can take 60 KB with TLS.
+LimitNOFILE=8192
+MemoryMax=768M
 # A crash must not write the shared secret to disk.
 LimitCORE=0
 

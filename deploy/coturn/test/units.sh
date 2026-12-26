@@ -31,9 +31,9 @@ install -d -m 755 /opt/intercord-turn /etc/intercord-turn /etc/intercord-turn/tl
 install -m 755 "$binary" "$here/../intercord-turn.sh" /opt/intercord-turn/
 install -m 644 "$here/../turnserver.conf" /opt/intercord-turn/
 install -m 644 "$root"/deploy/intercord-turn{,-link}.service /etc/systemd/system/
-for service in nftables systemd-networkd; do
-    install -D -m 644 "$root/deploy/intercord-turn-guard.conf" "/etc/systemd/system/$service.service.d/intercord-turn.conf"
-done
+install -D -m 644 "$root/deploy/intercord-turn-guard.conf" /etc/systemd/system/nftables.service.d/intercord-turn.conf
+install -D -m 644 "$root/deploy/intercord-turn-networkd.conf" /etc/systemd/networkd.conf.d/intercord-turn.conf
+systemctl restart systemd-networkd
 install -m 400 "$work/secret" /etc/intercord-turn/secret
 install -o intercord -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
 runuser -u intercord -- cat /etc/intercord-turn/gateway-secret | cmp - "$work/secret" || fail 'the gateway cannot read its secret'
@@ -70,9 +70,13 @@ systemctl start intercord-turn
 systemctl is-active --quiet intercord-turn intercord-turn-link || fail 'the units are not active'
 [[ $(ps -o user:32= -p "$(main_pid)") == intercord-turn* ]] || fail 'coturn runs as the wrong user'
 
-ip netns exec intercord-sfu node "$here/echo.mjs" "$work/sfu.log" 10.213.77.2 &
-echo_pid=$!
-settle grep -q ready "$work/sfu.log" || fail 'the stand-in for the SFU did not start'
+stand_in() {
+    rm -f "$work/sfu.log"
+    ip netns exec intercord-sfu node "$here/echo.mjs" "$work/sfu.log" 10.213.77.2 &
+    echo_pid=$!
+    settle grep -q ready "$work/sfu.log" || fail 'the stand-in for the SFU did not start'
+}
+stand_in
 cat >"$work/smoke.mjs" <<JS
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -108,6 +112,35 @@ settle serves_certificate || fail 'a reload does not serve the renewed certifica
 [[ $(main_pid) == "$pid" ]] || fail 'a reload restarted coturn'
 echo 'ok: a reload serves the renewed certificate without a restart'
 
+# A broken connection. Coturn logs the client's address, and the unit drops it.
+cat >"$work/reset.mjs" <<JS
+import { readFileSync } from "node:fs";
+import { TurnClient } from "$here/turn-client.mjs";
+const { valid } = JSON.parse(readFileSync("$work/credentials.json"));
+for (const url of [{ port: 3478, transport: "tcp" }, { port: 5349, transport: "tls", name: "turn.intercord.test" }]) {
+    const turn = await TurnClient.open({ host: "10.99.1.1", ...url }, readFileSync("$work/cert.pem"));
+    await turn.allocate(valid);
+    turn.reset();
+}
+JS
+broken_clients() { journalctl --sync; journalctl -u intercord-turn --since "@$1" -o cat | grep -c 'socket error' || true; }
+since=$(date +%s)
+node "$work/reset.mjs"
+sleep 1
+[[ $(broken_clients "$since") == 0 ]] || fail 'the journal names a client whose connection broke'
+mkdir -p /run/systemd/system/intercord-turn.service.d
+printf '[Service]\nLogFilterPatterns=\n' >/run/systemd/system/intercord-turn.service.d/test.conf
+systemctl daemon-reload
+systemctl restart intercord-turn
+since=$(date +%s)
+node "$work/reset.mjs"
+sleep 1
+[[ $(broken_clients "$since") != 0 ]] || fail 'without the filters there is nothing to drop, so the check cannot fail'
+rm /run/systemd/system/intercord-turn.service.d/test.conf
+systemctl daemon-reload
+systemctl restart intercord-turn
+echo 'ok: the journal does not name a client whose connection broke'
+
 # Every way an operator can clear the nftables tables. Calls must go on, and
 # nobody else may reach the SFU, not even in between.
 table_exists() { nft list table inet intercord_turn; }
@@ -138,15 +171,34 @@ table_exists >/dev/null || fail 'a reload of the link does not restore the table
 [[ $(main_pid) == "$pid" ]] || fail 'an nftables change restarted the relay'
 echo 'ok: starting, reloading, stopping or flushing nftables neither opens the SFU nor ends calls'
 
-# systemd-networkd removes routing rules it does not know.
-for action in restart reload; do
-    systemctl "$action" systemd-networkd
-    sleep 3
-    outsider "$action systemd-networkd"
-    [[ $(ip rule | grep -c '^77') == 4 ]] || fail "the routing rules are gone after: $action systemd-networkd"
-    node "$work/smoke.mjs" || fail "the relay does not work after: $action systemd-networkd"
-done
+# Without its setting, systemd-networkd removes routing rules on each of these.
+rules_kept() {
+    sleep 2
+    [[ $(ip rule | grep -c '^77') == 4 ]] || fail "the routing rules are gone after: $1"
+    outsider "$1"
+    node "$work/smoke.mjs" || fail "the relay does not work after: $1"
+}
+printf '[Match]\nName=iclan*\n[Network]\nAddress=192.0.2.9/24\n' >/etc/systemd/network/10-iclan.network
+networkctl reload
+ip link add iclan0 type dummy
+rules_kept 'a new interface'
+printf '[Match]\nName=iclan*\n[Network]\nAddress=192.0.2.10/24\n' >/etc/systemd/network/10-iclan.network
+networkctl reload
+rules_kept 'networkctl reload'
+networkctl reconfigure iclan0
+rules_kept 'networkctl reconfigure'
+systemctl restart systemd-networkd
+rules_kept 'a restart of systemd-networkd'
+[[ $(main_pid) == "$pid" ]] || fail 'systemd-networkd restarted the relay'
 echo 'ok: the routing rules survive systemd-networkd'
+
+kill "$echo_pid"
+ip address flush dev icturn0
+systemctl restart intercord-turn-link
+settle systemctl is-active intercord-turn || fail 'the relay did not come back with the link'
+stand_in
+node "$work/smoke.mjs"
+echo 'ok: a restart of the link repairs a removed address'
 
 # A broken settings file must not keep the link alive.
 echo 'INTERCORD_TURN_LINK=' >/etc/intercord-turn/turn.env

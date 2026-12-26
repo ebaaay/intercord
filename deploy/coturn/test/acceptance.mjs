@@ -3,13 +3,15 @@ import assert from "node:assert/strict";
 import { createSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
-import { TurnClient } from "./turn-client.mjs";
+import net from "node:net";
+import { TurnClient, countReplies } from "./turn-client.mjs";
 
 const dir = process.argv[2];
 const HOST = "10.99.1.1", CLIENT = "10.99.1.2", OTHER = "10.99.2.2", PUBLIC = "203.0.113.10";
 const RELAY = "10.213.77.1", SFU = "10.213.77.2", PORT = 9000;
 const UDP = { host: HOST, port: 3478, transport: "udp" };
 const TCP = { host: HOST, port: 3478, transport: "tcp" };
+const IPV6 = { host: "2001:db8:1::1", port: 3478, transport: "udp" };
 const TLS = { host: HOST, port: 5349, transport: "tls", name: "turn.intercord.test" };
 
 const credentials = JSON.parse(readFileSync(`${dir}/credentials.json`));
@@ -42,13 +44,13 @@ async function direct(address, text) {
     return answer;
 }
 
-for (const [name, url] of Object.entries({ UDP, TCP, TLS }))
+for (const [name, url] of Object.entries({ UDP, TCP, TLS, IPV6 }))
     test(`a gateway credential opens a relay to the SFU over ${name}`, async () => {
         const turn = await client(url);
         const result = await turn.allocate(credentials.valid);
         assert.equal(result.code, 0);
         assert.equal(result.relay.address, RELAY);
-        assert.ok(result.relay.port >= 50000 && result.relay.port <= 50399);
+        assert.ok(result.relay.port >= 50000 && result.relay.port <= 50999);
         assert.equal(result.lifetime, 600);
         assert.equal(await turn.permit(SFU), 0);
         turn.send(SFU, PORT, `hello over ${name}`);
@@ -127,11 +129,105 @@ test("there is no TCP relay and no IPv6 relay", async () => {
     assert.equal((await (await client()).allocate(credentials.valid, { family: 2 })).code, 440);
 });
 
-test("one credential opens at most twelve relays", async () => {
-    const results = await Promise.all(Array.from({ length: 12 }, async () =>
-        (await (await client()).allocate(credentials.quota)).code));
-    assert.deepEqual(results, Array(12).fill(0));
-    assert.equal((await (await client()).allocate(credentials.quota)).code, 486);
+// run.sh gives the client 10.99.1.100 to 10.99.1.199 as well. Coturn slows down
+// one address that signs in too often, which is tested on its own below.
+const from = i => ({ ...UDP, localAddress: `10.99.1.${100 + i % 100}` });
+
+test("one member opens at most 24 relays, also with a renewed credential", async () => {
+    const [before, renewed] = credentials.quota;
+    assert.notEqual(before.username, renewed.username);
+    const codes = await Promise.all(Array.from({ length: 24 }, async (_, i) =>
+        (await (await client(from(i))).allocate(i % 2 ? before : renewed)).code));
+    assert.deepEqual(codes, Array(24).fill(0));
+    for (const credential of [before, renewed])
+        assert.equal((await (await client(from(30))).allocate(credential)).code, 486);
+    assert.equal((await (await client()).allocate(credentials.valid)).code, 0);
+});
+
+test("all members together open at most 800 relays", async () => {
+    const { crowd } = credentials, opened = [], codes = new Map();
+    for (let round = 0; round < 24; round++) {
+        await Promise.all(crowd.map(async (credential, i) => {
+            const turn = await client(from(round * crowd.length + i));
+            const { code } = await turn.allocate(credential);
+            codes.set(code, (codes.get(code) ?? 0) + 1);
+            if (code === 0) opened.push(turn);
+        }));
+        if (codes.has(486)) break;
+    }
+    // The tests above still hold about forty relays.
+    assert.deepEqual([...codes.keys()].sort(), [0, 486]);
+    assert.ok(opened.length > 700 && opened.length < 800, `${opened.length} relays`);
+    assert.equal((await (await client()).allocate(credentials.valid)).code, 486);
+    const released = await Promise.all(opened.map(turn => turn.refresh(0)));
+    assert.ok(released.every(code => code === 0));
+    // Coturn frees them within about a second.
+    let code = 486;
+    for (let i = 0; i < 20 && code === 486; i++) {
+        await sleep(250);
+        code = (await (await client(from(i))).allocate(credentials.valid)).code;
+    }
+    assert.equal(code, 0);
+});
+
+test("a relay carries at most about 2 Mbit/s", async () => {
+    const turn = await client();
+    assert.equal((await turn.allocate(credentials.valid)).code, 0);
+    assert.equal(await turn.permit(SFU), 0);
+    // 1.2 MB within half a second.
+    for (let i = 0; i < 12; i++) {
+        for (let k = 0; k < 100; k++) turn.send(SFU, PORT, `bulk${"-".repeat(996)}`);
+        await sleep(40);
+    }
+    await sleep(300);
+    const arrived = log("sfu").filter(entry => entry.text?.startsWith("bulk")).length;
+    // 250 KB for each of the one or two seconds that this touches.
+    assert.ok(arrived >= 100 && arrived <= 520, `${arrived} of 1200 packets arrived`);
+});
+
+test("strangers get few replies and no STUN service", async () => {
+    // Each 401 could go to somebody whose address was forged.
+    const replies = await countReplies({ ...UDP, localAddress: "10.99.1.210" }, "allocate", 100);
+    assert.ok(replies >= 1 && replies <= 25, `${replies} replies to 100 requests`);
+    assert.equal(await countReplies({ ...UDP, localAddress: "10.99.1.211" }, "binding", 5), 0);
+});
+
+test("idle connections from one address do not keep members out", async () => {
+    const call = await client();
+    assert.equal((await call.allocate(credentials.valid)).code, 0);
+    assert.equal(await call.permit(SFU), 0);
+    const flood = async (host, addresses) => {
+        const sockets = await Promise.all(Array.from({ length: 600 }, (_, i) => new Promise(resolve => {
+            const socket = net.connect({ host, port: i % 2 ? 3478 : 5349, localAddress: addresses[i % addresses.length] });
+            socket.once("connect", () => resolve(socket)).on("error", () => resolve(null));
+        })));
+        return sockets.filter(Boolean);
+    };
+    const idle = await flood(HOST, ["10.99.1.212"]);
+    // Two addresses in one /64 are one host.
+    const idle6 = await flood(IPV6.host, ["2001:db8:1::3", "2001:db8:1::4"]);
+    assert.deepEqual([idle.length, idle6.length], [64, 64]);
+    for (const url of [UDP, TCP, TLS, IPV6])
+        assert.equal((await (await client(url)).allocate(credentials.valid)).code, 0, JSON.stringify(url));
+    call.send(SFU, PORT, "during the flood");
+    assert.equal(await call.receive(), "echo during the flood");
+    // Room again as soon as the connections are gone.
+    idle.forEach(socket => socket.destroy());
+    idle6.forEach(socket => socket.destroy());
+    await sleep(200);
+    const again = await flood(HOST, ["10.99.1.212"]);
+    assert.ok(again.length > 0);
+    again.forEach(socket => socket.destroy());
+});
+
+test("a client that breaks its connection leaves the relay working", async () => {
+    // run.sh looks for this client in the log.
+    for (const url of [TCP, TLS]) {
+        const turn = await client(url);
+        assert.equal((await turn.allocate(credentials.valid)).code, 0);
+        turn.reset();
+    }
+    await sleep(200);
     assert.equal((await (await client()).allocate(credentials.valid)).code, 0);
 });
 
@@ -144,8 +240,8 @@ test("only the relay reaches the SFU, even on a host that forwards packets", asy
 
 test("an accepted credential is refused once its lease is over", async () => {
     assert.equal(earlyResult.code, 0);
-    const { expires_at: end } = credentials.short;
-    assert.equal(end % 1000, 0);
+    // Coturn still accepts the second in the name.
+    const end = (Number(credentials.short.username.split(":")[0]) + 1) * 1000;
     await sleep(Math.max(0, end - Date.now()) + 50);
     assert.equal((await (await client()).allocate(credentials.short)).code, 401);
     // Documented limit: coturn checks the time only when a relay is opened, so

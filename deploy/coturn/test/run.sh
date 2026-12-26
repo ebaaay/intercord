@@ -53,8 +53,12 @@ network() { # NAME HOST-ADDRESS ADDRESS
 network client 10.99.1.1 10.99.1.2
 network other 10.99.2.1 10.99.2.2
 network public 203.0.113.1 203.0.113.10
+# Members on IPv6, and enough addresses to stand for many members.
+ip address add 2001:db8:1::1/64 dev v-client nodad
+for host in 2 3 4; do ip -n client address add "2001:db8:1::$host/64" dev eth0 nodad; done
+for host in {100..199} {210..212}; do ip -n client address add "10.99.1.$host/24" dev eth0; done
 
-export INTERCORD_TURN_LISTEN=10.99.1.1 INTERCORD_TURN_REALM=turn.intercord.test INTERCORD_TURN_LINK=10.213.77.0
+export INTERCORD_TURN_LISTEN='10.99.1.1 2001:db8:1::1' INTERCORD_TURN_REALM=turn.intercord.test INTERCORD_TURN_LINK=10.213.77.0
 export INTERCORD_TURN_CERT=$work/cert.pem INTERCORD_TURN_KEY=$work/key.pem
 export RUNTIME_DIRECTORY=$work/run CREDENTIALS_DIRECTORY=$work/creds
 mkdir "$RUNTIME_DIRECTORY" "$CREDENTIALS_DIRECTORY"
@@ -155,6 +159,10 @@ for address in :: ::0 0:: 0:0:0:0:0:0:0:0 0000::0000 ::0.0.0.0 ::ffff:0:0 ::ffff
     refuse 'not a usable IPv6' INTERCORD_TURN_LISTEN="10.99.1.1 $address"
 done
 refuse 'not a usable IPv4' INTERCORD_TURN_LISTEN='10.99.1.1 10.213.77.2'
+# Coturn would skip these and then listen everywhere.
+for address in 2001:::1 2001:db8:1 2001:db8::1::2 fd00:1:2:3:4:5:6:7:8 2001:db8:1::99 10.99.1.7; do
+    refuse 'not an address of this host' INTERCORD_TURN_LISTEN="$address"
+done
 refuse REALM INTERCORD_TURN_REALM='turn.test no-auth'
 refuse LINK INTERCORD_TURN_LINK=203.0.113.0
 refuse LINK INTERCORD_TURN_LINK=10.213.77.1
@@ -169,10 +177,11 @@ wait_for ip netns exec client bash -c 'echo >/dev/tcp/10.99.1.1/5349'
 threads=$(ls "/proc/$(pgrep -f "$work/bin/turnserver")/task" | wc -l)
 (( threads <= 8 )) || fail "coturn runs $threads threads"
 
-# Nothing but the three listeners: no CLI, web admin, metrics, DTLS or wildcard.
+# Nothing but the listeners: no CLI, web admin, metrics, DTLS or wildcard.
 listeners=$(ss -Hlntu | awk '{print $1, $5}' | sort -u)
-[[ $listeners == $'tcp 10.99.1.1:3478\ntcp 10.99.1.1:5349\nudp 10.99.1.1:3478' ]] || fail "listeners: $listeners"
-echo 'ok: coturn listens on 3478 and 5349 of the public address only'
+expected=$(for address in 10.99.1.1 '[2001:db8:1::1]'; do printf '%s\n' "tcp $address:3478" "tcp $address:5349" "udp $address:3478"; done | sort)
+[[ $listeners == "$expected" ]] || fail "listeners: $listeners"
+echo 'ok: coturn listens on 3478 and 5349 of the public addresses only'
 
 echo_in() { local ns=$1; shift; ip netns exec "$ns" node "$here/echo.mjs" "$work/${log:-$ns}.log" "$@" & }
 log=sfu echo_in intercord-sfu 10.213.77.2
@@ -213,14 +222,38 @@ fi
 
 ip netns exec client node --test-reporter=spec "$here/acceptance.mjs" "$work" | tee "$work/result.txt"
 # A test that silently disappeared must not pass.
-grep -Eq '^ℹ pass 19$' "$work/result.txt" || fail 'expected 19 passing tests'
+grep -Eq '^ℹ pass 25$' "$work/result.txt" || fail 'expected 25 passing tests'
 
+# The unit's own filters decide what reaches the journal. Here grep applies them.
+sed -n 's/^LogFilterPatterns=~//p' "$root/deploy/intercord-turn.service" >"$work/filters"
+[[ $(wc -l <"$work/filters") == 2 ]] || fail 'expected two log filters in the unit'
+for kind in TCP TLS/TCP; do
+    grep -q "socket error: .* 10\.99\.1\.2:[0-9]* ($kind socket" "$work/turn.log" || fail "no log line of a broken $kind client to filter"
+done
+grep -vEf "$work/filters" "$work/turn.log" >"$work/journal.log" || true
 # What the operator can later read about a call.
 # A refused peer is an address the client asked for, here once its own.
-if grep -v 'A peer IP .* denied' "$work/turn.log" | grep -Eq '10\.99\.1\.2|m_member'; then fail 'the log names a client or member'; fi
+if grep -v 'A peer IP .* denied' "$work/journal.log" | grep -Eq '10\.99\.1\.[12][0-9]*|2001:db8:1::[2-4]|m_member'; then fail 'the log names a client or member'; fi
 if grep -q -f "$work/secret" "$work/turn.log"; then fail 'the log contains the secret'; fi
 if grep -q 'Bad configuration format\|CONFIG ERROR\|deprecated' "$work/turn.log"; then fail 'coturn rejected an option'; fi
 echo 'ok: the log holds no client address, member or secret'
+
+# What only one firewall rule stops. Each has to arrive once the table is gone.
+sends_udp='const s = require("dgram").createSocket("udp4"); const [text, to, from] = process.argv.slice(1);
+    s.on("error", () => process.exit()); s.bind(0, from, () => s.send(text, 9000, to, () => process.exit()));'
+sends_tcp='const s = require("net").connect(9000, process.argv[2]); setTimeout(() => process.exit(), 500);
+    s.on("error", () => process.exit()); s.on("connect", () => s.end(process.argv[1]));'
+one_rule() { # PREFIX
+    "${as_relay[@]}" "$(command -v node)" -e "$sends_tcp" "$1-tcp" 10.213.77.2
+    "${as_relay[@]}" "$(command -v node)" -e "$sends_udp" "$1-source" 10.213.77.2 10.99.1.1
+    ip netns exec intercord-sfu node -e "$sends_udp" "$1-port" 10.213.77.1 10.213.77.2
+    sleep 0.3
+}
+arrived() { grep -q "\"$1\"" "$work/$2.log"; }
+one_rule guarded
+if arrived guarded-tcp sfu; then fail "the relay's user opened a TCP connection to the SFU"; fi
+if arrived guarded-source sfu; then fail 'the SFU received a packet from another address of this host'; fi
+if arrived guarded-port host; then fail 'the SFU reached a port of this host outside the relay range'; fi
 
 # Each guard has to hold without the other, and the relay without the table.
 nft flush ruleset
@@ -232,6 +265,9 @@ if (( ${#as_relay[@]} )); then
 fi
 knock relay-user "${as_relay[@]}"
 got relay-user || fail "the relay's user lost the SFU with the firewall table"
+one_rule open
+arrived open-tcp sfu && arrived open-source sfu && arrived open-port host || fail 'the three checks of single firewall rules cannot fail'
+echo 'ok: the table limits the SFU link to UDP, the relay address and the relay ports'
 echo 'ok: without the firewall table there is still no route to the SFU'
 
 "$turn" guard
@@ -240,6 +276,11 @@ echo 'ok: without the firewall table there is still no route to the SFU'
 ip rule delete pref 7703
 ip rule delete pref 7704
 ip route add 10.213.77.2 dev icturn0 src 10.213.77.1
+# The way out for an SFU that found another route.
+ip -n intercord-sfu route add default via 10.213.77.1
+from_sfu() { ip netns exec intercord-sfu node -e "$sends_udp" "$1" 10.99.1.2 10.213.77.2; sleep 0.3; }
+from_sfu sfu-guarded
+if arrived sfu-guarded client; then fail 'the firewall forwarded a packet of the SFU'; fi
 knock client-table "${as_client[@]}"
 if got client-table; then fail 'a client reached the SFU without the routing rules'; fi
 if (( ${#as_relay[@]} )); then
@@ -251,6 +292,8 @@ echo 'ok: without the routing rules the firewall table still stops everyone else
 nft flush ruleset
 knock unguarded "${as_client[@]}"
 got unguarded || fail 'the checks above cannot fail: nobody reaches the SFU without the guards either'
+from_sfu sfu-unguarded
+arrived sfu-unguarded client || fail 'the SFU reaches no client without the guards either'
 echo 'ok: without both guards the SFU is reachable, so these checks can fail'
 
 "$turn" link-down

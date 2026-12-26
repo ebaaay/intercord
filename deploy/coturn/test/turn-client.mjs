@@ -6,6 +6,7 @@ import net from "node:net";
 import tls from "node:tls";
 
 const COOKIE = 0x2112a442;
+const BINDING = 0x0001;
 const REQUEST = { allocate: 0x0003, refresh: 0x0004, createPermission: 0x0008, channelBind: 0x0009 };
 const SEND = 0x0016, DATA = 0x0017;
 const ATTR = {
@@ -74,18 +75,34 @@ function parse(data) {
     return { type: data.readUInt16BE(0), id: data.toString("hex", 8, 20), attributes };
 }
 
+/** Sends requests without a credential and counts the replies. */
+export async function countReplies(url, kind, requests, wait = 1000) {
+    const socket = createSocket("udp4");
+    let replies = 0;
+    socket.on("message", () => replies++);
+    if (url.localAddress) await new Promise(resolve => socket.bind(0, url.localAddress, resolve));
+    await new Promise(resolve => socket.connect(url.port, url.host, resolve));
+    for (let i = 0; i < requests; i++) socket.send(kind === "binding"
+        ? message(BINDING, randomBytes(12), [])
+        : message(REQUEST.allocate, randomBytes(12), [attribute(ATTR.transport, Buffer.from([17, 0, 0, 0]))]));
+    await new Promise(resolve => setTimeout(resolve, wait));
+    socket.close();
+    return replies;
+}
+
 async function connect(url, ca, receive) {
-    const { host, port, transport } = url;
+    const { host, port, transport, localAddress } = url;
     if (transport === "udp") {
-        const socket = createSocket("udp4");
+        const socket = createSocket(net.isIPv6(host) ? "udp6" : "udp4");
         socket.on("message", receive);
         socket.on("error", () => {});
+        if (localAddress) await new Promise(resolve => socket.bind(0, localAddress, resolve));
         await new Promise(resolve => socket.connect(port, host, resolve));
         return { send: data => socket.send(data), close: () => socket.close() };
     }
-    const socket = transport === "tls"
-        ? tls.connect({ host, port, ca, servername: url.name })
-        : net.connect({ host, port });
+    const raw = net.connect({ host, port, localAddress });
+    raw.on("error", () => {});
+    const socket = transport === "tls" ? tls.connect({ socket: raw, ca, servername: url.name }) : raw;
     let buffered = Buffer.alloc(0);
     socket.on("data", data => {
         buffered = Buffer.concat([buffered, data]);
@@ -99,7 +116,7 @@ async function connect(url, ca, receive) {
     await new Promise((resolve, reject) =>
         socket.once(transport === "tls" ? "secureConnect" : "connect", resolve).once("error", reject));
     socket.on("error", () => {});
-    return { send: data => socket.write(data), close: () => socket.destroy() };
+    return { send: data => socket.write(data), close: () => socket.destroy(), reset: () => raw.resetAndDestroy() };
 }
 
 export class TurnClient {
@@ -110,7 +127,7 @@ export class TurnClient {
     #key;
     #link;
 
-    /** `url` is `{ host, port, transport: "udp" | "tcp" | "tls", name? }`. */
+    /** `url` is `{ host, port, transport: "udp" | "tcp" | "tls", name?, localAddress? }`. */
     static async open(url, ca) {
         const client = new TurnClient();
         client.#link = await connect(url, ca, data => client.#receive(data));
@@ -118,6 +135,9 @@ export class TurnClient {
     }
 
     close() { this.#link.close(); }
+
+    /** Breaks a TCP or TLS connection, as a lost network does. */
+    reset() { this.#link.reset(); }
 
     #receive(data) {
         const reply = parse(data);

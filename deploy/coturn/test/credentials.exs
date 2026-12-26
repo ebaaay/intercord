@@ -20,20 +20,26 @@ end
 config = load.("secret")
 now = System.system_time(:millisecond)
 
-issue = fn config, lifetime, at ->
+id = VoiceTurn.new_relay_id()
+quota_id = VoiceTurn.new_relay_id()
+
+issue = fn config, id, lifetime, at ->
   lease = %{member: "m_member", channel: "voice", seat: "publish", expires_at: at + lifetime}
-  {:ok, turn} = VoiceTurn.issue(config, lease, at)
+  {:ok, turn} = VoiceTurn.issue(config, lease, id, {at, at})
   turn
 end
 
 File.write!(
   Path.join(dir, "credentials.json"),
   Jason.encode!(%{
-    valid: issue.(config, 120_000, now),
-    quota: issue.(config, 120_000, now),
-    short: issue.(config, 20_000, now),
+    valid: issue.(config, id, 180_000, now),
+    # One member before and after a renewal.
+    quota: for(lifetime <- [120_000, 180_000], do: issue.(config, quota_id, lifetime, now)),
+    # More members than the relay has room for.
+    crowd: for(_ <- 1..40, do: issue.(config, VoiceTurn.new_relay_id(), 180_000, now)),
+    short: issue.(config, VoiceTurn.new_relay_id(), 25_000, now),
     # A real credential from ten minutes ago, for a lease that has ended.
-    expired: issue.(config, 60_000, now - 600_000),
-    wrong_secret: issue.(load.("other-secret"), 120_000, now)
+    expired: issue.(config, id, 60_000, now - 600_000),
+    wrong_secret: issue.(load.("other-secret"), id, 180_000, now)
   })
 )

@@ -14,7 +14,8 @@
 #             packets of root that carry the relay's address.
 #             Without these rules nobody has one.
 #   nftables. The same by user, address and protocol. It also limits what the SFU
-#             can send back. Anyone who flushes all tables removes this one.
+#             can send back, and the TCP connections of each outside address.
+#             Anyone who flushes all tables removes this one.
 set -euo pipefail
 
 netns=intercord-sfu
@@ -66,24 +67,27 @@ guard() {
 table inet intercord_turn
 delete table inet intercord_turn
 table inet intercord_turn {
+    set sources4 { type ipv4_addr; size 65535; flags dynamic; }
+    set sources6 { type ipv6_addr; size 65535; flags dynamic; }
     chain output {
         type filter hook output priority filter; policy accept;
         oifname "icturn0" meta skuid $uid ip saddr $relay ip daddr $sfu meta l4proto udp accept
         oifname "icturn0" drop
-        ip daddr $sfu drop
     }
     chain input {
         type filter hook input priority filter; policy accept;
-        iifname "icturn0" ip saddr $sfu ip daddr $relay udp dport 50000-50399 accept
+        iifname "icturn0" ip saddr $sfu ip daddr $relay udp dport 50000-50999 accept
         iifname "icturn0" drop
         ip daddr $relay drop
-        ip saddr $sfu drop
+        # Idle connections need no password and use up coturn's files and memory.
+        # Many members can share one IPv4 address, and one host has a whole /64.
+        tcp dport { 3478, 5349 } ct state new add @sources4 { ip saddr ct count over 64 } reject with tcp reset
+        tcp dport { 3478, 5349 } ct state new add @sources6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } reject with tcp reset
     }
     chain forward {
         type filter hook forward priority filter; policy accept;
         iifname "icturn0" drop
         oifname "icturn0" drop
-        ip daddr { $relay, $sfu } drop
     }
 }
 NFT
@@ -142,6 +146,9 @@ serve() {
             ipv4 "$address" && [[ $address != 0.* && $address != 127.* && $address != "$relay" && $address != "$sfu" ]] ||
                 fail "$address is not a usable IPv4 address"
         fi
+        # Coturn skips an address it cannot parse. With none left, it listens on
+        # every address of the host.
+        [[ -n $(ip -o address show to "$address" 2>/dev/null) ]] || fail "$address is not an address of this host"
     done
 
     # Both, or an explicit choice to go without turns: URLs.
