@@ -73,9 +73,10 @@ export function guardHeldKeys(window: Window) {
     // The key that opened the community may still be down.
     let pressed: EventTarget | null = document.activeElement;
     const keydown = (e: KeyboardEvent) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
-        if (!e.repeat) pressed = e.target;
-        else if (e.target !== pressed) consume(e);
+        // An input method reports its first Space as "Process" and the repeats as spaces.
+        // Never do the same for Enter: the one that confirms a word must not go on to send.
+        if (!e.repeat && (e.key === "Enter" || e.key === " " || e.code === "Space")) pressed = e.target;
+        else if ((e.key === "Enter" || e.key === " ") && e.target !== pressed) consume(e);
     };
     window.addEventListener("keydown", keydown, true);
     return () => window.removeEventListener("keydown", keydown, true);

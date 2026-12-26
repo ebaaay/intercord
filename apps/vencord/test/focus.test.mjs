@@ -113,8 +113,8 @@ test("losing the open channel continues in the next one, but only for someone wh
 
 test("a held key acts only where it was pressed", async () => {
     const view = await community(channel("general"), channel("news"));
-    const press = (key, repeat = false) => {
-        const event = { key, repeat, target: view.dom.focused, preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; } };
+    const press = (key, repeat = false, code = undefined) => {
+        const event = { key, repeat, code, target: view.dom.focused, preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; } };
         for (const { type, run, capture } of view.keys) if (type === "keydown" && capture) run(event);
         return !!event.prevented && !!event.stopped;
     };
@@ -132,6 +132,14 @@ test("a held key acts only where it was pressed", async () => {
         assert.equal(press(key, true), false);
         await view.choose("general");
     }
+    // In an input method, the first press arrives as "Process".
+    view.labelled("open news").focus();
+    press("Enter");
+    await view.choose("news");
+    press("Process", false, "Enter");
+    assert.equal(press("Enter", true), true);
+    press("Process", false, "Space");
+    assert.equal(press(" ", true), false);
     view.ui.render(() => null, {});
     assert.equal(view.keys.length, 0);
 });
@@ -343,6 +351,13 @@ test("a removed channel or member passes focus to its neighbor", () => {
     assert.equal(view.label(), "a");
     show(["a"], []); // Scrolled out of view, not removed.
     same(view.dom.focused, view.dom.body);
+    show(["a", "b"]);
+    view.labelled("b").focus();
+    show(["a"], []); // Its neighbor is out of view too, so nothing can take focus.
+    view.dom.frame();
+    show(["a"]);
+    view.dom.frame();
+    same(view.dom.focused, view.dom.body); // Too late to move someone who has gone on.
     show(["a", "b"]);
     view.labelled("a").focus();
     view.labelled("other").focus();
