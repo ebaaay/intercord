@@ -96,7 +96,8 @@ impl fmt::Display for Refusal {
             Self::Unavailable => write!(
                 out,
                 "MongoDB is not available as a writable primary of the replica set intercord, or \
-                 a request failed. No community was changed. It is safe to run the command again."
+                 a request failed. No community was changed. If MongoDB has just started, wait a \
+                 few seconds. It is safe to run the command again."
             ),
             Self::Unknown => write!(
                 out,
@@ -248,6 +249,15 @@ impl Community {
             ("role_config", rows::role_config_row(scope, &config)),
         ]
     }
+}
+
+/// The gateway serves only a lower-case UUID. The worker accepts more.
+fn served(community: &str) -> bool {
+    community.len() == 36
+        && community.bytes().enumerate().all(|(at, byte)| match at {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
 }
 
 /// A subset of what the worker, the gateway and the client accept. A name that
@@ -467,6 +477,9 @@ pub fn run_init(
         needs_terminal(&output)?;
         let invite = Fresh::new()?;
         configured(|worker| {
+            if !served(worker.store.scope.community_id) {
+                return Err(Refusal::Config("INTERCORD_COMMUNITY_ID"));
+            }
             if let Some(objects) = &worker.attachment_objects {
                 if objects.any().map_err(|_| Refusal::Unavailable)? {
                     return Err(Refusal::ObjectsExist);
@@ -567,6 +580,21 @@ mod tests {
             &long,
         ] {
             assert!(!displayable(bad, MAX_NAME), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_ids_that_the_gateway_serves_are_accepted() {
+        assert!(served("0194ad36-298f-7b7a-aee5-a860e50fef23"));
+        for bad in [
+            "retro",
+            "0194AD36-298f-7b7a-aee5-a860e50fef23",
+            "0194ad36298f7b7aaee5a860e50fef23",
+            "0194ad36-298f-7b7a-aee5-a860e50fef2",
+            "0194ad36-298f-7b7a-aee5-a860e50fef2g",
+            "0194ad36-298f-7b7a-aee5a-860e50fef23",
+        ] {
+            assert!(!served(bad), "{bad}");
         }
     }
 
