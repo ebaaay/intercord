@@ -254,6 +254,17 @@ impl Fixture {
             )
             .run()
             .checked();
+        db.collection::<Document>("audit")
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! {
+                        "_id.origin":1,"_id.community":1,"channel":1,"actor":1,
+                        "event":1,"createdAt":-1
+                    })
+                    .build(),
+            )
+            .run()
+            .checked();
         db.collection::<Document>("policies")
             .insert_one(doc! {"_id":key(),"direct":true,"joins":0_i64})
             .run()
