@@ -234,7 +234,7 @@ test("a refused channel falls back to polling and rereads the directory; odd fra
 
 // The hook itself, against a small host that keeps messages and a change log.
 function conversation(t, { live = true } = {}) {
-    const runtime = createHookRuntime(), stub = () => {}, calls = [], timers = new Set();
+    const runtime = createHookRuntime(), stub = () => {}, calls = [], timers = new Map();
     const channel = { rows: Array.from({ length: 120 }, (_, i) => row(i + 1)), log: [], fail: false };
     let waiting, queued = [], checks = 0;
     const change = (number, next) => {
@@ -289,7 +289,7 @@ function conversation(t, { live = true } = {}) {
     };
     const { useHistory } = createLoader({ host, globals: {
         document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
-        setTimeout: run => { timers.add(run); return run; }, clearTimeout: run => timers.delete(run)
+        setTimeout: (run, ms) => { timers.set(run, ms); return run; }, clearTimeout: run => timers.delete(run)
     } })("history.ts", "useHistory");
     const room = {
         address, session: { visit: "visit", memberId: alice, check: () => { checks++; }, disconnect: stub }, liveKey: "key",
@@ -307,7 +307,7 @@ function conversation(t, { live = true } = {}) {
         calls, channel, change, notify, settle, room, timers, checks: () => checks,
         ids: view => Array.from(view.messages, message => message.id),
         async poll() {
-            const due = [...timers];
+            const due = [...timers.keys()];
             timers.clear();
             for (const run of due) run();
             return settle();
@@ -370,22 +370,27 @@ test("a reply shows that its parent was deleted elsewhere", async t => {
     assert.equal(view.messages.find(message => message.id === "msg-90").parentDeleted, true);
 });
 
-test("nothing polls while changes are announced, and polling takes over when they are not", async t => {
+test("one read a minute while changes are announced, and polling takes over when they are not", async t => {
     const chat = conversation(t);
+    const waits = () => [...chat.timers.values()];
     await chat.settle();
-    assert.equal(chat.timers.size, 1);
+    assert.deepEqual(waits(), [4000]);
     chat.notify("refresh");
     await chat.settle();
-    assert.equal(chat.timers.size, 0);
+    assert.deepEqual(waits(), [60_000]);
     const reads = chat.calls.length;
     chat.notify("idle");
     await chat.settle();
     assert.equal(chat.calls.length, reads);
+    // A change that nobody announced still arrives.
+    chat.change(118);
+    assert.equal(chat.ids(await chat.poll()).includes("msg-118"), false);
+    assert.deepEqual(waits(), [60_000]);
 
     chat.notify("offline");
     await chat.settle();
-    assert.equal(chat.calls.length, reads + 1);
-    assert.equal(chat.timers.size, 1);
+    assert.equal(chat.calls.length, reads + 2);
+    assert.deepEqual(waits(), [4000]);
     chat.change(119);
     assert.equal(chat.ids(await chat.poll()).includes("msg-119"), false);
 
