@@ -1,10 +1,13 @@
 // What a signed-in feature file gets from desktopMembership.ts, and the helpers
 // feature files share. To add a feature:
-// 1. Create membership<Name>.ts with its table of RequestRules and a
+// 1. Create membership<Name>.ts with its requestTable and a
 //    create<Name>(session: FeatureSession) that returns its operations.
-// 2. Add the table to memberRequests in membershipRequests.ts.
+// 2. Add the table to memberRequests in membershipRequests.ts. Leave
+//    chatClientRequests alone unless chat.ts itself builds the request.
 // 3. Create it beside the others in session() in desktopMembership.ts, add the
 //    calls that native.ts needs, and export those from native.ts.
+// 4. Add an example of each request to test/membershipRequestCases.mjs. The
+//    tests derive the refused variants from it.
 // Import siblings as "./name" only. The core adds the bearer, the origin and
 // the timeout, so a feature must never ask for them.
 import type { MembershipStatus } from "./desktopMembership";
@@ -38,6 +41,12 @@ export type FeatureSession = {
     // session has no usable bearer.
     send: (request: FeatureRequest) => Promise<unknown> | undefined;
 };
+
+// Frozen here, not in membershipRequests.ts, because feature files load first
+// and could otherwise add a rule to another feature's table.
+export function requestTable(...rules: RequestRule[]): readonly RequestRule[] {
+    return Object.freeze(rules.map(rule => Object.freeze(rule)));
+}
 
 // One exact path below /v1/communities/{id}. Queries and extra segments fail.
 export function route(method: RequestRule["method"], suffix: string, validBody: (body: unknown) => boolean): RequestRule {

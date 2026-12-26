@@ -65,13 +65,63 @@ The private gateway has the same strict decoder boundary in `Intercord.Gateway.V
 
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
-The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. An authenticated lease can be exchanged at `/voice/grant` for a short-lived Ed25519-signed room grant addressed to `intercord-sfu`. The grant expires with its lease and contains no member bearer, lease token or host admission secret.
+The gateway exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Both admission and renewal send the worker one `voice_admit` command. It checks the exact active membership generation, timeout, channel kind, visibility and permission bits in one transaction and answers with that generation. The gateway never combines two worker replies. Each lease is bound to the bearer session, community, member generation, channel and requested seat. It expires after one minute, or with the member session if that is sooner. A renewal that finds another member or generation ends the lease.
+
+An authenticated lease can be exchanged at `/voice/grant` for a short-lived Ed25519-signed room grant addressed to `intercord-sfu`. The grant expires with its lease and contains no member bearer, session digest, lease token or host admission secret.
+
+### Room grant
+
+A grant is `icvg2.<payload>.<signature>`. The payload is unpadded base64url of one JSON object with sorted keys and no whitespace. The Ed25519 signature, also unpadded base64url, covers the ASCII bytes `icvg2.<payload>`, not the decoded JSON. The payload has exactly these claims, and the verifier rejects any other set, an empty origin or community, and any payload that does not encode back to the same bytes, such as one with a duplicate key. The earlier `icvg1` format had no generation, session or seat ID and is no longer accepted.
+
+| Claim | Meaning |
+| --- | --- |
+| `version`, `audience` | `2` and `intercord-sfu` |
+| `origin`, `community`, `channel_id`, `seat` | The one room and the `listen` or `publish` seat |
+| `member`, `generation` | The host-local member ID and the exact membership generation the worker authorized |
+| `session` | A keyed digest that is the same for every seat of one member session. It is derived from the host admission key, so it reveals neither the bearer nor its digest, and the gateway accepts it nowhere |
+| `seat_id` | A random 128-bit ID for the lease. It stays the same when the lease is renewed |
+| `issued_at`, `expires_at` | Unix milliseconds, at most one minute apart |
+
+The SFU must check more than the signature.
+
+- `origin`, `community` and `channel_id` must match the room the client is joining, and `seat` must cover what it wants to do.
+- `issued_at` must not be in the future and `expires_at` must not have passed. There is no allowance for clock differences: the first release runs the SFU on the same host as the gateway, so both read the same clock.
+- The SFU closes the transport at `expires_at` unless a later grant for the same seat has extended it.
+- It accepts no grant until it holds a live cancellation subscription, described below.
+
+An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat never outlives the 15-minute member session that admitted it, so an SFU that remembers used IDs for 15 minutes cannot be made to open one twice.
 
 The gateway derives the signing seed from the host admission key with a separate HMAC domain for each origin and community, so the admission key itself never signs a grant. An SFU pins the matching `Intercord.Gateway.VoiceGrant.public_key/1` value. Replacing the admission key also replaces this key.
 
-The grant does not yet carry the member generation or a session binding, which the contract above requires. Revoking a lease stops new grants but cannot recall one already issued, so it stays valid for up to one minute. Both must be closed with the SFU seat registry before any media service accepts these grants.
+### Cancellation
 
-Any authenticated catalog invalidation synchronously revokes every voice lease in that community before the invalidation is published. This fail-closed boundary covers role, timeout, channel and membership changes until a dedicated SFU seat registry is connected.
+A signed grant cannot be recalled, so the SFU must be told which seats have ended. `Intercord.Gateway.VoiceLeases.subscribe/1` is the interface for that connection. It returns the seat IDs that are live now and then sends one event for each cancellation.
+
+| Cause | Event |
+| --- | --- |
+| Leaving the voice channel | That seat, reason `leave` |
+| Logout or leaving the community | Every seat of the session, reason `session` |
+| Denied renewal | That seat, reason `denied` |
+| Lease or session expiry | That seat, reason `expired`, sent when it expires |
+| Kick, timeout, role, channel, owner or other catalog change | Every seat in the community, reason `authority` |
+
+Each event lists the ended seat IDs with their last expiry. No grant for a listed seat outlives that expiry, so the SFU refuses the ID until then even if the grant has not been presented yet. A community event also ends any seat the SFU holds that is not listed. The event is queued for the subscriber before the gateway answers the request that caused it.
+
+The snapshot rule applies to every subscription, including the first: the SFU refuses any grant whose `issued_at` is at or before the snapshot's `at` and whose seat is not in the snapshot. The gateway reads `at` together with the seats, so a grant that was issued and cancelled before the subscription is always refused.
+
+If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway for any reason does the same, because it can no longer hear cancellations.
+
+Any authenticated catalog invalidation revokes every voice lease in that community before the invalidation is published. The gateway does the same when the worker's answer to a kick, timeout, role, channel, ownership or leave request is lost, because the change may have been committed. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
+
+An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
+
+These parts are still open:
+
+- No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
+- A community event is broader than needed. Joins and forum posts also invalidate the catalog, so they end every voice seat. This must be narrowed to the affected members before real calls use it.
+- A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
+- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
+- A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery
 
