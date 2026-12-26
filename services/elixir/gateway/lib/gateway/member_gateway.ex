@@ -16,20 +16,18 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberHistory,
     MemberProof,
     MemberStore,
-    Retro,
     VoiceGrant,
     VoiceLeases
   }
 
-  @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
   @authority_changes [
-    {"DELETE", @community <> "/membership"},
-    {"POST", @community <> "/ownership/transfer"},
-    {"POST", @community <> "/moderation/timeouts"},
-    {"POST", @community <> "/moderation/kicks"},
-    {"PUT", @community <> "/roles"},
-    {"PUT", @community <> "/channels"}
+    {"DELETE", {:community, "/membership"}},
+    {"POST", {:community, "/ownership/transfer"}},
+    {"POST", {:community, "/moderation/timeouts"}},
+    {"POST", {:community, "/moderation/kicks"}},
+    {"PUT", {:community, "/roles"}},
+    {"PUT", {:community, "/channels"}}
   ]
   @max_revision 9_007_199_254_740_991
   @max_sequence 9_223_372_036_854_775_807
@@ -51,7 +49,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, config} ->
         conn = put_resp_header(conn, "cache-control", "no-store")
 
-        case route(conn, config, conn.method, conn.request_path) do
+        case route(conn, config, conn.method, scoped_path(config, conn.request_path)) do
           {:upgrade, conn, socket_state} ->
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
@@ -77,9 +75,20 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  # The one community this gateway serves comes from its configuration. Its
+  # routes are matched as `{:community, rest}`. Every other path stays a string,
+  # so another community's ID matches no route and never reaches the store.
+  defp scoped_path(config, path) do
+    prefix = "/v1/communities/" <> config.community
+
+    if String.starts_with?(path, prefix),
+      do: {:community, binary_part(path, byte_size(prefix), byte_size(path) - byte_size(prefix))},
+      else: path
+  end
+
   defp route(%{query_string: query} = conn, config, method, path) when query != "" do
     cond do
-      method == "GET" and path == @community <> "/channels/live" ->
+      method == "GET" and path == {:community, "/channels/live"} ->
         route(conn, config, method, path, :cursor)
 
       method == "GET" and forum_list_path?(path) ->
@@ -128,7 +137,7 @@ defmodule Intercord.Gateway.MemberGateway do
     with :ok <- LiveFeed.publish_catalog(config.origin, config.community), do: {:ok, data}
   end
 
-  defp dispatch(conn, config, "GET", @community <> "/channels/live", :cursor) do
+  defp dispatch(conn, config, "GET", {:community, "/channels/live"}, :cursor) do
     with {:ok, session} <- bearer(conn),
          {:ok, cursor} <- LiveSocket.cursor(conn.query_string),
          {:ok, %{"active" => true, "member" => member}} <-
@@ -141,8 +150,8 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "GET", @community <> "/channels/live", :plain),
-    do: dispatch(conn, config, "GET", @community <> "/channels/live", :cursor)
+  defp dispatch(conn, config, "GET", {:community, "/channels/live"}, :plain),
+    do: dispatch(conn, config, "GET", {:community, "/channels/live"}, :cursor)
 
   defp dispatch(conn, config, "GET", @messages, :history),
     do: member_history(conn, config, "general")
@@ -158,9 +167,9 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", path, :forum_list) do
+  defp dispatch(conn, _, "GET", {:community, path}, :forum_list) do
     with [channel] <-
-           Regex.run(~r/\A#{Regex.escape(@community)}\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/, path,
+           Regex.run(~r/\A\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/, path,
              capture: :all_but_first),
          {:ok, session} <- bearer(conn),
          {:ok, fields} <- forum_list_query(conn.query_string, channel),
@@ -182,7 +191,7 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(_, config, "GET", "/.well-known/communities"),
     do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
 
-  defp dispatch(_, config, "GET", @community) do
+  defp dispatch(_, config, "GET", {:community, ""}) do
     with {:ok, policy} <- policy_state(config),
          {:ok, settings} <- settings(config) do
       metadata = %{
@@ -211,7 +220,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/voice/admit") do
+  defp dispatch(conn, config, "POST", {:community, "/voice/admit"}) do
     scope = {config.origin, config.community}
 
     # Reserve before asking. A kick, timeout or logout that finishes while the
@@ -230,7 +239,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/voice/grant") do
+  defp dispatch(conn, config, "POST", {:community, "/voice/grant"}) do
     scope = {config.origin, config.community}
 
     # `now` is read before the lookup, so a grant is never dated after the
@@ -248,7 +257,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/voice/renew") do
+  defp dispatch(conn, config, "POST", {:community, "/voice/renew"}) do
     scope = {config.origin, config.community}
 
     with {:ok, session} <- bearer(conn),
@@ -260,7 +269,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "DELETE", @community <> "/voice/lease") do
+  defp dispatch(conn, config, "DELETE", {:community, "/voice/lease"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
          :ok <- VoiceLeases.revoke({config.origin, config.community}, token, session) do
@@ -272,7 +281,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/membership/resume") do
+  defp dispatch(conn, config, "POST", {:community, "/membership/resume"}) do
     with {:ok, %{"proof" => assertion} = fields} when map_size(fields) == 1 <- body(conn),
          {:ok, proof} <- MemberProof.verify(config, assertion) do
       exchange(config, proof, %{op: "resume"})
@@ -282,7 +291,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/membership/join") do
+  defp dispatch(conn, config, "POST", {:community, "/membership/join"}) do
     with {:ok, %{"admission" => offer, "revision" => revision} = fields}
          when revision in 0..@max_revision <- body(conn),
          {:ok, command} <- join_command(fields, revision),
@@ -295,8 +304,8 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, config, "DELETE", path)
-       when path in [@community <> "/membership/session", @community <> "/membership"] do
-    op = if path == @community <> "/membership", do: "leave", else: "revoke"
+       when path in [{:community, "/membership/session"}, {:community, "/membership"}] do
+    op = if path == {:community, "/membership"}, do: "leave", else: "revoke"
 
     with {:ok, session} <- bearer(conn) do
       result = MemberStore.request(%{op: op, session: session})
@@ -322,7 +331,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/ownership/transfer") do
+  defp dispatch(conn, config, "POST", {:community, "/ownership/transfer"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- transfer_command(fields, session),
@@ -336,7 +345,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "POST", @community <> "/ownership/consent") do
+  defp dispatch(conn, _, "POST", {:community, "/ownership/consent"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- consent_command(fields, session),
@@ -353,7 +362,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", @community <> "/ownership") do
+  defp dispatch(conn, _, "GET", {:community, "/ownership"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"owner" => owner, "revision" => revision, "targets" => targets}}
          when is_binary(owner) and is_integer(revision) and is_list(targets) <-
@@ -368,7 +377,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/moderation/timeouts") do
+  defp dispatch(conn, config, "POST", {:community, "/moderation/timeouts"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- timeout_command(fields, session),
@@ -387,7 +396,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", @community <> "/moderation/kicks") do
+  defp dispatch(conn, config, "POST", {:community, "/moderation/kicks"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- kick_command(fields, session),
@@ -405,7 +414,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", @community <> "/moderation/timeouts") do
+  defp dispatch(conn, _, "GET", {:community, "/moderation/timeouts"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "timeouts", session: session}),
          true <- valid_timeout_state?(response) do
@@ -416,7 +425,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", @community <> "/roles") do
+  defp dispatch(conn, _, "GET", {:community, "/roles"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "roles", session: session}),
          true <- valid_roles_response?(response) do
@@ -427,7 +436,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "PUT", @community <> "/roles") do
+  defp dispatch(conn, config, "PUT", {:community, "/roles"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- roles_command(fields, session),
@@ -441,7 +450,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", @community <> "/channels") do
+  defp dispatch(conn, _, "GET", {:community, "/channels"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, %{"revision" => revision, "channels" => channels} = response} <-
            MemberStore.request(%{op: "channels", session: session}),
@@ -454,7 +463,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "PUT", @community <> "/channels") do
+  defp dispatch(conn, config, "PUT", {:community, "/channels"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- channels_command(fields, session),
@@ -480,7 +489,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", @community <> "/attachments/" <> attachment) do
+  defp dispatch(conn, _, "GET", {:community, "/attachments/" <> attachment}) do
     with true <- Regex.match?(~r/\Aatt-[0-9a-f]{64}\z/, attachment),
          {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "attachment_get", session: session, attachment: attachment}),
@@ -492,7 +501,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, _, "GET", path) do
+  defp dispatch(conn, _, "GET", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
@@ -506,24 +515,28 @@ defmodule Intercord.Gateway.MemberGateway do
         end
 
       nil ->
-        with [channel] <-
-               Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-                 capture: :all_but_first),
-             {:ok, session} <- bearer(conn),
-             {:ok, %{"members" => members, "messages" => messages}} <-
-               MemberStore.request(%{op: "history", channel: channel, session: session}),
-             true <- valid_history?(members, messages) do
-          {:ok, Enum.map(messages, &legacy_message/1)}
-        else
-          {:error, _} = error -> error
-          _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
-        end
+        {:error, 404}
+    end
+  end
+
+  defp dispatch(conn, _, "GET", path) do
+    with [channel] <-
+           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+             capture: :all_but_first),
+         {:ok, session} <- bearer(conn),
+         {:ok, %{"members" => members, "messages" => messages}} <-
+           MemberStore.request(%{op: "history", channel: channel, session: session}),
+         true <- valid_history?(members, messages) do
+      {:ok, Enum.map(messages, &legacy_message/1)}
+    else
+      {:error, _} = error -> error
+      _ -> if channel_path?(path), do: {:error, 503}, else: {:error, 404}
     end
   end
 
   defp dispatch(conn, _, "POST", @messages), do: post_message(conn, "general")
 
-  defp dispatch(conn, _, "POST", @community <> "/attachments") do
+  defp dispatch(conn, _, "POST", {:community, "/attachments"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- attachment_body(conn),
          {:ok, command} <- attachment_upload_command(fields, session),
@@ -536,7 +549,7 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
-  defp dispatch(conn, config, "POST", path) do
+  defp dispatch(conn, config, "POST", {:community, path}) do
     case forum_post_route(path) do
       {:post, channel} ->
         with {:ok, session} <- bearer(conn),
@@ -569,17 +582,21 @@ defmodule Intercord.Gateway.MemberGateway do
         end
 
       :none ->
-        with [channel] <-
-               Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
-                 capture: :all_but_first) do
-          post_message(conn, channel)
-        else
-          _ -> {:error, 404}
-        end
+        {:error, 404}
     end
   end
 
-  defp dispatch(conn, config, "PATCH", path) do
+  defp dispatch(conn, _, "POST", path) do
+    with [channel] <-
+           Regex.run(~r/\A\/v1\/channels\/([A-Za-z0-9_-]{1,128})\/messages\z/, path,
+             capture: :all_but_first) do
+      post_message(conn, channel)
+    else
+      _ -> {:error, 404}
+    end
+  end
+
+  defp dispatch(conn, config, "PATCH", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
@@ -652,15 +669,15 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp next_cursor(_, _, _), do: {:error, 503}
 
-  defp channel_path?(path),
+  defp channel_path?(path) when is_binary(path),
     do: Regex.match?(~r/\A\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages\z/, path)
 
-  defp forum_list_path?(path),
-    do:
-      Regex.match?(
-        ~r/\A#{Regex.escape(@community)}\/forums\/[A-Za-z0-9_-]{1,128}\/threads\z/,
-        path
-      )
+  defp channel_path?(_), do: false
+
+  defp forum_list_path?({:community, path}),
+    do: Regex.match?(~r/\A\/forums\/[A-Za-z0-9_-]{1,128}\/threads\z/, path)
+
+  defp forum_list_path?(_), do: false
 
   defp directory_members(_session, %{"members" => members}) when is_list(members) do
     if Enum.all?(members, &MemberProof.member?/1), do: {:ok, {members, []}}, else: {:error, 503}
@@ -1157,7 +1174,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp forum_post_route(path) do
     case Regex.run(
-           ~r/\A#{Regex.escape(@community)}\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/,
+           ~r/\A\/forums\/([A-Za-z0-9_-]{1,128})\/threads\z/,
            path,
            capture: :all_but_first
          ) do
@@ -1174,7 +1191,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp forum_thread_id(path) do
     case Regex.run(
-           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\z/,
+           ~r/\A\/threads\/(thread-[1-9][0-9]{0,18})\z/,
            path,
            capture: :all_but_first
          ) do
@@ -1185,7 +1202,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp forum_reply_thread_id(path) do
     case Regex.run(
-           ~r/\A#{Regex.escape(@community)}\/threads\/(thread-[1-9][0-9]{0,18})\/messages\z/,
+           ~r/\A\/threads\/(thread-[1-9][0-9]{0,18})\/messages\z/,
            path,
            capture: :all_but_first
          ) do
