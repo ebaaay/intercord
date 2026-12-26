@@ -180,7 +180,7 @@ Media uses one configured UDP address, which must be private or loopback. The SF
 
 | What | Limit |
 | --- | --- |
-| Seats | 128, configurable up to 1,024 |
+| Seats | 64, configurable up to 1,024. Every seat costs time for every speaker in its room, so measure first. See the README of the service |
 | Rooms with a seat | 32, configurable up to 1,024 |
 | Seats in one room | 64, and at most 16 of them publish. The 64 can be lowered |
 | Seats of one member in one community | 1, configurable up to 8. A member has one voice seat, and the gateway closes the old one before it opens a new one |
