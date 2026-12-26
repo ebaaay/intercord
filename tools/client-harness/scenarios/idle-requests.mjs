@@ -37,11 +37,15 @@ export async function run({client, operators: [operator], openSecond}) {
   await quiet("doing nothing", idle, ["desktop"]);
   await quiet("after a lost connection", disturbed, ["desktop"], drop);
   await quiet("after its tab was hidden and shown", disturbed, ["desktop"], async () => {
+    const sent = () => operator.received.filter(({via}) => via === "desktop").length;
+    const before = sent();
     await client.setHidden(true);
-    const hidden = operator.received.length;
-    await sleep(2000);
-    assert.equal(operator.received.length, hidden, "A hidden client must send nothing");
+    // A new message is the reason to read that a hidden client must leave for later.
+    await operator.post("general", "Posted while the tab was hidden");
+    await sleep(3000);
+    assert.equal(sent(), before, "A hidden client must send nothing");
     await client.setHidden(false);
+    await client.row("Posted while the tab was hidden").waitFor();
   });
 
   const second = await openSecond();
