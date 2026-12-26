@@ -126,12 +126,11 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert renewed["lease"] == response["lease"]
     assert renewed["expires_at"] >= response["expires_at"]
 
-    assert
-      delete(
-        auth(token),
-        @community <> "/voice/lease",
-        Jason.encode!(%{lease: response["lease"]})
-      ).status == 204
+    assert delete(
+             auth(token),
+             @community <> "/voice/lease",
+             Jason.encode!(%{lease: response["lease"]})
+           ).status == 204
   end
 
   test "attachment routes pass the documented payload size through both boundaries" do
