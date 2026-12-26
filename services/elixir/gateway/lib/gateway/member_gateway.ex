@@ -16,7 +16,8 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberHistory,
     MemberProof,
     MemberStore,
-    Retro
+    Retro,
+    VoiceLeases
   }
 
   @community "/v1/communities/" <> Retro.id()
@@ -189,6 +190,56 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, config, "POST", @community <> "/voice/admit") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"channel_id" => channel, "seat" => seat} = fields} when map_size(fields) == 2 <- body(conn),
+         true <- valid_voice_id?(channel) and seat in ["listen", "publish"],
+         {:ok, %{"active" => true, "member" => member}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, %{"revision" => revision, "channels" => channels}} <-
+           MemberStore.request(%{op: "channels", session: session}),
+         true <- valid_channels_response?(revision, channels),
+         true <- voice_allowed?(channels, channel, seat),
+         {:ok, lease} <- VoiceLeases.admit({config.origin, config.community}, session, member, channel, seat) do
+      {:ok, voice_lease_response(lease)}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
+  defp dispatch(conn, config, "POST", @community <> "/voice/renew") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
+         {:ok, lease} <- VoiceLeases.lookup({config.origin, config.community}, token, session),
+         {:ok, %{"active" => true, "member" => member}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         true <- member == lease.member,
+         {:ok, %{"revision" => revision, "channels" => channels}} <-
+           MemberStore.request(%{op: "channels", session: session}),
+         true <- valid_channels_response?(revision, channels),
+         true <- voice_allowed?(channels, lease.channel, lease.seat),
+         {:ok, renewed} <- VoiceLeases.renew({config.origin, config.community}, token, session) do
+      {:ok, voice_lease_response(renewed)}
+    else
+      {:error, :expired} -> {:error, 403}
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
+  defp dispatch(conn, config, "DELETE", @community <> "/voice/lease") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
+         :ok <- VoiceLeases.revoke({config.origin, config.community}, token, session) do
+      {:ok, :empty}
+    else
+      {:error, :unauthorized} -> {:error, 403}
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
   defp dispatch(conn, config, "POST", @community <> "/membership/resume") do
     with {:ok, %{"proof" => assertion} = fields} when map_size(fields) == 1 <- body(conn),
          {:ok, proof} <- MemberProof.verify(config, assertion) do
@@ -218,6 +269,7 @@ defmodule Intercord.Gateway.MemberGateway do
     with {:ok, session} <- bearer(conn),
          {:ok, response} when map_size(response) == 0 <-
            MemberStore.request(%{op: op, session: session}) do
+      :ok = VoiceLeases.revoke_session({config.origin, config.community}, session)
       if op == "leave", do: LiveFeed.publish_catalog(config.origin, config.community)
       {:ok, :empty}
     else
@@ -1528,6 +1580,30 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp valid_catalog_channel?(_, _), do: false
+
+  defp valid_voice_id?(value) when is_binary(value),
+    do: Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)
+
+  defp valid_voice_id?(_), do: false
+
+  defp voice_allowed?(channels, channel, seat) when is_list(channels) do
+    case Enum.find(channels, &(&1["id"] == channel and &1["type"] == "voice")) do
+      %{} = entry ->
+        case seat do
+          "listen" -> entry["canConnect"] == true
+          "publish" -> entry["canSpeak"] == true
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp voice_allowed?(_, _, _), do: false
+
+  defp voice_lease_response(%{token: token, channel: channel, seat: seat, expires_at: expires_at}),
+    do: %{version: 1, lease: token, channel_id: channel, seat: seat, expires_at: expires_at}
 
   # Forum directory rows must carry explicit worker-derived write and
   # moderation capabilities. A missing boolean is malformed, not permission

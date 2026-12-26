@@ -59,6 +59,8 @@ The shared `@intercord/protocol/voice` package provides the first versioned deco
 
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
+The gateway now exposes a private admission lease boundary at `/v1/communities/{id}/voice/admit`, `/voice/renew` and `/voice/lease`. Each lease is bound to the bearer session, community, channel and requested seat, expires after one minute, and is rechecked against current channel capabilities on renewal. These routes issue no media endpoint or SFU credential yet.
+
 ## Failure and recovery
 
 The client treats a denied admission, expired lease, revoked session, removed channel or lost SFU seat as a closed room. It stops local capture, closes the peer connection, discards the grant and requires fresh admission after reconnect. It never falls back to direct peer-to-peer media.

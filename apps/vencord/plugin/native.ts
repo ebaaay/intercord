@@ -6,7 +6,7 @@ import WebSocket from "ws";
 
 import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { identify } from "./desktopIdentity";
-import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender } from "./desktopMembership";
+import { createDesktopMembership, type MemberLiveHandlers, type MemberLiveSocket, type Sender, type VoiceLease } from "./desktopMembership";
 import { identityLab, type TestRoute } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
@@ -291,6 +291,37 @@ export async function applyTimeout(event: Event, visit: string, target: string, 
         throw new Error("Invalid member timeout request");
     }
     return membership.applyTimeout(event.sender, visit, target, durationSeconds, requestId);
+}
+
+export async function voiceAdmit(event: Event, visit: string, channelId: string, seat: "listen" | "publish") {
+    if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        typeof channelId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channelId) ||
+        (seat !== "listen" && seat !== "publish")) {
+        throw new Error("Invalid voice admission request");
+    }
+    return membership.voiceAdmit(event.sender, visit, channelId, seat);
+}
+
+export async function voiceRenew(event: Event, visit: string, lease: VoiceLease) {
+    if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        !record(lease) || typeof lease.lease !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) {
+        throw new Error("Invalid voice lease");
+    }
+    return membership.voiceRenew(event.sender, visit, lease);
+}
+
+export async function voiceLeave(event: Event, visit: string, lease: VoiceLease) {
+    if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
+        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
+        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
+        !record(lease) || typeof lease.lease !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) {
+        throw new Error("Invalid voice lease");
+    }
+    return membership.voiceLeave(event.sender, visit, lease);
 }
 
 export async function consentOwnership(event: Event, visit: string, origin: string, id: string) {
