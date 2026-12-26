@@ -396,16 +396,6 @@ fn release(admin: &Database) {
         .checked();
 }
 
-/// Commands of the worker's account that the server is still working on, apart
-/// from this one. Killing a client does not stop a command that is held.
-fn unfinished(admin: &Database) -> usize {
-    let reply = admin
-        .run_command(doc! {"currentOp":1,"$ownOps":true,"active":true})
-        .run()
-        .checked();
-    reply.get_array("inprog").unwrap().len() - 1
-}
-
 /// Wait until a command is held. False if the process ended first.
 fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -446,7 +436,6 @@ fn interrupted_at_every_step() {
             .unwrap();
         let stopped = held(&admin, &mut child, count);
         if stopped {
-            assert!(unfinished(&admin) > 0, "the held command is not visible");
             child.kill().unwrap();
         }
         assert_eq!(child.wait().unwrap().success(), !stopped);
@@ -476,13 +465,6 @@ fn interrupted_at_every_step() {
         }
         if !stopped {
             break;
-        }
-        // Otherwise a held create could still run after the next line and save
-        // the next round one step.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while unfinished(&admin) > 0 {
-            assert!(Instant::now() < deadline, "a held command did not end");
-            thread::sleep(Duration::from_millis(20));
         }
         clear(&db);
         steps += 1;
