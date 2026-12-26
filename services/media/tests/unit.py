@@ -77,7 +77,8 @@ attempt("lower its OOM score", lambda: write_text("/proc/self/oom_score_adj", "0
 attempt("change the kernel", lambda: write_text("/proc/sys/kernel/domainname", "x"))
 attempt("read the kernel", lambda: open("/proc/meminfo").read())
 attempt("read process 1", lambda: open("/proc/1/cmdline").read())
-attempt("list /sys", lambda: os.listdir("/sys/class"))
+for name in os.listdir("/sys"):
+    attempt("list /sys/" + name, lambda: os.listdir("/sys/" + name))
 if report["uid"] != 0:
     report["oom"] = open("/proc/self/oom_score_adj").read().strip()
     names = os.listdir("/proc")
@@ -237,7 +238,7 @@ def check_sandbox():
     outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
     print("outside:", outside)
     for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
-                 "list /var", "list /home", "list /sys", "read the kernel",
+                 "list /var", "list /home", "list /sys/class", "read the kernel",
                  "read process 1", "lower its OOM score", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
         assert name in outside["done"], name
     drop_in = SYSTEM / "intercord-media@.service.d"
