@@ -1,6 +1,7 @@
 name: Plugin types
 
-# Checks the plugin against the Vencord commit pinned in tools/plugin-types/check.mjs.
+# Checks the plugin against the Vencord commit pinned in tools/plugin-types/vencord.mjs,
+# and builds a test client with it.
 # Nothing is cached, so a pull request cannot leave files behind for a later run.
 on:
   workflow_dispatch:
@@ -8,6 +9,7 @@ on:
     paths: &paths
       - .github/workflows/plugin-types.yml
       - tools/plugin-types/**
+      - tools/test-client/**
       - apps/vencord/plugin/**
       - apps/vencord/package.json
       - package.json
@@ -39,3 +41,5 @@ jobs:
       - run: npm run typecheck:plugin
       - name: Check that mistakes are still reported
         run: node --test tools/plugin-types/*.test.mjs
+      - name: Build a test client and check that ordinary builds have no sign-in service
+        run: node --test tools/test-client/*.test.mjs

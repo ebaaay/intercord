@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.ChatController do
   use Phoenix.Controller, formats: [:json]
 
-  alias Intercord.Gateway.{DiscordGuild, DiscordHistory, LabStore, LiveSocket, Retro}
+  alias Intercord.Gateway.{DiscordGuild, DiscordHistory, LabStore, LiveSocket, RequestBody, Retro}
 
   @retro_id Retro.id()
   @max_bytes 16_384
@@ -214,10 +214,10 @@ defmodule Intercord.Gateway.ChatController do
   defp payload(conn, operation) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case read_body(conn, length: @max_bytes, read_length: @max_bytes) do
-        {:ok, data, conn} when byte_size(data) <= @max_bytes -> decode(conn, data, operation)
-        {:error, _} -> {:error, :bad_request}
-        _ -> {:error, 413}
+      case RequestBody.read(conn, @max_bytes) do
+        {:ok, data} -> decode(conn, data, operation)
+        :error -> {:error, :bad_request}
+        :too_large -> {:error, 413}
       end
     else
       _ -> {:error, :unsupported_media_type}
@@ -229,7 +229,7 @@ defmodule Intercord.Gateway.ChatController do
          true <- is_binary(content) and valid_fields?(operation, fields),
          true <- String.trim(content) != "" and length(String.to_charlist(content)) <= 2000,
          false <- Regex.match?(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, content) do
-      {:ok, conn, fields}
+      {:ok, RequestBody.finish(conn), fields}
     else
       {:error, _} -> {:error, :bad_request}
       _ -> {:error, 422}
@@ -251,6 +251,10 @@ defmodule Intercord.Gateway.ChatController do
 
   defp error(conn, status) do
     code = Plug.Conn.Status.code(status)
-    conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
+
+    conn
+    |> RequestBody.finish()
+    |> put_status(code)
+    |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
   end
 end

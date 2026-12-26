@@ -258,6 +258,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             refresh, !!failedNonce
         ).catch(error => {
             session?.check();
+            // The host refused this post, so the directory's permissions are out of
+            // date. Read them now instead of offering Retry until the next poll.
+            // Only the message of an error survives desktop IPC.
+            if (session && error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message)) refreshDirectory.current();
             throw error;
         });
     }
