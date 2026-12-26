@@ -85,6 +85,7 @@ async function client(native, slot, expectedMember) {
         return {
             memberId, directory, close,
             // The live socket says only that something changed. Read again until it has arrived.
+            // An open socket stays silent for 20 seconds, so within 10 only an event can wake this.
             async watch(arrived) {
                 const key = randomUUID();
                 const deadline = Date.now() + 10_000;
