@@ -53,6 +53,9 @@ async function submitted(req, issuer, name) {
 const codeField = '<label>One-time code <input name="handle" autocomplete="off" ' +
     'spellcheck="false" required minlength="43" maxlength="43"></label>';
 const codeAdvice = "<p>Only enter the one-time code from your own device. It expires two minutes after you start sign-in.</p>";
+// Someone else may have used this browser first. Say so wherever the person
+// would otherwise continue with a code they did not type.
+const codeEntered = action => "<p>A code was already entered in this browser. If you did not enter it, " + action + ".</p>";
 // With several destinations nothing is chosen until a code names one. Never
 // list the communities here.
 const enterCode = "<h1>Sign in with Intercord ID</h1>" + codeAdvice +
@@ -145,13 +148,14 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             // This browser already supplied the code. It is usable until reviewed.
             const known = entry.handle && core.locate(entry.handle) === entry.destination;
             return "<h1>Pair your Intercord app</h1><p>Signed in as <bdi>" + escape(entry.person.displayName) + "</bdi>.</p>" +
-                requested + (known ? "" : codeAdvice) + '<form method="post" action="/pair">' +
+                requested + (known ? codeEntered("sign out of Intercord ID") : codeAdvice) + '<form method="post" action="/pair">' +
                 (known ? '<input type="hidden" name="handle" value="' + entry.handle + '">' : codeField) +
                 "<button>Review community</button></form>" +
+                (sole ? "" : "<p>This sign-in is only for this community. To join another one, sign out first.</p>") +
                 form("/sign-out", entry.csrf, "Sign out of Intercord ID");
         }
         if (entry.phase) return "<h1>Waiting for Discord</h1>" + form("/sign-out", entry.csrf, "Cancel sign-in");
-        return "<h1>Sign in with Intercord ID</h1>" + requested +
+        return "<h1>Sign in with Intercord ID</h1>" + requested + (entry.handle ? codeEntered("cancel") : "") +
             "<p>Discord shares your basic profile with Intercord ID. Your Discord user ID is the canonical public identity; " +
             "this community binds it to a community-local membership key, and we show your username here so you can check the account. " +
             "Signing in does not join you or share your Discord credentials.</p>" +

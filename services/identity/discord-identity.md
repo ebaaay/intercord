@@ -16,10 +16,10 @@ The native attempt expires 120 seconds after it starts. The browser sign-in atte
 
 One process can serve up to 16 destinations. A destination is an operator origin plus a community ID. The project runs this service. Operators never run it and never receive a Discord token or credential.
 
-With one destination, the browser flow above is unchanged. With two or more, `/pair` first asks for the one-time code from the app. The code chooses the destination, and the page names that community, domain, operator and community ID before the person can continue to Discord. After Discord, the page asks the person to review and approve that same community. `/pair` never lists the configured communities.
+With one destination, the browser flow above is unchanged. With two or more, `/pair` first asks for the one-time code from the app. The code chooses the destination, and the page names that community, domain, operator and community ID before the person can continue to Discord. After Discord, the page asks the person to review and approve that same community. Both pages say that a code was already entered in this browser and how to stop if someone else entered it. `/pair` never lists the configured communities.
 
-- **Unknown destination.** `/v1/native/attempts` returns the same `403` as for a malformed request. Without a live code for a listed destination, a browser cannot start Discord sign-in.
-- **Crossed destinations.** A code, browser session, approval, OAuth state or verifier from one destination is refused for any other. To use another community, sign out first or enter its code before continuing to Discord.
+- **Unknown destination.** `/v1/native/attempts` returns `403` with the same body as for a well-formed request with an invalid origin or community ID. Invalid JSON and duplicate keys get `400`. Without a live code for a listed destination, a browser cannot start Discord sign-in.
+- **Crossed destinations.** A code, browser session, approval, OAuth state or verifier from one destination is refused for any other. To use another community, sign out first, or enter its code before Discord returns. Entering another code ends the earlier sign-in. After Discord, a crossed code gets only `Sign-in unavailable.`, and the signed-in page says to sign out first.
 - **Proofs.** Each names one `aud` and `community_id`. The host must refuse any other, and the gateway does.
 - **Limits.** Each destination has room for 64 native attempts and 64 browser sessions, so a full one does not use the others' share. The whole service holds at most 1,024 of each. The 64-connection limit is shared by all destinations. The service has no per-client rate limit, so the ingress must provide one.
 

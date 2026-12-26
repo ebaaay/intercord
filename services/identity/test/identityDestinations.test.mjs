@@ -125,12 +125,16 @@ test("destinations: one Discord account gets unrelated member IDs, and every pag
         const named = page => assert.ok(facts.every(fact => page.body.includes(fact)) &&
             ![names.get(other), other.origin, other.communityId].some(fact => page.body.includes(fact)));
         named(b.first);
+        const entered = "A code was already entered in this browser. If you did not enter it, ";
+        assert.ok(b.first.body.includes(entered + "cancel.") && b.first.body.includes(">Cancel</button>"));
         // Discord learns the ID service and nothing about the community.
         assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, a.handle]
             .some(fact => decodeURIComponent(b.location).includes(fact))));
         assert.equal((await b.page(b.path)).location, "/pair");
         const account = await b.page("/pair");
         named(account);
+        assert.ok(account.body.includes(entered + "sign out of Intercord ID.") && account.body.includes(">Sign out of Intercord ID</button>"));
+        assert.ok(account.body.includes("To join another one, sign out first."));
         // The person already entered this code, so they only confirm it.
         assert.ok(account.body.includes("@alice") && account.body.includes('type="hidden" name="handle" value="' + a.handle + '"'));
         const { review, result, claims } = await s.finish(b, a);
@@ -140,7 +144,8 @@ test("destinations: one Discord account gets unrelated member IDs, and every pag
         assert.ok(claims.sub === result.member_id && claims.discord_id === aliceId);
         assert.ok(accepts(mine, result.proof, s.publicKey) && !accepts(other, result.proof, s.publicKey));
         assert.ok(!JSON.stringify([result, claims]).includes(other.origin) && !JSON.stringify([result, claims]).includes(other.communityId));
-        assert.ok(!(await b.page("/pair")).body.includes(a.handle));
+        const spent = await b.page("/pair");
+        assert.ok(!spent.body.includes(a.handle) && !spent.body.includes(entered) && spent.body.includes("from your own device"));
         seen.push(result.member_id);
     }
     assert.equal(seen[0], recorded.alice);
@@ -205,6 +210,27 @@ test("destinations: an OAuth state or code from one destination cannot finish th
     assert.ok(page.body.includes(chess.origin) && !page.body.includes(retro.origin));
     await failed(old, old.path);
     assert.equal(s.peer.stats.grant, 1);
+});
+
+test("destinations: switching communities ends the first sign-in, even with its old cookie or a running exchange", { timeout: 10_000 }, async t => {
+    const s = await run(t, listed(retro, chess));
+    const [a, b] = [await s.begin(retro), await s.begin(chess)];
+    const member = browser(s.client);
+    const first = await s.enter(member, a.handle);
+    const old = { cookie: beginCookie + "=" + member.jar.get(beginCookie) };
+    assert.equal((await member.page("/pair", { handle: b.handle })).status, 303);
+    assert.ok(!(await member.page("/pair", undefined, old)).body.includes(retro.origin));
+    assert.equal((await member.page("/sign-in", { nonce: first.nonce }, old)).status, 403);
+
+    s.peer.control.mode = "hold";
+    const other = await s.prompt(a.handle, "alice");
+    const exchange = other.page(other.path);
+    await s.peer.waiting.promise;
+    assert.equal((await other.page("/pair", { handle: b.handle })).status, 303);
+    s.peer.hold.resolve();
+    assert.equal((await exchange).location, "/failed");
+    assert.ok(!other.jar.has(identityCookie) && (await other.page("/pair")).body.includes(chess.origin));
+    assert.equal((await a.redeem()).body, '{"state":"pending"}');
 });
 
 test("destinations: an unknown destination is refused before Discord and the list stays private", async t => {
