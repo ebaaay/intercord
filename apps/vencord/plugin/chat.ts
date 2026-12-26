@@ -496,12 +496,15 @@ export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
 export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
+// No answer, or one that says to try later. It decides nothing.
+export class UnavailableResponse extends Error {}
 
 // Only what identifies the host and the member. The owner can edit the name,
 // branding and join policy, so those come from the latest verified metadata.
 type MemberPin = {
     domain: string; origin: string; id: string; memberId: string;
     current: () => boolean; invalidate: () => void;
+    trusts: (issuer: string | undefined) => boolean;
 };
 
 export interface Connection {
@@ -568,7 +571,7 @@ export function createChat(connect: (address: string) => Connection) {
 
     function matchesPin(info: CommunityInfo, member: MemberPin) {
         return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
-            info.membership !== undefined;
+            info.membership !== undefined && member.trusts(info.signIn?.issuer);
     }
 
     async function readMemberInfo(key: string, connection: Connection, member: MemberPin, order: DirectoryOrder, revision: number) {

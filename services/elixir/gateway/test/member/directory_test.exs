@@ -361,7 +361,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
              "id" => id(),
              "name" => "Retro Games",
              "branding" => %{"version" => 1},
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true},
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
            }
   end
 
@@ -386,7 +387,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
                "description" => "Stored description",
                "icon" => "https://intercord.test/icon.png"
              },
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true},
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
            }
   end
 

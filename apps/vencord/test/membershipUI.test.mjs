@@ -100,6 +100,18 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         calls, apiCalls, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
+        // The list of names and values above the text, as shown.
+        rows() {
+            const shown = [];
+            function walk(node) {
+                if (Array.isArray(node)) return node.forEach(walk);
+                if (node?.type === "dt") shown.push([node.children[0]]);
+                if (node?.type === "dd") shown.at(-1).push(node.children[0].children[0]);
+                walk(node?.children ?? []);
+            }
+            walk(MembershipPrompt({ screen }));
+            return Object.fromEntries(shown);
+        },
         input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
         action(label, value) {
             const view = MembershipPrompt({ screen });
@@ -408,6 +420,66 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     for (const ui of [closed, failed, ordinary, existing]) ui.close();
 });
 
+test("a public sign-in names the service and says who learns what, in either pairing order", async () => {
+    const issuer = "https://signin.unregisteredzone";
+    for (const direct of [true, false]) {
+        const ui = fixture({ observe: () => ({ ...destination, direct, issuer }), signIn: () => ({ state: "pending" }) });
+        await setImmediate();
+        assert.equal(ui.screen.title, "Sign in with Discord");
+        assert.equal(ui.screen.destination.issuer, issuer);
+        for (const text of [/password at Discord only/, /sign-in service, run by the Intercord project, sees your Discord sign-in/, /operator receives your Discord user ID and a member ID/,
+            /never a Discord password or token/, /can read ordinary messages/, direct ? /confirm before joining/ : /invite code/]) {
+            assert.match(ui.screen.detail, text);
+        }
+        assert.doesNotMatch(ui.screen.detail, /simulated|test/i);
+        assert.deepEqual(ui.rows(), {
+            Community: destination.name, Domain: destination.domain, Operator: destination.origin,
+            "Community ID": destination.id, "Sign-in service": issuer
+        });
+        ui.action(direct ? "Sign in to join" : "Sign in")();
+        await setImmediate();
+        assert.equal(ui.screen.title, "Signing in");
+        assert.match(ui.screen.detail, /before or after you sign in there/);
+        ui.close();
+    }
+});
+
+test("a failed sign-in says what happened and what to do next", async () => {
+    const issuer = "https://signin.unregisteredzone", titles = new Set();
+    for (const [reason, next] of [
+        ["cancelled", /start over/], ["timeout", /new code/], ["unreachable", /internet connection/], ["browser", /default browser/],
+        ["refused", /doesn't say which/], ["unlisted", /operator/], ["account", /sign in to Discord with the account/],
+        ["community", /didn't give a clear reason/], [undefined, /can't tell what/]
+    ]) {
+        const ui = fixture({ observe: () => ({ ...destination, issuer }), signIn: () => ({ state: "failed", reason }) });
+        await setImmediate();
+        ui.action("Sign in to join")();
+        await setImmediate();
+        assert.match(ui.screen.detail, next);
+        assert.doesNotMatch(ui.screen.detail, /destination/);
+        assert.equal(typeof ui.action("Check again"), "function");
+        titles.add(ui.screen.title);
+        ui.close();
+    }
+    assert.equal(titles.size, 9);
+});
+
+test("a community that trusts another sign-in service offers no sign-in and no public fallback", async () => {
+    const { name, domain, origin, id } = destination;
+    let observations = 0;
+    const ui = fixture({ observe: () => ++observations === 1 ? { state: "untrusted", name, domain, origin, id } : { state: "unsupported" } });
+    await setImmediate();
+    assert.equal(ui.screen.title, "Can't sign in here");
+    assert.match(ui.screen.detail, /Update Intercord, or ask the community's operator/);
+    assert.ok(!("Sign-in service" in ui.rows()));
+    for (const label of ["Sign in", "Sign in to join", "Join community"]) assert.equal(ui.action(label), undefined);
+    ui.action("Check again")();
+    await setImmediate();
+    assert.equal(ui.screen.title, "Couldn't verify this community");
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "close", "observe", "close"]);
+    ui.close();
+});
+
 test("verified membership unavailable in this build cannot fall back on retry", async () => {
     const { name, domain, origin, id } = destination;
     const unavailable = { state: "unavailable", name, domain, origin, id };
@@ -415,7 +487,7 @@ test("verified membership unavailable in this build cannot fall back on retry", 
     const ui = fixture({ observe: () => ++observations === 1 ? unavailable : { state: "unsupported" } });
     await setImmediate();
     assert.equal(ui.screen.title, "Membership required");
-    assert.equal(ui.screen.detail, "Member access isn't enabled in this build.");
+    assert.equal(ui.screen.detail, "This build of Intercord has no sign-in service, so you can't sign in to this community.");
     assert.equal(ui.screen.destination, unavailable);
     assert.equal(ui.action("Sign in"), undefined);
     assert.equal(ui.action("Sign in to join"), undefined);

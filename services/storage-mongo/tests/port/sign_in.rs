@@ -1,0 +1,62 @@
+//! The ordinary desktop build against the real gateway and worker, signing in
+//! through the ID service's own startup. sign-in.mjs drives both.
+use super::{phase_at, Fixture, Service, TESTS};
+use crate::fixture::{key, Checked, COMMUNITY};
+use mongodb::{
+    bson::{doc, Document},
+    sync::Database,
+};
+use std::{path::Path, process::Command};
+
+// The ID service refuses .test names, so this community has its own scope.
+const HOST: &str = "https://host.unregisteredzone";
+const ISSUER: &str = "https://signin.unregisteredzone";
+
+fn seed(db: &Database) {
+    for name in [
+        "policies",
+        "community_settings",
+        "chat_counters",
+        "role_config",
+    ] {
+        let rows = db.collection::<Document>(name);
+        let mut row = rows.find_one(doc! {"_id":key()}).run().checked().unwrap();
+        row.insert("_id", doc! {"origin":HOST,"community":COMMUNITY});
+        rows.insert_one(row).run().checked();
+    }
+}
+
+fn count(db: &Database, name: &str) -> u64 {
+    db.collection::<Document>(name)
+        .count_documents(doc! {"_id.origin":HOST,"_id.community":COMMUNITY})
+        .run()
+        .checked()
+}
+
+#[test]
+#[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
+fn ordinary_build() {
+    let host = Fixture::create();
+    let db = host.database();
+    seed(&db);
+    let mut cmd = Command::new("node");
+    cmd.env_clear()
+        .current_dir(&host.dir)
+        .arg(Path::new(TESTS).join("sign-in.mjs"));
+    let mut desktop = Service::start(cmd, &host.dir);
+    desktop.expect("issuer\n", 20);
+
+    // A host that trusts another service gets no sign-in and no member.
+    phase_at(
+        &host,
+        &mut desktop,
+        "refused",
+        HOST,
+        "https://signin.otherzone",
+    );
+    assert_eq!((count(&db, "members"), count(&db, "messages")), (0, 0));
+
+    phase_at(&host, &mut desktop, "members", HOST, ISSUER);
+    assert_eq!((count(&db, "members"), count(&db, "messages")), (2, 3));
+    desktop.finish();
+}

@@ -46,7 +46,16 @@ receives. The
 handler itself because `startIdentity` refuses `.test` names. The
 [identity suite](../identity/test/discordIdentity.test.mjs) covers that entry point.
 
-The test does not exercise Electron or live Discord. Failures report the expected
+`desktop::sign_in::ordinary_build` runs the same way with an ordinary desktop
+build instead of the lab build. The client has only a pinned sign-in service, and
+the ID service runs through `startIdentity`, once with one community and once with
+two. [publicNetwork.mjs](../../apps/vencord/fixtures/publicNetwork.mjs) stands in
+for public DNS and the public certificate roots, outside the plugin. A gateway
+that trusts another issuer is refused before sign-in. Then two members join, read
+and post, one signs out and loses access, and a restarted app signs in again
+without joining again.
+
+Neither test exercises Electron or live Discord. Failures report the expected
 phase without relaying child logs.
 
 Each gateway binds loopback port zero. The test requires Phoenix 1.8.18

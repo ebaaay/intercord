@@ -9,10 +9,12 @@ import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
-import { noMemberRoute } from "./memberRoute";
+import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
+import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
 import { reportLimit } from "./rateLimit";
+import { signInOrigin } from "./signInOrigin";
 import { record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 
@@ -50,9 +52,9 @@ function connect(address: string): Connection {
 }
 
 const chat = createChat(connect);
-// Decided once, when the module loads. An ordinary build does not contain the
-// lab's route.
-const route = lab ? noMemberRoute : identityLab?.route ?? noMemberRoute;
+// Decided once, when the module loads. A lab build never reaches the public
+// route, and an ordinary build does not contain the lab's route.
+const route = lab ? noMemberRoute : identityLab ? identityLab.route : createMemberRoute(signInOrigin, pairingBrowser);
 const membership = createDesktopMembership({ anonymous: chat, connect, ...route });
 
 type Event = { sender: Sender; };

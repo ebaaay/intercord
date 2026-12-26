@@ -1,5 +1,5 @@
 import { parseAttachmentLimits } from "./attachment";
-import { parseAddress, parseBranding, parseDiscovery, parseMetadata, parseVoiceChatCapability } from "./protocol";
+import { parseAddress, parseBranding, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
 
@@ -26,15 +26,9 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         if (!record(metadata.liveDelivery) || metadata.liveDelivery.version !== 1) throw new Error("Unsupported live delivery");
         liveDelivery = { version: 1 };
     }
-    let membership: { version: 1; direct: boolean; } | undefined;
-    if (record(metadata) && "membership" in metadata) {
-        const capability = metadata.membership;
-        if (!record(capability) || capability.version !== 1 || typeof capability.direct !== "boolean" ||
-            Object.keys(capability).length !== 2 || guildSnapshot || messageActions || liveDelivery) {
-            throw new Error("Unsupported membership");
-        }
-        membership = { version: 1, direct: capability.direct };
-    }
+    const membership = parseMembership(metadata);
+    if (membership && (guildSnapshot || messageActions || liveDelivery)) throw new Error("Unsupported membership");
+    const signIn = membership && parseSignIn(metadata);
     let historyPagination: { version: 1; } | undefined;
     if (record(metadata) && "historyPagination" in metadata) {
         const capability = metadata.historyPagination;
@@ -65,7 +59,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         forumPagination = { version: 1 };
     }
     return {
-        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
+        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...forumPagination && { forumPagination },

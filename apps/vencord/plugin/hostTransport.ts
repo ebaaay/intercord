@@ -5,7 +5,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
 
@@ -68,7 +68,7 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
 
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
-        const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
+        const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
@@ -87,7 +87,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                         member && response.statusCode === 413 ? TooLargeResponse :
                             member && response.statusCode === 422 ? InvalidResponse :
                                 member && response.statusCode === 409 ? NonceConflict :
-                                    member && response.statusCode === 400 ? BadRequestResponse : Error;
+                                    member && response.statusCode === 400 ? BadRequestResponse :
+                                        response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }

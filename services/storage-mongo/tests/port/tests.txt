@@ -7,6 +7,7 @@ consent_race::a_repeat_cannot_restore_a_consent_that_is_being_removed
 consent_race::a_repeat_must_match_every_stored_field
 consent_race::a_repeated_consent_writes_nothing
 desktop::forced_cleanup
+desktop::sign_in::ordinary_build
 desktop::two_members
 forum::durable_forum_posts_replies_and_lifecycle
 forum::forum_moderators_with_moderate_members_can_use_restricted_tags_and_lifecycle

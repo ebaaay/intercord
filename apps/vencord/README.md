@@ -26,11 +26,37 @@ Adding a server to the sidebar saves its address without contacting the host. Jo
 
 ## Desktop and web access
 
-Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. No Discord OAuth sign-in is involved.
+Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. Public browsing needs no sign-in. Communities with members use [member sign-in](#member-sign-in).
 
 An active desktop member can choose **Consent to ownership** in the community footer after the authenticated ownership state confirms they are not the current owner. The action requires a second confirmation and records consent only for the current ownership revision. It never transfers ownership. If the revision is stale, consent is denied, or the session is revoked, the client does not retry automatically.
 
 The current owner can choose **Transfer ownership** only when the authenticated ownership read proves that identity and supplies candidate targets. The action requires an explicit recipient selection and confirmation, then re-reads ownership before sending the current revision and host-provided target generation. Duplicate submissions are blocked. Stale, denied, revoked or uncertain responses never retry automatically; a failed confirmation must be closed and ownership checked again before another attempt. Recipients never receive owner controls or candidate lists.
+
+### Member sign-in
+
+A desktop build trusts one sign-in service, run by the Intercord project. Its address is the constant in [signInOrigin.ts](plugin/signInOrigin.ts), set before building. **The project has not chosen the address yet, so ordinary builds have no member sign-in and say so.** No setting, host, metadata or renderer can supply one, and an invalid value counts as none.
+
+1. The client looks up the domain you entered. The community's metadata must name the pinned service as `signIn.issuer`. If it names another or none, the client stops before contacting any sign-in service.
+2. After you agree, a native dialog shows the community's operator and a one-time code. **Copy code and open browser** opens only the pinned service's `/pair` page. The page may ask for the code before or after you sign in with Discord.
+3. If the browser signed in with a different Discord account than the app, a second native dialog shows both user IDs and asks before the community learns anything.
+4. The client passes the signed proof to the community. Joining needs a separate confirmation.
+
+| Who | What they learn |
+| --- | --- |
+| Sign-in service, run by the Intercord project | Your Discord sign-in and basic profile, your IP address, and which community you are signing in to |
+| Community operator | Your Discord user ID, a member ID for that community, your IP address and what you post. Never a Discord password or token |
+
+Connections go to port 443 with ordinary public certificate checks. If any address for a name is private or reserved, the client refuses the name. It connects only to the addresses it checked, follows no redirects, sends no cookies and ignores proxy settings. Replies have a size limit and five seconds.
+
+**Known limit:** on networks that offer only IPv6 with NAT64, hosts and sign-in services without an IPv6 address are refused, because the translated addresses can also stand for private ones.
+
+After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. The community's credential, the pairing verifier and the proof are kept only in the memory of the native process. The one-time code is also shown in the dialog and copied to the clipboard. When pairing ends, the client clears the clipboard if it still holds the code. A clipboard history or an app that quits during pairing can keep it, but the code works once and for two minutes at most.
+
+**Known limit:** you have to sign in through the browser again after 15 minutes, after leaving the community view, after reloading or restarting Discord, and after the community's server restarts. You do not join again. Session renewal and keeping a session while you visit other servers are planned.
+
+The separately staged [membership lab](lab/labRoute.ts) has its own loopback route and cannot use this one. An ordinary build does not contain that route. The older guest lab is different: its branch for `intercord.test` in [native.ts](plugin/native.ts) is part of every build, but switched off. Only `tools/stage-lab.mjs` supplies the address and certificate it needs, and a build staged that way has no member sign-in.
+
+### Vencord Web
 
 Vencord Web has no host configured by default. To enable read-only access, set `webHost` in [webHost.ts](plugin/webHost.ts) to one trusted lowercase DNS name without a scheme, port or path before building. Discovery and all operator requests must use that same host. Web requests omit credentials and reject redirects.
 

@@ -38,7 +38,9 @@ defmodule Intercord.Gateway.Member.Directory do
         id: config.community,
         name: settings["name"],
         branding: settings["branding"],
-        membership: %{version: 1, direct: policy.direct}
+        membership: %{version: 1, direct: policy.direct},
+        # Outside `membership`, whose exact keys older clients check.
+        signIn: %{version: 1, issuer: config.issuer}
       }
 
       metadata =
