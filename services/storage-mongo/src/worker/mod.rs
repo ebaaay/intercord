@@ -59,6 +59,8 @@ enum Failure {
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// A limit on how many may exist. Waiting alone does not help.
+    TooMany,
     Invalid,
     Unavailable,
     Unknown,

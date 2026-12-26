@@ -155,6 +155,7 @@ defmodule Intercord.Gateway.Member.InvitesTest do
           {"not_found", 404},
           {"conflict", 409},
           {"rate_limited", 429},
+          {"too_many", 429},
           {"unauthorized", 401},
           {"unknown", 503}
         ],

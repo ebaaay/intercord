@@ -19,7 +19,9 @@ defmodule Intercord.Gateway.MemberStore do
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
-    "invalid" => 422
+    "invalid" => 422,
+    # Too many exist already, so there is no time to wait for.
+    "too_many" => 429
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)

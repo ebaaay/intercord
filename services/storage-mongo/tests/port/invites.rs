@@ -553,3 +553,299 @@ fn an_operators_own_invite_can_be_seen_and_revoked() {
     );
     port.reject(join(&newcomer('f'), "f", 0, "by hand"), "denied");
 }
+
+/// Hold the next `command` on `collection` and run `middle` meanwhile.
+fn during(
+    fixture: &Fixture,
+    command: &str,
+    collection: &str,
+    port: &mut Port,
+    request: Value,
+    middle: impl FnOnce(),
+) -> Value {
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {"failCommands": [command], "namespace": format!("intercord.{collection}"),
+        "blockConnection": true, "blockTimeMS": 3_000},
+    );
+    let started = Instant::now();
+    let reply = thread::scope(|scope| {
+        let task = scope.spawn(|| port.send(request));
+        thread::sleep(Duration::from_millis(800));
+        middle();
+        assert!(started.elapsed() < Duration::from_millis(2_900), "too late");
+        task.join().unwrap()
+    });
+    assert!(
+        started.elapsed() >= Duration::from_millis(3_000),
+        "not held"
+    );
+    reply
+}
+
+fn permissions(port: &mut Port, seed: &str, inviter: u64, manager: u64) {
+    let now = port.send(json!({"op":"roles","session":hash(seed)}));
+    let mut roles = now["roles"].clone();
+    for role in roles.as_array_mut().unwrap() {
+        if role["id"] == "inviter" {
+            role["permissions"] = json!(inviter.to_string());
+        }
+        if role["id"] == "manager" {
+            role["permissions"] = json!(manager.to_string());
+        }
+    }
+    let reply = port.send(json!({"op":"replace_roles","session":hash(seed),"revision":now["revision"],
+        "roles":roles,"assignments":now["assignments"],"channels":[{"id":"general","overwrites":[]}]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_kick_during_a_new_invite_stops_it() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture);
+    let mut right = another(&fixture);
+    assert_eq!(right.send(proof(OWNER, "o2", None))["active"], true);
+    let reply = during(
+        &fixture,
+        "find",
+        "invites",
+        &mut left,
+        create("inviter", "late", 5, "one"),
+        || {
+            assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
+        },
+    );
+    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert!(ids(&right.send(list("o2"))).is_empty());
+    right.reject(join(INVITER, "back", 2, "late"), "denied");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_kick_during_a_repeat_stops_the_new_code() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture);
+    let mut right = another(&fixture);
+    assert_eq!(right.send(proof(OWNER, "o2", None))["active"], true);
+    made(&mut left, "inviter", "first", 5, "one");
+    let reply = during(
+        &fixture,
+        "delete",
+        "invites",
+        &mut left,
+        create("inviter", "second", 5, "one"),
+        || {
+            assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
+        },
+    );
+    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert!(ids(&right.send(list("o2"))).is_empty());
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_right_lost_in_the_meantime_stops_the_change() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture);
+    let mut right = another(&fixture);
+    assert_eq!(right.send(proof(OWNER, "o2", None))["active"], true);
+    let invite = made(&mut left, "owner", "kept", 5, "one");
+    let reply = during(
+        &fixture,
+        "find",
+        "invites",
+        &mut left,
+        create("inviter", "late", 5, "two"),
+        || {
+            permissions(&mut right, "o2", 0, 1 << 5);
+        },
+    );
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"denied"}),
+        "create, role gone"
+    );
+    let reply = during(
+        &fixture,
+        "find",
+        "invites",
+        &mut left,
+        revoke("manager", &invite, "r"),
+        || {
+            permissions(&mut right, "o2", 1, 0);
+        },
+    );
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"denied"}),
+        "revoke, role gone"
+    );
+    let reply = during(
+        &fixture,
+        "find",
+        "invites",
+        &mut left,
+        create("inviter", "late", 5, "two"),
+        || {
+            assert_eq!(
+                right.send(apply_timeout("o2", INVITER, 1, 600, "t"))["ok"],
+                true
+            );
+        },
+    );
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"unauthorized"}),
+        "create, timed out"
+    );
+    assert_eq!(ids(&right.send(list("o2"))), [invite]);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn two_workers_share_the_limits() {
+    let fixture = Fixture::create();
+    let mut left = start(&fixture);
+    let mut right = another(&fixture);
+    assert_eq!(right.send(proof(INVITER, "i2", None))["active"], true);
+    for n in 0..9 {
+        made(&mut left, "inviter", &format!("c{n}"), 1, &format!("r{n}"));
+    }
+    let reply = during(
+        &fixture,
+        "find",
+        "invites",
+        &mut left,
+        create("inviter", "x", 1, "left"),
+        || {
+            made(&mut right, "i2", "y", 1, "right");
+        },
+    );
+    assert!(rate_limited(&reply).is_some(), "{reply}");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_community_limit_counts_rows_added_by_hand() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let rows = fixture.database().collection::<Document>("invites");
+    let hand = |n: u32, expires: i64| {
+        let mut id = key();
+        id.insert(
+            "digest",
+            Binary {
+                subtype: BinarySubtype::Generic,
+                bytes: Sha256::digest(n.to_be_bytes()).to_vec(),
+            },
+        );
+        rows.insert_one(doc! {"_id":id,"revoked":false,"remaining":3_i32,"expires":expires})
+            .run()
+            .checked();
+    };
+    let now = DateTime::now().timestamp_millis();
+    hand(1000, now - 1);
+    for n in 0..99 {
+        hand(n, now + 3_600_000);
+    }
+    made(&mut port, "owner", "hundredth", 1, "one");
+    port.reject(create("inviter", "x", 1, "two"), "too_many");
+    assert_eq!(
+        rows.count_documents(doc! {}).run().checked(),
+        101,
+        "an operator's old row stays"
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn receipts_name_one_exact_request() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let invite = made(&mut port, "inviter", "a", 5, "one");
+    let mut longer = create("inviter", "b", 5, "one");
+    longer["max_age"] = json!(3_601);
+    port.reject(longer, "conflict");
+    port.reject(create("owner", "b", 5, "one"), "conflict");
+    assert_eq!(port.send(revoke("manager", &invite, "r"))["ok"], true);
+    port.reject(revoke("owner", &invite, "r"), "conflict");
+    made(&mut port, "owner", "open", 5, "open");
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("inviter")}))["ok"],
+        true
+    );
+    assert_eq!(port.send(join(INVITER, "back", 2, "open"))["revision"], 3);
+    permissions(&mut port, "owner", 1, 1 << 5);
+    let now = port.send(json!({"op":"roles","session":hash("owner")}));
+    let reply = port.send(json!({"op":"replace_roles","session":hash("owner"),"revision":now["revision"],"roles":now["roles"],
+        "assignments":[{"member":INVITER,"generation":3,"roleIds":["inviter"]}],"channels":[{"id":"general","overwrites":[]}]}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    port.reject(create("back", "a", 5, "one"), "conflict");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_member_of_two_communities_has_separate_invites() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    assert!(fixture.init(SECOND, "Second").status.success());
+    let policies = fixture.database().collection::<Document>("policies");
+    policies
+        .update_one(
+            doc! {"_id.community":SECOND},
+            doc! {"$unset":{"owner_invite":""}},
+        )
+        .run()
+        .checked();
+    let mut cmd = command(&fixture);
+    cmd.env("INTERCORD_COMMUNITY_ID", SECOND);
+    let mut second = Port::spawn(cmd);
+    // The inviter of the first community owns the second one.
+    assert_eq!(second.send(proof(INVITER, "s", Some(0)))["revision"], 1);
+    let there = made(&mut second, "s", "there", 5, "one");
+    for n in 0..9 {
+        made(&mut second, "s", &format!("t{n}"), 1, &format!("t{n}"));
+    }
+    second.reject(create("s", "x", 1, "x"), "rate_limited");
+    made(&mut port, "inviter", "here", 5, "one");
+    // One of the second community's invites expires. Only that one may clear it.
+    let rows = fixture.database().collection::<Document>("invites");
+    let past = DateTime::now().timestamp_millis() - 1;
+    rows.update_one(
+        doc! {"_id.community":SECOND,"maxUses":1},
+        doc! {"$set":{"expires":past}},
+    )
+    .run()
+    .checked();
+    made(&mut port, "owner", "clean", 5, "two");
+    assert_eq!(
+        rows.count_documents(doc! {"_id.community":SECOND})
+            .run()
+            .checked(),
+        10
+    );
+    assert_eq!(port.send(kick("owner", INVITER, 1, "k"))["ok"], true);
+    assert_eq!(ids(&port.send(list("owner"))).len(), 1);
+    let left = ids(&second.send(list("s")));
+    assert_eq!(left.len(), 9);
+    assert!(left.contains(&there));
+}
+
+/// Leaving before a kick must not be a way around it.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn leaving_ends_the_members_own_invites_too() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    made(&mut port, "inviter", "own", 5, "one");
+    let others = made(&mut port, "owner", "open", 5, "two");
+    let leave = json!({"op":"leave","session":hash("inviter")});
+    assert_eq!(port.send(leave)["ok"], true);
+    port.reject(join(INVITER, "back", 2, "own"), "denied");
+    assert_eq!(
+        ids(&port.send(list("owner"))),
+        std::slice::from_ref(&others)
+    );
+    assert_eq!(port.send(join(INVITER, "back2", 2, "open"))["revision"], 3);
+}

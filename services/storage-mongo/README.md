@@ -335,13 +335,13 @@ Members create, list and revoke invites through the gateway:
 | `GET /invites` | The same members, for the invites that they made. Owner, `ADMINISTRATOR` and `MANAGE_GUILD` (bit 5), for every invite |
 | `POST /invites/revoke` with `id` and `request_id` | As for `GET` |
 
-**Upgrades.** No role holds the two new permissions until the owner grants them, so at first only the owner and administrators can invite. New communities start the same way.
+**Upgrades.** An upgrade changes no role, but a stored role may already hold one of the two bits, because the worker has always accepted any number. Discord's usual `@everyone` includes bit 0, so a community that copied that number lets every member invite from now on. Check the roles before the upgrade. In a community that `--init` made, only the owner and administrators can invite until the owner grants more.
 
 - **The code** is 256 random bits. The gateway returns it once and stores only its SHA-256 digest, so neither the list nor a copy of the database can show it. The list names invites by a separate ID.
 - **Lost replies.** Repeat the exact request with the same `request_id`. The reply names the same invite. If nobody has used it, it gets a new code, and the first one stops working. Otherwise `code` is null, and the code in use keeps working.
-- **Limits.** 100 working invites for each community, 20 for each member, and 10 new ones for each member in 10 minutes. Beyond that the answer is 429 with the time to wait: until the first of the ten is ten minutes old, or until a working invite expires.
+- **Limits.** 100 working invites for each community, 20 for each member, and 10 new ones for each member in 10 minutes. Beyond that the answer is 429. For the last limit it names the time to wait. The other two end only when an invite expires, is used up or is revoked.
 - **Joining** spends one use in the same transaction as the membership. A wrong, expired, used up or revoked code gets the same 403, and there is no route that tells a stranger about a code.
-- **Kicks.** A kick ends the invites that the kicked member made. Any other valid invite still lets them join again, as in Discord. A timeout keeps applying.
+- **Leaving and kicks** end the invites that the member made, so nobody lets themselves back in. Any other valid invite still lets them join again, as in Discord. A timeout keeps applying.
 - **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked.
 
 Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
@@ -352,6 +352,7 @@ Each feature has its own file in [`src/worker`](src/worker). The commands of the
 
 - **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
 - **Access.** `MemberCommand` does not compile without a policy. [Dispatch](src/worker/dispatch.rs) checks the session and then the policy inside the command's transaction, and only then calls the handler. The handler reaches the database through the context that it receives and gets what the policy read as its last argument. Use a policy from [`access.rs`](src/worker/access.rs) or write one next to the feature. `AnyMember` checks no permission, so a test names the commands that use it.
+- **Fence.** A command that writes must also write a row that role changes, kicks and timeouts write, usually with `departure_fence`. Without it, a member can lose a right between the check and the commit and the write still goes through. The access tests cannot see a missing fence. Test it by holding the command while another worker takes the right away, as [`invites.rs`](tests/port/invites.rs) does.
 - **Effects outside the database.** The driver may run a handler again. Set `ctx.after` to end sessions once the transaction has committed.
 - **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.

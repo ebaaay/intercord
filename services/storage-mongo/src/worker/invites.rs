@@ -12,7 +12,7 @@ use super::{
     schema::collection,
     valid_id,
     wire::{request, Digest},
-    Failure, Reply,
+    Failure, Reply, MAX_GENERATION,
 };
 use crate::{Store, StoreError};
 use intercord_storage::{
@@ -150,7 +150,8 @@ impl Stored {
             "id": self.id,
             "inviter": self.inviter,
             "created": self.created,
-            "expires": self.expires,
+            // A row made by hand can hold more than JSON numbers can.
+            "expires": self.expires.min(MAX_GENERATION),
             "remaining": self.remaining,
             "maxUses": self.max_uses
         })
@@ -291,7 +292,8 @@ impl Store<'_> {
         key
     }
 
-    /// A kicked member could otherwise come back with an invite of their own.
+    /// Part of every departure. A member who left or was kicked could otherwise
+    /// come back with an invite of their own.
     pub(super) fn end_invites_of(
         &self,
         session: &mut ClientSession,
@@ -390,22 +392,16 @@ impl MemberCommand for InviteCreate {
         let tenth = store.nth_newest(ctx.session, "audit", recent, MAX_RECENT - 1)?;
         let own = live
             .iter()
-            .filter(|invite| invite.inviter.as_ref() == Some(&actor.member));
-        // How long until the same request would pass, if nothing else changes.
-        // A place among the working invites is free when the next one expires.
-        let next_expiry = |invites: &mut dyn Iterator<Item = &Stored>| {
-            invites.map(|invite| invite.expires - now).min()
-        };
-        let mut waits = vec![tenth.map(|at| at.timestamp_millis() + RECENT_MS - now)];
-        if live.len() >= MAX_LIVE {
-            waits.push(next_expiry(&mut live.iter()));
+            .filter(|invite| invite.inviter.as_ref() == Some(&actor.member))
+            .count();
+        if live.len() >= MAX_LIVE || own >= MAX_LIVE_PER_MEMBER {
+            return Ok(Err(Failure::TooMany));
         }
-        if own.clone().count() >= MAX_LIVE_PER_MEMBER {
-            waits.push(next_expiry(&mut own.clone()));
-        }
-        if let Some(wait) = waits.into_iter().flatten().max() {
+        if let Some(tenth) = tenth {
+            // The limit ends when the tenth newest one is old enough.
+            let wait_ms = tenth.timestamp_millis() + RECENT_MS - now;
             return Ok(Err(Failure::RateLimited(RateLimit {
-                wait_ms: wait.max(1),
+                wait_ms: wait_ms.clamp(1, RECENT_MS),
                 slowmode: false,
             })));
         }
