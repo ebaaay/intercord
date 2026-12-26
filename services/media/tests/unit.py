@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Runs the real systemd unit: unit.py --disposable-machine <program> <directory of samples>
+"""Runs the real systemd unit: unit.py --disposable-machine <directory of samples>
 
+Installs the release program with the commands in README.md, so those have to be complete.
 Needs root and installs files and a group, so it is for a CI machine only.
 `write_samples` in thumbnail.rs makes the samples.
 """
+import grp
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
 import stat
@@ -16,7 +19,8 @@ import sys
 import tempfile
 import time
 
-DEPLOY = pathlib.Path(__file__).resolve().parents[3] / "deploy"
+ROOT = pathlib.Path(__file__).resolve().parents[3]
+README = ROOT / "services/media/README.md"
 SYSTEM = pathlib.Path("/etc/systemd/system")
 LIBRARY = pathlib.Path("/usr/local/lib/intercord")
 SOCKET = "/run/intercord-media.sock"
@@ -134,12 +138,13 @@ def frames(answer):
 
 def ask(image):
     """Returns None if the unit accepted the request and then gave no result."""
-    for _ in range(100):
+    # As in README.md: 10 attempts, 100 milliseconds apart.
+    for _ in range(10):
         out = frames(talk(frame(HEADER) + frame(image)))
         if out:
             break
         # The process of the last request has not left yet, so nobody saw this one.
-        time.sleep(0.05)
+        time.sleep(0.1)
     assert json.loads(out.pop(0)) == READY
     if not out:
         return None
@@ -153,20 +158,18 @@ def ask(image):
     return answer
 
 
-def install(program):
-    run("groupadd", "--system", "--force", "intercord")
-    LIBRARY.mkdir(parents=True, exist_ok=True)
-    shutil.copy(program, LIBRARY / "intercord-media")
-    os.chmod(LIBRARY / "intercord-media", 0o755)
-    pathlib.Path("/var/lib/intercord-media").mkdir(mode=0o755, exist_ok=True)
+def install():
+    """Does what README.md says, word for word, on a machine without the group."""
+    assert "intercord" not in [group.gr_name for group in grp.getgrall()]
+    text = README.read_text().split("## Install")[1].split("\n## ")[0]
+    commands = re.search(r"```sh\n(.*?)```", text, re.DOTALL).group(1)
+    start = re.search(r"`(systemctl enable --now [^`]*)`", text).group(1)
+    print(commands + start, flush=True)
+    subprocess.run(["bash", "-euxc", commands + start], check=True, cwd=ROOT)
+    run("systemd-analyze", "verify", str(SYSTEM / "intercord-media.socket"))
     (LIBRARY / "probe.py").write_text(PROBE)
     # Readable by everyone, so only the sandbox can hide it.
     pathlib.Path(HIDDEN).write_text("hidden")
-    for unit in ("intercord-media.socket", "intercord-media@.service"):
-        shutil.copy(DEPLOY / unit, SYSTEM / unit)
-    run("systemd-analyze", "verify", str(SYSTEM / "intercord-media.socket"))
-    run("systemctl", "daemon-reload")
-    run("systemctl", "start", "intercord-media.socket")
 
 
 def measure(program, sample):
@@ -215,6 +218,19 @@ def check_samples(program, folder):
         assert memory < MEMORY_MAX * 0.95
         if sample.name in VALID:
             assert answer["status"] == "ok"
+
+
+def check_access():
+    """Only the group gets in. The user nobody stands for the user of the gateway."""
+    connect = f"import socket; socket.socket(socket.AF_UNIX).connect({SOCKET!r})"
+    for groups, allowed in (([], False), (["intercord"], True)):
+        result = subprocess.run(
+            ["/usr/bin/python3", "-I", "-c", connect],
+            user="nobody", group="nogroup", extra_groups=groups, capture_output=True, text=True,
+        )
+        assert (result.returncode == 0) == allowed, result.stderr
+        assert allowed or "PermissionError" in result.stderr
+    print("access: only with the group intercord")
 
 
 def check_busy():
@@ -270,15 +286,16 @@ def check_sandbox():
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] != "--disposable-machine":
+    if len(sys.argv) != 3 or sys.argv[1] != "--disposable-machine":
         sys.exit(__doc__)
-    program, folder = sys.argv[2:]
-    install(program)
+    folder = sys.argv[2]
     try:
+        install()
         mode = os.stat(SOCKET)
         assert stat.S_IMODE(mode.st_mode) == 0o660 and mode.st_uid == 0, oct(mode.st_mode)
         assert ask(b"GIF89a")["reason"] == "unsupported_type"
-        check_samples(program, folder)
+        check_samples(str(LIBRARY / "intercord-media"), folder)
+        check_access()
         check_busy()
         check_sandbox()
     except BaseException:

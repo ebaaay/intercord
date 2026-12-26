@@ -53,7 +53,7 @@ jobs:
           mkdir "$RUNNER_TEMP/large"
           MEDIA_LARGE="$RUNNER_TEMP/large" cargo test --locked --release --test thumbnail -- --ignored write_samples
       - name: Run the real systemd unit on this disposable machine
-        run: sudo python3 tests/unit.py --disposable-machine target/release/intercord-media "$RUNNER_TEMP/large"
+        run: sudo python3 tests/unit.py --disposable-machine "$RUNNER_TEMP/large"
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

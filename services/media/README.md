@@ -51,7 +51,14 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
 ### What the caller must do
 
 - **Queue.** Open no more connections at once than `MaxConnections` allows, which is one. systemd closes any further one at once. It may also do so for a moment after the last request, until that process has left.
-- **Know the two kinds of early end.** If the connection closes before `ready`, nobody has seen the request. Try again after a short wait, but at most ten times. If it closes after `ready` but before the full result, the image probably needed too much time or memory or crashed the decoder. When the host itself runs short of memory, the kernel also ends this process first. So try that image once more, some minutes later, and then give up on it. Other requests are not affected.
+- **Know the two kinds of early end.** If the connection closes before `ready`, nobody has seen the request. If it closes after `ready` but before the full result, the image probably needed too much time or memory or crashed the decoder. When the host itself runs short of memory, the kernel also ends this process first, so one later retry is fair. Other requests are not affected.
+- **Set deadlines.** A deadline that passes counts like a close at that point. Close the connection.
+
+  | Step | Deadline | If it fails |
+  | --- | --- | --- |
+  | `ready` | 5 seconds after connecting | Wait 100 milliseconds and connect again, 10 attempts in all. Then report the unit as unavailable |
+  | Full result | 20 seconds after `ready` | Try this image once more, 5 minutes later. Then give up on it |
+
 - **Treat the result as hostile.** A broken decoder could be made to say anything. Refuse a JSON frame above 512 bytes and a thumbnail above 1,100,000 bytes. Accept only `image/jpeg` and `image/png`, check that the first bytes agree, and that both sides are between 1 and 512.
 - **Do not take `ok` for undamaged.** A damaged or cut JPEG can give a gray or garbled picture, as in browsers.
 
@@ -60,11 +67,14 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
 Build with `cargo build --locked --release` in this directory. Then run as root from the repository root:
 
 ```sh
+groupadd --system --force intercord
 install -D -m 755 services/media/target/release/intercord-media /usr/local/lib/intercord/intercord-media
 install -m 644 deploy/intercord-media.socket deploy/intercord-media@.service /etc/systemd/system/
 install -d -m 755 /var/lib/intercord-media
 systemctl daemon-reload
 ```
+
+The socket belongs to the group `intercord`. The first line creates it, or does nothing if it exists. The user that runs the gateway must be in this group, and nobody else has to be. For the user `intercord` from the [host guide](../../deploy/README.md) it is the main group already. If you create that user after this step, add `-g intercord` to its `useradd` command. For any other user, run `usermod -aG intercord <user>` and restart the gateway.
 
 `systemctl enable --now intercord-media.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-media.sock`. systemd starts one process for each request, one at a time, under a user of its own. To allow more, raise `MaxConnections` and plan 512 MiB for each.
 
