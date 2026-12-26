@@ -377,3 +377,25 @@ fn a_confused_gateway_is_disconnected() {
         "health"
     );
 }
+
+#[test]
+fn an_idle_sfu_sleeps() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    assert_eq!(gateway.ask(json!({"type": "health"}))["type"], "health");
+    let turns = |wait: &mut dyn FnMut()| {
+        let before = sfu.turns();
+        wait();
+        sfu.turns() - before
+    };
+    // It wakes 20 times a second here only to see whether the test is over.
+    let empty = turns(&mut || std::thread::sleep(Duration::from_secs(1)));
+    assert!(empty < 100, "{empty} turns without seats");
+
+    let mut clients = [1, 2].map(|name| join(&mut gateway, name, "one", "voice"));
+    connect(&mut gateway, &mut clients);
+    clients.iter_mut().for_each(|client| client.talking = false);
+    run(&mut gateway, &mut clients, Duration::from_millis(500));
+    let quiet = turns(&mut || run(&mut gateway, &mut clients, Duration::from_secs(1)));
+    assert!(quiet < 500, "{quiet} turns with two quiet seats");
+}

@@ -83,6 +83,7 @@ pub struct Sfu {
     #[cfg(unix)]
     control: std::path::PathBuf,
     stop: Arc<AtomicBool>,
+    turns: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -115,17 +116,20 @@ impl Sfu {
         };
         let communities = vec![community("one"), community("two")];
         let stop = Arc::new(AtomicBool::new(false));
-        let stopped = stop.clone();
+        let turns = Arc::new(AtomicU64::new(0));
+        let (stopped, counted) = (stop.clone(), turns.clone());
         let thread = std::thread::spawn(move || {
             let mut server = Server::new(listener, media, relay, communities, limits).unwrap();
             while !stopped.load(Ordering::Relaxed) {
                 server.turn(Duration::from_millis(50)).unwrap();
+                counted.fetch_add(1, Ordering::Relaxed);
             }
         });
         Self {
             media: address,
             control,
             stop,
+            turns,
             thread: Some(thread),
         }
     }
@@ -134,6 +138,11 @@ impl Sfu {
     #[allow(clippy::needless_borrows_for_generic_args)] // A Unix path is not Copy.
     pub fn dial(&self) -> Stream {
         Stream::connect(&self.control).unwrap()
+    }
+
+    /// How often the event loop has woken up.
+    pub fn turns(&self) -> u64 {
+        self.turns.load(Ordering::Relaxed)
     }
 
     pub fn gateway(&self) -> Gateway {

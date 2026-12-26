@@ -89,7 +89,12 @@ impl Server {
         for event in &self.ready {
             match event.token() {
                 MEDIA => self.media_ready = true,
-                GATEWAY => self.gateway_ready = true,
+                // Every turn flushes, so a writable stream only has to end the
+                // wait. Reading then would arm the event again, without end.
+                GATEWAY => {
+                    self.gateway_ready |=
+                        event.is_readable() || event.is_read_closed() || event.is_error();
+                }
                 _ => {}
             }
         }
