@@ -45,6 +45,11 @@ function read(data) {
     return { type: data.readUInt16BE(0), id: data.toString("hex", 8, 20), attributes };
 }
 socket.on("message", data => {
+    // Once a channel is bound, coturn sends what the peer says as channel data.
+    if (data[0] >> 6 === 1) {
+        relayed.add(data.toString("utf8", 4, 4 + data.readUInt16BE(2)));
+        return;
+    }
     const reply = read(data);
     if (reply.type === 0x0017) relayed.add(reply.attributes.get(0x0013)?.toString());
     waiting.get(reply.id)?.(reply);

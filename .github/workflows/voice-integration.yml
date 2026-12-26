@@ -41,9 +41,12 @@ jobs:
         run: |
           node --test test/*.test.mjs
           cargo fmt --manifest-path stub-sfu/Cargo.toml -- --check
-          cargo clippy --locked --release --manifest-path stub-sfu/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --locked --manifest-path stub-sfu/Cargo.toml --all-targets -- -D warnings
       - name: Fetch and build the pinned programs
-        run: bash setup.sh
+        run: |
+          cargo build --release --locked --manifest-path stub-sfu/Cargo.toml & sfu=$!
+          bash setup.sh
+          wait "$sfu"
       - name: Run every implemented check
         run: bash run.sh --allow-not-implemented
       - name: Break one thing per check
