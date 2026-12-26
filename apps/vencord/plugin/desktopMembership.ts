@@ -14,10 +14,11 @@ import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests }
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
-type Destination = CommunityLocation & { direct: boolean; };
+// `issuer` is the sign-in service the person will use. The lab has none to name.
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
-    | ({ state: "unavailable"; } & CommunityLocation)
+    | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
@@ -100,7 +101,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 member: {
                     domain, origin, id, memberId,
                     current: () => !signal.aborted && status().state === "active",
-                    invalidate: () => stop("disconnected")
+                    invalidate: () => stop("disconnected"),
+                    trusts: issuer => driver.trusts(origin, issuer)
                 },
                 canSend: true,
                 async request(hostname, path, limit, write) {
@@ -156,7 +158,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         signal.throwIfAborted();
         if (valid && !valid()) return stop("expired");
         if (current.domain !== domain || current.origin !== origin || current.id !== id ||
-            current.name !== name || current.membership?.direct !== direct) throw new Error("Destination changed");
+            current.name !== name || current.membership?.direct !== direct ||
+            !driver.trusts(origin, current.membership.issuer)) throw new Error("Destination changed");
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
@@ -330,12 +333,19 @@ export function createDesktopMembership(driver: Driver) {
             const { origin, id, name, membership } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
-            if (!driver.configured(domain)) {
+            const configured = driver.configured(domain);
+            // The public route also opens communities without members. The lab doesn't.
+            if (!configured || !membership && driver.issuer) {
                 close();
                 return membership ? { state: "unavailable", ...location } : { state: "unsupported" };
             }
             if (!membership) throw new Error("Membership unavailable");
-            const destination = { ...location, direct: membership.direct };
+            // Refuse before anything reaches a sign-in service.
+            if (!driver.trusts(origin, membership.issuer)) {
+                close();
+                return { state: "untrusted", ...location };
+            }
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {

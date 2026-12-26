@@ -536,6 +536,7 @@ export class NonceConflict extends Error {}
 type MemberPin = {
     domain: string; origin: string; id: string; memberId: string;
     current: () => boolean; invalidate: () => void;
+    trusts: (issuer: string | undefined) => boolean;
 };
 
 export interface Connection {
@@ -602,7 +603,7 @@ export function createChat(connect: (address: string) => Connection) {
 
     function matchesPin(info: CommunityInfo, member: MemberPin) {
         return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
-            info.membership !== undefined;
+            info.membership !== undefined && member.trusts(info.membership.issuer);
     }
 
     async function readMemberInfo(key: string, connection: Connection, member: MemberPin, order: DirectoryOrder, revision: number) {

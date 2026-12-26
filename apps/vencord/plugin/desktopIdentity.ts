@@ -7,12 +7,12 @@ import { record } from "./validation";
 
 type Post = (path: string, body: Record<string, string>, signal: AbortSignal) => Promise<unknown>;
 type Pair = (handle: string, signal: AbortSignal) => Promise<void>;
-type Destination = { origin: string; id: string; };
+type Destination = { origin: string; id: string; issuer?: string; };
 
 // Neither the local account nor a renderer-selected issuer crosses this boundary.
 // A trusted, separate browser receives only the one-use pairing handle, not
 // the verifier, the operator proof or the host's credential.
-export async function identify({ origin, id }: Destination, post: Post, pair: Pair, cancelled: AbortSignal) {
+export async function identify({ origin, id, issuer }: Destination, post: Post, pair: Pair, cancelled: AbortSignal) {
     const signal = AbortSignal.any([cancelled, AbortSignal.timeout(120_000)]);
     const deadline = Date.now() + 120_000;
     const check = () => {
@@ -55,7 +55,7 @@ export async function identify({ origin, id }: Destination, post: Post, pair: Pa
                 throw new Error("Invalid handoff");
             }
             opaque(result.member_id.slice(2), 32);
-            const parsed = parseProof(result.proof, result.member_id, { origin, id });
+            const parsed = parseProof(result.proof, result.member_id, { origin, id, issuer });
             return { memberId: result.member_id, proof: result.proof, ...parsed };
         }
     } catch {

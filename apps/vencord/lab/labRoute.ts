@@ -68,6 +68,7 @@ function createRoute(lab: TestPins): MemberRoute {
     const origin = "https://" + LAB_HOST;
     return {
         configured: domain => domain === LAB_HOST,
+        trusts: (_origin, named) => named === undefined || named === "https://" + LAB_LOGIN,
         async identify(target, signal) {
             if (target.origin !== origin) throw new Error("No issuer");
             const { issuer, pair } = lab;

@@ -408,6 +408,40 @@ test("closed admission, failed discovery and expired sessions do not enter publi
     for (const ui of [closed, failed, ordinary, existing]) ui.close();
 });
 
+test("a public sign-in names the service and says who learns what, in either pairing order", async () => {
+    const issuer = "https://signin.unregisteredzone";
+    for (const direct of [true, false]) {
+        const ui = fixture({ observe: () => ({ ...destination, direct, issuer }), signIn: () => ({ state: "pending" }) });
+        await setImmediate();
+        assert.equal(ui.screen.title, "Sign in with Discord");
+        assert.equal(ui.screen.destination.issuer, issuer);
+        for (const text of [/sign-in service sees your Discord sign-in/, /operator receives your Discord user ID and a member ID/,
+            /never a Discord password or token/, /can read ordinary messages/, direct ? /confirm before joining/ : /invite code/]) {
+            assert.match(ui.screen.detail, text);
+        }
+        assert.doesNotMatch(ui.screen.detail, /simulated|test/i);
+        ui.action(direct ? "Sign in to join" : "Sign in")();
+        await setImmediate();
+        assert.equal(ui.screen.title, "Signing in");
+        assert.match(ui.screen.detail, /before or after you sign in there/);
+        ui.close();
+    }
+});
+
+test("a community that trusts another sign-in service offers no sign-in and no public fallback", async () => {
+    const { name, domain, origin, id } = destination;
+    let observations = 0;
+    const ui = fixture({ observe: () => ++observations === 1 ? { state: "untrusted", name, domain, origin, id } : { state: "unsupported" } });
+    await setImmediate();
+    assert.equal(ui.screen.title, "Can't sign in here");
+    for (const label of ["Sign in", "Sign in to join", "Join community"]) assert.equal(ui.action(label), undefined);
+    ui.action("Check again")();
+    await setImmediate();
+    assert.equal(ui.screen.title, "Couldn't verify this community");
+    assert.deepEqual(ui.calls.map(([key]) => key), ["observe", "close", "observe", "close"]);
+    ui.close();
+});
+
 test("verified membership unavailable in this build cannot fall back on retry", async () => {
     const { name, domain, origin, id } = destination;
     const unavailable = { state: "unavailable", name, domain, origin, id };
@@ -415,7 +449,7 @@ test("verified membership unavailable in this build cannot fall back on retry", 
     const ui = fixture({ observe: () => ++observations === 1 ? unavailable : { state: "unsupported" } });
     await setImmediate();
     assert.equal(ui.screen.title, "Membership required");
-    assert.equal(ui.screen.detail, "Member access isn't enabled in this build.");
+    assert.equal(ui.screen.detail, "This build of Intercord has no sign-in service, so you can't sign in to this community.");
     assert.equal(ui.screen.destination, unavailable);
     assert.equal(ui.action("Sign in"), undefined);
     assert.equal(ui.action("Sign in to join"), undefined);

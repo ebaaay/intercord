@@ -221,7 +221,7 @@ test("an expired directory is reloaded after an edit, but not from another commu
     const invalidated = [];
     const chat = createChat(() => ({
         canSend: true,
-        member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+        member: { domain: first.domain, origin, id, memberId: alice, current: () => true, trusts: () => true, invalidate: () => invalidated.push(true) },
         async request(_host, path) {
             if (path === "/.well-known/communities") return structuredClone(discovery);
             if (path === messages) return [];
@@ -254,7 +254,7 @@ test("an unknown voice capability means no voice and keeps the member signed in"
         const invalidated = [];
         const chat = createChat(() => ({
             canSend: true,
-            member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+            member: { domain: first.domain, origin, id, memberId: alice, current: () => true, trusts: () => true, invalidate: () => invalidated.push(true) },
             async request(_host, path) {
                 if (path === "/.well-known/communities") return { version: 1, default: "retro", communities: { retro: id }, origin };
                 if (path !== channels) return { id, name: first.name, membership: { version: 1, direct: true }, voiceChat };

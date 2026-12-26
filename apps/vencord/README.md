@@ -26,11 +26,32 @@ Adding a server to the sidebar saves its address without contacting the host. Jo
 
 ## Desktop and web access
 
-Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. No Discord OAuth sign-in is involved.
+Desktop builds read from public HTTPS hosts by default. Only the staged desktop lab can send to `intercord.test`. Intercord uses Discord's channel list, header, message rows, menus and editor with Intercord actions. Messages go to the operator. Public browsing needs no sign-in. Communities with members use [member sign-in](#member-sign-in).
 
 An active desktop member can choose **Consent to ownership** in the community footer after the authenticated ownership state confirms they are not the current owner. The action requires a second confirmation and records consent only for the current ownership revision. It never transfers ownership. If the revision is stale, consent is denied, or the session is revoked, the client does not retry automatically.
 
 The current owner can choose **Transfer ownership** only when the authenticated ownership read proves that identity and supplies candidate targets. The action requires an explicit recipient selection and confirmation, then re-reads ownership before sending the current revision and host-provided target generation. Duplicate submissions are blocked. Stale, denied, revoked or uncertain responses never retry automatically; a failed confirmation must be closed and ownership checked again before another attempt. Recipients never receive owner controls or candidate lists.
+
+### Member sign-in
+
+A desktop build trusts one sign-in service, run by the Intercord project. Its address is the constant in [signInOrigin.ts](plugin/signInOrigin.ts), set before building. **The project has not chosen the address yet, so ordinary builds have no member sign-in and say so.** No setting, host, metadata or renderer can supply one, and an invalid value counts as none.
+
+1. The client looks up the domain you entered. The community's metadata must name the pinned service as `membership.issuer`. If it names another or none, the client stops before contacting any sign-in service.
+2. After you agree, a native dialog shows a one-time code. **Copy code and open browser** opens only the pinned service's `/pair` page. The page may ask for the code before or after you sign in with Discord.
+3. The client passes the signed proof to the community. Joining needs a separate confirmation.
+
+| Who | What they learn |
+| --- | --- |
+| Sign-in service | Your Discord sign-in and basic profile, and which community you are signing in to |
+| Community operator | Your Discord user ID, a member ID for that community, your IP address and what you post. Never a Discord password or token |
+
+Connections go to port 443 with ordinary public certificate checks. If any address for a name is private or reserved, the client refuses the name. It connects only to the addresses it checked, follows no redirects, sends no cookies and ignores proxy settings. Replies have a size limit and five seconds.
+
+After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. Everything about the session is kept in the memory of the native process only: the community's credential, the code, its verifier and the proof. After a restart you sign in again, but you do not join again.
+
+The separately staged lab build has its own loopback route and cannot use this one. An ordinary build has no lab route.
+
+### Vencord Web
 
 Vencord Web has no host configured by default. To enable read-only access, set `webHost` in [webHost.ts](plugin/webHost.ts) to one trusted lowercase DNS name without a scheme, port or path before building. Discovery and all operator requests must use that same host. Web requests omit credentials and reject redirects.
 
