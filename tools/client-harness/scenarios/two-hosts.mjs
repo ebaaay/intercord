@@ -28,6 +28,22 @@ export async function run({client, operators: [first, second]}) {
   await client.row("Written to the first host").waitFor();
   assert.equal(await client.row("the second host").count(), 0);
 
+  // Both hosts have been opened, so both have a saved read state. The new messages share an ID.
+  const [here, there] = [await first.post("sega", "News on the first host"), await second.post("sega", "News on the second host")];
+  assert.equal(here.id, there.id);
+  const unread = async () => (await client.roomState("sega")).unread;
+  await client.open(1);
+  await client.open(0);
+  await client.eventually(unread, true, "The first host must show the new message as unread");
+  await client.openRoom("sega");
+  await client.row("News on the first host").waitFor();
+  await client.room("sega").click({button: "right"});
+  await client.eventually(() => client.menu.getByRole("menuitem", {name: "Mark As Read"}).getAttribute("aria-disabled"), "true",
+    "Reading must clear the unread state");
+  await client.closeMenu();
+  await client.open(1);
+  await client.eventually(unread, true, "Reading on one host must not mark the other host's message as read");
+
   const writes = operator => operator.received.filter(request => request.via === "desktop" && request.method === "POST")
     .map(request => JSON.parse(request.body).content);
   assert.deepEqual(writes(first), ["Written to the first host"]);

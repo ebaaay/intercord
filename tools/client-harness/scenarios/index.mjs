@@ -4,6 +4,7 @@ export const required = [
   "open-community",
   "native-rows",
   "hover-and-menus",
+  "menu-after-thread",
   "send-reply-edit-delete",
   "lost-acknowledgement",
   "second-client-post",

@@ -6,7 +6,7 @@ Runs the plugin inside Discord's current web app, with an invented user and no D
 cd tools/client-harness
 npm ci --ignore-scripts
 npm run setup    # pinned Vencord and Chromium, and the gateway
-npm run check    # every scenario and the patch check
+npm run check    # compiles the gateway, then runs every scenario and check
 npm test         # offline tests of the harness's own rules
 ```
 
@@ -22,17 +22,21 @@ It does not cover `native.ts`, Electron, Vesktop, member sessions or a real acco
 
 ## Network rules
 
-Chromium cannot resolve any public name. Node downloads the app page and files under `https://discord.com/assets/` for it, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario. After each scenario the harness also searches the recorded traffic for Discord credentials at the operator and for operator data in Discord requests.
+Node downloads the app page and files under `https://discord.com/assets/` for Chromium, without cookies, headers or a token. REST and Gateway calls are answered locally, as are the few background requests listed in [network.mjs](lib/network.mjs). Any other request is blocked and fails the scenario.
+
+Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them. WebRTC is refused in the page. `network-guard` tries each of these on every run and fails if one leaves no trace.
+
+After each scenario the page gets time to settle and the browser closes. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every community, channel, category, role and member ID, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded and base64 text, not compressed or encrypted copies.
 
 Do not add a real account, token or browser profile.
 
 ## Results
 
-The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs) and the patch check ran and passed. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
+The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario also fails after three minutes, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
 
 `patch-drift` loads all of Discord's modules. Each patch must match exactly one module, and each replacement must change it and still parse. A patch that matches several modules fails, because Vencord patches whichever loads first.
 
-A clean run takes about a minute. On a machine that is already busy it can take several, and waits can run out: use `--jobs 1` there, or start the Client harness workflow by hand.
+A clean run takes under two minutes. On a machine that is already busy it can take several, and waits can run out: use `--jobs 1` there, or start the Client harness workflow by hand.
 
 ## Add a scenario
 
@@ -48,7 +52,7 @@ export async function run({client, operators: [operator]}) {
 }
 ```
 
-Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`) and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. [client.mjs](lib/client.mjs) has the shared actions.
+Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`) and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
 
 ## When it fails without a change here
 

@@ -11,11 +11,15 @@ export async function run({client, operators: [operator]}) {
   await client.row("First from the harness").waitFor();
   assert.equal(writes("POST").length, 1);
 
-  await client.action(client.row("First from the harness"), "Reply");
+  // Not the newest message, so a reply to whatever came last would be noticed.
+  const {channels} = await operator.guild();
+  const target = (await operator.history(channels.find(channel => channel.intercord_id === "general").id))
+    .find(message => message.intercord_id === "general-5");
+  await client.action(client.row(target.content), "Reply");
   await client.write("Reply from the harness");
   const reply = client.row("Reply from the harness");
-  await reply.locator(".ic-quote").filter({hasText: "First from the harness"}).waitFor();
-  assert.ok(JSON.parse(writes("POST")[1].body).message_reference, "The operator must receive the reply target");
+  await reply.locator(".ic-quote").filter({hasText: target.content}).filter({hasText: target.author.global_name}).waitFor();
+  assert.equal(JSON.parse(writes("POST")[1].body).message_reference.message_id, target.id, "The operator must receive the message replied to");
 
   await client.action(reply, "Edit Message");
   await client.page.locator(".ic-inline-edit textarea").fill("Edited in the harness");
