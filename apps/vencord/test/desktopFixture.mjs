@@ -324,6 +324,7 @@ function fixture(t, options = {}) {
                 return [200, { thread: entry.thread, messages: entry.messages }];
             }
             if (path === base + "/forums/help/threads" && method === "POST") {
+                if (options.forum.postStatus) return error(options.forum.postStatus);
                 const bodyKeys = Object.keys(body);
                 assert.ok(bodyKeys.every(key => ["content", "nonce", "tags", "title", "visibility"].includes(key)));
                 assert.ok(["content", "nonce", "tags", "title"].every(key => bodyKeys.includes(key)));

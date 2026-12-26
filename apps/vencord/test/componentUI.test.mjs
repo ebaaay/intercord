@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createRuntime, modules } from "./componentRuntime.mjs";
+
+const { ForbiddenResponse, UnauthorizedResponse } = modules["./chat"];
+
+const alice = "m_" + "A".repeat(43), bob = "m_" + "B".repeat(43);
+const at = "2026-01-02T03:04:05.000Z";
+const tag = id => ({ id, name: id, required: false, restricted: false });
+const forumChannel = (tags = [tag("bug")]) => ({
+    id: "help", name: "Help", category: "Text channels", topic: "", type: "forum", canPost: true, canModerate: true,
+    forum: { guidelines: "Read before posting.", tags }
+});
+const thread = (number, changes) => ({
+    id: "thread-" + number, channelId: "help", title: "Thread " + number, authorId: alice, tags: [], starterId: "fmsg-" + number * 10,
+    pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at, ...changes
+});
+const message = (number, content = "Details") => ({ id: "fmsg-" + number, authorId: alice, content, createdAt: at });
+const page = (...numbers) => ({
+    threads: numbers.map(number => ({ thread: thread(number), starter: message(number * 10) })), nextCursor: null
+});
+const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
+const event = { preventDefault() {} };
+
+function setup() {
+    const ended = [];
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
+        disconnect: () => ended.push("disconnected"), check() {} };
+    const directory = channel => ({
+        id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
+        members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]
+    });
+    const refresh = { current() {} };
+    const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
+        revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
+    return { ended, session, directory, room, refresh, ui: createRuntime() };
+}
+
+async function openForum(forum) {
+    const view = setup();
+    const { ui, room } = view;
+    const { ForumConversation } = ui.load("Community.tsx", "ForumConversation", { forum });
+    const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
+    show(forumChannel());
+    await ui.settle();
+    return {
+        ...view, show,
+        threads: () => ui.all(({ props }) => props.className === "ic-forum-thread"),
+        title: () => ui.text(ui.all(({ type }) => type === "h2")[0]),
+        async type(label, value) {
+            ui.find(label).props.onChange({ target: { value } });
+            await ui.settle();
+        },
+        async submit() {
+            await ui.all(({ type }) => type === "form")[0].props.onSubmit(event);
+            await ui.settle();
+        },
+        async press(button) {
+            button.props.onClick();
+            await ui.settle();
+        }
+    };
+}
+
+test("a denied forum write shows its error and reloads without ending the session", async () => {
+    let locked = false, lists = 0;
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1); },
+        forumThread: async () => detail(1, { locked }),
+        forumReply: async () => { locked = true; throw new ForbiddenResponse("Reply denied"); },
+        forumUpdate: async () => { locked = false; throw new ForbiddenResponse("Update denied"); },
+        forumPost: async () => { throw new ForbiddenResponse("Post denied"); }
+    });
+    const { ui, ended } = forum;
+    await forum.type("New thread title", "Title");
+    await forum.type("Starter message", "Content");
+    await forum.submit();
+    assert.match(ui.text(), /Post denied/);
+    assert.equal(lists, 2);
+
+    await forum.press(forum.threads()[0]);
+    await forum.type("Reply to thread", "Hello");
+    await forum.submit();
+    assert.match(ui.text(), /Reply denied/);
+    assert.match(ui.text(), /This thread is locked\./);
+    await forum.press(ui.button("Unlock"));
+    assert.match(ui.text(), /Update denied/);
+    assert.ok(ui.button("Lock"), "the thread was read again");
+    assert.deepEqual(ended, []);
+});
+
+test("an unauthorized forum write still ends the session", async () => {
+    const forum = await openForum({
+        forumList: async () => page(1), forumThread: async () => detail(1),
+        forumReply: async () => { throw new UnauthorizedResponse("401"); }
+    });
+    await forum.press(forum.threads()[0]);
+    await forum.type("Reply to thread", "Hello");
+    await forum.submit();
+    assert.deepEqual(forum.ended, ["disconnected"]);
+});

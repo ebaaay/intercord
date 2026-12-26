@@ -1085,8 +1085,10 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
             setReply("");
             reload.current();
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof UnauthorizedResponse) return revoked();
+            session?.check();
             setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Reply failed" });
+            reload.current();
         } finally {
             setBusy(false);
         }
@@ -1107,8 +1109,10 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
             onUpdated(result.thread);
             reload.current();
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof UnauthorizedResponse) return revoked();
+            session?.check();
             setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Update failed" });
+            reload.current();
         } finally {
             setBusy(false);
         }
@@ -1224,8 +1228,10 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
             else reloadRef.current.current();
             setOpenThread(result.thread);
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return room.revoked();
+            if (err instanceof UnauthorizedResponse) return room.revoked();
+            session?.check();
             setError(err instanceof Error ? err.message : "Post failed");
+            reloadRef.current.current();
         } finally {
             setBusy(false);
         }
