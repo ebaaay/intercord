@@ -7,6 +7,7 @@ import {readFileSync, rmSync} from "node:fs";
 import {cp, mkdtemp, readFile, rm, writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
+import {setTimeout as sleep} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 import {parseArgs} from "node:util";
 import {display} from "./display.mjs";
@@ -33,7 +34,32 @@ function own(child) {
   children.add(child);
   child.once("close", () => children.delete(child));
 }
+// Electron's helper processes outlive its main process for a moment and still write to the folder.
+// They share a process group on Linux and macOS, so end them together.
+const grouped = process.platform !== "win32";
+function kill(child) {
+  try {
+    if (child.grouped) process.kill(-child.pid, "SIGKILL");
+    else child.kill("SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error;
+  }
+}
+let stopping = false;
+// Holds back the rest of the run while stop() cleans up.
+const unlessStopping = () => stopping ? new Promise(() => {}) : undefined;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  // `close` comes only after every process that shares the output has ended.
+  const closed = [...children].map(child => new Promise(resolve => child.once("close", resolve)));
+  for (const child of children) kill(child);
+  await Promise.race([Promise.all(closed), sleep(5000)]);
+  for (const dir of [...folders]) await discard(dir);
+  process.exit(1);
+}
 async function folder() {
+  await unlessStopping();
   const dir = await mkdtemp(join(tmpdir(), "electron-it-"));
   folders.add(dir);
   return dir;
@@ -43,10 +69,10 @@ async function discard(dir) {
   folders.delete(dir);
 }
 process.on("exit", () => {
-  for (const child of children) child.kill("SIGKILL");
+  for (const child of children) kill(child);
   for (const dir of folders) rmSync(dir, removal);
 });
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => process.exit(1));
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, stop);
 
 const screen = await display(process.platform, options.visible, own);
 
@@ -67,20 +93,22 @@ async function launch(profile, checks, appDir = app, pickerDir = picker) {
   };
   try {
     const child = spawn(binary(profile.package), [join(appDir, "entry.mjs")], {
-      env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true
+      env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, detached: grouped
     });
+    child.grouped = grouped;
     own(child);
     let log = "", late = false;
     child.stderr.on("data", data => log = (log + data).slice(-4000));
     const timer = setTimeout(() => {
       late = true;
-      child.kill("SIGKILL");
+      kill(child);
     }, TIMEOUT_MS);
     const code = await new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("close", resolve);
     });
     clearTimeout(timer);
+    await unlessStopping();
     const lines = (await readFile(results, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line));
     if (late) lines.push({late, error: "Electron did not finish in time"});
     else if (code !== 0) lines.push({error: `Electron exited with ${code}\n${log}`});
