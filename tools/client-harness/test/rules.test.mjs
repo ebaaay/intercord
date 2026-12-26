@@ -72,8 +72,8 @@ test("the scenario list and files must agree", async t => {
 const role = {id: "71", name: "Owner"};
 function fakeOperator() {
   const guild = {
-    id: "70", name: "Retro Games", roles: [role], members: [{user: {id: "72", global_name: "Ren"}}],
-    channels: [{id: "73", type: 4, name: "Platforms", topic: null}, {id: "74", type: 0, name: "sega", topic: "Dreamcast and older"}]
+    id: "70", name: "Retro Games", roles: [role], members: [{user: {id: "72", username: "ren_id", global_name: "Ren"}}],
+    channels: [{id: "73", type: 4, name: "Platforms", topic: null}, {id: "74", type: 0, name: "sega", intercord_id: "sega_id", topic: "Dreamcast and older"}]
   };
   const history = {74: [{id: "76", intercord_id: "sega-2", content: 'He said "hi" now'}, {id: "75", intercord_id: "sega-1", content: "An older message"}]};
   return {host: "intercord.test", token: "guest-token", received: [], community: async () => "community-1", guild: async () => guild, history: async id => history[id]};
@@ -90,7 +90,7 @@ test("everything an operator stores is searched for in Discord's traffic", async
   session.answered = [{method: "POST", url: "https://discord.com/api/v9/x", body: JSON.stringify({current: "children", megasega: 1740})}];
   assert.deepEqual(leaks(), []);
   for (const [value, name] of [
-    ["sega", "channel name sega"], ["Platforms", "channel name Platforms"], ["Ren", "member name Ren"], ["72", "member ID of Ren"],
+    ["sega", "channel name sega"], ["Platforms", "channel name Platforms"], ["Ren", "member name Ren"], ["72", "member ID of Ren"], ["ren_id", "member ID of Ren"], ["sega_id", "channel ID of sega"],
     ["Dreamcast and older", "topic of sega"], ["An older message", 'message "An older message"'], ["sega-1", "message ID sega-1"],
     ['He said "hi" now', 'message "He said "hi" now"'], ["community-1", "community ID"], ["guest-token", "guest token"]
   ]) {

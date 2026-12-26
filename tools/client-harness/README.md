@@ -26,7 +26,7 @@ Node downloads the app page and files under `https://discord.com/assets/` for Ch
 
 Chromium's own connections, such as a WebSocket in a worker, a request in a shared worker or WebTransport, end at a listener on this machine that records them. WebRTC is refused in the page. `network-guard` tries each of these on every run and fails if one leaves no trace.
 
-After each scenario the page gets time to settle and the browser closes. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every community, channel, category, role and member ID, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded and base64 text, not compressed or encrypted copies.
+After each scenario the page gets five more seconds, which covers the plugin's four-second poll, and the browser closes. A leak on a longer timer can be missed. The harness then searches the recorded traffic for Discord credentials at the operator, and for operator data in anything meant for Discord: every ID of the community and its channels, categories, roles and members, all names except role names, all topics, and every message. It reads plain, JSON, URL-encoded and base64 text, not compressed or encrypted copies.
 
 Do not add a real account, token or browser profile.
 

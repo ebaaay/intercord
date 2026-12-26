@@ -47,9 +47,10 @@ export async function openDiscord({assets, build, start = "channel", operators =
   let last = Date.now();
   const activity = () => { last = Date.now(); };
   // Ends the page before its traffic is searched. A late request, or one sent on leaving, still counts.
+  // Five seconds cover the plugin's longest short timer, its four-second poll.
   session.finish = async () => {
     const started = Date.now();
-    while (Date.now() - started < 1000 || (Date.now() - last < 1000 && Date.now() - started < 8000)) {
+    while (Date.now() - started < 5000 || (Date.now() - last < 1000 && Date.now() - started < 10_000)) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     await session.page.goto("about:blank", {timeout: 10_000}).catch(() => {});

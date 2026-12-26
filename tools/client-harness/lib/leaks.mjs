@@ -42,7 +42,7 @@ function search(records, secrets, label) {
   const patterns = secrets.filter(([, value]) => value).map(([name, value]) => [name, matcher(value)]);
   return records.flatMap(record => {
     const text = readable(record);
-    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => `${label}: ${name} in ${text.slice(0, 160)}`);
+    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => `${label}: ${name} in ${text.replace(/\s+/g, " ").slice(0, 160)}`);
   });
 }
 
@@ -53,13 +53,14 @@ export async function operatorData(operator) {
   const guild = await operator.guild();
   const data = [["host", operator.host], ["guest token", operator.token], ["community ID", community], ["community name", guild.name], ["guild ID", guild.id]];
   for (const channel of guild.channels) {
-    data.push([`channel name ${channel.name}`, channel.name], [`channel ID of ${channel.name}`, channel.id], [`topic of ${channel.name}`, channel.topic]);
+    data.push([`channel name ${channel.name}`, channel.name], [`channel ID of ${channel.name}`, channel.id], [`channel ID of ${channel.name}`, channel.intercord_id], [`topic of ${channel.name}`, channel.topic]);
     if (channel.type === 4) continue;
     for (const message of await operator.history(channel.id)) {
       data.push([`message ID ${message.intercord_id}`, message.intercord_id], [`message ID ${message.id}`, message.id], [`message "${message.content}"`, message.content]);
     }
   }
-  for (const {user} of guild.members) data.push([`member name ${user.global_name}`, user.global_name], [`member ID of ${user.global_name}`, user.id]);
+  for (const {user} of guild.members) data.push([`member name ${user.global_name}`, user.global_name], [`member ID of ${user.global_name}`, user.id],
+    [`member ID of ${user.global_name}`, user.username]);
   for (const role of guild.roles) data.push([`role ID of ${role.name}`, role.id]);
   // Includes messages that were edited or deleted later.
   for (const {body} of operator.received) {
