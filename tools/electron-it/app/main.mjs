@@ -19,6 +19,8 @@ app.disableHardwareAcceleration();
 // Fake devices only. Never add use-fake-ui-for-media-stream: it answers the permission prompt itself.
 app.commandLine.appendSwitch("use-fake-device-for-media-stream");
 app.commandLine.appendSwitch("mute-audio");
+// Hidden windows get background priority. On a busy PC that delayed the picker by up to 20 seconds.
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app.on("window-all-closed", () => {});
 
 const bed = {
@@ -62,13 +64,23 @@ function createWindow(ses) {
 }
 
 // Input goes through Chromium's own input path, so the page sees a trusted event and a user gesture.
+// Chromium drops input that arrives before a window's first frame. Move the pointer until the page
+// has seen it over the button, then click exactly once. Never repeat the click itself.
 async function press(contents, selector) {
   const at = await contents.executeJavaScript(`(() => {
-    const box = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
-    return box && {x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2)};
+    const button = document.querySelector(${JSON.stringify(selector)});
+    if (!button) return;
+    window.pointerSeen = false;
+    button.addEventListener("mousemove", event => window.pointerSeen ||= event.isTrusted);
+    const box = button.getBoundingClientRect();
+    return {x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2)};
   })()`);
   if (!at) return false;
-  contents.sendInputEvent({type: "mouseMove", ...at});
+  let moves = 0;
+  await until(() => {
+    contents.sendInputEvent({type: "mouseMove", x: at.x + moves++ % 2, y: at.y});
+    return contents.executeJavaScript("window.pointerSeen");
+  }, "the pointer to reach the page");
   contents.sendInputEvent({type: "mouseDown", button: "left", clickCount: 1, ...at});
   contents.sendInputEvent({type: "mouseUp", button: "left", clickCount: 1, ...at});
   return true;
