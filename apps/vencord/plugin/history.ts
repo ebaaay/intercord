@@ -95,6 +95,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const result = await Native.history(address, origin, id, channel.id, session?.visit);
                 if (stopped) return;
                 if (result === "revoked") return revoke();
+                if (result === "expired") throw new Error("Unexpected history response");
                 if (!accept()) {
                     queued = true;
                     return;
@@ -156,6 +157,16 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
                 if (result === "revoked") return revoke();
+                if (result === "expired") {
+                    // A newer read may already have replaced this place.
+                    if (pageCursor.current === cursor) {
+                        // It is lost, so go on from the newest page.
+                        expanded.current = false;
+                        setOlder("idle");
+                        poll();
+                    }
+                    return;
+                }
                 const page = Array.isArray(result) ? result : result.messages;
                 if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();

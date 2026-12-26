@@ -715,6 +715,20 @@ test("member history pagination revocations disconnect once and invalid cursors 
     assert.equal(requests.length, before);
 });
 
+test("a history cursor the host no longer accepts comes back as expired and keeps the session", async t => {
+    let status = 400;
+    fixture(t, { historyPagination: true, historyPage: () => [status, { error: "Bad Request" }] });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const read = cursor => native.history(e, address, origin, id, "general", aliceVisit, cursor);
+    assert.equal(await read(historyCursor(51)), "expired");
+    await assert.rejects(read(), /Community request failed/);
+    status = 503;
+    await assert.rejects(read(historyCursor(51)), /Community request failed/);
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "active", memberId: alice });
+});
+
 test("member history without the pagination capability keeps the legacy request and response", async t => {
     const { requests } = fixture(t);
     const e = { sender: new EventEmitter() };
