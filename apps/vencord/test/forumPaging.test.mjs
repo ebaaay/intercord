@@ -98,7 +98,7 @@ async function client(capability, ...replies) {
     }, ...replies];
     const chat = createChat(() => ({
         canSend: true,
-        member: { domain: "games.example", origin: example.origin, id, memberId: alice, current: () => true, invalidate() {} },
+        member: { domain: "games.example", origin: example.origin, id, memberId: alice, current: () => true, trusts: () => true, invalidate() {} },
         async request(_host, requested) {
             paths.push(requested);
             const reply = queue.shift();
