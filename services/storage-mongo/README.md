@@ -180,6 +180,13 @@ For rollback, switch the issuer back to legacy `icp1` emission first while dual-
 
 Retire dual-read only in a later controlled release after inventorying all legacy emitters and confirming there are no live `icp1`/`ica1` proofs or offers. Drain at least the 120-second proof and offer lifetime; operationally allow at least one full release train (24 hours). Update the worker and gateway atomically before removing legacy readers, and never drop persisted canonical mappings. See the [identity wire contract](../identity/discord-identity.md) and [maintenance policy](../../docs/maintaining.md).
 
+## Changing the worker
+
+Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries.
+
+- **Command.** In the feature's file, add a struct with `#[serde(deny_unknown_fields)]` and a `Worker` method that takes it. Add one variant to `Command` in [`wire.rs`](src/worker/wire.rs), one line to `dispatch` in [`mod.rs`](src/worker/mod.rs) and one example to [`wire/strict.rs`](src/worker/wire/strict.rs). A unit test fails until the example exists.
+- **Collection or index.** Add one entry to `COLLECTIONS` in [`schema.rs`](src/worker/schema.rs) and describe it below. Startup, `--check`, each ping and the test fixture read that table. Existing databases need a new required entry before the upgrade, so document the command that creates it.
+
 ## Private data contract
 
 Use a complete, validated database on a replica set. The adapter does not initialize policies, issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
