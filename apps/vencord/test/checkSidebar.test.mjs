@@ -16,7 +16,9 @@ const wrapped = '({gap:"xs",children:Vencord.Api.ServerList.renderAll(Vencord.Ap
 const guildClass = 'class t extends l.PureComponent{historyUnlisten=()=>{};guildHeaderRef=l.createRef();render(){return this.renderChannelList()}}';
 const favorites = 'let menu=e=>open(e,"favorite-guild-header-context");';
 const sidebars = `{20(e,t,n){${guildClass}}}`;
-const chunk = modules => "chunks.push([[2]," + modules + "]);";
+// The main script names the chunk and module that hold the class.
+const loader = 'let routes=[load({createPromise:()=>Promise.all([n.e(1),n.e(2)]).then(n.bind(n,20)),webpackId:20,name:"GuildSidebar",renderLoader:wait})];';
+const chunk = (modules, routes = loader) => "chunks.push([[2]," + modules + "]);" + routes;
 
 for (const [label, lists, matches] of [
     ["accepts a bare list", [bare], 1],
@@ -81,19 +83,21 @@ const builds = [
     ["a marker without its class", `{20(e,t,n){this.guildHeaderRef=null},21(e,t,n){${favorites}}}`, 1],
     ["a marker apart from its class", `{20(e,t,n){this.guildHeaderRef=null},21(e,t,n){${guildClass}}}`, 1],
     ["a duplicated class", `{20(e,t,n){${guildClass}},21(e,t,n){${guildClass}}}`, 1],
-    ["a missing server sidebar", `{21(e,t,n){${favorites}}}`, 2]
+    ["a missing server sidebar", `{21(e,t,n){${favorites}}}`, 2],
+    ["a missing sidebar loader", sidebars, 1, ""],
+    ["a loader for another module", sidebars, 1, loader.replaceAll("20", "21")]
 ];
-for (const [label, modules, status] of builds) {
+for (const [label, modules, status, routes] of builds) {
     test(`the static sidebar check exits ${status} for ${label}`, t => {
         const directory = mkdtempSync(join(tmpdir(), "intercord-sidebar-"));
         t.after(() => rmSync(directory, { recursive: true, force: true }));
         const web = join(directory, "web.js"), sidebar = join(directory, "sidebar.js");
         writeFileSync(web, `chunks.push([[1],{10(e,t,n){${marker}${bare}}}]);`);
-        writeFileSync(sidebar, chunk(modules));
+        writeFileSync(sidebar, chunk(modules, routes));
         const result = spawnSync(process.execPath, [checker, web, sidebar], { encoding: "utf8" });
         assert.ifError(result.error);
         assert.equal(result.status, status, result.stderr);
-        assert.equal(JSON.parse(result.stdout).sidebarPatched, status === 0);
+        assert.equal(JSON.parse(result.stdout).sidebarLoadable, status === 0);
     });
 }
 
