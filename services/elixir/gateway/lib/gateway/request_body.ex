@@ -9,6 +9,9 @@ defmodule Intercord.Gateway.RequestBody do
   this module remembers it for the request, and `finish/1` puts it back.
   """
 
+  @piece 65_536
+  @discard_ms 15_000
+
   @doc "Forget the earlier request on this connection. Call it first for every request."
   def start(conn) do
     Process.delete(__MODULE__)
@@ -32,6 +35,31 @@ defmodule Intercord.Gateway.RequestBody do
     case Process.get(__MODULE__) do
       nil -> conn
       adapter -> %{conn | adapter: adapter}
+    end
+  end
+
+  @doc """
+  Read and drop what is left of the body, after the response is sent.
+
+  The web server does this itself, but it first collects up to 8 MB in memory,
+  also for a request that was refused without a look at its body.
+  """
+  def discard(conn) do
+    discard(conn, System.monotonic_time(:millisecond) + @discard_ms)
+  end
+
+  defp discard(conn, deadline) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    if left <= 0 do
+      # The web server closes the connection.
+      raise Bandit.HTTPError, message: "Request body took too long", plug_status: :request_timeout
+    end
+
+    case Plug.Conn.read_body(conn, length: @piece, read_length: @piece, read_timeout: left) do
+      {:more, _, conn} -> discard(conn, deadline)
+      {:ok, _, conn} -> conn
+      {:error, _} -> conn
     end
   end
 end

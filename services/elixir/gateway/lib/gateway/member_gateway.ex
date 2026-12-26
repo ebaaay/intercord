@@ -43,6 +43,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     RequestBody,
+    UploadSlots,
     VoiceLeases
   }
 
@@ -133,8 +134,14 @@ defmodule Intercord.Gateway.MemberGateway do
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
+        |> complete()
     end
+  after
+    UploadSlots.release()
   end
+
+  defp complete(%{state: :upgraded} = conn), do: conn
+  defp complete(conn), do: RequestBody.discard(conn)
 
   # The one community this gateway serves comes from its configuration. Its
   # routes are matched as `{:community, rest}`. Every other path stays a string,

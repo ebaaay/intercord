@@ -131,7 +131,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"DELETE", {:community, "/membership/session"}, nil, [%{}], :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
-      {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
+      {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},

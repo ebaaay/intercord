@@ -25,6 +25,7 @@ mod schema;
 mod sessions;
 mod support;
 mod two_communities;
+mod upload_flood;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};

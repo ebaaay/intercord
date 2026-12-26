@@ -129,4 +129,10 @@ names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
 and the same nonce may be sent again after the wait. Hosts from before this send
 only `error`.
 
+An upload answers the same 429, with `burst` and two seconds, while its member
+already has two uploads in progress or the community has four. The gateway
+decides this before it reads the file, because each upload takes several times
+its size in memory. A client may stop sending when it gets the answer. An upload
+that takes longer than a minute in all is cut off.
+
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

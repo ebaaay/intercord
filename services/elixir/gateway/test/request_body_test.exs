@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.RequestBodyTest do
   # Requests over a real connection. `Phoenix.ConnTest` has none, so it cannot
   # notice when a request and the next one on its connection get out of step.
   use ExUnit.Case, async: false
-  import Intercord.Gateway.MemberCase, only: [member_gateway: 1]
+  import Intercord.Gateway.MemberCase, only: [active: 1, command: 0, member_gateway: 1, random: 0, respond: 2]
   alias Intercord.Gateway.Retro
 
   @token String.duplicate("A", 43)
@@ -29,7 +29,14 @@ defmodule Intercord.Gateway.RequestBodyTest do
         ] do
       test "the next request is intact after a body that is #{name}", %{socket: socket} do
         path = "/v1/communities/#{Retro.id()}#{unquote(path)}"
-        assert exchange(socket, unquote(method), path, unquote(body)) == unquote(status)
+        request = Task.async(fn -> exchange(socket, unquote(method), path, unquote(body)) end)
+
+        if unquote(path) == "/attachments" do
+          {from, %{"op" => "auth"}} = command()
+          respond(from, active("m_" <> random()))
+        end
+
+        assert Task.await(request) == unquote(status)
         # Only this path without a session answers 401. A damaged one does not.
         assert next(socket, "/v1/communities/#{Retro.id()}/channels") == 401
         assert next(socket, "/v1/communities/#{Retro.id()}/channels") == 401

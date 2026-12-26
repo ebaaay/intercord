@@ -333,13 +333,14 @@ test("screen readers hear the reason and the end, not the seconds", async t => {
 test("a refused text or attachment message stays refused in the channel view", async () => {
     const file = { file: new File(["hello"], "hello.txt"), nonce: "upload-1" };
     const refused = { rateLimited: { retryAfterMs: 5_000, slowmode: true } };
-    for (const attachments of [undefined, [file]]) {
+    // The message, or already the upload of its file.
+    for (const [attachments, uploaded] of [[undefined], [[file], { id: "att-" + "a".repeat(64) }], [[file], refused]]) {
         const ui = createRuntime(), ended = [];
         let history;
         const page = { messages: [], authors: [], nextCursor: null };
         const { useHistory } = ui.load("history.ts", "useHistory", {
             api: { history: async () => page, send: async () => refused },
-            attachmentApi: { attachmentUpload: async () => ({ id: "att-" + "a".repeat(64) }), send: async () => refused }
+            attachmentApi: { attachmentUpload: async () => uploaded, send: async () => refused }
         });
         const room = { address: "host.test", server, channel: { id: "general", name: "general", type: "text" }, revoked() {},
             session: { ...session, disconnect: () => ended.push(true) }, refreshDirectory: { current() {} },
