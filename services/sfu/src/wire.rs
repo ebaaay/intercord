@@ -55,6 +55,7 @@ enum Message {
         origin: String,
         community: String,
         before: u64,
+        keep: Vec<String>,
     },
     Health {
         version: u8,
@@ -94,6 +95,8 @@ pub enum Request {
         origin: String,
         community: String,
         before: u64,
+        /// The seats that stay open.
+        keep: Vec<SeatId>,
     },
     Health,
 }
@@ -170,11 +173,14 @@ pub fn decode(body: &[u8]) -> Option<(u64, Request)> {
             origin,
             community,
             before,
+            keep,
         } => {
+            let keep: Option<_> = keep.iter().map(|seat| SeatId::parse(seat)).collect();
             let close = Request::CloseCommunity {
                 origin,
                 community,
                 before,
+                keep: keep?,
             };
             (version, id, close)
         }
@@ -244,6 +250,8 @@ pub enum Reason {
     Expired,
     /// The transport never connected, failed or went silent.
     Media,
+    /// The gateway was gone and did not ask for the seat in time.
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -313,7 +321,7 @@ mod tests {
             format!(r#"{{"version":1,"id":2,"type":"renew","seat_id":"{seat}","grant":"g"}}"#),
             format!(r#"{{"version":1,"id":3,"type":"set","seat_id":"{seat}","muted":true,"deafened":false}}"#),
             format!(r#"{{"version":1,"id":4,"type":"close","seat_id":"{seat}"}}"#),
-            r#"{"version":1,"id":5,"type":"close_community","origin":"o","community":"c","before":9}"#.to_owned(),
+            r#"{"version":1,"id":5,"type":"close_community","origin":"o","community":"c","before":9,"keep":["CQkJCQkJCQkJCQkJCQkJCQ"]}"#.to_owned(),
             r#"{"version":1,"id":6,"type":"health"}"#.to_owned(),
             format!(r#"{{"version":1,"id":7,"type":"restart","seat_id":"{seat}","sdp":"s"}}"#),
         ];
@@ -343,6 +351,7 @@ mod tests {
             r#"{"version":1,"id":6,"type":"stats"}"#,
             r#"{"version":1,"id":4,"type":"close","seat_id":"short"}"#,
             r#"{"version":1,"id":4,"type":"close","seat_id":null}"#,
+            r#"{"version":1,"id":5,"type":"close_community","origin":"o","community":"c","before":9,"keep":["short"]}"#,
             "[]",
             "",
         ] {
