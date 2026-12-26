@@ -480,6 +480,77 @@ defmodule Intercord.Gateway.Member.MessagesTest do
     end
   end
 
+  test "the recent list refuses a message whose author is not a listed member" do
+    author = "m_" <> random()
+    message = member_message(1, author)
+
+    for channel <- ["general", "other"],
+        {members, status} <- [{[author], 200}, {["m_" <> random()], 503}, {[], 503}] do
+      task = Task.async(fn -> get(auth(random()), "/v1/channels/#{channel}/messages") end)
+      {from, %{"op" => "history", "channel" => ^channel}} = command()
+      respond(from, %{members: members, messages: [message]})
+      assert Task.await(task).status == status
+    end
+  end
+
+  test "a message carries at most four attachments, in a post and from the worker" do
+    author = "m_" <> random()
+    ids = for n <- 1..5, do: "att-" <> String.duplicate("#{n}", 64)
+
+    message = fn count ->
+      attachments =
+        for id <- Enum.take(ids, count),
+            do: %{id: id, filename: "a", contentType: "text/plain", size: 1, sha256: sha("a")}
+
+      member_message(1, author, %{"attachments" => attachments})
+    end
+
+    send_ids = fn count ->
+      body = Jason.encode!(%{nonce: "n", content: "seeded 1", attachments: Enum.take(ids, count)})
+      task = Task.async(fn -> post(auth(random()), @messages, body) end)
+      {from, %{"op" => "auth"}} = command()
+      respond(from, active(author))
+      task
+    end
+
+    task = send_ids.(4)
+    {from, %{"op" => "post", "attachments" => sent}} = command()
+    assert sent == Enum.take(ids, 4)
+    respond(from, %{message: message.(4), replay: false})
+    assert Task.await(task).status == 200
+
+    assert Task.await(send_ids.(5)).status == 422
+    refute_received {:"$gen_call", _, _}
+
+    for {count, status} <- [{4, 200}, {5, 503}] do
+      task = Task.async(fn -> get(auth(random()), @messages) end)
+      {from, %{"op" => "history"}} = command()
+      respond(from, %{members: [author], messages: [message.(count)]})
+      assert Task.await(task).status == status
+    end
+  end
+
+  test "a post needs an ID of 1 to 128 allowed characters" do
+    author = "m_" <> random()
+
+    for nonce <- ["", String.duplicate("a", 129), "a b", "a\n", 1, nil] do
+      body = Jason.encode!(%{nonce: nonce, content: "Hi"})
+      task = Task.async(fn -> post(auth(random()), @messages, body) end)
+      {from, %{"op" => "auth"}} = command()
+      respond(from, active(author))
+      assert Task.await(task).status == 422, inspect(nonce)
+      refute_received {:"$gen_call", _, _}
+    end
+  end
+
+  test "a query string on a path that is no message route is refused" do
+    for path <- ["/v1/channels", "/v1/channels/general", "/v1/channels/a.b/messages", "/v1/other"] do
+      assert get(auth(random()), path <> "?limit=50").status == 400
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
   defp member_message(sequence, author, overrides \\ %{}) do
     Map.merge(
       %{

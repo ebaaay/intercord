@@ -4,13 +4,23 @@ defmodule Intercord.Gateway.Member.Forum do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.Fields
+  alias Intercord.Gateway.Member.{Fields, ForumCursor}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_sequence Fields.max_sequence()
 
+  @page 50
+
   @impl true
+  def dispatch(%{query_string: query} = conn, config, "GET", {:community, "/threads/" <> _ = path})
+      when query != "" do
+    case forum_thread_id(path) do
+      thread when is_binary(thread) -> thread_page(conn, config, thread)
+      nil -> {:error, 404}
+    end
+  end
+
   def dispatch(conn, _, "GET", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
@@ -89,6 +99,7 @@ defmodule Intercord.Gateway.Member.Forum do
   def dispatch(_, _, _, _), do: {:error, 404}
 
   @impl true
+  def query?("GET", {:community, "/threads/" <> _ = path}), do: forum_thread_id(path) != nil
   def query?("GET", path), do: forum_list_path?(path)
   def query?(_, _), do: false
 
@@ -99,6 +110,32 @@ defmodule Intercord.Gateway.Member.Forum do
       {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
       {"PATCH", {:community, "/threads/:id"}, :keeps_voice}
     ]
+  end
+
+  # The cursor names its member, so the session is resolved before the cursor is
+  # checked. A cursor for someone else never reaches the thread.
+  defp thread_page(conn, config, thread) do
+    with {:ok, token} <- ForumCursor.query(conn.query_string),
+         {:ok, session} <- bearer(conn),
+         {:ok, %{"active" => true, "member" => member}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         {:ok, before} <- ForumCursor.decode(token, config, thread, member),
+         command = put_optional(%{op: "forum_thread_page", session: session, thread: thread}, :before, before),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_forum_thread_page?(response, thread, before) do
+      next = response["nextBefore"]
+
+      {:ok,
+       %{
+         thread: response["thread"],
+         starter: response["starter"],
+         messages: response["messages"],
+         nextCursor: next && ForumCursor.encode(next, config, thread, member)
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
   end
 
   defp list_threads(conn, path) do
@@ -377,6 +414,28 @@ defmodule Intercord.Gateway.Member.Forum do
   end
 
   defp valid_forum_thread_response?(_, _), do: false
+
+  defp valid_forum_thread_page?(
+         %{
+           "thread" => thread,
+           "starter" => starter,
+           "messages" => messages,
+           "nextBefore" => next
+         } = response,
+         thread_id,
+         before
+       ) do
+    map_size(response) == 4 and valid_forum_thread?(thread) and thread["id"] == thread_id and
+      valid_forum_message?(starter) and valid_forum_detail_starter?(thread, starter) and
+      is_list(messages) and length(messages) <= @page and
+      Enum.all?(messages, &valid_forum_message?/1) and
+      valid_forum_message_sequence?([starter | messages]) and
+      (is_nil(before) or Enum.all?(messages, &(forum_message_number(&1["id"]) < before))) and
+      (is_nil(next) or
+         (length(messages) == @page and next === forum_message_number(hd(messages)["id"])))
+  end
+
+  defp valid_forum_thread_page?(_, _, _), do: false
 
   defp valid_forum_reply_response?(
          %{"thread" => thread, "message" => message, "replay" => replay} = response,

@@ -107,10 +107,27 @@ public threads; the optional visibility filter selects public or private
 threads. Private threads are readable and writable only by their author or a
 moderator, subject to the existing channel permissions. Lists exclude archived
 threads by default; the explicit archived filter is moderator-only. Opaque
-cursors are bound to channel, tag, sort, archived and visibility state. Missing
+cursors are bound to channel, tag, sort, archived and visibility state.
+
+A host whose metadata has `forumPagination.version` 1 also answers
+`GET /v1/communities/{community}/threads/{thread}?limit=50`, with an optional
+`cursor`. The reply has `thread`, `starter`, `messages` (up to 50 replies in
+ascending order, never the starter) and `nextCursor`, which is null once no
+older reply exists. The cursor is opaque and signed for one origin, community,
+thread and member. It marks a position and grants no access. The same route
+without a query keeps returning the first 200 messages for older clients. Missing
 or inaccessible private thread routes return 404 instead of a session-revoking
 403. Mutation responses carry the durable thread or message and the replay
 marker is consumed inside the gateway contract. Malformed query, request or
 worker data fails closed before any response is returned.
+
+A message, forum post or reply that the write limit or slowmode refuses
+answers 429 with `{"error": "Too Many Requests", "retryAfterMs", "reason"}`.
+`retryAfterMs` is the wait in milliseconds, at most six hours. It is too short
+if the last write was stamped ahead of the clock, and the next refusal then
+names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
+`Retry-After` has the same wait in whole seconds, rounded up. Nothing is stored,
+and the same nonce may be sent again after the wait. Hosts from before this send
+only `error`.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

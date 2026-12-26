@@ -38,7 +38,9 @@ defmodule Intercord.Gateway.Member.Directory do
         id: config.community,
         name: settings["name"],
         branding: settings["branding"],
-        membership: %{version: 1, direct: policy.direct}
+        membership: %{version: 1, direct: policy.direct},
+        # Outside `membership`, whose exact keys older clients check.
+        signIn: %{version: 1, issuer: config.issuer}
       }
 
       metadata =
@@ -54,6 +56,11 @@ defmodule Intercord.Gateway.Member.Directory do
       metadata =
         if policy.attachment_limits,
           do: Map.put(metadata, :attachmentLimits, policy.attachment_limits),
+          else: metadata
+
+      metadata =
+        if policy.forum_pagination,
+          do: Map.put(metadata, :forumPagination, %{version: 1}),
           else: metadata
 
       {:ok, metadata}
@@ -126,12 +133,14 @@ defmodule Intercord.Gateway.Member.Directory do
 
         with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
+             true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
            %{
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             forum_pagination: Map.has_key?(reply, "forumPagination"),
              attachment_limits: limits
            }}
         else

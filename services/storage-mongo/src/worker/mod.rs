@@ -3,6 +3,7 @@
 //! process. Only digests, pairwise host-local IDs and, for canonical-identity
 //! commands, the verified Discord user ID cross this boundary. Missing IDs
 //! preserve the legacy unbound admission and authorization semantics.
+mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
@@ -11,8 +12,10 @@ mod chat;
 mod chat_commands;
 mod config;
 mod departure;
+mod dispatch;
 mod forum;
 mod forum_commands;
+mod host;
 mod init;
 mod moderation;
 mod moderation_commands;
@@ -25,6 +28,9 @@ mod upgrade;
 mod voice;
 mod wire;
 
+pub use access::Access;
+pub use dispatch::{commands, Command};
+use dispatch::{Feature, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
 pub use upgrade::run_upgrade;
@@ -37,12 +43,9 @@ use mongodb::{
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},
     sync::ClientSession,
 };
-use ownership::TransferReceipt;
 use serde::Serialize;
 use serde_json::{json, Value};
-use session::Grant;
-use std::{collections::HashMap, env, io};
-use wire::{Command, Digest};
+use std::{env, io};
 
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
 const MAX_MEMBERS: u64 = 256;
@@ -54,13 +57,27 @@ enum Failure {
     NotFound,
     Unauthorized,
     Conflict,
-    RateLimited,
+    /// Has more to say than its name. See `Failure::reply`.
+    #[serde(skip)]
+    RateLimited(chat::RateLimit),
     Invalid,
     Unavailable,
     Unknown,
 }
 
 type Reply = Result<Value, Failure>;
+
+impl Failure {
+    fn reply(self) -> Value {
+        match self {
+            Self::RateLimited(limit) => json!({
+                "ok": false, "error": "rate_limited",
+                "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
+            }),
+            error => json!({"ok": false, "error": error}),
+        }
+    }
+}
 
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
@@ -105,28 +122,45 @@ fn corrupt() -> Error {
     Error::custom(StoreError::Corrupt)
 }
 
-struct Worker<'a> {
-    store: Store<'a>,
-    attachment_limits: config::AttachmentLimits,
-    attachment_objects: Option<attachment_objects::AttachmentObjects>,
-    // Never persist sessions. A worker restart requires a fresh assertion.
-    grants: HashMap<[u8; 32], Grant>,
-    completed_transfers: HashMap<[u8; 32], TransferReceipt>,
-}
+/// One entry for each feature. A new feature adds its module above and its line
+/// here; the compiler reports the module as unused without this line.
+const FEATURES: &[Feature] = &[
+    attachment_commands::FEATURE,
+    catalog::FEATURE,
+    chat_commands::FEATURE,
+    departure::FEATURE,
+    forum_commands::FEATURE,
+    host::FEATURE,
+    moderation_commands::FEATURE,
+    ownership::FEATURE,
+    roles_ops::FEATURE,
+    session::FEATURE,
+    upgrade::FEATURE,
+    voice::FEATURE,
+];
 
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
-    configured(|mut worker| {
-        worker.store.ready().is_ok()
-            && (check || wire::serve(input, output, |cmd| worker.dispatch(cmd)).is_ok())
+    configured(|host| {
+        let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
+        worker.ready()
+            && (check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok())
     })
     .unwrap_or(false)
 }
 
+/// The operator's configuration. `--init`, `--owner-invite` and
+/// `--upgrade` use the store directly. The gateway cannot reach them: its requests go through `Worker`.
+struct Configured<'a> {
+    store: Store<'a>,
+    attachment_limits: config::AttachmentLimits,
+    attachment_objects: Option<attachment_objects::AttachmentObjects>,
+}
+
 /// Run with the operator's configuration, or say what is wrong with it. Nothing
 /// is sent to the database before every setting is valid.
-fn configured<T>(run: impl FnOnce(Worker<'_>) -> T) -> Result<T, config::Problem> {
+fn configured<T>(run: impl FnOnce(Configured<'_>) -> T) -> Result<T, config::Problem> {
     use config::Problem::Setting;
     let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
     let community =
@@ -146,72 +180,9 @@ fn configured<T>(run: impl FnOnce(Worker<'_>) -> T) -> Result<T, config::Problem
         .transpose()
         .map_err(|_| Setting("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
     let client = config::connect()?;
-    Ok(run(Worker {
+    Ok(run(Configured {
         store: Store::new(&client, "intercord", scope),
         attachment_limits,
         attachment_objects,
-        grants: HashMap::new(),
-        completed_transfers: HashMap::new(),
     }))
-}
-
-impl Worker<'_> {
-    fn dispatch(&mut self, cmd: Command) -> Reply {
-        match cmd {
-            Command::Ping {} => self.ping(),
-            Command::Settings {} => self.settings(),
-            Command::Roles(cmd) => self.roles(cmd),
-            Command::Channels(cmd) => self.channels(cmd),
-            Command::ReplaceChannels(cmd) => self.replace_channels(cmd),
-            Command::ReplaceRoles(cmd) => self.replace_roles(cmd),
-            Command::Resume(cmd) => self.resume(cmd),
-            Command::Join(cmd) => self.join(cmd),
-            Command::Auth(cmd) => self.auth(cmd),
-            Command::VoiceAdmit(cmd) => self.voice_admit(cmd),
-            Command::Ownership(cmd) => self.ownership(cmd),
-            Command::ConsentOwnership(cmd) => self.consent_ownership(cmd),
-            Command::Revoke(cmd) => self.revoke(cmd),
-            Command::Leave(cmd) => self.leave(cmd),
-            Command::TransferOwnership(cmd) => self.transfer_ownership(cmd),
-            Command::ApplyTimeout(cmd) => self.apply_timeout(cmd),
-            Command::Kick(cmd) => self.kick(cmd),
-            Command::Timeouts(cmd) => self.timeouts(cmd),
-            Command::Post(cmd) => self.post(cmd),
-            Command::History(cmd) => self.history(cmd),
-            Command::HistoryPage(cmd) => self.history_page(cmd),
-            Command::AttachmentUpload(cmd) => self.attachment_upload(cmd),
-            Command::AttachmentGet(cmd) => self.attachment_get(cmd),
-            Command::ForumPost(cmd) => self.forum_post(cmd),
-            Command::ForumList(cmd) => self.forum_list(cmd),
-            Command::ForumThread(cmd) => self.forum_thread(cmd),
-            Command::ForumReply(cmd) => self.forum_reply(cmd),
-            Command::ForumUpdate(cmd) => self.forum_update(cmd),
-        }
-    }
-
-    fn ping(&self) -> Reply {
-        let direct = self.store.ready().map_err(|_| Failure::Unavailable)?;
-        Ok(json!({"ok":true, "origin":self.store.scope.origin,
-                    "communityId":self.store.scope.community_id, "direct":direct,
-                    "historyPagination":1, "messageAttachments":1,
-                    "attachmentLimits":{"version":1,
-                        "maxFileBytes": self.attachment_limits.max_file_bytes,
-                        "maxFilesPerMessage": self.attachment_limits.max_files_per_message}}))
-    }
-
-    fn settings(&self) -> Reply {
-        let settings = self.store.settings()?;
-        let mut branding = serde_json::Map::from_iter([("version".to_owned(), json!(1))]);
-        if let Some(description) = settings.description {
-            branding.insert("description".to_owned(), json!(description));
-        }
-        if let Some(icon) = settings.icon {
-            branding.insert("icon".to_owned(), json!(icon));
-        }
-        Ok(json!({
-            "ok": true,
-            "name": settings.name,
-            "branding": branding
-        }))
-    }
 }

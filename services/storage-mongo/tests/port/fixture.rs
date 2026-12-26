@@ -143,12 +143,13 @@ pub struct Fixture {
     server: Option<Child>,
     /// Manages users and roles. The worker never receives it.
     setup: String,
+    faults: String,
 }
 
 impl Fixture {
     /// A database with one community whose first member becomes the owner.
     pub fn create() -> Self {
-        let fixture = Self::empty(&[]);
+        let fixture = Self::empty(&["enableTestCommands=1"]);
         assert!(fixture.open(COMMUNITY, NAME), "init failed");
         fixture
     }
@@ -184,6 +185,7 @@ impl Fixture {
             port,
             server: None,
             setup: String::new(),
+            faults: String::new(),
         };
         fs::create_dir(fixture.dir.join("data")).unwrap();
         DirBuilder::new()
@@ -269,6 +271,13 @@ impl Fixture {
         let bootstrap = random();
         admin.run_command(doc!{"createUser":"setup","pwd":&bootstrap,"roles":[{"db":"admin","role":"userAdminAnyDatabase"}]}).run().checked();
         self.setup = format!("mongodb://setup:{bootstrap}@{socket}/admin?directConnection=true");
+        let faults = random();
+        client(&self.setup)
+            .database("admin")
+            .run_command(doc! {"createUser":"faults","pwd":&faults,"roles":["root"]})
+            .run()
+            .checked();
+        self.faults = format!("mongodb://faults:{faults}@{socket}/admin?directConnection=true");
         let password = random();
         client(&self.setup)
             .database("intercord")
@@ -280,6 +289,21 @@ impl Fixture {
             &self.dir.join("uri"),
             &format!(
                 "mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
+            ),
+        );
+
+        // Reads the profiler, which the worker's account must not.
+        let watcher = random();
+        client(&self.setup)
+            .database("intercord")
+            .run_command(doc! {"createUser":"watcher","pwd":&watcher,
+            "roles":[{"db":"intercord","role":"dbAdmin"}]})
+            .run()
+            .checked();
+        secret(
+            &self.dir.join("watcher"),
+            &format!(
+                "mongodb://watcher:{watcher}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
             ),
         );
     }
@@ -331,8 +355,36 @@ impl Fixture {
         db
     }
 
+    /// Configure the server's `failCommand` fail point. The worker never sees
+    /// this account.
+    pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        client(&self.faults)
+            .database("admin")
+            .run_command(doc! {
+                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
+            })
+            .run()
+            .checked();
+    }
+
     pub fn admin(&self) -> Database {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
+    }
+
+    /// The reads of one collection that `work` causes, as MongoDB's profiler
+    /// records them.
+    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+        let db =
+            client(&fs::read_to_string(self.dir.join("watcher")).unwrap()).database("intercord");
+        db.run_command(doc! {"profile": 2}).run().checked();
+        work();
+        db.run_command(doc! {"profile": 0}).run().checked();
+        db.collection::<Document>("system.profile")
+            .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
     }
 
     /// Rename a collection, which keeps its rows and indexes.

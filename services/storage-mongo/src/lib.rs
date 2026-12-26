@@ -5,7 +5,9 @@
 mod rows;
 mod worker;
 
-pub use worker::{run_init, run_owner_invite, run_port, run_upgrade, schema};
+pub use worker::{
+    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command,
+};
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
@@ -77,6 +79,14 @@ struct OwnershipState {
     owner_generation: i64,
     revision: i64,
     candidates: Vec<(String, i64)>,
+}
+
+/// The rows that decided who may transfer, for the write that follows.
+pub(crate) struct TransferGrant {
+    /// The revision of the exact transfer that is already durable.
+    completed: Option<i64>,
+    owner_row: Document,
+    target_row: Option<Document>,
 }
 
 pub(crate) enum TransferOutcome {
@@ -478,24 +488,22 @@ impl<'a> Store<'a> {
         Ok(consent.revision)
     }
 
-    /// Atomically consume consent and transfer the scoped owner after
-    /// rechecking both active membership generations and the ownership
-    /// revision. The original request is retained on an exact retry, so a lost
-    /// response cannot write a second audit event. A non-retry attempt that
-    /// consumes consent commits even when stale or otherwise denied, so that
-    /// consent cannot be reused.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn transfer_in_transaction(
+    /// Decide who may transfer: the current owner, or the former owner who
+    /// repeats an exact completed transfer. `None` denies.
+    pub(crate) fn transfer_grant(
         &self,
         session: &mut ClientSession,
-        state: Snapshot<'_>,
-        actor: Member<'_>,
-        actor_generation: i64,
-        target: Member<'_>,
-        target_generation: i64,
-        expected_revision: i64,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
         allow_retry: bool,
-    ) -> MongoResult<TransferOutcome> {
+    ) -> MongoResult<Option<TransferGrant>> {
+        let OwnershipRequest {
+            actor,
+            actor_generation,
+            target,
+            target_generation,
+            expected_revision,
+        } = request;
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -504,14 +512,6 @@ impl<'a> Store<'a> {
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
         let target_timed_out = self.timeout_is_running(session, target, target_membership)?;
-        let actor_membership = state.membership;
-        let request = OwnershipRequest {
-            actor,
-            actor_generation,
-            target,
-            target_generation,
-            expected_revision,
-        };
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
@@ -537,25 +537,55 @@ impl<'a> Store<'a> {
                 .run()?
                 .is_some()
         {
-            return Ok(TransferOutcome::Committed {
-                revision: current.revision,
-                retry: true,
-            });
+            return Ok(Some(TransferGrant {
+                completed: Some(current.revision),
+                owner_row,
+                target_row,
+            }));
         }
 
         // An active timeout for the target prevents a new transfer, even while
         // the target is exempt from it as an administrator. Check it before
         // consuming consent, so that a denied attempt cannot spend it.
         if target_timed_out {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
 
         // Only the current owner can spend a recipient's consent. Otherwise a
         // different active member could consume it without authorization.
         if current.member != actor || current.generation != actor_generation {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
+        Ok(Some(TransferGrant {
+            completed: None,
+            owner_row,
+            target_row,
+        }))
+    }
 
+    /// Atomically consume consent and transfer the scoped owner after
+    /// rechecking both active membership generations and the ownership
+    /// revision. The original request is retained on an exact retry, so a lost
+    /// response cannot write a second audit event. A non-retry attempt that
+    /// consumes consent commits even when stale or otherwise denied, so that
+    /// consent cannot be reused.
+    pub(crate) fn transfer_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
+        granted: &TransferGrant,
+    ) -> MongoResult<TransferOutcome> {
+        if let Some(revision) = granted.completed {
+            return Ok(TransferOutcome::Committed {
+                revision,
+                retry: true,
+            });
+        }
+        let target = request.target;
+        let current = rows::ownership(self.scope, &granted.owner_row).map_err(Error::custom)?;
+        let target_membership =
+            rows::membership(target, granted.target_row.as_ref()).map_err(Error::custom)?;
         let consent_row = self
             .db
             .collection::<Document>("ownership_consents")

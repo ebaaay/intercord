@@ -172,7 +172,7 @@ async function memberFixture(history = [], extraMetadata = {}) {
     const requests = [];
     const identity = {
         domain: "games.example", origin: example.origin, id: metadata.id, name: metadata.name,
-        direct: true, memberId, current: () => true, invalidate() {}
+        direct: true, memberId, current: () => true, trusts: () => true, invalidate() {}
     };
     const chat = createChat(() => ({
         member: identity, canSend: true,

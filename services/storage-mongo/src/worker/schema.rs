@@ -1,9 +1,8 @@
-//! Every collection and index in the community database, in one table.
+//! Every collection and index in the community database.
 //!
-//! Startup, `--check` and each ping refuse a database that lacks a required
-//! entry, and `--init` creates every entry. A new collection or index needs one
-//! entry here and a line in the README.
-use super::{corrupt, rows};
+//! Each feature lists its own. Startup, `--check` and each ping refuse a
+//! database that lacks a required entry, and `--init` creates every entry.
+use super::{corrupt, rows, FEATURES};
 use crate::Store;
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -46,11 +45,11 @@ pub enum Kind {
     UniqueString(&'static str),
 }
 
-const fn collection(name: &'static str) -> Collection {
+pub(super) const fn collection(name: &'static str) -> Collection {
     indexed(name, &[])
 }
 
-const fn indexed(name: &'static str, indexes: &'static [Index]) -> Collection {
+pub(super) const fn indexed(name: &'static str, indexes: &'static [Index]) -> Collection {
     Collection {
         name,
         required: true,
@@ -58,99 +57,17 @@ const fn indexed(name: &'static str, indexes: &'static [Index]) -> Collection {
     }
 }
 
-/// In alphabetical order.
-pub const COLLECTIONS: &[Collection] = &[
-    collection("attachment_nonces"),
-    collection("attachments"),
-    // The forum write limits read this on every forum write.
-    indexed(
-        "audit",
-        &[Index {
-            keys: &[
-                ("_id.origin", 1),
-                ("_id.community", 1),
-                ("channel", 1),
-                ("actor", 1),
-                ("event", 1),
-                ("createdAt", -1),
-            ],
-            kind: Kind::Plain,
-            required: true,
-        }],
-    ),
-    collection("channel_tombstones"),
-    collection("chat_counters"),
-    collection("community_settings"),
-    collection("forum_messages"),
-    collection("forum_nonces"),
-    collection("forum_threads"),
-    collection("invites"),
-    collection("member_timeouts"),
-    // One Discord account maps to one member in each community.
-    indexed(
-        "members",
-        &[Index {
-            keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],
-            kind: Kind::UniqueString("discord_id"),
-            required: true,
-        }],
-    ),
-    // Message queries are correct without these two, only slower.
-    indexed(
-        "messages",
-        &[
-            Index {
-                keys: &[
-                    ("_id.origin", 1),
-                    ("_id.community", 1),
-                    ("_id.channel", 1),
-                    ("author", 1),
-                    ("createdAt", -1),
-                ],
-                kind: Kind::Plain,
-                required: false,
-            },
-            Index {
-                keys: &[
-                    ("_id.origin", 1),
-                    ("_id.community", 1),
-                    ("_id.channel", 1),
-                    ("bucket", 1),
-                    ("messageId", -1),
-                ],
-                kind: Kind::Plain,
-                required: false,
-            },
-        ],
-    ),
-    collection("nonces"),
-    collection("outbox"),
-    // Not required, because the first join creates it. If it is lost later,
-    // members can still sign in, but everything that depends on the owner is
-    // refused: channels, messages, forums, roles, moderation, voice, transfers
-    // and leaving.
-    Collection {
-        name: "ownership",
-        required: false,
-        indexes: &[],
-    },
-    collection("ownership_consents"),
-    collection("policies"),
-    // Spent sign-in proofs are kept until they expire.
-    indexed(
-        PROOFS,
-        &[Index {
-            keys: &[("expires", 1)],
-            kind: Kind::Expiry,
-            required: true,
-        }],
-    ),
-    collection("role_config"),
-    // One row for each finished step of `--upgrade`.
-    collection("upgrades"),
-];
+/// Every collection of every feature, in alphabetical order.
+pub fn collections() -> Vec<&'static Collection> {
+    let mut all = FEATURES
+        .iter()
+        .flat_map(|feature| feature.collections)
+        .collect::<Vec<_>>();
+    all.sort_unstable_by_key(|entry| entry.name);
+    all
+}
 
-const PROOFS: &str = "proofs";
+pub(super) const PROOFS: &str = "proofs";
 
 impl Index {
     fn key_document(&self) -> Document {
@@ -297,7 +214,7 @@ impl Store<'_> {
     /// The first required collection that is missing or lacks a required index.
     pub(super) fn unfit(&self) -> MongoResult<Option<&'static str>> {
         let names = self.db.list_collection_names().run()?;
-        for collection in COLLECTIONS.iter().filter(|entry| entry.required) {
+        for collection in collections().into_iter().filter(|entry| entry.required) {
             if !names.iter().any(|name| name == collection.name) || !self.indexed(collection)? {
                 return Ok(Some(collection.name));
             }
@@ -307,7 +224,10 @@ impl Store<'_> {
 
     /// The proof ledger alone, before each sign-in spends a proof.
     pub(super) fn check_ledger(&self) -> MongoResult<()> {
-        for collection in COLLECTIONS.iter().filter(|entry| entry.name == PROOFS) {
+        for collection in collections()
+            .into_iter()
+            .filter(|entry| entry.name == PROOFS)
+        {
             if !self.indexed(collection)? {
                 return Err(corrupt());
             }
@@ -340,7 +260,9 @@ mod tests {
     use super::*;
 
     fn index(collection: &str) -> &'static Index {
-        let entry = COLLECTIONS.iter().find(|entry| entry.name == collection);
+        let entry = collections()
+            .into_iter()
+            .find(|entry| entry.name == collection);
         &entry.unwrap().indexes[0]
     }
 
@@ -358,11 +280,12 @@ mod tests {
     }
 
     #[test]
-    fn the_table_is_sorted_and_accepts_its_own_indexes() {
-        assert!(COLLECTIONS
+    fn collections_are_unique_and_the_table_accepts_its_own_indexes() {
+        // One feature owns each collection.
+        assert!(collections()
             .windows(2)
             .all(|pair| pair[0].name < pair[1].name));
-        for collection in COLLECTIONS {
+        for collection in collections() {
             for index in collection.indexes {
                 assert!(index.accepts(&index.model()), "{}", collection.name);
             }
@@ -371,7 +294,7 @@ mod tests {
 
     #[test]
     fn indexes_need_their_keys_in_order() {
-        for collection in COLLECTIONS {
+        for collection in collections() {
             for index in collection.indexes.iter().filter(|i| i.keys.len() > 1) {
                 let swapped = swapped(index);
                 // Documents are equal in any order, which hid this case.

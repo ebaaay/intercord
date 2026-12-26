@@ -1,6 +1,6 @@
 use super::{
-    attachment_objects::AttachmentObjects, corrupt, valid_id, ClientSession, Failure, MongoResult,
-    Reply, Store, Worker,
+    attachment_objects::AttachmentObjects, corrupt, dispatch::Context, valid_id, ClientSession,
+    Failure, MongoResult, Reply, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mongodb::bson::{doc, Bson, DateTime, Document};
@@ -72,7 +72,7 @@ fn valid_text(value: &str, max: usize) -> bool {
             .any(|c| c.is_control() || c == '\u{202e}' || c == '\u{202d}')
 }
 
-fn attachment_id(value: &str) -> bool {
+pub(super) fn attachment_id(value: &str) -> bool {
     value.strip_prefix("att-").is_some_and(digest_text)
 }
 
@@ -91,7 +91,7 @@ pub(super) fn valid_references(ids: &[String]) -> bool {
             .all(|(index, id)| attachment_id(id) && !ids[..index].contains(id))
 }
 
-fn key(store: &Store<'_>, id: &str) -> Document {
+pub(super) fn key(store: &Store<'_>, id: &str) -> Document {
     let mut value = super::rows::key(store.scope);
     value.insert("attachment", id);
     value
@@ -218,7 +218,7 @@ fn scope_range(store: &Store<'_>) -> Document {
 
 /// A file without a state was stored by an older worker. Treat it as unused, so
 /// that a skipped upgrade hides a file instead of showing it.
-fn attached(row: &Document) -> MongoResult<bool> {
+pub(super) fn attached(row: &Document) -> MongoResult<bool> {
     match row.get("state") {
         None => Ok(false),
         Some(Bson::String(state)) if state == PENDING => Ok(false),
@@ -227,8 +227,8 @@ fn attached(row: &Document) -> MongoResult<bool> {
     }
 }
 
-fn nonce_key(worker: &Worker<'_>, member: &str, nonce: &str) -> Document {
-    let mut value = super::rows::key(worker.store.scope);
+fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
+    let mut value = super::rows::key(store.scope);
     value.insert("member", member);
     value.insert("nonce", nonce);
     value
@@ -270,34 +270,26 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     Ok((attachment.to_owned(), hash.to_owned()))
 }
 
-fn can_upload(
-    worker: &Worker<'_>,
-    session: &mut super::ClientSession,
-    grant: &super::Grant,
-    channel: &str,
-) -> super::MongoResult<bool> {
-    let config = worker.store.roles(session)?;
-    let owner = worker.store.ownership_state(session)?.owner;
+/// Uploading needs the same rights as posting a file in the channel.
+pub(super) fn can_upload(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
+    let config = ctx.store.roles(ctx.session)?;
+    let owner = ctx.store.ownership_state(ctx.session)?.owner;
     if !config.channels.iter().any(|entry| entry.id == channel) {
         return Ok(false);
     }
     intercord_storage::roles::can_attach(
         &config,
-        Some((&grant.member, grant.revision)),
+        Some((&ctx.actor.member, ctx.actor.revision)),
         Some(&owner),
         channel,
     )
     .map_err(|_| corrupt())
 }
 
-fn can_read(
-    worker: &Worker<'_>,
-    session: &mut super::ClientSession,
-    grant: &super::Grant,
-    channel: &str,
-) -> super::MongoResult<bool> {
-    let config = worker.store.roles(session)?;
-    let owner = worker.store.ownership_state(session)?.owner;
+pub(super) fn can_read(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
+    let grant = ctx.actor;
+    let config = ctx.store.roles(ctx.session)?;
+    let owner = ctx.store.ownership_state(ctx.session)?.owner;
     let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
         return Ok(false);
     };
@@ -317,171 +309,185 @@ fn can_read(
     Ok(permissions & required == required)
 }
 
-pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: UploadRequest) -> Reply {
-    let UploadRequest {
-        channel,
-        nonce,
-        filename,
-        content_type,
-        data: encoded,
-        scoped,
-    } = request;
-    if !valid_id(&channel)
-        || !valid_id(&nonce)
-        || !valid_text(&filename, MAX_FILENAME)
-        || !valid_text(&content_type, MAX_CONTENT_TYPE)
-        || encoded.len() > (MAX_BYTES * 4 / 3) + 4
-    {
-        return Err(Failure::Invalid);
-    }
-    let bytes = STANDARD
-        .decode(encoded.as_bytes())
-        .map_err(|_| Failure::Invalid)?;
-    if bytes.is_empty() || bytes.len() > MAX_BYTES {
-        return Err(Failure::Invalid);
-    }
-    let digest = hex::encode(Sha256::digest(&bytes));
-    let hash = request_hash(&channel, &filename, &content_type, &encoded, scoped)
-        .map_err(|_| Failure::Unavailable)?;
-    worker.authorized(session, |s, grant| {
-        if !can_upload(worker, s, grant, &channel)? {
-            return Ok(Err(Failure::Denied));
-        }
-        let id = if scoped {
-            // An upload has its own identity even if another channel or member
-            // uses the same bytes. The content digest is still returned separately.
-            let scope = worker.store.scope;
-            let upload = serde_json::to_vec(&(
-                scope.origin,
-                scope.community_id,
-                &grant.member,
-                &nonce,
-                &hash,
-            ))
-            .map_err(|_| corrupt())?;
-            format!("att-{}", hex::encode(Sha256::digest(upload)))
-        } else {
-            format!("att-{digest}")
-        };
-        let nonces = worker.store.db.collection::<Document>("attachment_nonces");
-        let nonce_id = nonce_key(worker, &grant.member, &nonce);
-        // Every path that writes ends here. The shared fence makes a kick or a
-        // role change that commits during a long upload conflict with it, and
-        // the retry then checks the member and the permission again.
-        let write_receipt = |session: &mut super::ClientSession| {
-            worker.store.departure_fence(session)?;
-            nonces
-                .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
-                .session(session)
-                .run()
-        };
-        let receipt = worker
-            .store
-            .read(s, "attachment_nonces", nonce_id.clone())?;
-        if let Some(row) = &receipt {
-            let (stored_id, stored_hash) = nonce_receipt(row)?;
-            if stored_hash != hash {
-                return Ok(Err(Failure::Conflict));
-            }
-            if stored_id != id {
-                return Err(super::corrupt());
-            }
-        }
-        let attachment_key = key(&worker.store, &id);
-        if let Some(row) = worker
-            .store
-            .read(s, "attachments", attachment_key.clone())?
-        {
-            let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
-                && row.get_str("channel") == Ok(channel.as_str())
-                && row.get_str("author") == Ok(grant.member.as_str())
-                && row.get_str("filename") == Ok(filename.as_str())
-                && row.get_str("contentType") == Ok(content_type.as_str())
-                && row.get_str("sha256") == Ok(digest.as_str());
-            if !same_metadata {
-                return if receipt.is_some() {
-                    Err(super::corrupt())
-                } else {
-                    Ok(Err(Failure::Conflict))
-                };
-            }
-            if row.get_bool("revoked").map_err(|_| super::corrupt())? {
-                return Ok(Err(Failure::Denied));
-            }
-            let data = stored_data(&row, worker.attachment_objects.as_ref())?;
-            if data != encoded {
-                return if receipt.is_some() {
-                    Err(super::corrupt())
-                } else {
-                    Ok(Err(Failure::Conflict))
-                };
-            }
-            if receipt.is_none() {
-                write_receipt(s)?;
-            }
-            return Ok(Ok(
-                json!({"ok":true,"attachment":attachment_value(&row, &data)?,"replay":true}),
-            ));
-        }
-        if receipt.is_some() {
-            return Err(super::corrupt());
-        }
-        if bytes.len() > worker.attachment_limits.max_file_bytes {
-            return Ok(Err(Failure::Invalid));
-        }
-        let collection = worker.store.db.collection::<Document>("attachments");
-        let now = DateTime::now();
-        let mut row = doc! {
-            "_id": attachment_key,
-            "channel": &channel,
-            "nonce": &nonce,
-            "author": &grant.member,
-            "filename": &filename,
-            "contentType": &content_type,
-            "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
-            "sha256": &digest,
-            "createdAt": now,
-            "revoked": false,
-            "state": PENDING
-        };
-        if let Some(objects) = &worker.attachment_objects {
-            objects.put(&digest, &bytes).map_err(object_unavailable)?;
-            row.insert("storage", OBJECT_STORAGE);
-        } else {
-            row.insert("data", &encoded);
-        }
-        collection.insert_one(row.clone()).session(&mut *s).run()?;
-        write_receipt(s)?;
-        Ok(Ok(
-            json!({"ok":true,"attachment":attachment_value(&row, &encoded)?,"replay":false}),
-        ))
-    })
+/// A checked upload. Decoding and hashing happen once, before the transaction.
+pub(super) struct Upload {
+    request: UploadRequest,
+    bytes: Vec<u8>,
+    digest: String,
+    hash: String,
 }
 
-pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -> Reply {
-    if !attachment_id(&id) {
-        return Err(Failure::Invalid);
+impl Upload {
+    pub(super) fn new(request: UploadRequest) -> Result<Self, Failure> {
+        let UploadRequest {
+            channel,
+            nonce,
+            filename,
+            content_type,
+            data: encoded,
+            scoped,
+        } = &request;
+        if !valid_id(channel)
+            || !valid_id(nonce)
+            || !valid_text(filename, MAX_FILENAME)
+            || !valid_text(content_type, MAX_CONTENT_TYPE)
+            || encoded.len() > (MAX_BYTES * 4 / 3) + 4
+        {
+            return Err(Failure::Invalid);
+        }
+        let bytes = STANDARD
+            .decode(encoded.as_bytes())
+            .map_err(|_| Failure::Invalid)?;
+        if bytes.is_empty() || bytes.len() > MAX_BYTES {
+            return Err(Failure::Invalid);
+        }
+        let digest = hex::encode(Sha256::digest(&bytes));
+        let hash = request_hash(channel, filename, content_type, encoded, *scoped)
+            .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            request,
+            bytes,
+            digest,
+            hash,
+        })
     }
-    worker.authorized(session, |s, grant| {
-        let Some(row) = worker
-            .store
-            .read(s, "attachments", key(&worker.store, &id))?
-        else {
-            return Ok(Err(Failure::Denied));
-        };
+
+    pub(super) fn channel(&self) -> &str {
+        &self.request.channel
+    }
+}
+
+/// Store the file. The caller may post in the channel.
+pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Reply> {
+    let Upload {
+        request:
+            UploadRequest {
+                channel,
+                nonce,
+                filename,
+                content_type,
+                data: encoded,
+                scoped,
+            },
+        bytes,
+        digest,
+        hash,
+    } = upload;
+    let grant = ctx.actor;
+    let id = if *scoped {
+        // An upload has its own identity even if another channel or member
+        // uses the same bytes. The content digest is still returned separately.
+        let scope = ctx.store.scope;
+        let upload =
+            serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
+                .map_err(|_| corrupt())?;
+        format!("att-{}", hex::encode(Sha256::digest(upload)))
+    } else {
+        format!("att-{digest}")
+    };
+    let nonces = ctx.store.db.collection::<Document>("attachment_nonces");
+    let nonce_id = nonce_key(ctx.store, &grant.member, nonce);
+    // Every path that writes ends here. The shared fence makes a kick or a
+    // role change that commits during a long upload conflict with it, and the
+    // retry then checks the member and the permission again.
+    let write_receipt = |session: &mut super::ClientSession| {
+        ctx.store.departure_fence(session)?;
+        nonces
+            .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
+            .session(session)
+            .run()
+    };
+    let receipt = ctx
+        .store
+        .read(ctx.session, "attachment_nonces", nonce_id.clone())?;
+    if let Some(row) = &receipt {
+        let (stored_id, stored_hash) = nonce_receipt(row)?;
+        if stored_hash != *hash {
+            return Ok(Err(Failure::Conflict));
+        }
+        if stored_id != id {
+            return Err(super::corrupt());
+        }
+    }
+    let attachment_key = key(ctx.store, &id);
+    if let Some(row) = ctx
+        .store
+        .read(ctx.session, "attachments", attachment_key.clone())?
+    {
+        let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
+            && row.get_str("channel") == Ok(channel.as_str())
+            && row.get_str("author") == Ok(grant.member.as_str())
+            && row.get_str("filename") == Ok(filename.as_str())
+            && row.get_str("contentType") == Ok(content_type.as_str())
+            && row.get_str("sha256") == Ok(digest.as_str());
+        if !same_metadata {
+            return if receipt.is_some() {
+                Err(super::corrupt())
+            } else {
+                Ok(Err(Failure::Conflict))
+            };
+        }
         if row.get_bool("revoked").map_err(|_| super::corrupt())? {
             return Ok(Err(Failure::Denied));
         }
-        let channel = row.get_str("channel").map_err(|_| super::corrupt())?;
-        let author = row.get_str("author").map_err(|_| super::corrupt())?;
-        if !can_read(worker, s, grant, channel)? || !attached(&row)? && author != grant.member {
-            return Ok(Err(Failure::Denied));
+        let data = stored_data(&row, ctx.attachment_objects)?;
+        if data != *encoded {
+            return if receipt.is_some() {
+                Err(super::corrupt())
+            } else {
+                Ok(Err(Failure::Conflict))
+            };
         }
-        let data = stored_data(&row, worker.attachment_objects.as_ref())?;
-        Ok(Ok(
-            json!({"ok":true,"attachment":attachment_value(&row, &data)?}),
-        ))
-    })
+        if receipt.is_none() {
+            write_receipt(ctx.session)?;
+        }
+        return Ok(Ok(
+            json!({"ok":true,"attachment":attachment_value(&row, &data)?,"replay":true}),
+        ));
+    }
+    if receipt.is_some() {
+        return Err(super::corrupt());
+    }
+    if bytes.len() > ctx.attachment_limits.max_file_bytes {
+        return Ok(Err(Failure::Invalid));
+    }
+    let collection = ctx.store.db.collection::<Document>("attachments");
+    let now = DateTime::now();
+    let mut row = doc! {
+        "_id": attachment_key,
+        "channel": &channel,
+        "nonce": nonce,
+        "author": &grant.member,
+        "filename": &filename,
+        "contentType": &content_type,
+        "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
+        "sha256": &digest,
+        "createdAt": now,
+        "revoked": false,
+        "state": PENDING
+    };
+    if let Some(objects) = ctx.attachment_objects {
+        objects.put(digest, bytes).map_err(object_unavailable)?;
+        row.insert("storage", OBJECT_STORAGE);
+    } else {
+        row.insert("data", encoded);
+    }
+    collection
+        .insert_one(row.clone())
+        .session(&mut *ctx.session)
+        .run()?;
+    write_receipt(ctx.session)?;
+    Ok(Ok(
+        json!({"ok":true,"attachment":attachment_value(&row, encoded)?,"replay":false}),
+    ))
+}
+
+/// The file in a row that the caller may read.
+pub(super) fn get(ctx: &mut Context<'_>, row: &Document) -> MongoResult<Reply> {
+    let data = stored_data(row, ctx.attachment_objects)?;
+    Ok(Ok(
+        json!({"ok":true,"attachment":attachment_value(row, &data)?}),
+    ))
 }
 
 fn object_unavailable(_: std::io::Error) -> super::Error {

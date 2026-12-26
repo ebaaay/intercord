@@ -235,6 +235,14 @@ fn upgrade_gives_old_files_a_state() {
     accepted(&mut port, attachment_get("reader", &files[0]));
     port.reject(attachment_get("reader", &files[1]), "denied");
 
+    // A collection that an incomplete restore left out is not made anew. That
+    // would drop every timeout and look healthy.
+    fixture.rename("member_timeouts", "elsewhere");
+    upgrade(&fixture, false);
+    check(&fixture, false);
+    fixture.rename("elsewhere", "member_timeouts");
+    upgrade(&fixture, true);
+
     // An unknown state is an error, not an open file.
     attachments
         .update_many(doc! {}, doc! {"$set":{"state":"open"}})

@@ -1,0 +1,3 @@
+# Port tests that were removed or renamed on purpose, one full name per line,
+# such as `voice::old_name`. The integration workflow fails when a test from the
+# base branch is gone and not listed here.
