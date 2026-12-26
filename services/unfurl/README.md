@@ -15,7 +15,7 @@
 | Limit | Value |
 | --- | --- |
 | Everything together | 5 seconds |
-| Page | the first 512 KiB of HTML |
+| Page | the first 1 MiB of HTML |
 | Image | 2 MiB, or no image |
 | Title, description, site name | 256, 512 and 100 characters |
 
@@ -69,6 +69,8 @@ The [unit](../../deploy/intercord-unfurl@.service) blocks the same address range
 
 A public address that belongs to the host itself is not special to this process. If a service on port 443 trusts connections from the host, add that address to `IPAddressDeny`.
 
+The same goes for other devices on your network with public IPv6 addresses, such as a router, a NAS or a printer. IPv6 has no NAT to hide them, so a link could reach their port 443 from inside your firewall. The certificate check stops devices with a self-signed certificate, but not one with a valid public certificate. Add your own IPv6 prefix to `IPAddressDeny`, for example with `systemctl edit intercord-unfurl@.service`.
+
 ## Tests
 
 `cargo test` runs the fetcher against real TLS servers on loopback. The invented name lookup and trust root exist only under `#[cfg(test)]`, and `bash tests/release.sh` shows that they are missing from a release build. `tests/unit.py` runs the real unit on a disposable machine. CI does all three.
@@ -76,5 +78,5 @@ A public address that belongs to the host itself is not special to this process.
 ## Known gaps
 
 - Text in encodings other than UTF-8 loses its non-ASCII characters.
-- Some sites put their tags below the first 512 KiB and get `nothing_found`. YouTube video pages did so in December 2026, at about 830 KB.
+- Tags below the first 1 MiB are not seen. The milestone audit asked for 512 KiB. That was raised because YouTube video pages put theirs at about 830 KB in December 2026.
 - Links that lead straight to an image get no preview.

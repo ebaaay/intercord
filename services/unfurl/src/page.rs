@@ -1,9 +1,19 @@
 //! Reads a few plain-text fields from an HTML page. Nothing is rendered or run.
-use html5gum::{DefaultEmitter, Token, Tokenizer};
+use html5gum::{
+    emitters::callback::{CallbackEmitter, CallbackEvent},
+    Span, Tokenizer,
+};
+use icu_properties::{
+    props::{GeneralCategory, GeneralCategoryGroup},
+    CodePointMapData,
+};
+use std::convert::Infallible;
 
 const TITLE_CHARS: usize = 256;
 const DESCRIPTION_CHARS: usize = 512;
 const SITE_NAME_CHARS: usize = 100;
+/// Marks and joiners after one character. Real writing systems need up to four or five.
+const MAX_MARKS: usize = 5;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Page {
@@ -27,14 +37,16 @@ const IMAGE: &[&str] = &[
 ];
 
 /// The best value so far, with its place in the list of names.
-struct Best<T>(usize, Option<T>);
+struct Best(usize, Option<String>);
 
-impl<T> Best<T> {
-    fn new() -> Self {
+impl Default for Best {
+    fn default() -> Self {
         Self(usize::MAX, None)
     }
+}
 
-    fn offer(&mut self, names: &[&str], name: &str, value: impl FnOnce() -> Option<T>) {
+impl Best {
+    fn offer(&mut self, names: &[&str], name: &str, value: impl FnOnce() -> Option<String>) {
         let Some(rank) = names.iter().position(|known| *known == name) else {
             return;
         };
@@ -47,60 +59,112 @@ impl<T> Best<T> {
 }
 
 pub fn read(html: &[u8]) -> Page {
-    let mut emitter = DefaultEmitter::default();
+    let mut reader = Reader::default();
+    // Returns nothing for every event. The tokenizer queues what a callback returns, and it can
+    // report several errors for each byte.
+    let mut emitter = CallbackEmitter::new(|event: CallbackEvent<'_>, _: Span<()>| {
+        reader.event(event);
+        None::<Infallible>
+    });
     // Keeps markup inside scripts, styles and titles as text.
     emitter.naively_switch_states(true);
+    let Ok(()) = Tokenizer::new_with_emitter(html, emitter).finish();
 
-    let (mut title, mut description) = (Best::new(), Best::new());
-    let (mut site_name, mut image) = (Best::new(), Best::new());
-    let mut title_tag: Option<Vec<u8>> = None;
-    let mut in_title = false;
+    let title_tag = reader.title_tag;
+    Page {
+        title: reader
+            .title
+            .1
+            .or_else(|| title_tag.and_then(|title| clean(&title, TITLE_CHARS))),
+        description: reader.description.1,
+        site_name: reader.site_name.1,
+        image: reader.image.1,
+    }
+}
 
-    for Ok(token) in Tokenizer::new_with_emitter(html, emitter) {
-        match token {
-            Token::StartTag(tag) if tag.name.as_slice() == b"title" => {
-                in_title = title_tag.is_none();
-                if in_title {
-                    title_tag = Some(Vec::new());
+const CONTENT: usize = 0;
+const ATTRIBUTES: [&[u8]; 3] = [b"content", b"property", b"name"];
+
+#[derive(Default)]
+struct Reader {
+    title: Best,
+    description: Best,
+    site_name: Best,
+    image: Best,
+    /// The text of the first title tag.
+    title_tag: Option<Vec<u8>>,
+    in_title: bool,
+    in_meta: bool,
+    /// Values of `ATTRIBUTES` in the current meta tag, and which one is being read.
+    values: [Option<Vec<u8>>; 3],
+    current: Option<usize>,
+}
+
+impl Reader {
+    fn event(&mut self, event: CallbackEvent<'_>) {
+        match event {
+            CallbackEvent::OpenStartTag { name } => {
+                self.in_meta = name == b"meta";
+                self.values = Default::default();
+                self.current = None;
+                if name == b"title" {
+                    self.in_title = self.title_tag.is_none();
+                    self.title_tag.get_or_insert_default();
                 }
             }
-            Token::String(text) if in_title => {
-                if let Some(title) = &mut title_tag {
-                    title.extend_from_slice(&text);
+            CallbackEvent::AttributeName { name } if self.in_meta => {
+                // The first attribute of a name counts, even without a value.
+                self.current = ATTRIBUTES
+                    .iter()
+                    .position(|known| *known == name)
+                    .filter(|index| self.values[*index].is_none());
+                if let Some(index) = self.current {
+                    self.values[index] = Some(Vec::new());
                 }
             }
-            Token::EndTag(_) => in_title = false,
-            Token::StartTag(tag) if tag.name.as_slice() == b"meta" => {
-                let attribute = |name: &[u8]| tag.attributes.get(name).map(|value| &value[..]);
-                let Some(content) = attribute(b"content") else {
-                    continue;
-                };
-                for key in [attribute(b"property"), attribute(b"name")] {
-                    let Some(key) = key.and_then(|key| std::str::from_utf8(key).ok()) else {
-                        continue;
-                    };
-                    let key = key.trim().to_ascii_lowercase();
-                    title.offer(TITLE, &key, || clean(content, TITLE_CHARS));
-                    description.offer(DESCRIPTION, &key, || clean(content, DESCRIPTION_CHARS));
-                    site_name.offer(SITE_NAME, &key, || clean(content, SITE_NAME_CHARS));
-                    image.offer(IMAGE, &key, || {
-                        let url = std::str::from_utf8(content).ok()?.trim();
-                        (!url.is_empty() && url.len() <= crate::fetch::MAX_URL)
-                            .then(|| url.to_owned())
-                    });
+            CallbackEvent::AttributeValue { value } => {
+                if let Some(index) = self.current {
+                    self.values[index]
+                        .get_or_insert_default()
+                        .extend_from_slice(value);
+                }
+            }
+            CallbackEvent::CloseStartTag { .. } => {
+                if std::mem::take(&mut self.in_meta) {
+                    self.meta();
+                }
+                self.current = None;
+            }
+            CallbackEvent::EndTag { .. } => self.in_title = false,
+            CallbackEvent::String { value } if self.in_title => {
+                if let Some(title) = &mut self.title_tag {
+                    title.extend_from_slice(value);
                 }
             }
             _ => {}
         }
     }
 
-    Page {
-        title: title
-            .1
-            .or_else(|| title_tag.and_then(|title| clean(&title, TITLE_CHARS))),
-        description: description.1,
-        site_name: site_name.1,
-        image: image.1,
+    fn meta(&mut self) {
+        let Some(content) = &self.values[CONTENT] else {
+            return;
+        };
+        for key in self.values[CONTENT + 1..].iter().flatten() {
+            let Ok(key) = std::str::from_utf8(key) else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            self.title
+                .offer(TITLE, &key, || clean(content, TITLE_CHARS));
+            self.description
+                .offer(DESCRIPTION, &key, || clean(content, DESCRIPTION_CHARS));
+            self.site_name
+                .offer(SITE_NAME, &key, || clean(content, SITE_NAME_CHARS));
+            self.image.offer(IMAGE, &key, || {
+                let url = std::str::from_utf8(content).ok()?.trim();
+                (!url.is_empty() && url.len() <= crate::fetch::MAX_URL).then(|| url.to_owned())
+            });
+        }
     }
 }
 
@@ -108,10 +172,23 @@ pub fn read(html: &[u8]) -> Page {
 fn clean(raw: &[u8], max: usize) -> Option<String> {
     let mut text = Vec::with_capacity(max + 2);
     let mut space = false;
+    let mut marks = 0;
+    let categories = CodePointMapData::<GeneralCategory>::new();
     for c in String::from_utf8_lossy(raw).chars() {
         if c.is_whitespace() {
             space = !text.is_empty();
+            marks = 0;
         } else if !hidden(c) {
+            // Piled up without a limit, marks cover the lines above and below.
+            let joiner = matches!(c, '\u{200c}' | '\u{200d}');
+            if joiner || GeneralCategoryGroup::Mark.contains(categories.get(c)) {
+                marks += 1;
+                if marks > MAX_MARKS {
+                    continue;
+                }
+            } else {
+                marks = 0;
+            }
             if space {
                 text.push(' ');
                 space = false;
@@ -138,7 +215,7 @@ fn hidden(c: char) -> bool {
             | '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
             | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
             | '\u{e000}'..='\u{f8ff}' | '\u{fdd0}'..='\u{fdef}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffd}' | '\u{e0000}'..='\u{10ffff}')
+            | '\u{fff0}'..='\u{fffd}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{10ffff}')
 }
 
 #[cfg(test)]
@@ -183,10 +260,39 @@ mod tests {
     }
 
     #[test]
+    fn the_first_attribute_of_a_name_counts() {
+        let first = "<meta property=og:title property=og:image content=a content=b>";
+        assert_eq!(title(first).as_deref(), Some("a"));
+        let empty = "<meta property=og:title content content=b><title>Tag</title>";
+        assert_eq!(title(empty).as_deref(), Some("Tag"));
+        // Attributes of an end tag belong to nothing.
+        let end = "<meta property=og:title></p content=a><meta content=b><p content=c>";
+        assert_eq!(read(end.as_bytes()), Page::default());
+    }
+
+    #[test]
+    fn limits_marks_on_one_character() {
+        let pile = "\u{301}".repeat(50);
+        let kept = "\u{301}".repeat(MAX_MARKS);
+        assert_eq!(
+            title(&format!("<title>a{pile}b {pile}c</title>")),
+            Some(format!("a{kept}b {kept}c"))
+        );
+        // A joiner or a hidden character does not start a new count.
+        let mixed = "\u{301}\u{200d}\u{200b}".repeat(50);
+        let text = title(&format!("<title>a{mixed}b</title>")).unwrap();
+        assert_eq!(text.chars().count(), 2 + MAX_MARKS);
+        // Hebrew, Burmese, Tibetan, Vietnamese and an emoji keep every mark.
+        let real = "\u{5d1}\u{5bc}\u{5b0}\u{5e8}\u{5b5}\u{591} \u{1019}\u{103c}\u{103e}\u{1031}\u{102c}\u{1004}\u{103a}\u{1038} \
+                    \u{f56}\u{f66}\u{f92}\u{fb2}\u{f74}\u{f56} e\u{302}\u{301} \u{2764}\u{fe0f}\u{200d}\u{1f525}";
+        assert_eq!(title(&format!("<title>{real}</title>")), Some(real.into()));
+    }
+
+    #[test]
     fn removes_hidden_and_reordering_characters() {
         assert_eq!(
             title(
-                "<title>a\u{202e}b\u{0}\u{7}c\u{200b}\u{2066}d\u{feff}\u{e0041}\u{2028}e</title>"
+                "<title>a\u{202e}b\u{0}\u{7}c\u{200b}\u{2066}d\u{feff}\u{e0041}\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}\u{2028}e</title>"
             ),
             Some("abcd e".into())
         );
@@ -218,48 +324,89 @@ mod tests {
         assert!(long.ends_with("é…"));
     }
 
-    #[test]
-    fn broken_and_hostile_html_stays_in_bounds() {
+    /// Pages of the full size, each made to be expensive in its own way.
+    fn hostile_pages() -> Vec<(String, Vec<u8>)> {
         let size = crate::fetch::MAX_PAGE;
-        let started = Instant::now();
+        let mut pages = Vec::new();
         for unit in [
+            "\0",
             "<",
+            "<\0",
+            "<a>",
+            "</a>",
+            "</a \0=\0>",
             "<title>",
             "<title",
             "</title",
             "<!--",
+            "<!---->",
+            "<!doctype>",
+            "<?a?>",
             "<a b='",
+            "<a b b>",
             "<meta ",
             "<meta property=og:title content=x",
             "&",
             "&#x",
+            "&#0;",
             "&notit;",
             "<script>",
             "<![CDATA[",
-            "\0",
             "<meta property=og:title content='&#x202e;'>",
             "\"'><",
         ] {
-            read(unit.repeat(size / unit.len()).as_bytes());
+            pages.push((unit.into(), unit.repeat(size / unit.len()).into_bytes()));
+        }
+        for start in [
+            "<title>",
+            "<!--",
+            "<script>",
+            "<a ",
+            "<a b='",
+            "<meta property=og:title content='",
+        ] {
+            for fill in *b"x\0\xff" {
+                let mut page = start.as_bytes().to_vec();
+                page.resize(size - 2, fill);
+                page.extend(b"'>");
+                pages.push((format!("{start} and {fill:#x}"), page));
+            }
         }
         let mut attributes = String::from("<meta property=og:title content=ok");
         for index in 0.. {
-            if attributes.len() > size {
+            if attributes.len() > size - 16 {
                 break;
             }
             attributes.push_str(&format!(" a{index}"));
         }
         attributes.push('>');
         assert_eq!(title(&attributes).as_deref(), Some("ok"));
+        pages.push(("attributes".into(), attributes.into_bytes()));
         let mut state = 1u32;
-        let noise: Vec<u8> = (0..size)
+        let noise = (0..size)
             .map(|_| {
                 state = state.wrapping_mul(1664525).wrapping_add(1013904223);
                 b"<>/=\"'&;!-amt \xff\x00"[(state >> 24) as usize % 16]
             })
             .collect();
-        read(&noise);
-        assert!(started.elapsed() < Duration::from_secs(20));
+        pages.push(("noise".into(), noise));
+        pages
+    }
+
+    /// The unit allows 64 MiB for the whole process, with up to 4 MiB for the image.
+    #[test]
+    fn hostile_pages_stay_within_memory_and_time() {
+        let mut worst = (0, String::new());
+        for (name, page) in hostile_pages() {
+            let started = Instant::now();
+            let used = crate::memory::peak(|| drop(read(&page)));
+            let took = started.elapsed();
+            println!("{:>9} bytes {took:>9.1?} {name:?}", used);
+            // Unoptimized and next to other tests. A release build is many times faster.
+            assert!(took < Duration::from_secs(5), "{name:?} took {took:?}");
+            worst = worst.max((used, name));
+        }
+        assert!(worst.0 < 16 * 1024 * 1024, "{worst:?}");
         assert_eq!(title("<title>Open").as_deref(), Some("Open"));
     }
 }

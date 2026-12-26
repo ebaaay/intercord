@@ -160,6 +160,8 @@ mod tests {
     #[test]
     fn systemd_unit_refuses_the_same_ranges() {
         let unit = include_str!("../../../deploy/intercord-unfurl@.service");
+        // systemd lets an allowed address through even when it is also denied.
+        assert!(!unit.contains("IPAddressAllow"));
         let denied: BTreeSet<_> = unit
             .lines()
             .filter_map(|line| line.strip_prefix("IPAddressDeny="))

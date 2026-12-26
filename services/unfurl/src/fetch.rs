@@ -17,7 +17,7 @@ use url::{Host, Position, Url};
 /// For everything: names, connections, redirects, the page and the image.
 pub const TOTAL_TIME: Duration = Duration::from_secs(5);
 pub const MAX_URL: usize = 2048;
-pub const MAX_PAGE: usize = 512 * 1024;
+pub const MAX_PAGE: usize = 1024 * 1024;
 pub const MAX_IMAGE: usize = 2 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const MAX_HEAD: usize = 64 * 1024;

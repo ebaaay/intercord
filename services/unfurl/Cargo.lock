@@ -308,6 +308,7 @@ version = "0.1.0"
 dependencies = [
  "html5gum",
  "httparse",
+ "icu_properties",
  "rcgen",
  "rustls",
  "serde",

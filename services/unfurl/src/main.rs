@@ -1,8 +1,11 @@
 //! Fetches the preview of one link, then exits. See README.md for the protocol and the limits.
-#![forbid(unsafe_code)]
+// Only the allocator that measures memory in tests needs unsafe code.
+#![cfg_attr(not(test), forbid(unsafe_code))]
 
 mod address;
 mod fetch;
+#[cfg(test)]
+mod memory;
 mod page;
 
 use fetch::{Fetcher, Preview, Reason};
