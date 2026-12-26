@@ -2,7 +2,7 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed}
+  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, NoticeTurns}
 
   @origin "https://intercord.test"
 
@@ -141,6 +141,172 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     refute_received {:frames, _, _}
   end
 
+  # The time of each check that arrives within `ms`, each answered with `reply`.
+  defp checks(ms, reply, seen \\ []) do
+    started = System.monotonic_time(:millisecond)
+
+    receive do
+      {:"$gen_call", from, {_, bytes, _}} ->
+        if Jason.decode!(bytes)["op"] == "channel_read", do: respond(from, reply)
+        now = System.monotonic_time(:millisecond)
+        checks(max(ms - (now - started), 0), reply, [now | seen])
+    after
+      ms -> Enum.reverse(seen)
+    end
+  end
+
+  defp gaps(times), do: times |> Enum.chunk_every(2, 1, :discard) |> Enum.map(fn [a, b] -> b - a end)
+
+  test "one socket checks at most twice a second, whatever it asks and hears" do
+    session = sha(random())
+    pid = watching(session)
+
+    # Events all the time.
+    spawn_link(fn ->
+      for _ <- 1..150 do
+        publish("general", :create)
+        Process.sleep(10)
+      end
+    end)
+
+    allowed = checks(1_700, %{})
+    assert length(allowed) in 2..4
+    assert Enum.all?(gaps(allowed), &(&1 >= 495)), inspect(gaps(allowed))
+
+    # A client that names a refused channel again and again.
+    spawn_link(fn ->
+      for _ <- 1..150 do
+        say(pid, %{op: "watch", channel: "staff"})
+        Process.sleep(10)
+      end
+    end)
+
+    refused = checks(1_700, %{ok: false, error: "denied"})
+    assert length(refused) in 2..4
+    assert Enum.all?(gaps(refused), &(&1 >= 495)), inspect(gaps(refused))
+  end
+
+  test "many sockets share one limit, and each gets its turn" do
+    session = sha(random())
+    for _ <- 1..12, do: watching(session)
+    Process.sleep(600)
+    publish("general", :create)
+    times = checks(900, %{})
+    # One after the other with a pause, and none twice before all had one.
+    assert length(times) == 12
+    assert Enum.all?(gaps(times), &(&1 >= 24)), inspect(gaps(times))
+    for _ <- 1..12, do: assert_receive({:frames, _, [%{"op" => "message"}]}, 100)
+  end
+
+  test "a busy worker is asked less and less often" do
+    session = sha(random())
+    watching(session)
+    publish("general", :create)
+    waits = 4_200 |> checks(%{ok: false, error: "unavailable"}) |> gaps()
+    assert [first, second | _] = waits
+    assert first in 990..1_300 and second in 1_490..1_800, inspect(waits)
+  end
+
+  test "a change of rights checks the channel before anything happens in it" do
+    session = sha(random())
+    member = "m_" <> random()
+    pid = socket(session, member)
+    say(pid, %{op: "watch", channel: "general"})
+    check(session, "general", %{})
+    assert_receive {:frames, ^pid, [%{"op" => "watching"}]}, 1_000
+
+    changed = fn reply ->
+      LiveFeed.publish_catalog(@origin, id())
+
+      for _ <- 1..2 do
+        {from, asked} = command()
+
+        case asked["op"] do
+          "auth" -> respond(from, active(member))
+          "channel_read" -> respond(from, reply)
+        end
+      end
+
+      assert_receive {:frames, ^pid, [%{"op" => "event", "kind" => "update"}]}, 1_000
+    end
+
+    # Still allowed: nothing but the directory's own notice.
+    changed.(%{})
+    refute_receive {:frames, ^pid, _}, 100
+    changed.(%{ok: false, error: "denied"})
+    assert_receive {:frames, ^pid, [%{"op" => "unwatched", "channel" => "general"}]}, 1_000
+
+    # The next message there is no news to this client.
+    publish("general", :create)
+    refute_receive {:"$gen_call", _, _}, 700
+    refute_received {:frames, _, _}
+  end
+
+  test "signing out closes that session's sockets at once and no others" do
+    token = random()
+    mine = watching(sha(token))
+    other = watching(sha(random()))
+    task = Task.async(fn -> delete(auth(token), community() <> "/membership/session") end)
+    answer(%{"op" => "revoke", "session" => sha(token)}, %{})
+    assert Task.await(task).status == 204
+    assert_receive {:closed, ^mine, 1008}, 200
+    refute_receive {:closed, ^other, _}, 200
+
+    # A refusal keeps the session.
+    kept = random()
+    pid = watching(sha(kept))
+    task = Task.async(fn -> delete(auth(kept), community() <> "/membership/session") end)
+    answer(%{"op" => "revoke", "session" => sha(kept)}, %{ok: false, error: "denied"})
+    assert Task.await(task).status == 403
+    refute_receive {:closed, ^pid, _}, 200
+  end
+
+  test "a missing channel and an older worker mean no notices, without asking again" do
+    for error <- ["not_found", "invalid"] do
+      session = sha(random())
+      pid = socket(session)
+      say(pid, %{op: "watch", channel: "general"})
+      check(session, "general", %{ok: false, error: error})
+      assert_receive {:frames, ^pid, [%{"op" => "unwatched"}]}, 1_000
+      refute_receive {:"$gen_call", _, _}, 1_200
+    end
+  end
+
+  test "a socket that closes gives its turn to the next" do
+    {:ok, turns} = GenServer.start_link(NoticeTurns, nil)
+    parent = self()
+
+    waiter = fn name, kind, act ->
+      spawn(fn ->
+        GenServer.cast(turns, {:ask, kind, self()})
+        send(parent, :asked)
+        receive do: (:notice_turn -> send(parent, {:turn, name}))
+        act.()
+      end)
+
+      assert_receive :asked
+    end
+
+    done = fn used? -> fn -> GenServer.cast(turns, {:done, self(), used?}) end end
+    hold = fn -> receive do: (:go -> :ok) end
+    waiter.(:first, :notice, hold)
+    assert_receive {:turn, :first}
+    for n <- 1..3, do: waiter.({:notice, n}, :notice, done.(true))
+    for n <- 1..2, do: waiter.({:answer, n}, :answer, done.(false))
+    refute_receive {:turn, _}, 60
+    %{turn: {first, _}} = :sys.get_state(turns)
+    Process.exit(first, :kill)
+
+    # New answers go first, but only every second time.
+    order =
+      for _ <- 1..5 do
+        assert_receive {:turn, name}, 200
+        name
+      end
+
+    assert order == [{:answer, 1}, {:notice, 1}, {:answer, 2}, {:notice, 2}, {:notice, 3}]
+  end
+
   test "a client from before this version never gets a frame it does not know" do
     pid = socket(sha(random()))
     publish("general", :create)
@@ -163,6 +329,10 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
       assert_receive {:closed, ^pid, 1008}, 1_000
     end
 
+    # One frame is at most 256 bytes.
+    pid = socket(sha(random()))
+    send(pid, {:client, ~s({"op":"ping"}) <> String.duplicate(" ", 244)})
+    assert_receive {:closed, ^pid, 1008}, 1_000
     refute_received {:"$gen_call", _, _}
   end
 end

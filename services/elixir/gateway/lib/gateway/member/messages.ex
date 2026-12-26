@@ -76,30 +76,38 @@ defmodule Intercord.Gateway.Member.Messages do
   @impl true
   def changes, do: [{"POST", "/v1/channels/:id/messages", :keeps_voice}]
 
-  defp post_message(conn, config, channel),
-    do: conn |> stored(channel) |> ChannelMessages.announce(config, channel, :create)
-
-  defp stored(conn, channel) do
+  defp post_message(conn, config, channel) do
     # Resolve the author before reading content. The worker rechecks the
     # session, channel permissions and attachment ownership in the write transaction.
     with {:ok, session} <- bearer(conn),
          {:ok, %{"active" => true, "member" => author}} <-
            MemberStore.request(%{op: "auth", session: session}),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- post_command(fields),
-         command = Map.merge(command, %{session: session, channel: channel}),
-         {:ok, %{"message" => %{"authorId" => ^author} = message, "replay" => replay}} <-
-           MemberStore.request(command),
-         true <- is_boolean(replay) and message["content"] == command.content and
-                   valid_message?(message),
-         ids <- Enum.map(Map.get(message, "attachments", []), & &1["id"]),
-         true <- ids == Map.get(command, :attachments, []) do
-      {:ok, message}
+         {:ok, command} <- post_command(fields) do
+      command
+      |> Map.merge(%{session: session, channel: channel})
+      |> MemberStore.request()
+      |> posted(command, author)
+      |> ChannelMessages.announce(config, channel, :create)
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
     end
   end
+
+  defp posted({:ok, %{"message" => %{"authorId" => author} = message, "replay" => replay}}, command, author)
+       when is_boolean(replay) do
+    with true <- message["content"] == command.content and valid_message?(message),
+         ids <- Enum.map(Map.get(message, "attachments", []), & &1["id"]),
+         true <- ids == Map.get(command, :attachments, []) do
+      {:ok, message}
+    else
+      _ -> {:error, 503}
+    end
+  end
+
+  defp posted({:error, _} = error, _, _), do: error
+  defp posted(_, _, _), do: {:error, 503}
 
   defp member_history(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
