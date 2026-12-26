@@ -4605,6 +4605,26 @@ fn voice_admission_checks_one_snapshot() {
     port.reject(admit("va-speaker", "voice", "speak"), "invalid");
     port.reject(admit("va-unknown", "voice", "listen"), "unauthorized");
 
+    // Ownership that names another generation of the same member does not give
+    // this one the owner's bypass.
+    let db = fixture.database();
+    let ownership = db.collection::<Document>("ownership");
+    let bind_owner = |generation: i64| {
+        let result = ownership
+            .update_one(
+                doc! {"_id": key(), "member": &owner},
+                doc! {"$set": {"generation": generation}},
+            )
+            .run()
+            .checked();
+        assert_eq!(result.modified_count, 1);
+    };
+    bind_owner(2);
+    port.reject(admit("va-owner", "voice", "listen"), "denied");
+    port.reject(admit("va-owner", "hidden", "publish"), "denied");
+    bind_owner(1);
+    allowed(&mut port, "va-owner", &owner, 1, "publish");
+
     // A channel deny and a removed role apply to the next admission.
     assert_eq!(
         port.send(replace_channels("va-owner", 2, catalog(connect))),
