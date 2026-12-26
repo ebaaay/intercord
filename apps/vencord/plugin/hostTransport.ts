@@ -5,6 +5,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
+import { AttachmentRefusedResponse, parseStorageFull } from "./attachmentRefusal";
 import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
@@ -47,9 +48,8 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
-// A refused write says how long to wait. Read no more than that needs.
-async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
-    let doc: unknown;
+// Read no more of a refusal than its reason needs.
+async function refusalBody(response: AsyncIterable<Buffer>): Promise<unknown> {
     try {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -58,11 +58,14 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
             if (size > 1024) throw new Error();
             chunks.push(chunk);
         }
-        doc = JSON.parse(Buffer.concat(chunks).toString());
+        return JSON.parse(Buffer.concat(chunks).toString());
     } catch {
-        // The header alone may still answer.
+        // The status or a header alone may still answer.
     }
-    const limit = parseRateLimit(doc, response.headers["retry-after"]);
+}
+
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    const limit = parseRateLimit(await refusalBody(response), response.headers["retry-after"]);
     return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
 }
 
@@ -81,6 +84,14 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             // no credential, and counts as unavailable below.
             if (member && token && response.statusCode === 429) {
                 void limitedResponse(response).then(reject);
+                return;
+            }
+            // An upload is also refused when the space for files is used up.
+            if (member && token && response.statusCode === 413 && options.path?.endsWith("/attachments")) {
+                void refusalBody(response).then(doc => {
+                    const reason = parseStorageFull(doc);
+                    reject(reason ? new AttachmentRefusedResponse(reason) : new TooLargeResponse("Unexpected HTTP status 413"));
+                });
                 return;
             }
             if (response.statusCode !== 200) {

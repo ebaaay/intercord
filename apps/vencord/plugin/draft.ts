@@ -1,3 +1,4 @@
+import type { StorageReason, AttachmentRefusedResponse } from "./attachmentRefusal";
 import type { Channel, Message } from "./chat";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
@@ -17,6 +18,8 @@ export interface Draft {
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
     attachments?: DraftAttachment[];
+    // Whose space for files is full. Only other files can change that.
+    noSpace?: StorageReason;
 }
 
 export type DraftChange = Draft | ((current: Draft) => Draft);
@@ -60,7 +63,7 @@ export function changeDraft(draft: Draft, text: string, reply?: Message): Draft 
         draft.reply?.discordId === reply?.discordId)) return draft;
     return {
         text, reply, plain: draft.plain, ...draft.attachments && { attachments: draft.attachments },
-        ...draft.limited && { limited: draft.limited }
+        ...draft.limited && { limited: draft.limited }, ...draft.noSpace && { noSpace: draft.noSpace }
     };
 }
 
@@ -69,6 +72,7 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     const next: Draft = { ...draft, attachments };
     delete next.failedNonce;
     delete next.refused;
+    delete next.noSpace;
     if (!attachments.length) delete next.attachments;
     return next;
 }
@@ -93,6 +97,25 @@ export async function uploadDraftAttachments(
     return ids;
 }
 
+// The host removes a file that waited too long for its message. Upload the files
+// again, once, when it refuses one that an earlier attempt had uploaded.
+export async function sendWithAttachments<T>(
+    files: DraftAttachment[],
+    receipts: WeakMap<DraftAttachment, string>,
+    upload: () => Promise<string[]>,
+    post: (ids: string[]) => Promise<T>
+) {
+    const reused = files.some(file => receipts.has(file));
+    try {
+        return await post(await upload());
+    } catch (error) {
+        if ((error as Partial<AttachmentRefusedResponse>).attachmentRefused !== "files") throw error;
+        for (const file of files) receipts.delete(file);
+        if (!reused) throw error;
+    }
+    return post(await upload());
+}
+
 // A failed native editor must keep its working textarea, not its sent payload.
 export function clearSentDraft(draft: Draft): Draft {
     return { text: "", plain: draft.plain };
@@ -115,13 +138,16 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
     delete pending.refused;
+    delete pending.noSpace;
     update(pending);
     try {
         await send(draft, attempt.nonce);
     } catch (error) {
-        const { limited } = error as Partial<RateLimitedResponse>;
+        const { limited, attachmentRefused } = error as Partial<RateLimitedResponse & AttachmentRefusedResponse>;
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...refusedByHost(error) && { refused: true },
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce,
+                ...(attachmentRefused === "files" || refusedByHost(error)) && { refused: true },
+                ...attachmentRefused && attachmentRefused !== "files" && { noSpace: attachmentRefused },
                 ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }

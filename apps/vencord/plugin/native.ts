@@ -3,6 +3,7 @@ import type https from "node:https";
 import { isIPv4 } from "node:net";
 import WebSocket from "ws";
 
+import { reportRefusal } from "./attachmentRefusal";
 import { type Connection, createChat } from "./chat";
 import { createDesktopMembership, type Sender } from "./desktopMembership";
 import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
@@ -316,7 +317,7 @@ export async function send(event: Event, address: string, origin: string, id: st
     replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
     if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
-    return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
+    return reportRefusal(reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds)));
 }
 
 export async function forumList(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, options?: unknown) {
@@ -358,7 +359,7 @@ export async function attachmentUpload(event: Event, address: string, origin: st
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid attachment upload request");
     }
-    return client(event, visit, address).attachmentUpload(address, origin, id, channelId, input);
+    return reportRefusal(client(event, visit, address).attachmentUpload(address, origin, id, channelId, input));
 }
 
 export async function attachmentGet(event: Event, address: string, origin: string, id: string, attachment: string, visit?: string) {

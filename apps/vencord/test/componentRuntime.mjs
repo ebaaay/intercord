@@ -9,7 +9,7 @@ const hooks = registerHooks({
     }
 });
 export const modules = {};
-for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "messageKeys", "rateLimit", "validation", "viewIds"]) {
+for (const name of ["attachment", "attachmentRefusal", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "messageKeys", "rateLimit", "validation", "viewIds"]) {
     modules["./" + name] = await import("../plugin/" + name + ".ts");
 }
 hooks.deregister();

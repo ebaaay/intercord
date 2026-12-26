@@ -3,7 +3,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/
 import { api as Native, attachmentApi, live } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
-import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
+import { unlessRefused } from "./attachmentRefusal";
+import { refusedByHost, sendWithAttachments, uploadDraftAttachments, type Draft } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
@@ -229,19 +230,21 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (attachments?.length) {
                     const api = attachmentApi;
                     if (!api || !session || !attachmentReceipts) throw new Error("Member visit required");
-                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
+                    const upload = () => uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
+                        const uploaded = unlessRefused(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit);
+                        }, session.visit));
                         return uploaded.id;
                     });
-                    if (!viewOpen.current) throw new Error("Channel view is closed");
-                    saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        undefined, undefined, session.visit, files));
+                    saved = await sendWithAttachments(attachments, attachmentReceipts, upload, async files => {
+                        if (!viewOpen.current) throw new Error("Channel view is closed");
+                        return unlessLimited(unlessRefused(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
+                            undefined, undefined, session.visit, files)));
+                    });
                 } else {
-                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit));
+                    saved = unlessLimited(unlessRefused(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit)));
                 }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();

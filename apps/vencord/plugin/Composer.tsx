@@ -7,6 +7,7 @@ import { Clickable, i18n, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, 
 import type { MouseEvent } from "react";
 
 import { attachmentApi } from "./api";
+import { noSpaceText } from "./attachmentRefusal";
 import { canAttach, canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
@@ -49,6 +50,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, refused, reply, limited } = draft;
+    const noSpace = noSpaceText(draft.noSpace);
     const rules = limitRules(room);
     const waitSeconds = useSecondsLeft(limited, rules);
     const sending = !!draft.sending;
@@ -250,7 +252,10 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
-        {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
+        {canSend && noSpace && !sending && <div className="ic-status" role="alert">
+            {noSpace} Your message was kept. Remove files to send it.
+        </div>}
+        {canSend && failedNonce && !limited && !noSpace && !sending && <div className="ic-status" role="alert">
             {refused ? "This message wasn’t sent. The community refused it." : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
         {canSend && (attachmentLimits || files.length > 0) && <div className="ic-attachment-controls">

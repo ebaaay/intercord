@@ -1,4 +1,5 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { AttachmentRefusedResponse } from "./attachmentRefusal";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -155,7 +156,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             throw new ForbiddenResponse("Member access revoked");
                         }
                         if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
-                            error instanceof RateLimitedResponse) throw error;
+                            error instanceof RateLimitedResponse || error instanceof AttachmentRefusedResponse) throw error;
+                        // The host checks the nonce first, so this message was never stored.
+                        if (error instanceof InvalidResponse && write?.method === "POST" && write.body &&
+                            "attachments" in write.body) throw new AttachmentRefusedResponse("files");
                     }
                     throw new Error("Member request failed");
                 }

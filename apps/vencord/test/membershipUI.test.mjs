@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/draft.ts";
+import { deliverDraft, hasReplyTarget, sendWithAttachments, uploadDraftAttachments } from "../plugin/draft.ts";
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
@@ -910,7 +910,7 @@ function memberHistoryHarness() {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findComponentByCodeLazy: stub, findExportedComponentLazy: stub,
         createHistorySync, refreshHistory, mergeHistoryPages, memberHistoryRefreshHasGap, guardHistoryWrite,
-        ...attachments, uploadDraftAttachments,
+        ...attachments, uploadDraftAttachments, sendWithAttachments,
         attachmentApi: { attachmentUpload: async (...args) => upload(args[4]), send: async () => sent },
         get api() { return { history: async (...args) => { calls.push(args); return history(args[5]); }, send: async () => sent }; },
         useState(initial) {
