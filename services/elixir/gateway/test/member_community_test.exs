@@ -1,0 +1,208 @@
+defmodule Intercord.Gateway.MemberCommunityTest do
+  # Every test runs for the sample community's ID and for another one, so no
+  # member route can depend on a compiled ID.
+  @communities [
+    %{community: Intercord.Gateway.Retro.id()},
+    %{community: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+  ]
+  use ExUnit.Case, async: false, parameterize: @communities
+
+  import Phoenix.ConnTest
+  import Plug.Conn
+  alias Intercord.Gateway.{LiveFeed, MemberConfig, MemberProof, MemberStore, VoiceLeases}
+
+  @endpoint Intercord.Gateway.Endpoint
+  @origin "https://intercord.test"
+  @attachment "att-" <> String.duplicate("a", 64)
+
+  # Every member route below the community path except its metadata, which
+  # needs no session and has its own test.
+  @routes [
+    {:get, "/channels/live"},
+    {:post, "/voice/admit"},
+    {:post, "/voice/grant"},
+    {:post, "/voice/renew"},
+    {:delete, "/voice/lease"},
+    {:post, "/membership/resume"},
+    {:post, "/membership/join"},
+    {:delete, "/membership/session"},
+    {:delete, "/membership"},
+    {:post, "/ownership/transfer"},
+    {:post, "/ownership/consent"},
+    {:get, "/ownership"},
+    {:post, "/moderation/timeouts"},
+    {:post, "/moderation/kicks"},
+    {:get, "/moderation/timeouts"},
+    {:get, "/roles"},
+    {:put, "/roles"},
+    {:get, "/channels"},
+    {:put, "/channels"},
+    {:get, "/attachments/" <> @attachment},
+    {:post, "/attachments"},
+    {:get, "/forums/help/threads"},
+    {:post, "/forums/help/threads"},
+    {:get, "/threads/thread-1"},
+    {:patch, "/threads/thread-1"},
+    {:post, "/threads/thread-1/messages"}
+  ]
+
+  # The test process stands in for the storage worker.
+  setup %{community: community} do
+    config = %{
+      origin: @origin,
+      community: community,
+      issuer: "https://id.intercord.test",
+      public: :crypto.strong_rand_bytes(32),
+      key: :crypto.strong_rand_bytes(32)
+    }
+
+    Process.register(self(), MemberStore)
+    start_supervised!(VoiceLeases)
+    :error = Application.fetch_env(:gateway, :membership)
+    Application.put_env(:gateway, :membership, config)
+    on_exit(fn -> Application.delete_env(:gateway, :membership) end)
+    :ok
+  end
+
+  defp request do
+    build_conn()
+    |> Map.put(:host, "intercord.test")
+    |> put_req_header("x-forwarded-proto", "https")
+    |> put_req_header("content-type", "application/json")
+  end
+
+  defp send_to(conn, method, path) do
+    body = if method in [:post, :put, :patch], do: "{}"
+    dispatch(conn, @endpoint, method, path, body)
+  end
+
+  defp others(community) do
+    known = Enum.map(@communities, & &1.community)
+
+    (known -- [community]) ++
+      [
+        "0194ad36-298f-7b7a-aee5-a860e50fef24",
+        String.upcase(community),
+        String.replace(community, "-", ""),
+        String.slice(community, 0..-2//1),
+        community <> "0",
+        "%37" <> String.slice(community, 1..-1//1),
+        "retro",
+        ""
+      ]
+  end
+
+  test "routes exist only under the configured community", %{community: community} do
+    bearer = "Bearer " <> MemberProof.mint()
+
+    for {method, route} <- @routes do
+      # Without a session or a valid body the configured community answers with
+      # an error of that route. It is never 404, so the route list is right.
+      own = send_to(request(), method, "/v1/communities/" <> community <> route)
+      assert own.status in [401, 422], "#{method} #{route}: #{own.status}"
+
+      # The bearer is well formed here. Only the ID in the path is wrong.
+      for other <- others(community) do
+        conn =
+          request()
+          |> put_req_header("authorization", bearer)
+          |> send_to(method, "/v1/communities/" <> other <> route)
+
+        assert json_response(conn, 404) == %{"error" => "Not Found"}, "#{other}: #{route}"
+        assert get_resp_header(conn, "cache-control") == ["no-store"]
+      end
+    end
+
+    # No request above asked the store, even with a bearer.
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "queries and upgrades for another community are refused before the store is asked", %{
+    community: community
+  } do
+    for other <- others(community),
+        path <- ["/channels/live?epoch=abc&seq=1", "/forums/help/threads?limit=10"] do
+      conn =
+        request()
+        |> put_req_header("authorization", "Bearer " <> MemberProof.mint())
+        |> get("/v1/communities/" <> other <> path)
+
+      assert conn.status == 400
+    end
+
+    for other <- others(community) do
+      assert get(request(), "/v1/communities/" <> other).status == 404
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "discovery and metadata name the configured community", %{community: community} do
+    assert get(request(), "/.well-known/communities") |> json_response(200) == %{
+             "version" => 1,
+             "origin" => @origin,
+             "default" => "retro",
+             "communities" => %{"retro" => community}
+           }
+
+    metadata = Task.async(fn -> get(request(), "/v1/communities/" <> community) end)
+    answer("ping", %{origin: @origin, communityId: community, direct: true})
+    answer("settings", %{name: "Arcade", branding: %{version: 1}})
+    assert %{"id" => ^community, "name" => "Arcade"} = Task.await(metadata) |> json_response(200)
+  end
+
+  test "a role change reaches only the configured community's live stream", %{
+    community: community
+  } do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, community, nil)
+
+    change =
+      Task.async(fn ->
+        request()
+        |> put_req_header("authorization", "Bearer " <> MemberProof.mint())
+        |> put(
+          "/v1/communities/" <> community <> "/roles",
+          Jason.encode!(%{
+            revision: 0,
+            roles: [],
+            assignments: [],
+            channels: [%{id: "general", overwrites: []}]
+          })
+        )
+      end)
+
+    answer("replace_roles", %{revision: 1})
+    assert Task.await(change) |> json_response(200) == %{"revision" => 1}
+    assert_receive {:live, %{kind: "update"}}
+  end
+
+  test "the configured ID must be a lower-case UUID", %{community: community} do
+    assert MemberConfig.community_id?(community)
+
+    for id <- [
+          nil,
+          "",
+          "retro",
+          "different",
+          String.upcase(community),
+          String.replace(community, "-", ""),
+          "{" <> community <> "}",
+          "urn:uuid:" <> community,
+          community <> "\n",
+          " " <> community,
+          community <> "0",
+          String.slice(community, 0..-2//1),
+          String.replace(community, "-", "_"),
+          "g" <> String.slice(community, 1..-1//1),
+          community <> "/roles"
+        ] do
+      refute MemberConfig.community_id?(id), inspect(id)
+    end
+  end
+
+  defp answer(op, reply) do
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, 1_000
+    assert %{"op" => ^op} = Jason.decode!(bytes)
+    GenServer.reply(from, reply |> Map.put_new(:ok, true) |> Jason.encode!() |> Jason.decode!())
+  end
+end

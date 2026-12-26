@@ -1,20 +1,24 @@
 defmodule Intercord.Gateway.VoiceGatewayTest do
-  use ExUnit.Case, async: false
+  # Every test runs for the sample community's ID and for another one, so no
+  # member route can depend on a compiled ID.
+  @communities [
+    %{community: Intercord.Gateway.Retro.id()},
+    %{community: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+  ]
+  use ExUnit.Case, async: false, parameterize: @communities
 
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberProof, MemberStore, Retro, VoiceGrant, VoiceLeases}
+  alias Intercord.Gateway.{MemberProof, MemberStore, VoiceGrant, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
-  @scope {@origin, Retro.id()}
-  @community "/v1/communities/" <> Retro.id()
 
   # The test process stands in for the storage worker.
-  setup do
+  setup %{community: community} do
     config = %{
       origin: @origin,
-      community: Retro.id(),
+      community: community,
       issuer: "https://id.intercord.test",
       public: :crypto.strong_rand_bytes(32),
       key: :crypto.strong_rand_bytes(32)
@@ -36,6 +40,10 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     }
   end
 
+  defp id, do: Application.fetch_env!(:gateway, :membership).community
+  defp community, do: "/v1/communities/" <> id()
+  defp scope, do: {@origin, id()}
+
   defp request do
     build_conn()
     |> Map.put(:host, "intercord.test")
@@ -47,7 +55,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     Task.async(fn ->
       request()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> dispatch(@endpoint, method, @community <> path, body && Jason.encode!(body))
+      |> dispatch(@endpoint, method, community() <> path, body && Jason.encode!(body))
     end)
   end
 
@@ -115,12 +123,13 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   end
 
   defp subscribe do
-    {:ok, snapshot, _} = VoiceLeases.subscribe(@scope)
+    {:ok, snapshot, _} = VoiceLeases.subscribe(scope())
     snapshot
   end
 
   defp assert_cancelled(claims, target, reason) do
-    assert_received {:voice_cancel, %{scope: @scope, target: ^target, reason: ^reason, seats: seats}}
+    scope = scope()
+    assert_received {:voice_cancel, %{scope: ^scope, target: ^target, reason: ^reason, seats: seats}}
     assert seats == [%{seat_id: claims["seat_id"], expires_at: claims["expires_at"]}]
   end
 
@@ -135,7 +144,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
            } = claims
 
     assert claims["member"] == context.member
-    assert claims["origin"] == @origin and claims["community"] == Retro.id()
+    assert claims["origin"] == @origin and claims["community"] == id()
 
     # No claim is the bearer, its digest, the lease or a plain hash of one.
     secrets = [context.token, context.session, lease]
@@ -220,7 +229,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
       assert voice(:post, token, path, body) |> Task.await() |> response(403)
     end
 
-    path = @community <> "/voice/grant"
+    path = community() <> "/voice/grant"
     assert post(request(), path, Jason.encode!(%{lease: lease})).status == 401
   end
 
