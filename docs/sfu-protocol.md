@@ -9,7 +9,7 @@ Nothing in the gateway uses this protocol yet.
 - The SFU holds one Ed25519 **public** key for each community it serves. It has no signing key, member bearer, admission key or database access.
 - It verifies every grant itself, even though the gateway forwards it. A gateway bug cannot open a seat without a signed grant.
 - It accepts commands from one place, a Unix socket, and only from the gateway's user.
-- **It must run as its own user.** It reads packets from strangers. If it were taken over while it ran as the gateway's user, it could read the admission key and every other secret of the gateway.
+- **It must run as its own user**, and it refuses to start as the gateway's. It reads packets from strangers. If it were taken over while it ran as the gateway's user, it could read the admission key and every other secret of the gateway.
 - **The gateway and the SFU must run on the same host.** Grant times are compared with the system clock exactly, without any tolerance. On two hosts with different clocks, valid grants would be refused or live too long.
 - It handles decrypted audio. This is transport encryption, not end-to-end encryption.
 
