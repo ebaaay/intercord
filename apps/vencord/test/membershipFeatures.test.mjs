@@ -19,7 +19,7 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -79,6 +79,75 @@ test("owner channels are read, then replaced at the revision that was read", asy
     assert.equal(body.channels[0].name, "lobby");
     assert.equal(limit, 1_048_576);
     assert.equal(state(), "active");
+});
+
+const storedChannel = {
+    id: "help", name: " Help", type: "forum", parent: "games", topic: null, slowmode: 5, synced: true,
+    forum: { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug ", required: false, restricted: false }] }
+};
+const rename = { action: "update", id: "help", changes: { name: { from: " Help", to: "Questions" } } };
+
+test("a channel is read exactly as stored, and each action is one request", async () => {
+    const { requests, call, state } = await signedIn(({ method }) => method === "GET" ? storedChannel : { channel: "help", retry: false });
+    assert.deepEqual(await call("readChannel", "help"), storedChannel);
+    const forum = { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug", required: true, restricted: false }] };
+    const place = { parent: null, after: null }, to = { parent: "games", after: "chess" };
+    for (const action of [
+        { action: "create", channel: { name: "Ask", type: "forum", parent: "games", forum } }, rename,
+        { action: "move", id: "help", from: place, to }, { action: "delete", id: "help", name: " Help" }
+    ]) assert.deepEqual(await call("changeChannel", action, "r"), { state: "saved", channel: "help" });
+    const at = base + "/channel-settings";
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
+        ["GET", at + "/help", undefined],
+        ["POST", at, { name: "Ask", type: "forum", parent: "games", forum, request_id: "r" }],
+        ["PATCH", at + "/help", { changes: rename.changes, request_id: "r" }],
+        ["POST", at + "/help/move", { from: place, to, request_id: "r" }],
+        ["POST", at + "/help/delete", { name: " Help", request_id: "r" }]
+    ]);
+    assert.equal(state(), "active");
+});
+
+test("a channel action that the host would refuse is not sent", async () => {
+    const { requests, call } = await signedIn(() => assert.fail("sent"));
+    const change = (key, from, to) => ({ action: "update", id: "help", changes: { [key]: { from, to } } });
+    const create = channel => ({ action: "create", channel: { name: "Ask", type: "text", parent: null, ...channel } });
+    const place = { parent: null, after: null };
+    for (const bad of [
+        null, {}, { action: "rename", id: "help" }, { ...rename, id: "../roles" }, { ...rename, changes: {} },
+        change("position", 1, 2), change("name", "a", "b "), change("name", "a", "\u3164"), change("type", "forum", "voice"),
+        change("topic", null, ""), change("slowmode", 0, 21_601), change("tags", [], []), change("guidelines", "a", ""),
+        { action: "update", id: "help", changes: { name: { to: "b" } } }, { action: "update", id: "help", changes: { __proto__: null, constructor: { from: 1, to: 2 } } },
+        create({ type: "thread" }), create({ type: "category", parent: "games" }), create({ type: "forum" }), create({ forum: storedChannel.forum }),
+        create({ topic: "x" }), { action: "move", id: "help", from: place, to: { parent: null, after: "help" } },
+        { action: "move", id: "help", to: place }, { action: "delete", id: "general", name: "general" }, { action: "delete", id: "help" }
+    ]) assert.deepEqual(await call("changeChannel", bad, "r"), { state: "invalid" }, JSON.stringify(bad));
+    assert.deepEqual(await call("changeChannel", rename, "a b"), { state: "invalid" });
+    await assert.rejects(call("readChannel", "../roles"), /Invalid channel/);
+    assert.deepEqual(requests, []);
+});
+
+test("channel actions map each failure to one result, and only a revoked session signs out", async () => {
+    for (const [reply, result, after] of [
+        [fail(new ForbiddenResponse()), "denied", "active"], [fail(new NotFoundResponse()), "missing", "active"],
+        [fail(new NonceConflict()), "conflict", "active"], [fail(new InvalidResponse()), "invalid", "active"],
+        [fail(new Error("offline")), "indeterminate", "active"], [() => ({ channel: "help" }), "indeterminate", "active"],
+        [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(reply);
+        assert.deepEqual(await call("changeChannel", rename, "r"), { state: result });
+        assert.equal(state(), after);
+    }
+    const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
+    assert.deepEqual(await limited.call("changeChannel", rename, "r"), { state: "limited", seconds: 2 });
+    for (const error of [new ForbiddenResponse(), new NotFoundResponse()]) {
+        const { call, state } = await signedIn(fail(error));
+        assert.equal(await call("readChannel", "help"), undefined);
+        assert.equal(state(), "active");
+    }
+    for (const bad of [{ ...storedChannel, id: "other" }, { ...storedChannel, forum: null }, { ...storedChannel, type: "text" }, { ...storedChannel, extra: 1 }, { ...storedChannel, synced: 1 }]) {
+        const { call } = await signedIn(() => bad);
+        await assert.rejects(call("readChannel", "help"), /Invalid channel settings/);
+    }
 });
 
 const values = { name: "Arcade", description: null, direct: false };

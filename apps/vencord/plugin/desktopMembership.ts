@@ -7,6 +7,7 @@ import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
+import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
@@ -289,6 +290,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
@@ -473,6 +475,18 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        readChannel(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannel(status.memberId, id);
+        },
+        changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeChannel(status.memberId, action, requestId);
         },
         readSettings(sender: Sender, visit: string) {
             const session = find(sender, visit)?.session;

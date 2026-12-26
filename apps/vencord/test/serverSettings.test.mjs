@@ -576,6 +576,10 @@ test("the desktop client reads and saves through its own session", async t => {
     await native.join(event, aliceVisit, origin, id);
     await settled();
 
+    // A channel that is gone is an answer, not a broken connection.
+    assert.equal(await native.readChannel(event, aliceVisit, "nowhere"), undefined);
+    const renamed = { action: "update", id: "nowhere", changes: { name: { from: "a", to: "b" } } };
+    assert.deepEqual(await native.changeChannel(event, aliceVisit, renamed, "r"), { state: "missing" });
     const read = await native.readSettings(event, aliceVisit);
     assert.deepEqual(read, { revision: 0, name: first.name, description: state.metadata.branding.description, direct: true });
     const change = { name: "Arcade", description: null, direct: false };

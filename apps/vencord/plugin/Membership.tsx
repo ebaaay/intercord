@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
@@ -112,6 +113,8 @@ export interface MemberVisit {
     kickMember: (target: string, requestId: string) => Promise<KickResult>;
     // The community's name changed while this visit is open.
     renamed: (name: string) => void;
+    readChannel: (id: string) => Promise<StoredChannel | undefined>;
+    changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -409,6 +412,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen || !destination || destination.name === name) return;
                 destination = { ...destination, name };
                 try { onJoined?.({ ...host, name }); } catch { /* As above. */ }
+            },
+            readChannel(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannel(visit, id).catch(reconcileSession);
+            },
+            async changeChannel(action: ChannelAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.changeChannel(visit, action, requestId);
+                if (result.state === "unauthorized") check();
+                return result;
             },
             readSettings() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));

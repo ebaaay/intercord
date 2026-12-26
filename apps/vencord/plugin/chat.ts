@@ -500,6 +500,7 @@ export type Write =
 export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
+export class NotFoundResponse extends Error {}
 export class TooLargeResponse extends Error {}
 export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}

@@ -198,6 +198,7 @@ function fixture(t, options = {}) {
                 : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
         }
+        if (path.startsWith(base + "/channel-settings/")) return error(404);
         if (path === base + "/settings") {
             const { name, branding, membership } = metadata;
             const now = { name, description: branding.description ?? null, direct: membership.direct };

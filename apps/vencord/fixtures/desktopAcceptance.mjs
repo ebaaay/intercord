@@ -110,6 +110,8 @@ async function client(native, slot, expectedMember) {
             status: () => native.status(event, visit),
             settings: () => native.readSettings(event, visit),
             save: (...change) => native.saveSettings(event, visit, ...change),
+            channel: name => native.readChannel(event, visit, name),
+            change: (action, request = randomUUID()) => native.changeChannel(event, visit, action, request),
             signOut: () => native.signOut(event, visit)
         };
     } catch {
@@ -219,6 +221,25 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             for (const [slot, c] of clients.entries()) {
                 assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });
             }
+
+            // The owner makes, changes and deletes a channel. The other member
+            // sees each step over the live socket, and may do none of it.
+            const create = { action: "create", channel: { name: "news", type: "text", parent: null } };
+            assert.deepEqual(await member.change(create), { state: "denied" });
+            const listed = name => ({ channels }) => channels.some(entry => entry.name === name);
+            const news = member.watch(listed("news"));
+            const made = await owner.change(create);
+            assert.equal(made.state, "saved");
+            await news;
+            assert.equal(await member.channel(made.channel), undefined);
+            const rename = { action: "update", id: made.channel, changes: { name: { from: "news", to: "updates" } } };
+            const renamed = member.watch(listed("updates"));
+            assert.equal((await owner.change(rename)).state, "saved");
+            await renamed;
+            assert.deepEqual(await owner.change({ ...rename, changes: { name: { from: "news", to: "late" } } }), { state: "conflict" });
+            const gone = member.watch(seen => !listed("updates")(seen));
+            assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
+            await gone;
             await checkHistories();
             assert.equal(await clients[0].signOut(), true);
             await checkSessions();

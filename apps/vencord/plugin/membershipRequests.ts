@@ -1,4 +1,5 @@
 import { attachmentRequests, chatRequests, forumRequests } from "./membershipChat";
+import { channelEditorRequests } from "./membershipChannelEditor";
 import { channelRequests } from "./membershipChannels";
 import type { MemberRequest, RequestRule } from "./membershipFeature";
 import { moderationRequests } from "./membershipModeration";
@@ -10,6 +11,7 @@ import { voiceRequests } from "./membershipVoice";
 // only sign-out, leave and the live socket. A feature can send its own row only.
 export const memberRequests = Object.freeze({
     attachments: attachmentRequests,
+    channelEditor: channelEditorRequests,
     channels: channelRequests,
     chat: chatRequests,
     forum: forumRequests,

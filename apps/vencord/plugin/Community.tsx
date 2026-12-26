@@ -1,7 +1,7 @@
 import "./community.css";
 
 import { Button } from "@components/Button";
-import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
@@ -9,13 +9,12 @@ import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
-import { createSettingsSource, offerSettings } from "./SettingsScreen";
+import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
 import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
-import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
 import { VoiceConversation } from "./VoiceConversation";
@@ -263,12 +262,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     return <>
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
-                onMenu={onMenu} onInvite={onInvite}
-                onManageChannels={session && ownership?.owner === sessionMember
-                    ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
-                    : undefined} />}
+                onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id} select={next => {
+                channels={server.channels} categories={server.categories} selected={channel.id}
+                manage={session && server.can?.manageChannels
+                    ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
+                select={next => {
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
