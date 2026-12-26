@@ -5,6 +5,7 @@ import test from "node:test";
 import { setImmediate } from "node:timers/promises";
 
 import { address, alice, aliceVisit, base, bob, fixture, historyCursor, id, native, origin } from "./desktopFixture.mjs";
+import { createHookRuntime } from "../fixtures/hookRuntime.mjs";
 import { createLoader } from "./pluginLoader.mjs";
 
 const hooks = registerHooks({
@@ -233,17 +234,9 @@ test("a refused channel falls back to polling and rereads the directory; odd fra
 
 // The hook itself, against a small host that keeps messages and a change log.
 function conversation(t, { live = true } = {}) {
-    const slots = [], stub = () => {}, calls = [], timers = new Set();
+    const runtime = createHookRuntime(), stub = () => {}, calls = [], timers = new Set();
     const channel = { rows: Array.from({ length: 120 }, (_, i) => row(i + 1)), log: [], fail: false };
-    let position = 0, waiting, queued = [], checks = 0;
-    const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
-    const slot = make => slots[position++] ??= make();
-    function useEffect(run, deps) {
-        const state = slot(() => ({}));
-        if (same(state.deps, deps)) return;
-        state.cleanup?.();
-        Object.assign(state, { deps, cleanup: run() });
-    }
+    let waiting, queued = [], checks = 0;
     const change = (number, next) => {
         channel.log.push(number);
         channel.rows = channel.rows.flatMap(message => message.id !== "msg-" + number ? message : next ? { ...message, ...next } : []);
@@ -290,17 +283,7 @@ function conversation(t, { live = true } = {}) {
     const next = async () => queued.shift() ?? new Promise(resolve => { waiting = resolve; });
     const host = {
         api, messageLive: live ? { watchMessages: next, nextMessages: next, unwatchMessages: async () => {} } : undefined,
-        useState(initial) {
-            const state = slot(() => ({ value: initial }));
-            return [state.value, value => { state.value = typeof value === "function" ? value(state.value) : value; }];
-        },
-        useRef: value => slot(() => ({ current: value })),
-        useMemo(make, deps) {
-            const state = slot(() => ({}));
-            if (!same(state.deps, deps)) Object.assign(state, { deps, value: make() });
-            return state.value;
-        },
-        useEffect, useLayoutEffect: useEffect
+        ...runtime.react
     };
     const { useHistory } = createLoader({ host, globals: {
         document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
@@ -312,16 +295,12 @@ function conversation(t, { live = true } = {}) {
         channel: { id: "general", type: "text" }, revoked: stub, refreshDirectory: { current: stub },
         messageRefresh: { current: stub }, beginDelete: () => stub
     };
-    const render = () => {
-        position = 0;
-        return useHistory(room);
-    };
     const settle = async () => {
-        for (let i = 0; i < 6; i++) await setImmediate();
-        return render();
+        for (let i = 0; i < 12; i++) await setImmediate();
+        return runtime.view;
     };
-    t.after(() => { for (const state of slots) state?.cleanup?.(); });
-    render();
+    t.after(runtime.unmount);
+    runtime.mount(() => useHistory(room));
     return {
         calls, channel, change, notify, settle, room, timers, checks: () => checks,
         ids: view => Array.from(view.messages, message => message.id),
@@ -342,7 +321,7 @@ test("a deletion and an edit missed while away reach the pages that were scrolle
     assert.equal(view.messages.length, 100);
     chat.channel.rows[39].replyTo = "msg-30";
     chat.notify("refresh");
-    view = await chat.settle();
+    await chat.settle();
 
     // The connection drops, and others go on: message 25 is deleted, 30 as
     // well, which 40 answers, and 35 is edited. All are older than the newest page.
@@ -423,7 +402,7 @@ test("nothing polls while changes are announced, and polling takes over when the
 
 test("the same action after a lost answer keeps its nonce, and a new one gets its own", async t => {
     const chat = conversation(t);
-    let view = await chat.settle();
+    const view = await chat.settle();
     const target = view.messages.at(-1);
     chat.channel.fail = true;
     await assert.rejects(view.edit(target, "first"));
@@ -439,6 +418,5 @@ test("the same action after a lost answer keeps its nonce, and a new one gets it
     assert.equal(lost, again);
     assert.equal(new Set([again, second, third]).size, 3);
     assert.equal(new Set(nonces("remove")).size, 1);
-    view = await chat.settle();
-    assert.equal(chat.ids(view).includes(target.id), false);
+    assert.equal(chat.ids(await chat.settle()).includes(target.id), false);
 });
