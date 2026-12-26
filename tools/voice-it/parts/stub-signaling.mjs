@@ -81,6 +81,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
 
         async on_join({ muted, deafened }) {
             this.#joined = true;
+            // Every call of one user is the same member session here, so "takeover" never matters.
             await calls.get(this.user)?.end("replaced");
             calls.set(this.user, this);
             Object.assign(this, { muted, deafened });

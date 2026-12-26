@@ -29,6 +29,7 @@ export const NOT_IMPLEMENTED = [
     "join_is_denied_after_channel_deny",
     "a_listen_seat_cannot_publish",
     "a_second_join_replaces_the_earlier_seat",
+    "an_automatic_retry_never_takes_the_seat_of_another_device",
     "a_client_offering_direct_candidates_stays_relayed",
     "replayed_old_grant_is_refused",
     "grant_for_another_room_is_refused",
@@ -43,16 +44,20 @@ export const NOT_IMPLEMENTED = [
     "session_revoke_ends_media",
     "revocation_during_an_admission_leaves_no_seat",
     "lease_expiry_ends_media_with_the_gateway_stopped",
+    "client_ends_the_call_itself_when_its_lease_runs_out",
+    "sfu_closes_every_seat_after_losing_the_gateway",
     "losing_the_voice_capability_closes_the_call",
     // Keeping a call that should go on
     "a_renewed_lease_keeps_the_call",
     "a_renewed_session_keeps_the_call",
     "unrelated_community_changes_keep_the_call",
+    "a_network_change_keeps_the_call",
     // Recovery without help from the harness
     "client_reconnects_by_itself_after_an_sfu_restart",
     "client_reconnects_by_itself_after_a_coturn_restart",
     "client_reconnects_by_itself_after_a_gateway_restart",
     "a_reconnect_uses_a_new_grant",
+    "client_stays_out_after_leaving",
     "every_end_stops_the_microphone"
 ];
 

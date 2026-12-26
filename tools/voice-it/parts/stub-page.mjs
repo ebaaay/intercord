@@ -39,7 +39,7 @@ async function installClient(decoder) {
             };
 
             const ready = next("ready");
-            joined.send("join", { channel_id: channel, seat: "publish", muted: false, deafened: false });
+            joined.send("join", { channel_id: channel, seat: "publish", muted: false, deafened: false, takeover: true });
             const { turn } = await ready;
             const microphone = joined.microphone = await window.navigator.mediaDevices.getUserMedia({
                 audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
