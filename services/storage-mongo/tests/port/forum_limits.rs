@@ -459,3 +459,89 @@ fn readiness_requires_the_audit_index() {
     check(&fixture, true);
     assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn threads_ahead_of_the_clock_do_not_extend_limits() {
+    let fixture = Fixture::create();
+    let (owner, writer) = (member('a'), member('b'));
+    let mut port = Port::start(&fixture);
+    join(&mut port, &owner, "owner");
+    join(&mut port, &writer, "writer");
+    assert_eq!(
+        port.send(replace_channels("owner", 0, channels())),
+        json!({"ok":true,"revision":1})
+    );
+    let threads = ["quick", "open"].map(|channel| {
+        thread_id(&accepted(
+            &mut port,
+            thread_post("owner", channel, &test_nonce()),
+        ))
+    });
+
+    // Both threads were last active on a host whose clock ran an hour ahead.
+    let db = fixture.database();
+    let ahead = DateTime::from_millis(DateTime::now().timestamp_millis() + 3_600_000);
+    for thread in &threads {
+        let updated = db
+            .collection::<Document>("forum_threads")
+            .update_one(
+                doc! {"_id.thread": thread},
+                doc! {"$set": {"activityAt": ahead}},
+            )
+            .run()
+            .checked();
+        assert_eq!(updated.modified_count, 1);
+    }
+
+    // One reply uses up slowmode and ten use up the burst limit, as usual.
+    accepted(
+        &mut port,
+        forum_reply("writer", &threads[0], &test_nonce(), "Slow"),
+    );
+    for _ in 0..10 {
+        accepted(
+            &mut port,
+            forum_reply("writer", &threads[1], &test_nonce(), "Fast"),
+        );
+    }
+    for channel in ["quick", "open"] {
+        port.reject(
+            thread_post("writer", channel, &test_nonce()),
+            "rate_limited",
+        );
+    }
+
+    // The thread, its messages and events stay in order. Only the audit rows,
+    // which the limits read, hold the real time.
+    let replies = |name: &str, filter: Document| {
+        db.collection::<Document>(name)
+            .count_documents(filter)
+            .run()
+            .checked()
+    };
+    let now = DateTime::now();
+    for (name, filter) in [
+        ("forum_messages", doc! {"author":&writer,"createdAt":ahead}),
+        ("outbox", doc! {"actor":&writer,"createdAt":ahead}),
+        (
+            "audit",
+            doc! {"actor":&writer,"event":"forum_reply_created","createdAt":{"$lte":now}},
+        ),
+    ] {
+        assert_eq!(replies(name, filter), 11, "{name}");
+    }
+    assert_eq!(
+        replies("forum_threads", doc! {"activityAt": ahead}),
+        threads.len() as u64
+    );
+
+    // Ten real seconds are enough for both limits.
+    thread::sleep(Duration::from_secs(10));
+    for thread in &threads {
+        accepted(
+            &mut port,
+            forum_reply("writer", thread, &test_nonce(), "Later"),
+        );
+    }
+}

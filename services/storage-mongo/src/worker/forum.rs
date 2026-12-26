@@ -849,6 +849,9 @@ impl Store<'_> {
         Ok(())
     }
 
+    /// `clock` is the real time and `now` the event time, which is never before
+    /// the thread's last activity. The write limits read the audit row, so a
+    /// thread stamped by a fast clock must not carry its time into it.
     #[allow(clippy::too_many_arguments)]
     fn write_audit_outbox(
         &self,
@@ -861,6 +864,7 @@ impl Store<'_> {
         channel: &str,
         thread: &str,
         detail: Document,
+        clock: DateTime,
         now: DateTime,
     ) -> MongoResult<()> {
         let mut audit = doc! {
@@ -870,7 +874,7 @@ impl Store<'_> {
             "actorGeneration": generation,
             "channel": channel,
             "thread": thread,
-            "createdAt": now
+            "createdAt": clock
         };
         let mut outbox = doc! {
             "_id": &id,
@@ -1126,6 +1130,7 @@ impl Store<'_> {
             &entry.id,
             &thread_id,
             doc! {"starterId": &starter.id, "visibility": request.visibility.as_str()},
+            now,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -1393,14 +1398,15 @@ impl Store<'_> {
         }
         // Compare against the real clock. `activity_at` can be ahead of it, and
         // would make this member's earlier writes look older than they are.
-        let now = DateTime::now();
-        if self.forum_write_limited(session, access, entry, now)? {
+        let clock = DateTime::now();
+        if self.forum_write_limited(session, access, entry, clock)? {
             return Ok(Err(Failure::RateLimited));
         }
         let seq = seen.checked_add(1).ok_or_else(corrupt)?;
         let previous_revision = thread.revision;
         let now = DateTime::from_millis(
-            now.timestamp_millis()
+            clock
+                .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
         thread.activity_order = seq;
@@ -1456,6 +1462,7 @@ impl Store<'_> {
             &entry.id,
             &thread.id,
             doc! {"messageId": &message.id, "visibility": thread.visibility.as_str()},
+            clock,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
@@ -1541,8 +1548,9 @@ impl Store<'_> {
         }
         thread.revision = thread.revision.checked_add(1).ok_or_else(corrupt)?;
         let order = seen.checked_add(1).ok_or_else(corrupt)?;
+        let clock = DateTime::now();
         let now = DateTime::from_millis(
-            DateTime::now()
+            clock
                 .timestamp_millis()
                 .max(thread.activity_at.timestamp_millis()),
         );
@@ -1582,6 +1590,7 @@ impl Store<'_> {
                 "archived": thread.archived,
                 "visibility": thread.visibility.as_str()
             },
+            clock,
             now,
         )?;
         Ok(Ok(with_replay(core, false)?))
