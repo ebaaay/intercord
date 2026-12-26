@@ -2020,10 +2020,14 @@ fn durable_member_timeouts() {
         )
         .run()
         .checked();
+    // The worker retires sessions only while the row is active, so replay it
+    // then. Expire the row again before checking the newer session.
+    set_g_until(stale_until);
     let stale_retry = port.send(apply_timeout("a-restart", &g, 1, 1, "req-short-g"));
     assert_eq!(stale_retry["ok"], true, "stale retry: {stale_retry}");
     assert_eq!(stale_retry["retry"], true);
     assert_eq!(stale_retry["until"], stale_until);
+    set_g_until(g_short["until"].as_i64().unwrap());
     assert_eq!(
         port.send(json!({"op":"auth","session":hash("g-rejoined")}))["active"],
         true
