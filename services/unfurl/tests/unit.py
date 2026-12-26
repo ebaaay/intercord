@@ -20,8 +20,17 @@ LIBRARY = pathlib.Path("/usr/local/lib/intercord")
 SOCKET = "/run/intercord-unfurl.sock"
 HIDDEN = "/etc/intercord/unfurl-probe"
 
+# io_uring opens, connects and binds sockets without the calls that seccomp watches.
+URING = """
+import ctypes
+def uring():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0:
+        raise OSError(ctypes.get_errno(), "io_uring_setup")
+"""
+
 # Runs in place of the program, inside the same sandbox, and tries what it must not do.
-PROBE = r"""
+PROBE = URING + r"""
 import json, os, select, socket, sys, time
 report = {"uid": os.getuid(), "connected": [], "done": []}
 waiting = {}
@@ -51,6 +60,7 @@ attempt("write to /etc", lambda: write("/etc/unfurl-probe"))
 attempt("write to /tmp", lambda: write("/tmp/unfurl-probe"))
 attempt("unix socket", lambda: socket.socket(socket.AF_UNIX))
 attempt("bind", lambda: socket.socket().bind(("0.0.0.0", 8443)))
+attempt("io_uring", uring)
 print(json.dumps(report), flush=True)
 """
 
@@ -124,7 +134,8 @@ def check_sandbox():
         listener = socket.create_server((address, 0), family=family)
         listeners.append(listener)
         targets.append([address, listener.getsockname()[1]])
-    # Outside the sandbox every one of them answers.
+    # Outside the sandbox all of this works, also for an ordinary user.
+    subprocess.run(["python3", "-c", URING + "uring()"], check=True, user="nobody")
     for address, port in targets:
         socket.create_connection((address, port), timeout=2).close()
     targets += [["169.254.169.254", 80], ["168.63.129.16", 80], ["1.1.1.1", 443]]
