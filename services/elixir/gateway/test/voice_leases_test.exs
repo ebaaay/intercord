@@ -5,7 +5,6 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   setup do
     start_supervised!(VoiceLeases)
-    start_supervised!(LiveFeed)
     :ok
   end
 
