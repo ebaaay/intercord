@@ -212,6 +212,23 @@ fn only_confirmed_absence_starts_at_zero_and_departure_keeps_its_fence() {
     );
 }
 
+const OWNER_INVITE: rows::OwnerInvite = rows::OwnerInvite {
+    digest: InviteDigest([9; 32]),
+    expires: 5,
+};
+
+#[test]
+fn an_unused_owner_invite_closes_the_community() {
+    let id = rows::key(ALICE.scope);
+    let mut row = doc! { "_id": &id, "direct": true, "joins": 0_i64 };
+    let (policy, _) = rows::policy(ALICE.scope, &row).ok().unwrap();
+    assert!(policy.allow_direct && rows::owner_invite(&row) == Ok(None));
+    row.insert("owner_invite", rows::owner_invite_row(OWNER_INVITE));
+    let (policy, _) = rows::policy(ALICE.scope, &row).ok().unwrap();
+    assert!(!policy.allow_direct);
+    assert!(rows::owner_invite(&row) == Ok(Some(OWNER_INVITE)));
+}
+
 #[test]
 fn invalid_policy_and_invite_fields_fail_closed() {
     let scope = ALICE.scope;
@@ -220,6 +237,13 @@ fn invalid_policy_and_invite_fields_fail_closed() {
         doc! { "_id": &id, "direct": true, "joins": -1 },
         doc! { "_id": &id, "direct": true, "joins": 0.0 },
         doc! { "_id": &id, "direct": 1, "joins": 0 },
+        doc! { "_id": &id, "direct": true, "joins": 0, "owner_invite": null },
+        doc! { "_id": &id, "direct": true, "joins": 0, "extra": 1 },
+        doc! { "_id": &id, "direct": true, "joins": 0,
+        "owner_invite": { "digest": "ab", "expires": 1_i64 } },
+        // Nobody can have joined before the owner.
+        doc! { "_id": &id, "direct": true, "joins": 1,
+        "owner_invite": rows::owner_invite_row(OWNER_INVITE) },
     ] {
         assert!(matches!(
             rows::policy(scope, &policy),

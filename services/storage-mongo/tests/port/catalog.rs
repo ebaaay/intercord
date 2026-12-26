@@ -60,10 +60,7 @@ fn owner_can_replace_channel_catalog_and_restart_preserves_it() {
     let mut member_retry = post("catalog-member", "member chat again");
     member_retry["channel"] = json!("chat");
     member_retry["nonce"] = json!("member-chat-second");
-    assert_eq!(
-        port.send(member_retry),
-        json!({"ok":false,"error":"rate_limited"})
-    );
+    port.reject(member_retry, "rate_limited");
     port.reject(
         json!({
             "op":"replace_channels","session":hash("catalog-member"),"revision":2,

@@ -7,11 +7,12 @@
 //! the same transaction as the membership and ownership checks.
 
 use super::{
-    corrupt, pairwise, rows, ClientSession, DateTime, Document, Error, ErrorKind, Member,
-    Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION, MAX_MEMBERS,
+    access::Moderator, corrupt, pairwise, rows, ClientSession, DateTime, Document, Error,
+    ErrorKind, Member, Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION,
+    MAX_MEMBERS,
 };
 use crate::CompareMiss;
-use intercord_storage::roles;
+use intercord_storage::roles::{self, MemberDecision};
 use mongodb::bson::doc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,12 +49,13 @@ fn valid_request_id(value: &str) -> bool {
 }
 
 impl Store<'_> {
-    /// Apply a timeout for one active, exact-generation member. The caller has
-    /// already authenticated the actor and established the active grant.
+    /// Apply a timeout for one active, exact-generation member. The policy has
+    /// already checked that the actor is a moderator.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_timeout_in_transaction(
         &self,
         session: &mut ClientSession,
+        moderator: &Moderator,
         actor: &str,
         actor_generation: i64,
         target: &str,
@@ -71,16 +73,9 @@ impl Store<'_> {
             return Err(Error::custom(StoreError::Invalid));
         }
 
-        let (owner, owner_generation) = self.ownership_binding(session)?;
-        let config = self.roles(session)?;
-        if !roles::can_moderate(
-            &config,
-            Some((actor, actor_generation)),
-            Some((&owner, owner_generation)),
-        ) {
-            return Ok(TimeoutOutcome::Denied);
-        }
-        if target == actor || target == owner {
+        let owner = (moderator.owner.as_str(), moderator.owner_generation);
+        let decision = moderator.decision;
+        if decision == MemberDecision::Denied {
             return Ok(TimeoutOutcome::Denied);
         }
 
@@ -100,6 +95,8 @@ impl Store<'_> {
 
         // An exact committed request is idempotent and writes nothing. Any
         // reuse of the same scoped request ID with different intent conflicts.
+        // This also answers for a target who is now protected, as kicks do,
+        // so a later role change cannot hide the result of an accepted request.
         let receipt_row = self.read(
             session,
             "audit",
@@ -119,6 +116,11 @@ impl Store<'_> {
             let active_generation = current.as_ref().is_some_and(|entry| {
                 entry.generation == target_generation
                     && DateTime::now().timestamp_millis() < entry.until
+                    && !roles::exempt_from_timeouts(
+                        &moderator.config,
+                        (target, target_generation),
+                        owner,
+                    )
             });
             return Ok(TimeoutOutcome::Committed {
                 until: receipt.until,
@@ -128,6 +130,15 @@ impl Store<'_> {
             });
         }
 
+        // A new timeout and a change to a running one follow the same rule.
+        // The shared fence below serializes this decision with role changes
+        // and ownership transfers.
+        if !matches!(
+            decision,
+            MemberDecision::Allowed | MemberDecision::OnlyShortenTimeout
+        ) {
+            return Ok(TimeoutOutcome::Denied);
+        }
         let target_member = Member {
             scope: self.scope,
             id: target,
@@ -157,6 +168,15 @@ impl Store<'_> {
             .checked_add(duration_ms)
             .filter(|value| (1..=rows::MAX_MEMBER_VALUE).contains(value))
             .ok_or_else(corrupt)?;
+        // An administrator cannot be given a timeout, but immunity must not
+        // keep a running one from being shortened or ended.
+        if decision == MemberDecision::OnlyShortenTimeout
+            && !current
+                .as_ref()
+                .is_some_and(|entry| now < entry.until && until < entry.until)
+        {
+            return Ok(TimeoutOutcome::Denied);
+        }
         // A carried-over timeout is observed under the new generation, so its
         // revision must keep advancing when that generation is changed.
         let revision = match current.as_ref() {
@@ -237,15 +257,17 @@ impl Store<'_> {
             until,
             revision,
             retry: false,
-            active_generation: true,
+            active_generation: decision == MemberDecision::Allowed,
         })
     }
 
-    /// Remove one active, exact-generation member. The caller has already
-    /// authenticated the actor and established the active grant.
+    /// Remove one active, exact-generation member. The policy has already
+    /// checked that the actor may kick members.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn kick_in_transaction(
         &self,
         session: &mut ClientSession,
+        moderator: &Moderator,
         actor: &str,
         actor_generation: i64,
         target: &str,
@@ -261,11 +283,8 @@ impl Store<'_> {
             return Err(Error::custom(StoreError::Invalid));
         }
 
-        let (owner, owner_generation) = self.ownership_binding(session)?;
-        let config = self.roles(session)?;
-        let owner = Some((owner.as_str(), owner_generation));
-        let kicker = Some((actor, actor_generation));
-        if target == actor || !roles::can_kick_members(&config, kicker, owner) {
+        let decision = moderator.decision;
+        if decision == MemberDecision::Denied {
             return Ok(KickOutcome::Denied);
         }
 
@@ -292,7 +311,7 @@ impl Store<'_> {
             });
         }
 
-        if !roles::can_kick(&config, kicker, (target, target_generation), owner) {
+        if decision != MemberDecision::Allowed {
             return Ok(KickOutcome::Denied);
         }
         let member = Member {
@@ -340,26 +359,32 @@ impl Store<'_> {
         })
     }
 
-    /// Authoritative moderation observation for an exact-generation owner or
-    /// moderator. Every scoped timeout row is parsed, including expired and
-    /// older-generation rows. An unexpired timeout is returned under the
-    /// member's current active generation, which is the one to change it for.
-    pub(super) fn observe_timeouts(
+    /// Whether the owner's position or a current administrator role exempts
+    /// this active member from a timeout that is still running.
+    pub(crate) fn exempt_from_timeouts(
         &self,
         session: &mut ClientSession,
-        actor: &str,
-        actor_generation: i64,
-    ) -> MongoResult<Option<Value>> {
+        member: &str,
+        generation: i64,
+    ) -> MongoResult<bool> {
         let (owner, owner_generation) = self.ownership_binding(session)?;
         let config = self.roles(session)?;
-        if !roles::can_moderate(
+        Ok(roles::exempt_from_timeouts(
             &config,
-            Some((actor, actor_generation)),
-            Some((&owner, owner_generation)),
-        ) {
-            return Ok(None);
-        }
+            (member, generation),
+            (&owner, owner_generation),
+        ))
+    }
 
+    /// Authoritative observation for a moderator, whom the policy has checked.
+    /// Every scoped timeout row is parsed, including expired and
+    /// older-generation rows. An unexpired timeout is returned under the
+    /// member's current active generation, which is the one to change it for.
+    /// The list is the same for every moderator. It includes members the actor
+    /// cannot act on, because hiding a running timeout would show that member
+    /// as free. It also includes administrators, whose timeout applies again
+    /// if they lose the role before it expires.
+    pub(super) fn observe_timeouts(&self, session: &mut ClientSession) -> MongoResult<Value> {
         let scope = doc! {
             "_id.origin": self.scope.origin,
             "_id.community": self.scope.community_id
@@ -448,10 +473,10 @@ impl Store<'_> {
                 active.then(|| json!({"member": member, "generation": generation}))
             })
             .collect::<Vec<_>>();
-        Ok(Some(json!({
+        Ok(json!({
             "ok": true,
             "members": members,
             "timeouts": timeouts
-        })))
+        }))
     }
 }

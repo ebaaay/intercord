@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/mongo-integration.yml
+      - tools/port-tests.sh
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
       - services/storage/**
@@ -25,6 +26,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/mongo-integration.yml
+      - tools/port-tests.sh
       - tools/run-mongo-it.sh
       - tools/mongo-it/**
       - services/storage/**
@@ -82,4 +84,6 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --test admission --no-run
       - name: Run admission, restore and adapter checks on disposable replica sets
+        env:
+          PORT_TESTS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: bash tools/run-mongo-it.sh
