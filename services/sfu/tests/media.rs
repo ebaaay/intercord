@@ -1,0 +1,447 @@
+//! Real clients, real packets: who hears whom, and when that stops.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use intercord_sfu::config::Limits;
+use serde_json::json;
+use support::*;
+
+/// Frames of 20 ms that show a stream goes on, while another one is silent.
+const ENOUGH: usize = 20;
+
+#[test]
+fn seats_in_one_room_hear_each_other_and_nobody_else_does() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+        // The same channel ID elsewhere is another room.
+        join(&mut gateway, 3, "one", "other"),
+        join(&mut gateway, 4, "two", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    until(
+        &mut gateway,
+        &mut clients,
+        "audio both ways",
+        |_, clients| clients[0].count(2) >= 50 && clients[1].count(1) >= 50,
+    );
+
+    assert!(clients[0].heard.iter().all(|heard| heard.from == 2));
+    assert!(clients[1].heard.iter().all(|heard| heard.from == 1));
+    assert!(clients[2].heard.is_empty() && clients[3].heard.is_empty());
+
+    // One unbroken stream, with the speaker's own frame spacing.
+    let first = &clients[0].heard[0];
+    for (index, heard) in clients[0].heard.iter().enumerate() {
+        assert_eq!(heard.seq, first.seq + index as u64);
+        assert_eq!(heard.time, first.time + 960 * index as u32);
+    }
+
+    // The replies told the gateway which slot carries whom.
+    let slot = clients[1].hears(&clients[0]).unwrap();
+    assert!(clients[1].heard.iter().all(|heard| heard.slot == slot));
+    let slot = clients[1].heard_by(&clients[0]).unwrap();
+    assert!(clients[0].heard.iter().all(|heard| heard.slot == slot));
+    assert_eq!(clients[2].reply["hears"], json!([]));
+    assert_eq!(clients[3].reply["heard_by"], json!([]));
+    let speaking = gateway.last("speaking", &clients[0].seat).unwrap();
+    assert_eq!(speaking["speaking"], true);
+
+    clients[0].level = -90;
+    let seat = clients[0].seat.clone();
+    until(&mut gateway, &mut clients, "silence", |gateway, _| {
+        gateway.last("speaking", &seat).unwrap()["speaking"] == false
+    });
+
+    let health = gateway.ask(json!({"type": "health"}));
+    let expected = json!({
+        "version": 1, "id": health["id"], "type": "health",
+        "seats": 4, "connected": 4, "rooms": 3, "max_seats": 128
+    });
+    assert_eq!(health, expected);
+}
+
+#[test]
+fn a_listener_hears_but_cannot_publish() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+
+    // A listen grant with an offer to send.
+    let (_, sending) = Client::new(9, true);
+    let refused = gateway.open(&claims("one", "voice", "listen"), &sending);
+    assert_eq!(refused["code"], "offer");
+
+    let (mut listener, offer) = Client::new(1, false);
+    let reply = gateway.open(&claims("one", "voice", "listen"), &offer);
+    listener.accept(&reply);
+    let mut clients = [
+        listener,
+        join(&mut gateway, 2, "one", "voice"),
+        join(&mut gateway, 3, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+
+    until(&mut gateway, &mut clients, "audio", |_, clients| {
+        clients[0].count(2) >= 50 && clients[1].count(3) >= 50
+    });
+    for other in &clients[1..] {
+        assert_eq!(other.hears(&clients[0]), None);
+        assert_eq!(
+            other.heard_by(&clients[0]).unwrap(),
+            other.name as usize - 2
+        );
+    }
+    // A modified client sends audio in a receive section all the same.
+    let mid = clients[0].slots[0];
+    for _ in 0..50 {
+        clients[0].say_as(mid, Some(77.into()));
+        run(&mut gateway, &mut clients, Duration::from_millis(5));
+    }
+    assert_eq!(clients[1].count(1) + clients[2].count(1), 0);
+    assert!(!gateway.saw("speaking", &clients[0].seat));
+}
+
+#[test]
+fn mute_and_deafen_stop_forwarding_at_once() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+        join(&mut gateway, 3, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    let all_heard = |clients: &[Client], note: u8, count: usize| {
+        (0..3).all(|to| {
+            (0..3)
+                .filter(|from| *from != to)
+                .all(|from| clients[to].count_note(from as u8 + 1, note) >= count)
+        })
+    };
+    until(&mut gateway, &mut clients, "audio", |_, c| {
+        all_heard(c, 0, 20)
+    });
+
+    // Everything said after the reply is dropped, although the client goes on.
+    gateway.set(&clients[0], true, false);
+    clients.iter_mut().for_each(|client| client.note = 1);
+    until(&mut gateway, &mut clients, "the others", |_, c| {
+        c[0].count_note(2, 1) >= ENOUGH && c[1].count_note(3, 1) >= ENOUGH
+    });
+    assert_eq!(clients[1].count_note(1, 1) + clients[2].count_note(1, 1), 0);
+    let speaking = gateway.last("speaking", &clients[0].seat).unwrap();
+    assert_eq!(speaking["speaking"], false);
+
+    gateway.set(&clients[0], false, true);
+    clients.iter_mut().for_each(|client| client.note = 2);
+    until(&mut gateway, &mut clients, "the others", |_, c| {
+        c[1].count_note(3, 2) >= ENOUGH && c[2].count_note(2, 2) >= ENOUGH
+    });
+    assert_eq!(clients[0].count_note(2, 2) + clients[0].count_note(3, 2), 0);
+    // Deafened counts as muted, whatever the other flag says.
+    assert_eq!(clients[1].count_note(1, 2) + clients[2].count_note(1, 2), 0);
+
+    // Undeafening does not unmute.
+    gateway.set(&clients[0], true, true);
+    gateway.set(&clients[0], true, false);
+    clients.iter_mut().for_each(|client| client.note = 4);
+    until(&mut gateway, &mut clients, "hearing again", |_, c| {
+        c[0].count_note(2, 4) >= ENOUGH
+    });
+    assert_eq!(clients[1].count_note(1, 4) + clients[2].count_note(1, 4), 0);
+
+    gateway.set(&clients[0], false, false);
+    clients.iter_mut().for_each(|client| client.note = 3);
+    until(&mut gateway, &mut clients, "audio again", |_, c| {
+        all_heard(c, 3, 20)
+    });
+    // Every break is hidden from the receiver's decoder.
+    for client in &clients {
+        let mut last = std::collections::HashMap::new();
+        for heard in &client.heard {
+            if let Some(seq) = last.insert(heard.slot, heard.seq) {
+                assert_eq!(heard.seq, seq + 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_close_is_acknowledged_after_media_stopped_both_ways() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+        join(&mut gateway, 3, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    until(&mut gateway, &mut clients, "audio", |_, clients| {
+        clients[0].count(2) >= 20 && clients[1].count(1) >= 20
+    });
+
+    gateway.close(&clients[0]);
+    // Loopback delivers at once, so what was sent before the reply is here now.
+    // It includes a DTLS alert, and DTLS was silent since the handshake.
+    let mut buffer = [0; 2_048];
+    let mut goodbye = false;
+    while clients[0].socket.recv_from(&mut buffer).is_ok() {
+        goodbye |= (20..=63).contains(&buffer[0]);
+    }
+    assert!(goodbye);
+    clients[0].datagrams = 0;
+    clients.iter_mut().for_each(|client| client.note = 1);
+
+    // The kicked client keeps talking and checking its connection.
+    run(&mut gateway, &mut clients, Duration::from_millis(1_500));
+    assert_eq!(clients[0].datagrams, 0, "nothing at all is sent to it");
+    assert_eq!(clients[1].count_note(1, 1) + clients[2].count_note(1, 1), 0);
+    until(&mut gateway, &mut clients, "the others", |_, c| {
+        c[1].count_note(3, 1) >= ENOUGH && c[2].count_note(2, 1) >= ENOUGH
+    });
+
+    // Asked-for closes are answered, not announced. Closing again is harmless.
+    assert!(!gateway.saw("seat_closed", &clients[0].seat));
+    gateway.close(&clients[0]);
+}
+
+#[test]
+fn closing_a_community_ends_its_seats_and_every_older_grant() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "other"),
+        join(&mut gateway, 3, "two", "voice"),
+        join(&mut gateway, 4, "two", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    let held_back = claims("one", "voice", "publish");
+    let elsewhere = claims("two", "voice", "publish");
+
+    std::thread::sleep(Duration::from_millis(5));
+    let close = json!({
+        "type": "close_community", "origin": ORIGIN, "community": "one", "before": now_ms()
+    });
+    assert_eq!(gateway.ask(close.clone())["type"], "done");
+    assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 2);
+
+    let (_, offer) = Client::new(5, true);
+    assert_eq!(gateway.open(&held_back, &offer)["code"], "ended");
+    assert_eq!(gateway.open(&elsewhere, &offer)["type"], "answer");
+    std::thread::sleep(Duration::from_millis(5));
+    let fresh = claims("one", "voice", "publish");
+    assert_eq!(gateway.open(&fresh, &offer)["type"], "answer");
+
+    clients.iter_mut().for_each(|client| client.note = 1);
+    until(&mut gateway, &mut clients, "the other community", |_, c| {
+        c[2].count_note(4, 1) >= 20 && c[3].count_note(3, 1) >= 20
+    });
+
+    let mut unknown = close;
+    unknown["community"] = json!("three");
+    assert_eq!(gateway.ask(unknown)["code"], "unknown");
+}
+
+#[test]
+fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut open = |name, expires_in| {
+        let mut claims = claims("one", "voice", "publish");
+        claims["expires_at"] = json!(now_ms() + expires_in);
+        let (mut client, offer) = Client::new(name, true);
+        let reply = gateway.open(&claims, &offer);
+        assert_eq!(reply["expires_at"], claims["expires_at"]);
+        client.accept(&reply);
+        client.talking = true;
+        (client, claims)
+    };
+    let (short, short_claims) = open(1, 4_000);
+    let (renewed, renewed_claims) = open(2, 4_000);
+    let (long, _) = open(3, 50_000);
+    let mut clients = [short, renewed, long];
+    connect(&mut gateway, &mut clients);
+
+    let renew = |gateway: &mut Gateway, seat: &str, claims: &serde_json::Value| {
+        gateway.ask(json!({"type": "renew", "seat_id": seat, "grant": grant(claims)}))
+    };
+    let mut later = renewed_claims.clone();
+    later["issued_at"] = json!(now_ms());
+    later["expires_at"] = json!(now_ms() + 30_000);
+    // Only the exact seat, member, generation, session, role and room.
+    for (claim, other) in [
+        ("seat_id", short_claims["seat_id"].clone()),
+        ("member", short_claims["member"].clone()),
+        ("session", short_claims["session"].clone()),
+        ("generation", json!(2)),
+        ("seat", json!("listen")),
+        ("channel_id", json!("other")),
+        ("community", json!("two")),
+    ] {
+        let mut wrong = later.clone();
+        wrong[claim] = other;
+        assert_eq!(
+            renew(&mut gateway, &clients[1].seat, &wrong)["code"],
+            "grant"
+        );
+    }
+    let reply = renew(&mut gateway, &clients[1].seat, &later);
+    assert_eq!(reply["type"], "renewed");
+    assert_eq!(reply["expires_at"], later["expires_at"]);
+    // The older grant can no longer shorten or move it. The same one is harmless.
+    assert_eq!(
+        renew(&mut gateway, &clients[1].seat, &renewed_claims)["code"],
+        "grant"
+    );
+    assert_eq!(
+        renew(&mut gateway, &clients[1].seat, &later)["type"],
+        "renewed"
+    );
+
+    let end = short_claims["expires_at"].as_u64().unwrap();
+    let seat = clients[0].seat.clone();
+    until(&mut gateway, &mut clients, "the expiry", |gateway, _| {
+        gateway.saw("seat_closed", &seat)
+    });
+    let late = now_ms().saturating_sub(end);
+    assert!(now_ms() >= end && late < 500, "closed {late} ms late");
+    assert_eq!(
+        gateway.last("seat_closed", &seat).unwrap()["reason"],
+        "expired"
+    );
+
+    clients.iter_mut().for_each(|client| client.note = 1);
+    until(&mut gateway, &mut clients, "the renewed seat", |_, c| {
+        c[2].count_note(2, 1) >= ENOUGH
+    });
+    assert_eq!(clients[2].count_note(1, 1), 0);
+    assert_eq!(renew(&mut gateway, &seat, &short_claims)["code"], "unknown");
+}
+
+#[test]
+fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut open = |name, expires_in| {
+        let mut claims = claims("one", "voice", "publish");
+        claims["expires_at"] = json!(now_ms() + expires_in);
+        let (mut client, offer) = Client::new(name, true);
+        let reply = gateway.open(&claims, &offer);
+        client.accept(&reply);
+        client.talking = true;
+        client
+    };
+    let started = Instant::now();
+    let mut clients = [open(1, 5_000), open(2, 50_000), open(3, 50_000)];
+    connect(&mut gateway, &mut clients);
+
+    // A second connection is not served while the first one lives.
+    let mut waiting = sfu.dial();
+    waiting
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    assert!(std::io::Read::read(&mut waiting, &mut [0; 1]).is_err());
+    drop(waiting);
+    drop(gateway);
+
+    let pump = |clients: &mut [Client], done: &dyn Fn(&[Client]) -> bool| {
+        while !done(clients) {
+            assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+            clients.iter_mut().for_each(Client::pump);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    // Live seats keep their audio.
+    clients.iter_mut().for_each(|client| client.note = 1);
+    pump(&mut clients, &|c| c[1].count_note(1, 1) >= ENOUGH);
+    pump(&mut clients, &|_| {
+        started.elapsed() > Duration::from_millis(5_300)
+    });
+    // The first one has expired.
+    clients.iter_mut().for_each(|client| client.note = 2);
+    pump(&mut clients, &|c| c[1].count_note(3, 2) >= ENOUGH);
+    assert_eq!(clients[1].count_note(1, 2), 0);
+
+    // The next gateway learns what is live and stays in control.
+    let mut gateway = sfu.gateway();
+    let live = [&clients[1].seat, &clients[2].seat];
+    assert_eq!(gateway.events[0]["seats"], json!(live));
+    gateway.close(&clients[1]);
+    assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 1);
+}
+
+#[test]
+fn a_slot_belongs_to_one_publisher_until_they_leave() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = vec![
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+        join(&mut gateway, 3, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    let slot = clients[1].heard_by(&clients[0]).unwrap();
+    assert_ne!(clients[2].heard_by(&clients[0]), Some(slot));
+    // Silence does not give the slot away.
+    clients[1].talking = false;
+    until(&mut gateway, &mut clients, "audio", |_, c| {
+        c[0].count(3) >= 20
+    });
+    clients[1].talking = true;
+    until(&mut gateway, &mut clients, "more audio", |_, c| {
+        c[0].count(2) >= 20
+    });
+
+    // The next publisher gets a slot that has been empty for longer.
+    gateway.close(&clients[1]);
+    clients.remove(1);
+    clients.push(join(&mut gateway, 4, "one", "voice"));
+    let next = clients[2].heard_by(&clients[0]).unwrap();
+    assert_ne!(next, slot);
+    connect(&mut gateway, &mut clients);
+    until(&mut gateway, &mut clients, "the next one", |_, c| {
+        c[0].count(4) >= 20
+    });
+    for heard in &clients[0].heard {
+        assert_eq!(heard.slot == slot, heard.from == 2);
+        assert_eq!(heard.slot == next, heard.from == 4);
+    }
+}
+
+#[test]
+fn an_ice_restart_keeps_the_seat_from_a_new_address() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    until(&mut gateway, &mut clients, "audio", |_, c| {
+        c[0].count(2) >= 20 && c[1].count(1) >= 20
+    });
+
+    // More moves than one ICE session may use addresses.
+    for note in 1..=10 {
+        let offer = clients[0].restart();
+        let seat = clients[0].seat.clone();
+        let restart = json!({"type": "restart", "seat_id": seat, "sdp": offer});
+        let reply = gateway.ask(restart);
+        assert_eq!(reply["type"], "restarted", "{reply}");
+        clients[0].accept_sdp(&reply);
+        clients.iter_mut().for_each(|client| client.note = note);
+        until(&mut gateway, &mut clients, "audio again", |_, c| {
+            c[0].count_note(2, note) >= 5 && c[1].count_note(1, note) >= 5
+        });
+    }
+    let unknown = json!({"type": "restart", "seat_id": "CQkJCQkJCQkJCQkJCQkJCQ", "sdp": ""});
+    assert_eq!(gateway.ask(unknown)["code"], "unknown");
+    let broken = json!({"type": "restart", "seat_id": clients[0].seat, "sdp": "v=0"});
+    assert_eq!(gateway.ask(broken)["code"], "offer");
+    assert_eq!(gateway.ask(json!({"type": "health"}))["connected"], 2);
+}
