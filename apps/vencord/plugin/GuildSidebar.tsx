@@ -1,13 +1,7 @@
 import { React } from "@webpack/common";
 import type { HTMLAttributes, MouseEvent, ReactElement, ReactNode } from "react";
 
-export const sidebarPatch = {
-    find: "favorite-guild-header-context",
-    replacement: {
-        match: /class \i extends \i\.PureComponent\{(?=historyUnlisten=\(\)=>\{\};guildHeaderRef=)/,
-        replace: "$&static{$self.bindSidebar(this.prototype.render)}"
-    }
-};
+export { sidebarPatch } from "./sidebarPatch";
 
 type Render = () => ReactElement<HTMLAttributes<HTMLElement>>;
 let render: Render | undefined;
