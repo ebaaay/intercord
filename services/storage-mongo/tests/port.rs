@@ -4122,3 +4122,50 @@ fn forum_restart_generation_and_binding_enforcement() {
         "thread-1"
     );
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn denied_operations_do_not_report_an_invalid_session() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert_eq!(
+        port.send(proof(&owner, "deny-owner", Some(0)))["revision"],
+        1
+    );
+    assert_eq!(
+        port.send(proof(&member, "deny-member", Some(0)))["revision"],
+        1
+    );
+
+    port.reject(json!({"op":"leave","session":hash("deny-owner")}), "denied");
+    port.reject(
+        json!({"op":"consent_ownership","session":hash("deny-member"),"revision":7}),
+        "denied",
+    );
+    for seed in ["deny-owner", "deny-member"] {
+        assert_eq!(
+            port.send(json!({"op":"auth","session":hash(seed)}))["active"],
+            true
+        );
+    }
+    assert_counts(
+        &fixture.database(),
+        &[("ownership_consents", 0), ("audit", 2)],
+    );
+
+    // A session that is no longer valid still answers unauthorized.
+    let consent = |seed: &str| json!({"op":"consent_ownership","session":hash(seed),"revision":7});
+    let mut other = Port::start(&fixture);
+    assert_eq!(
+        other.send(proof(&member, "deny-other", None))["active"],
+        true
+    );
+    assert_eq!(
+        port.send(json!({"op":"leave","session":hash("deny-member")}))["ok"],
+        true
+    );
+    other.reject(consent("deny-other"), "unauthorized");
+    port.reject(consent("deny-unknown"), "unauthorized");
+}

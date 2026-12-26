@@ -1608,9 +1608,13 @@ impl Worker<'_> {
             scope: self.store.scope,
             id: &grant.member,
         };
+        // Set when the operation itself refused a live session. The error must
+        // still abort the transaction, but it does not end the session.
+        let refused = Cell::new(false);
         // A token alone is not authority. Reads and writes both check the
         // still-active revision in the same snapshot as the operation.
         self.store.transaction(member, |s, state| {
+            refused.set(false);
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
                 || grant.discord_id.as_deref().is_some_and(|discord_id| {
@@ -1629,13 +1633,20 @@ impl Worker<'_> {
                 }
                 self.store.verify_discord_binding(s, member, discord_id)?;
             }
-            let result = operation(s, grant)?;
+            let result = operation(s, grant).inspect_err(|error| {
+                refused.set(
+                    matches!(
+                        error.get_custom::<StoreError>(),
+                        Some(StoreError::Denied)
+                    ) && grant.deadline.live(),
+                );
+            })?;
             if !grant.deadline.live() {
                 return Err(denied());
             }
             Ok(result)
         }).map_err(|error| match error {
-            StoreError::Denied => Failure::Unauthorized,
+            StoreError::Denied if !refused.get() => Failure::Unauthorized,
             _ => error.into(),
         })?
     }
