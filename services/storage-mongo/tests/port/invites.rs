@@ -1,6 +1,9 @@
 //! Invites from the command that makes them to the join that uses them.
 use super::*;
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const INVITER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -254,7 +257,7 @@ fn a_revoke_during_a_join_leaves_one_clear_result() {
     let fixture = Fixture::create();
     let mut first = start(&fixture);
     let mut second = another(&fixture);
-    let (mut joined, mut refused) = (0, 0);
+    let mut joined = 0;
     for round in 0..10_u64 {
         let code = format!("code-{round}");
         let invite = made(&mut first, "owner", &code, 5, &format!("race-{round}"));
@@ -274,19 +277,91 @@ fn a_revoke_during_a_join_leaves_one_clear_result() {
             joined += 1;
         } else {
             assert_eq!(reply["error"], "denied");
-            refused += 1;
         }
         // Whoever came first, the code is dead now.
         let late = join(&newcomer('z'), &format!("late-{round}"), 0, &code);
         second.reject(late, "denied");
     }
-    println!("{joined} joined first, {refused} were refused");
     let members = fixture.database().collection::<Document>("members");
     let active = members
         .count_documents(doc! {"active":true})
         .run()
         .checked();
     assert_eq!(active, 4 + joined);
+}
+
+/// The same race with a fixed order: MongoDB holds one of the two just before
+/// its write to the invite, and the other commits in the meantime.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_join_and_a_revoke_that_overlap_both_see_the_first_one() {
+    let fixture = Fixture::create();
+    let mut first = start(&fixture);
+    let mut second = another(&fixture);
+    let hold = |command: &str| {
+        fixture.fail_commands(
+            doc! {"times": 1},
+            doc! {
+                "failCommands": [command], "namespace": "intercord.invites",
+                "blockConnection": true, "blockTimeMS": 1_500
+            },
+        );
+    };
+    let mut overlap = |held: &str, code: &str, member: &str| {
+        let invite = made(&mut first, "owner", code, 5, code);
+        let joining = join(member, code, 0, code);
+        let revoking = revoke("owner", &invite, code);
+        hold(held);
+        let started = Instant::now();
+        let (joined, revoked) = thread::scope(|scope| {
+            // The held command starts first and still waits when the other one
+            // has finished.
+            let pause = || thread::sleep(Duration::from_millis(500));
+            if held == "update" {
+                let joined = scope.spawn(|| second.send(joining));
+                pause();
+                let revoked = first.send(revoking);
+                assert!(started.elapsed() < Duration::from_millis(1_400));
+                (joined.join().unwrap(), revoked)
+            } else {
+                let revoked = scope.spawn(|| first.send(revoking));
+                pause();
+                let joined = second.send(joining);
+                assert!(started.elapsed() < Duration::from_millis(1_400));
+                (joined, revoked.join().unwrap())
+            }
+        });
+        assert!(started.elapsed() >= Duration::from_millis(1_500));
+        (joined, revoked)
+    };
+
+    // The revoke commits while the join is about to spend a use.
+    let (joined, revoked) = overlap("update", "revoked-first", &newcomer('e'));
+    assert_eq!(joined, json!({"ok":false,"error":"denied"}));
+    assert_eq!(
+        (&revoked["ok"], &revoked["retry"]),
+        (&json!(true), &json!(false))
+    );
+
+    // The join commits while the revoke is about to delete the invite.
+    let (joined, revoked) = overlap("delete", "joined-first", &newcomer('f'));
+    assert_eq!(joined["active"], true);
+    assert_eq!(
+        (&revoked["ok"], &revoked["retry"]),
+        (&json!(true), &json!(false))
+    );
+
+    let members = fixture.database().collection::<Document>("members");
+    let active = members
+        .count_documents(doc! {"active":true})
+        .run()
+        .checked();
+    assert_eq!(active, 5);
+    for code in ["revoked-first", "joined-first"] {
+        let late = join(&newcomer('g'), &format!("late-{code}"), 0, code);
+        second.reject(late, "denied");
+    }
+    assert_eq!(audits(&fixture, "invite_revoked"), 2);
 }
 
 #[test]
