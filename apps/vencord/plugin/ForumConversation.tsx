@@ -28,7 +28,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     const [content, setContent] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
-    const postAttempt = useRef<{ key: string; nonce: string }>();
+    const postAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
     const config = channel.forum;
     const available = !!session && !!ForumApi;
@@ -79,7 +79,6 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
         try {
             const result = await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
                 { nonce, title, tags, content, visibility: postVisibility }, session!.visit);
-            if (result === "revoked") return room.revoked();
             const createdVisibility = postVisibility;
             postAttempt.current = undefined;
             setTitle(""); setTags([]); setContent(""); setPostVisibility("public");

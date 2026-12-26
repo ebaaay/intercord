@@ -8,7 +8,7 @@ use super::{
     now,
     rows::{self, OwnerInvite},
 };
-use crate::{changed, Store};
+use crate::{changed, Store, StoreError};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use intercord_storage::admission::InviteDigest;
 use mongodb::{
@@ -107,9 +107,12 @@ impl Store<'_> {
                         .run()?,
                 )
             })
-            .map_err(|error| match Refusal::from(error) {
-                Refusal::Unknown => Refusal::InviteUnknown,
-                other => other,
+            .map_err(|error| match error.get_custom::<StoreError>() {
+                Some(StoreError::Corrupt) => Refusal::Damaged,
+                _ => match Refusal::from(error) {
+                    Refusal::Unknown => Refusal::InviteUnknown,
+                    other => other,
+                },
             })
     }
 }

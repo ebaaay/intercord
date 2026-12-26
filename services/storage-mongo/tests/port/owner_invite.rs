@@ -196,6 +196,19 @@ fn an_owner_invite_expires_and_can_be_replaced() {
     // Expiry does not open the community.
     port.reject(join('s', "s1", None), "denied");
 
+    let set = |change: Document| {
+        db.collection::<Document>("policies")
+            .update_one(doc! {"_id":key()}, change)
+            .run()
+            .checked();
+    };
+    set(doc! {"$set":{"joins":"none"}});
+    refused(
+        fixture.show(owner_invite(&fixture, COMMUNITY)),
+        "is damaged",
+    );
+    set(doc! {"$set":{"joins":0_i64}});
+
     // The worker's own rights are enough to replace it.
     fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
     let piped = owner_invite(&fixture, COMMUNITY).output().unwrap();

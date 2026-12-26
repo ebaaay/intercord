@@ -130,12 +130,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [address, source, session]);
 
     useEffect(() => {
-        if (!source || !session || !directoryLive) return;
+        const live = directoryLive;
+        if (!source || !session || !live) return;
         const key = crypto.randomUUID();
         let stopped = false;
         const next = async () => {
             try {
-                let notice = await directoryLive.watchDirectory(key, session.visit, source.origin, source.id);
+                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     if (notice !== "idle") {
                         // The directory does not say who owns the community.
@@ -144,7 +145,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
                     forumRefresh.current(notice === "idle");
-                    notice = await directoryLive.nextDirectoryUpdate(key);
+                    notice = await live.nextDirectoryUpdate(key);
                 }
                 if (!stopped && notice === "revoked") session.disconnect();
             } catch {
@@ -154,7 +155,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         void next();
         return () => {
             stopped = true;
-            directoryLive.unwatchDirectory(key);
+            live.unwatchDirectory(key);
         };
     }, [source, session]);
 

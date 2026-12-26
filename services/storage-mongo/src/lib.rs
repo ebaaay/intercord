@@ -406,6 +406,24 @@ impl<'a> Store<'a> {
             target_membership,
         )
         .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        // Only one consent is valid for a member at a time, so a repeat of the
+        // stored one writes nothing. Otherwise a member could repeat it to
+        // hold up every post and role change that needs the fence below. This
+        // cannot restore a consent: a timeout that commits meanwhile still
+        // deletes the stored row.
+        let stored = self.read(
+            session,
+            "ownership_consents",
+            rows::consent_key(self.scope, target),
+        )?;
+        if stored.is_some_and(|row| row == rows::consent_row(consent)) {
+            return Ok(consent.revision);
+        }
+        // The caller checked the target's timeout in this snapshot. A timeout
+        // that commits meanwhile finds no consent to delete, so without this
+        // shared write both would commit and the consent would outlive the
+        // timeout. The same holds for a departure.
+        self.departure_fence(session)?;
         let result = self
             .db
             .collection::<Document>("ownership_consents")

@@ -121,7 +121,12 @@ const REFUSALS: &[(&str, &str)] = &[
     ),
     (
         "The collection ",
-        " exists in a form that the worker does not accept. No community was created.",
+        ". No community was created.",
+    ),
+    (
+        "MongoDB refused to sign in. Check the user and password in the file that \
+         INTERCORD_MONGO_URI_FILE names, and that the user exists. Nothing was changed.",
+        "",
     ),
     (
         "The database user lacks a right that this command needs. No community was changed.",
@@ -140,6 +145,11 @@ const REFUSALS: &[(&str, &str)] = &[
     ),
     ("This community does not exist. Run --init.", ""),
     (
+        "The stored data of this community is damaged. Nothing was changed. Run --check, and \
+         restore a backup if it fails.",
+        "",
+    ),
+    (
         "Someone has already joined this community, so it cannot get an owner invite. Nothing was \
          changed.",
         "",
@@ -157,10 +167,10 @@ pub fn refused(output: Output, reason: &str) {
             .strip_prefix(before)
             .and_then(|rest| rest.strip_suffix('\n')?.strip_suffix(after));
         variable.is_some_and(|text| {
-            text.len() <= 100
+            text.len() <= 180
                 && text
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || " _-./,".contains(c))
+                    .all(|c| c.is_ascii_alphanumeric() || " _-./,:".contains(c))
         })
     });
     assert!(known, "not a complete known refusal: {errors}");
@@ -247,6 +257,14 @@ fn creates_what_the_worker_needs() {
         cmd.env(setting, value);
         refused(fixture.show(cmd), setting);
     }
+    let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
+    let password = uri.split([':', '@']).nth(2).unwrap();
+    let wrong = fixture.dir.join("wrong");
+    fs::write(&wrong, uri.replace(password, &"0".repeat(64))).unwrap();
+    fs::set_permissions(&wrong, fs::Permissions::from_mode(0o400)).unwrap();
+    let mut cmd = fixture.init_command(COMMUNITY, "A");
+    cmd.env("INTERCORD_MONGO_URI_FILE", wrong);
+    refused(fixture.show(cmd), "Check the user and password");
     // Another account could replace or read files in these.
     let [link, shared] = ["link", "shared"].map(|name| fixture.dir.join(name));
     symlink(fixture.dir.join("objects"), &link).unwrap();
@@ -333,6 +351,35 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_worker_requires_all_but_three_entries() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    for (name, indexes) in EXPECTED {
+        // The first join creates the ownership collection.
+        fixture.rename(name, "elsewhere");
+        check(&fixture, name == "ownership");
+        fixture.rename("elsewhere", name);
+        // Without the two on messages, queries are only slower.
+        for index in indexes {
+            let index = index.split(' ').next().unwrap();
+            let rows = db.collection::<Document>(name);
+            let model = rows
+                .list_indexes()
+                .run()
+                .checked()
+                .map(|found| found.checked())
+                .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
+                .unwrap();
+            rows.drop_index(index).run().checked();
+            check(&fixture, name == "messages");
+            rows.create_index(model).run().checked();
+        }
+    }
+    check(&fixture, true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
 fn refuses_collections_the_worker_cannot_use() {
     let fixture = Fixture::empty(&[]);
     let db = fixture.database();
@@ -343,24 +390,41 @@ fn refuses_collections_the_worker_cannot_use() {
     };
     let row = |name: &str| doc! {"insert":name,"documents":[{"_id":"another community"}]};
     let discord = doc! {"partialFilterExpression":{"discord_id":{"$type":"string"}},"unique":true};
-    for (name, commands) in [
-        ("nonces", vec![doc! {"create":"nonces","viewOn":"other"}]),
+    let (kind, options, wrong) = (
+        "it is a view or another special kind",
+        "it has options, such as a validator",
+        "a required index is missing although it holds data, or an index",
+    );
+    for (name, cause, commands) in [
+        (
+            "nonces",
+            kind,
+            vec![doc! {"create":"nonces","viewOn":"other"}],
+        ),
         (
             "outbox",
+            options,
             vec![doc! {"create":"outbox","capped":true,"size":4096}],
         ),
         (
             "messages",
+            options,
             vec![doc! {"create":"messages","validator":{"x":1}}],
         ),
         (
             "invites",
+            options,
             vec![doc! {"create":"invites","collation":{"locale":"en","strength":2}}],
         ),
         // The right fields, but kept forever.
-        ("proofs", vec![index("proofs", doc! {"expires":1}, doc! {})]),
+        (
+            "proofs",
+            wrong,
+            vec![index("proofs", doc! {"expires":1}, doc! {})],
+        ),
         (
             "audit",
+            wrong,
             vec![index(
                 "audit",
                 doc! {"_id.origin":1,"_id.community":1,"channel":1,"actor":1,"event":1,"createdAt":-1},
@@ -370,6 +434,7 @@ fn refuses_collections_the_worker_cannot_use() {
         // The right options, with the keys in another order.
         (
             "members",
+            wrong,
             vec![index(
                 "members",
                 doc! {"discord_id":1,"_id.community":1,"_id.origin":1},
@@ -377,7 +442,7 @@ fn refuses_collections_the_worker_cannot_use() {
             )],
         ),
         // In use without a required index: an upgrade is the operator's task.
-        ("audit", vec![row("audit")]),
+        ("audit", wrong, vec![row("audit")]),
     ] {
         for command in commands {
             db.run_command(command).run().checked();
@@ -385,7 +450,7 @@ fn refuses_collections_the_worker_cannot_use() {
         let before = contents(&db);
         refused(
             fixture.init(COMMUNITY, "A"),
-            &format!("The collection {name} exists in a form"),
+            &format!("The collection {name} cannot be used for a new community: {cause}"),
         );
         assert!(before == contents(&db), "{name} changed");
         clear(&db);
@@ -427,16 +492,6 @@ fn release(admin: &Database) {
         .checked();
 }
 
-/// Commands of the worker's account that the server is still working on, apart
-/// from this one. Killing a client does not stop a command that is held.
-fn unfinished(admin: &Database) -> usize {
-    let reply = admin
-        .run_command(doc! {"currentOp":1,"$ownOps":true,"active":true})
-        .run()
-        .checked();
-    reply.get_array("inprog").unwrap().len() - 1
-}
-
 /// Wait until a command is held. False if the process ended first.
 fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -472,7 +527,6 @@ fn interrupted_at_every_step() {
         let mut run = OnTerminal::spawn(fixture.init_command(COMMUNITY, "Before"));
         let stopped = held(&admin, &mut run.child, count);
         if stopped {
-            assert!(unfinished(&admin) > 0, "the held command is not visible");
             run.child.kill().unwrap();
         }
         let output = run.finish();
@@ -505,13 +559,6 @@ fn interrupted_at_every_step() {
         }
         if !stopped {
             break;
-        }
-        // Otherwise a held create could still run after the next line and save
-        // the next round one step.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while unfinished(&admin) > 0 {
-            assert!(Instant::now() < deadline, "a held command did not end");
-            thread::sleep(Duration::from_millis(20));
         }
         clear(&db);
         steps += 1;

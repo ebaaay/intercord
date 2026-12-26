@@ -61,21 +61,75 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 ## Create a community
 
-`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. Start MongoDB as a replica set named `intercord`, create the `intercord_app` user, and set the same variables as for [the worker](#running-the-private-port).
+`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. It needs a running MongoDB, the `intercord_app` user and a private file with its address. If you have none of these yet, set them up first.
 
-`INTERCORD_COMMUNITY_ID` must be a new lower-case UUID for each community. It never changes: every stored row, member ID and session depends on it, and there is no way to rename it. On Linux, `uuidgen` makes one. Save it in the gateway's configuration, then run `--init`:
+### Prepare MongoDB
+
+**Run MongoDB and the gateway as the same system user.** The worker accepts only a socket that nobody else can open, so a packaged MongoDB that runs as `mongodb` does not work with a gateway that runs as `intercord`. Run all of this as the gateway's user, with your own directory:
 
 ```sh
-uuidgen
+umask 077
+cd /srv/intercord
+mkdir db run objects
+openssl rand -hex 32 > keyfile
+mongod --replSet intercord --auth --keyFile keyfile --dbpath db --port 27017 \
+  --bind_ip 127.0.0.1 --unixSocketPrefix "$PWD/run" --filePermissions 0700
+```
+
+Leave it running and open a second shell as the same user. `%2F` stands for each `/` in the path of the socket.
+
+```sh
+cd /srv/intercord
+SOCKET=%2Fsrv%2Fintercord%2Frun%2Fmongodb-27017.sock
+mongosh "mongodb://$SOCKET/admin?directConnection=true"
+```
+
+Start the replica set, wait until the prompt says `primary`, and create an administrator for the users of this server:
+
+```js
+rs.initiate({ _id: "intercord", members: [{ _id: 0, host: "localhost:27017" }] })
+db.createUser({ user: "admin", pwd: passwordPrompt(), roles: ["userAdminAnyDatabase"] })
+exit
+```
+
+Now make the worker's password, its address file and its user. `mongosh` asks for the administrator's password.
+
+```sh
+export PASSWORD=$(openssl rand -hex 32)
+(umask 277; printf %s "mongodb://intercord_app:$PASSWORD@$SOCKET/intercord?authSource=intercord&replicaSet=intercord&directConnection=true" > mongo-uri)
+mongosh "mongodb://admin@$SOCKET/admin?directConnection=true" --eval '
+  db.getSiblingDB("intercord").createUser({
+    user: "intercord_app", pwd: process.env.PASSWORD, roles: ["readWrite"]
+  })'
+unset PASSWORD
+```
+
+The address must look exactly like this, with 64 lower-case hexadecimal characters as the password. `printf %s` matters, because a line break at the end of the file is refused.
+
+### Run `--init`
+
+Set the same variables as for [the worker](#running-the-private-port):
+
+```sh
+export INTERCORD_ORIGIN=https://community.example
+export INTERCORD_COMMUNITY_ID=$(uuidgen)
+export INTERCORD_MONGO_URI_FILE=/srv/intercord/mongo-uri
+export INTERCORD_ATTACHMENT_OBJECT_DIR=/srv/intercord/objects
+```
+
+`INTERCORD_COMMUNITY_ID` must be a new lower-case UUID for each community. It never changes: every stored row, member ID and session depends on it, and there is no way to rename it. `uuidgen` makes one on Linux. Save it in the gateway's configuration, then run `--init`:
+
+```sh
+echo "$INTERCORD_COMMUNITY_ID"
 intercord-mongo --init --name "Retro Games" --join open --description "Classic games and high scores."
 intercord-mongo --check
 ```
 
 | Argument | Value |
 | --- | --- |
-| `--name` | 1 to 100 characters |
+| `--name` | 1 to 100 characters. Most emoji count as two or more. |
 | `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
-| `--description` | Optional, 1 to 160 characters |
+| `--description` | Optional, 1 to 160 characters, counted in the same way |
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
 
@@ -85,7 +139,7 @@ It refuses, with a reason on stderr and exit code 1, when:
 
 - a setting or argument is missing or not valid, MongoDB is not running, or stdout is not a terminal,
 - any collection holds a row of this community, or the attachment directory holds one of its files,
-- a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index.
+- a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index. `--init` is stricter than `--check` here, which does not look at options.
 
 Those refusals come before the first write. Rows of other communities are never read into the new one or changed. If the command is interrupted, run it again. What remains is at most empty collections, and `--check` fails until the community is complete. An interrupted run can leave a transaction open, which MongoDB ends after 60 seconds, so the next run may wait that long. When two runs create the same community at once, one succeeds and the other refuses. If a run was interrupted after it created the community but before it showed the owner invite, `--check` passes and `--owner-invite` makes a new one.
 
@@ -115,15 +169,20 @@ Communities made before this command keep their owner. In one that nobody has jo
 In MongoDB, `insert` is enough to create a collection.
 
 ```js
-// In mongosh, as a user administrator, in the intercord database.
-db.createRole({ role: "intercord_worker", roles: [], privileges: [{
+// In mongosh, signed in as the administrator. createRole works only once.
+const intercord = db.getSiblingDB("intercord")
+intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
   resource: { db: "intercord", collection: "" },
   actions: ["find", "insert", "update", "remove", "listCollections", "listIndexes"]
 }] })
-db.updateUser("intercord_app", { roles: ["intercord_worker"] })
+intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-`--owner-invite` needs no more than the worker. Give the user `readWrite` again before the next `--init`, or before you create an index for an upgrade.
+`--owner-invite` needs no more than the worker. Before the next `--init`, or before you create an index for an upgrade, give the user `readWrite` again. Afterwards repeat only the last line above.
+
+```js
+db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
+```
 
 ## Running the private port
 
@@ -164,9 +223,14 @@ atomically deletes the consent, updates ownership and inserts one
 also consumes a matching consent, so the owner must obtain a fresh recipient
 decision. Repeating the exact request after a committed response returns the
 same revision without another event or consent check. A recipient departure
-removes any pending consent, so a rejoin requires a fresh decision. The former
-owner remains a member but has no owner-only authority until ownership is
-transferred back.
+removes any pending consent, so a rejoin requires a fresh decision. A timeout
+removes it too. Consent takes the same write fence as timeouts, departures and
+transfers. One that races a timeout or departure of the same member either
+commits first and is removed, or is refused. After a transfer to someone else,
+an older consent stays stored but is unusable, because it names the previous
+ownership revision. Repeating a stored consent succeeds without writing
+anything. The former owner remains a member but has no owner-only authority until
+ownership is transferred back.
 
 Existing databases need an explicit ownership backfill before this route can
 be used. When the `ownership` collection or its row is missing, members can still sign
