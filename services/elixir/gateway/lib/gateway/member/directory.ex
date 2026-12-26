@@ -7,7 +7,7 @@ defmodule Intercord.Gateway.Member.Directory do
   alias Intercord.Gateway.{LiveSocket, MemberGateway, MemberProof, MemberStore}
   alias Intercord.Gateway.Member.{Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
-  import MemberGateway, only: [authority_changed: 2, bearer: 1, body: 1]
+  import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
   @max_attachment_bytes Fields.max_attachment_bytes()
@@ -76,14 +76,14 @@ defmodule Intercord.Gateway.Member.Directory do
     end
   end
 
-  def dispatch(conn, config, "PUT", {:community, "/channels"}) do
+  def dispatch(conn, _, "PUT", {:community, "/channels"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- channels_command(fields, session),
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
-      authority_changed(config, %{revision: revision})
+      {:ok, %{revision: revision}}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
