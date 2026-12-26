@@ -318,9 +318,10 @@ test("destinations: the core refuses a session that names no destination, or ano
     }
 });
 
-test("destinations: startup accepts only a short, distinct and public reviewed list", async t => {
+test("destinations: startup accepts only a short, distinct and public reviewed list", async () => {
     const { config, keys, single } = listed(retro, chess);
-    const start = change => startIdentity({ ...config, ...change }, { ...keys });
+    // Close at once. A server accepted by mistake would keep the run alive.
+    const start = async change => (await startIdentity({ ...config, ...change }, { ...keys })).close();
     const many = count => Array.from({ length: count }, (_, i) => ({
         ...retro, origin: "https://h" + i + ".unregisteredzone", domain: "h" + i + ".unregisteredzone"
     }));
@@ -328,10 +329,7 @@ test("destinations: startup accepts only a short, distinct and public reviewed l
         many(16),
         [retro, { ...retro, communityId: chess.communityId }],
         [retro, { ...retro, origin: chess.origin, domain: chess.domain }]
-    ]) {
-        const app = await start({ destinations });
-        t.after(app.close);
-    }
+    ]) await start({ destinations });
     const { name, ...unnamed } = chess;
     const sparse = [retro];
     sparse[2] = chess;
