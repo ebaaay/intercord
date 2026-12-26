@@ -2,8 +2,8 @@
 //! together. A retry never advances the counter. `message_actions.rs` edits and
 //! deletes messages, and a deleted one keeps its sequence number for good.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, Channel, ClientSession, DateTime, Document,
-    Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
+    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -231,47 +231,25 @@ impl Store<'_> {
             .collect())
     }
 
-    pub(super) fn members_for_channels(
-        &self,
-        session: &mut ClientSession,
-        channels: &[&Channel],
-    ) -> MongoResult<Vec<String>> {
-        let mut members = self
-            .active_members(session)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        for channel in channels
-            .iter()
-            .copied()
-            .filter(|channel| matches!(channel.kind.as_str(), "text" | "announcement"))
-        {
-            let history = self.history(session, &channel.id)?;
-            let history_members = history
-                .get("members")
-                .and_then(Value::as_array)
-                .ok_or_else(corrupt)?;
-            for value in history_members {
-                let member = value.as_str().ok_or_else(corrupt)?;
-                if !pairwise(member)
-                    || (!members.contains(member) && members.len() >= MAX_MEMBERS as usize)
-                {
-                    return Err(corrupt());
-                }
-                members.insert(member.to_owned());
-            }
-        }
-        Ok(members.into_iter().collect())
-    }
-
     pub(super) fn latest_message_id(
         &self,
         session: &mut ClientSession,
         channel: &str,
     ) -> MongoResult<Option<String>> {
-        // A deleted message is never unread.
-        let (existing, newest_first) = self.live_messages(channel, None);
-        let latest = self.highest_message(session, channel, existing, newest_first)?;
+        let latest = self.newest_existing(session, channel)?;
         Ok((latest > 0).then(|| MessageId(latest).to_string()))
+    }
+
+    /// The newest message that still exists, or zero. A deleted one is never
+    /// unread. Each deletion moves the write fence, so a value may be kept
+    /// while that stands still.
+    pub(super) fn newest_existing(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<i64> {
+        let (existing, newest_first) = self.live_messages(channel, None);
+        self.highest_message(session, channel, existing, newest_first)
     }
 
     fn roster(&self, session: &mut ClientSession) -> MongoResult<BTreeMap<String, bool>> {
@@ -305,21 +283,29 @@ impl Store<'_> {
     }
 
     pub(super) fn counter(&self, session: &mut ClientSession) -> MongoResult<i64> {
+        Ok(self.counters(session)?.0)
+    }
+
+    /// The write fence of accepted messages, and how often the active members,
+    /// roles or owner changed other than by a join.
+    pub(super) fn counters(&self, session: &mut ClientSession) -> MongoResult<(i64, i64)> {
         let counter = self
             .read(session, "chat_counters", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
         let next = counter.get_i64("next").map_err(|_| corrupt())?;
-        let valid = match counter.len() {
-            2 => true,
+        let departures = match counter.len() {
+            2 => 0,
             3 => counter
                 .get_i64("departures")
-                .is_ok_and(|n| (1..i64::MAX).contains(&n)),
-            _ => false,
+                .ok()
+                .filter(|n| (1..i64::MAX).contains(n))
+                .ok_or_else(corrupt)?,
+            _ => return Err(corrupt()),
         };
-        if !valid || next < 0 {
+        if next < 0 {
             return Err(corrupt());
         }
-        Ok(next)
+        Ok((next, departures))
     }
 
     pub(super) fn advance(

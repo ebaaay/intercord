@@ -274,6 +274,15 @@ fn authors_edit_and_delete_their_own_messages() {
     );
     let channels = port.send(json!({"op":"channels","session":hash("ann-3")}));
     assert_eq!(channels["channels"][0]["latestMessageId"], "msg-3");
+    // The directory keeps what it read, until a message goes.
+    let latest = |port: &mut Port| {
+        let directory = port.send(json!({"op":"directory","session":hash("ann-3")}));
+        directory["latest"]["general"].clone()
+    };
+    assert_eq!(latest(&mut port), "msg-3");
+    let last = delete("bob-3", "general", "msg-3", "d5");
+    assert_eq!(port.send(last)["ok"], true);
+    assert_eq!(latest(&mut port), "msg-1");
 }
 
 #[test]
