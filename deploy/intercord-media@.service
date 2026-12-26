@@ -14,7 +14,8 @@ DynamicUser=yes
 User=intercord-media
 
 # It sees the program and the system libraries, and no other file of the host.
-TemporaryFileSystem=/:ro
+# TemporaryFileSystem=/ would not do that, because DynamicUser overrides it without a word.
+RootDirectory=/var/lib/intercord-media
 BindReadOnlyPaths=/usr/local/lib/intercord/intercord-media
 BindReadOnlyPaths=/usr/lib -/usr/lib64 -/lib -/lib64 -/etc/ld.so.cache
 NoExecPaths=/

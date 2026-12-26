@@ -54,6 +54,8 @@ for number in (425, 426, 427):
 attempt("read hidden file", lambda: open(sys.argv[1]).read())
 attempt("read users", lambda: open("/etc/passwd").read())
 attempt("list /run", lambda: os.listdir("/run/systemd"))
+attempt("list /var", lambda: os.listdir("/var/lib"))
+attempt("list /home", lambda: os.listdir("/home"))
 for folder in ("/etc", "/tmp", "/dev/shm", "/usr/lib", "/"):
     attempt("write to " + folder, lambda: write(folder + "/media-probe"))
 for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
@@ -111,6 +113,7 @@ def install(program):
     LIBRARY.mkdir(parents=True, exist_ok=True)
     shutil.copy(program, LIBRARY / "intercord-media")
     os.chmod(LIBRARY / "intercord-media", 0o755)
+    pathlib.Path("/var/lib/intercord-media").mkdir(mode=0o755, exist_ok=True)
     (LIBRARY / "probe.py").write_text(PROBE)
     # Readable by everyone, so only the sandbox can hide it.
     pathlib.Path(HIDDEN).write_text("hidden")
@@ -165,7 +168,7 @@ def check_sandbox():
     outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
     print("outside:", outside)
     for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
-                 "list /run", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
+                 "list /run", "list /var", "list /home", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
         assert name in outside["done"], name
     drop_in = SYSTEM / "intercord-media@.service.d"
     drop_in.mkdir()

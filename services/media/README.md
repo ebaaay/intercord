@@ -51,12 +51,13 @@ Build with `cargo build --locked --release` in this directory. Then run as root 
 ```sh
 install -D -m 755 services/media/target/release/intercord-media /usr/local/lib/intercord/intercord-media
 install -m 644 deploy/intercord-media.socket deploy/intercord-media@.service /etc/systemd/system/
+install -d -m 755 /var/lib/intercord-media
 systemctl daemon-reload
 ```
 
 `systemctl enable --now intercord-media.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-media.sock`. systemd starts one process for each request, two at most, under a user of its own. Two at once can use 1 GiB.
 
-The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself and the system libraries. It has no network, cannot open a socket and cannot write a file.
+The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself and the system libraries. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket and cannot write a file.
 
 ## Tests
 
