@@ -19,9 +19,9 @@ defmodule Intercord.Gateway.MemberGateway do
        Every other request with one is refused before its origin is checked.
     4. In `changes/0`, list every route with a method other than GET. A route
        that is not listed answers 404. Mark it `:ends_voice` if it can take
-       rights from a member, and finish it with `authority_changed/2`. Voice
-       seats then end even if the worker's answer is lost. Otherwise mark it
-       `:keeps_voice`. Add it to the table in `test/member/changes_test.exs`.
+       rights from a member, otherwise `:keeps_voice`. This file then ends voice
+       seats and tells connected clients. Add the route to the tables in
+       `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
     6. Put tests in `test/member/<name>_test.exs`, with a denied case.
 
@@ -56,14 +56,18 @@ defmodule Intercord.Gateway.MemberGateway do
   @callback query?(method :: String.t(), path) :: boolean
 
   @doc """
-  Every route that is not a GET, and whether voice seats end when the worker's
-  answer to it is lost. `:id` stands for one path segment.
+  Every route that is not a GET, and whether voice seats end when it changed
+  something or may have. `:id` stands for one path segment.
   """
   @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+
+  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
+  # caller of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
 
   @impl true
   def init(opts), do: opts
@@ -163,10 +167,22 @@ defmodule Intercord.Gateway.MemberGateway do
   # A route that nobody classified is refused, so none can forget voice seats.
   defp serve(_, _, _, _, nil), do: {:error, 404}
 
-  defp serve(conn, config, method, path, effect) do
-    result = dispatch(conn, config, method, path)
-    if result == {:error, 503} and effect != :keeps_voice, do: end_voice(config)
-    result
+  defp serve(conn, config, method, path, :keeps_voice), do: dispatch(conn, config, method, path)
+
+  # Any other label counts as `:ends_voice`, and any error that is not a known
+  # refusal may be a change that was saved.
+  defp serve(conn, config, method, path, _) do
+    case dispatch(conn, config, method, path) do
+      {:ok, data} ->
+        authority_changed(config, data)
+
+      {:error, code} = refused when code in @refusals ->
+        refused
+
+      unclear ->
+        end_voice(config)
+        unclear
+    end
   end
 
   defp effect("GET", _), do: :keeps_voice
@@ -208,13 +224,11 @@ defmodule Intercord.Gateway.MemberGateway do
   defp matches?(_, _), do: false
 
   # The worker may have committed a change whose answer was lost, so nothing
-  # is published. Voice seats must still not outlive a kick or timeout. A
-  # command that was never sent is `:not_sent` and ends nothing: the caller of
-  # such a request may be anyone.
+  # is published. Voice seats must still not outlive a kick or timeout.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
-  @doc "Finish a change of rights: end voice seats and tell connected clients."
-  def authority_changed(config, data) do
+  # An error here means that seats may still be live, so it is not a success.
+  defp authority_changed(config, data) do
     with :ok <- LiveFeed.publish_catalog(config.origin, config.community), do: {:ok, data}
   end
 
@@ -255,9 +269,13 @@ defmodule Intercord.Gateway.MemberGateway do
           else: VoiceLeases.revoke_session({config.origin, config.community}, session)
 
       case result do
+        # Leaving ends every seat in the community, so `serve/5` reports a
+        # lease process that does not answer.
+        {:ok, response} when map_size(response) == 0 and op == "leave" ->
+          {:ok, :empty}
+
         {:ok, response} when map_size(response) == 0 ->
-          published = if op == "leave", do: authority_changed(config, :empty), else: {:ok, :empty}
-          with :ok <- revoked, do: published
+          with :ok <- revoked, do: {:ok, :empty}
 
         {:error, _} = error ->
           error
