@@ -430,9 +430,10 @@ fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
 fn interrupted_at_every_step() {
     // The server keeps an abandoned transaction open for 60 seconds unless told
     // otherwise. A new run waits for it.
-    let fixture = Fixture::empty(&["enableTestCommands=1", "transactionLifetimeLimitSeconds=2"]);
-    let db = fixture.database();
-    let admin = fixture.admin();
+    let server = || Fixture::empty(&["enableTestCommands=1", "transactionLifetimeLimitSeconds=2"]);
+    let mut fixture = server();
+    let mut db = fixture.database();
+    let mut admin = fixture.admin();
     let writes = ["create", "createIndexes", "insert", "commitTransaction"];
     let mut steps = 0;
     loop {
@@ -485,6 +486,13 @@ fn interrupted_at_every_step() {
         }
         clear(&db);
         steps += 1;
+        // Each round makes some 45 files, and the server closes dropped ones
+        // late. Many systems allow it only 1,024 open files.
+        if steps % 8 == 0 {
+            fixture = server();
+            db = fixture.database();
+            admin = fixture.admin();
+        }
     }
     let indexes: usize = COLLECTIONS.iter().map(|entry| entry.indexes.len()).sum();
     assert_eq!(
