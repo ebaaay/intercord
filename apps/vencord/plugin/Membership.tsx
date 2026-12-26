@@ -160,7 +160,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         bridge.close(visit).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false) {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
         const screen: Prompt = {
             state: "prompt", destination, title, detail, cancel,
             action: action && {
@@ -297,7 +297,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
-        const screen: View = { state: "active", session: {
+        const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },

@@ -1,0 +1,9 @@
+{
+  "name": "intercord-plugin-types",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "pnpm": "12.29.0"
+  }
+}

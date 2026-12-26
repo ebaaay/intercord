@@ -86,7 +86,8 @@ async function ready(route) {
     assert.deepEqual(policy, {
         id, name: "Retro Games",
         branding: { version: 1, description: "A community for classic games, hardware and high scores." },
-        membership: { version: 1, direct: true, issuer: "https://id.intercord.test" },
+        membership: { version: 1, direct: true },
+        signIn: { version: 1, issuer: "https://id.intercord.test" },
         historyPagination: { version: 1 },
         messageAttachments: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
