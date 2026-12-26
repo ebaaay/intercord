@@ -14,13 +14,14 @@ defmodule Intercord.Gateway.MemberStore do
   @max_reply 1_048_576
   @max_attachment_request 12 * 1024 * 1024
   @max_attachment_reply 12 * 1024 * 1024
+  # The longest slowmode, six hours.
+  @max_wait 21_600_000
   @errors %{
     "unauthorized" => 401,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
-    "rate_limited" => 429,
     "unavailable" => :not_committed
   }
 
@@ -35,7 +36,8 @@ defmodule Intercord.Gateway.MemberStore do
       `:not_sent`, this changed nothing.
     * `{:error, 503}`: the commit may have happened.
 
-  Clients see all three as 503.
+  Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
+  is a 429 whose wait is known.
   """
   def request(command) do
     max_request = request_limit(command)
@@ -51,6 +53,7 @@ defmodule Intercord.Gateway.MemberStore do
 
       case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 2 * @grace) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
+        %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         _ -> {:error, 503}
@@ -63,6 +66,13 @@ defmodule Intercord.Gateway.MemberStore do
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
   end
+
+  # A worker from before waits names only the error.
+  defp rate_limit(%{"retryAfterMs" => wait, "slowmode" => slowmode})
+       when is_integer(wait) and wait in 1..@max_wait and is_boolean(slowmode),
+       do: {:rate_limited, wait, slowmode}
+
+  defp rate_limit(_), do: 429
 
   # One command is with the worker at a time (`current`). The others wait here,
   # so the process always sees every caller and can refuse the 33rd.

@@ -1,4 +1,5 @@
 import type { Channel, Message } from "./chat";
+import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
 export interface DraftAttachment {
     file: File;
@@ -11,6 +12,8 @@ export interface Draft {
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
+    // The host refused the last attempt. Editing does not shorten the wait.
+    limited?: ActiveLimit;
     attachments?: DraftAttachment[];
 }
 
@@ -53,7 +56,10 @@ export function updateChannelDraft(drafts: Map<string, Draft>, channel: string, 
 export function changeDraft(draft: Draft, text: string, reply?: Message): Draft {
     if (draft.sending || (text === draft.text && draft.reply?.id === reply?.id &&
         draft.reply?.discordId === reply?.discordId)) return draft;
-    return { text, reply, plain: draft.plain, ...draft.attachments && { attachments: draft.attachments } };
+    return {
+        text, reply, plain: draft.plain, ...draft.attachments && { attachments: draft.attachments },
+        ...draft.limited && { limited: draft.limited }
+    };
 }
 
 export function changeDraftAttachments(draft: Draft, attachments: DraftAttachment[]): Draft {
@@ -96,13 +102,17 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
 
 // Settle only this attempt, even if the channel is removed and reopened.
 // The current draft may have switched to the textarea while we waited.
-export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft) {
+export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: LimitRules) {
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
-    update({ ...draft, sending: attempt });
+    const pending: Draft = { ...draft, sending: attempt };
+    delete pending.limited;
+    update(pending);
     try {
         await send(draft, attempt.nonce);
-    } catch {
-        update(current => current.sending === attempt ? { ...current, sending: undefined, failedNonce: attempt.nonce } : current);
+    } catch (error) {
+        const { limited } = error as Partial<RateLimitedResponse>;
+        update(current => current.sending === attempt
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }
     update(current => current.sending === attempt ? clearSentDraft(current) : current);

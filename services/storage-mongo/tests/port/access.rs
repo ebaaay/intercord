@@ -158,7 +158,13 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "channels":[{"id":"general","overwrites":[]}]});
     assert_eq!(port.send(roles)["ok"], true);
 
-    let reads = ["attachment_get", "forum_thread", "history", "history_page"];
+    let reads = [
+        "attachment_get",
+        "forum_thread",
+        "forum_thread_page",
+        "history",
+        "history_page",
+    ];
     let mut wrong = vec![];
     for command in commands() {
         if !matches!(command.access, Access::Permission | Access::Owner) {

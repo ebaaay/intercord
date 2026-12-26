@@ -42,7 +42,7 @@ use mongodb::{
     sync::ClientSession,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{env, io};
 
 const MAX_GENERATION: i64 = (1_i64 << 53) - 1;
@@ -55,13 +55,27 @@ enum Failure {
     NotFound,
     Unauthorized,
     Conflict,
-    RateLimited,
+    /// Has more to say than its name. See `Failure::reply`.
+    #[serde(skip)]
+    RateLimited(chat::RateLimit),
     Invalid,
     Unavailable,
     Unknown,
 }
 
 type Reply = Result<Value, Failure>;
+
+impl Failure {
+    fn reply(self) -> Value {
+        match self {
+            Self::RateLimited(limit) => json!({
+                "ok": false, "error": "rate_limited",
+                "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
+            }),
+            error => json!({"ok": false, "error": error}),
+        }
+    }
+}
 
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {

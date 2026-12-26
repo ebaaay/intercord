@@ -62,7 +62,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
                  "version" => 1,
                  "description" => "A community for classic games, hardware and high scores."
                },
-               "membership" => %{"version" => 1, "direct" => false}
+               "membership" => %{"version" => 1, "direct" => false},
+               "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
              }
   end
 

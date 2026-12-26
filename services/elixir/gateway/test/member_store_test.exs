@@ -144,7 +144,9 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert :sys.get_state(pid).current.id == id
     send(pid, {:expired, id})
     assert Task.await(waiting) == nil
-    assert Port.info(port) == nil and :sys.get_state(pid).port == nil
+    assert :sys.get_state(pid).port == nil
+    # A closed port may still flush for a moment.
+    assert eventually(fn -> Port.info(port) == nil end)
 
     # The timer itself: 300 ms plus the time allowed for the pipe.
     fake(pid, true)
