@@ -10,6 +10,7 @@ mod fixture;
 mod forum;
 mod forum_limits;
 mod forum_listing;
+mod message_actions;
 mod messages;
 mod moderation;
 mod roles;

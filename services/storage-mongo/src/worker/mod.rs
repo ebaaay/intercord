@@ -16,6 +16,8 @@ mod dispatch;
 mod forum;
 mod forum_commands;
 mod host;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod ownership;
@@ -111,6 +113,7 @@ const FEATURES: &[Feature] = &[
     departure::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,

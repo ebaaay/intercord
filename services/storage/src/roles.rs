@@ -16,6 +16,7 @@ pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
@@ -27,7 +28,6 @@ pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
-pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const EMBED_LINKS: u64 = 1 << 14;
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
@@ -111,6 +111,7 @@ pub struct Config {
 pub enum Action {
     History,
     Send,
+    ManageMessages,
     Connect,
     Speak,
 }
@@ -324,6 +325,7 @@ pub fn permissions(
     let required = match action {
         Action::History => VIEW_CHANNEL | READ_MESSAGE_HISTORY,
         Action::Send => VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES,
+        Action::ManageMessages => VIEW_CHANNEL | READ_MESSAGE_HISTORY | MANAGE_MESSAGES,
         Action::Connect => VIEW_CHANNEL | CONNECT,
         Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
     };
@@ -590,6 +592,7 @@ mod tests {
             | ADMINISTRATOR
             | VIEW_CHANNEL
             | SEND_MESSAGES
+            | MANAGE_MESSAGES
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
@@ -605,6 +608,7 @@ mod tests {
         for action in [
             Action::History,
             Action::Send,
+            Action::ManageMessages,
             Action::Connect,
             Action::Speak,
         ] {
@@ -613,6 +617,34 @@ mod tests {
         assert!(!administrator(&config, member));
         assert!(!can_moderate(&config, member, None));
         assert!(!can_kick_members(&config, member, None));
+    }
+
+    #[test]
+    fn managing_messages_follows_the_channel() {
+        let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        let manage = read | MANAGE_MESSAGES;
+        let mut config = config();
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, read),
+            (MANAGE_MESSAGES, None, manage),
+            (ADMINISTRATOR, None, manage),
+            (0, Some((MANAGE_MESSAGES, 0)), manage),
+            (MANAGE_MESSAGES, Some((0, MANAGE_MESSAGES)), read),
+        ] {
+            config.roles[0].permissions = read;
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            let bits = |member, owner| {
+                permissions(&config, member, owner, "general", Action::ManageMessages)
+            };
+            assert_eq!(bits(Some((MEMBER, 1)), None), Ok(expected), "{role}");
+            // The role belongs to one exact membership. The owner needs none.
+            assert_eq!(bits(Some((MEMBER, 2)), None), Ok(read), "{role}");
+            assert_eq!(bits(Some((MEMBER, 2)), Some(MEMBER)), Ok(manage), "{role}");
+        }
     }
 
     #[test]

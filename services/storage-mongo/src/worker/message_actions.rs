@@ -1,0 +1,410 @@
+//! Editing and deleting messages, and the history that shows it.
+//!
+//! The author edits and deletes their own messages, also where they may no
+//! longer post. `MANAGE_MESSAGES` deletes the messages of others and never
+//! edits them. Rank does not matter. All of this is as in Discord.
+//!
+//! A deleted message leaves only its sequence number and the time of deletion.
+use super::{
+    changed,
+    chat::{field, tagged_hash, valid_content, valid_post_content, Message, MessageId, PAGE},
+    chat_commands::{TextChannel, TextGrant},
+    corrupt,
+    dispatch::{member, Context, Feature, MemberCommand},
+    message_changes::{Change, Changes},
+    rows,
+    schema::collection,
+    valid_id,
+    wire::{optional_non_null, request, Digest},
+    ClientSession, DateTime, Document, Failure, MongoResult, Reply, Store,
+};
+use intercord_storage::roles::{self, Action};
+use mongodb::bson::{doc, Bson};
+use serde::Deserialize;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+const DELETE_EVENT: &str = "message_deleted";
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[
+        member::<MessagePage>(),
+        member::<MessageEdit>(),
+        member::<MessageDelete>(),
+    ],
+    collections: &[collection("message_changes"), collection("message_limits")],
+};
+
+/// `history_page` with replies, edits and what changed since the last read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MessagePage {
+    pub session: Digest,
+    pub channel: String,
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub before: Option<i64>,
+    /// The last change the client knows. It learns all later ones.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub since: Option<i64>,
+}
+
+request!(
+    MessagePage,
+    "message_page",
+    optional: ["before", "since"],
+    example: { "session": "b".repeat(64), "channel": "general", "before": 50, "since": 3 }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MessageEdit {
+    pub session: Digest,
+    pub channel: String,
+    pub message: MessageId,
+    pub nonce: String,
+    pub content: String,
+}
+
+request!(
+    MessageEdit,
+    "message_edit",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1", "nonce": "n1",
+        "content": "Hello" }
+);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MessageDelete {
+    pub session: Digest,
+    pub channel: String,
+    pub message: MessageId,
+    pub nonce: String,
+}
+
+request!(
+    MessageDelete,
+    "message_delete",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1", "nonce": "n1" }
+);
+
+impl MemberCommand for MessagePage {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel)
+            || self.before.is_some_and(|before| before <= 0)
+            || self.since.is_some_and(|since| since < 0)
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        ctx.store
+            .message_page(ctx.session, &input.channel, input.before, input.since)
+    }
+}
+
+impl MemberCommand for MessageEdit {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel)
+            || !valid_id(&self.nonce)
+            || !(self.content.is_empty() || valid_content(&self.content))
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        ctx.store.edit(ctx.session, input, &ctx.actor.member)
+    }
+}
+
+impl MemberCommand for MessageDelete {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel) || !valid_id(&self.nonce) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel::read(&input.channel)
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let permissions = roles::permissions(
+            &granted.config,
+            Some(actor),
+            Some(&granted.owner),
+            &input.channel,
+            Action::ManageMessages,
+        )
+        .map_err(|_| corrupt())?;
+        let manages = permissions & roles::MANAGE_MESSAGES != 0;
+        ctx.store.delete(ctx.session, input, actor, manages)
+    }
+}
+
+/// What an earlier request with this nonce was. Posts have receipts without a
+/// kind in the same collection, so one nonce never means two things.
+enum Receipt {
+    New,
+    /// This exact request.
+    Repeated,
+    /// This request, but its message was deleted and the receipt kept no hash.
+    Gone,
+    Other,
+}
+
+impl Store<'_> {
+    fn message_nonce(&self, channel: &str, member: &str, nonce: impl Into<Bson>) -> Document {
+        let mut key = self.channel_key(channel);
+        key.insert("author", member);
+        key.insert("nonce", nonce);
+        key
+    }
+
+    fn receipt(
+        &self,
+        session: &mut ClientSession,
+        key: &Document,
+        kind: &str,
+        seq: i64,
+        hash: Option<&str>,
+    ) -> MongoResult<Receipt> {
+        let Some(row) = self.read(session, "nonces", key.clone())? else {
+            return Ok(Receipt::New);
+        };
+        let stored = row.get_i64("seq").map_err(|_| corrupt())?;
+        if row.get("kind").is_none() || field(&row, "kind")? != kind || stored != seq {
+            return Ok(Receipt::Other);
+        }
+        let expected = 3 + usize::from(row.contains_key("hash"));
+        if row.len() != expected {
+            return Err(corrupt());
+        }
+        Ok(match (hash, row.get("hash")) {
+            (None, None) => Receipt::Repeated,
+            (Some(_), None) => Receipt::Gone,
+            (Some(hash), Some(Bson::String(stored))) if stored == hash => Receipt::Repeated,
+            (Some(_), Some(Bson::String(_))) => Receipt::Other,
+            _ => return Err(corrupt()),
+        })
+    }
+
+    fn message_page(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        before: Option<i64>,
+        since: Option<i64>,
+    ) -> MongoResult<Reply> {
+        let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
+        let more = rows.len() > PAGE as usize;
+        rows.truncate(PAGE as usize);
+        rows.reverse();
+        let next_before = rows.first().filter(|_| more).map(|(seq, _)| *seq);
+        let mut messages: Vec<_> = rows.into_iter().map(|(_, message)| message).collect();
+        self.mark_deleted_parents(session, channel, &mut messages)?;
+        let latest = self.latest_change(session, channel)?;
+        let changes = match since {
+            Some(since) => self.changes_since(session, channel, since, latest)?,
+            None => Changes::default(),
+        };
+        let authors: BTreeSet<_> = messages
+            .iter()
+            .chain(&changes.updated)
+            .map(|message| message.author_id.as_str())
+            .collect();
+        Ok(Ok(json!({
+            "ok":true,
+            "authors":authors,
+            "messages":messages,
+            "nextBefore":next_before,
+            "change":latest,
+            "updated":changes.updated,
+            "deleted":changes.deleted,
+            "reset":changes.reset
+        })))
+    }
+
+    /// The message as it is now, which may be newer than a repeated request.
+    fn current(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+        mut message: Message,
+        replay: bool,
+    ) -> MongoResult<Reply> {
+        self.mark_deleted_parents(session, channel, [&mut message])?;
+        Ok(Ok(json!({"ok":true, "message":message, "replay":replay})))
+    }
+
+    fn edit(
+        &self,
+        session: &mut ClientSession,
+        request: &MessageEdit,
+        actor: &str,
+    ) -> MongoResult<Reply> {
+        let MessageEdit {
+            channel,
+            message: MessageId(seq),
+            nonce,
+            content,
+            ..
+        } = request;
+        let key = self.message_nonce(channel, actor, nonce.as_str());
+        let hash = tagged_hash(2, &(seq, content))?;
+        let repeated = match self.receipt(session, &key, "edit", *seq, Some(&hash))? {
+            Receipt::New => false,
+            Receipt::Repeated => true,
+            Receipt::Gone => return Ok(Err(Failure::NotFound)),
+            Receipt::Other => return Ok(Err(Failure::Conflict)),
+        };
+        let Some(mut row) = self.live_row(session, channel, *seq)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        let message = self.message(&row, channel, *seq)?;
+        if message.author_id != actor {
+            return Ok(Err(Failure::Denied));
+        }
+        if repeated {
+            return self.current(session, channel, message, true);
+        }
+        if !valid_post_content(content, !message.attachments.is_empty()) {
+            return Ok(Err(Failure::Invalid));
+        }
+        let now = DateTime::now();
+        if self.changes_limited(session, channel, actor, now)? {
+            return Ok(Err(Failure::RateLimited));
+        }
+        let seen = self.counter(session)?;
+        self.advance(session, seen, doc! {"next":1_i64})?;
+        // A clock that was set back must not date the edit before the message.
+        let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        let edit = doc! {"content":content, "editedAt":now.max(posted)};
+        row.extend(edit.clone());
+        let message = self.message(&row, channel, *seq)?;
+        changed(
+            self.db
+                .collection::<Document>("messages")
+                .update_one(
+                    doc! {"_id":self.message_key(channel, *seq)},
+                    doc! {"$set":edit},
+                )
+                .session(&mut *session)
+                .run()?,
+        )?;
+        self.record_change(session, channel, *seq, Change::Update, now)?;
+        self.count_change(session, channel, actor, now)?;
+        self.db
+            .collection::<Document>("nonces")
+            .insert_one(doc! {"_id":key, "seq":seq, "kind":"edit", "hash":hash})
+            .session(&mut *session)
+            .run()?;
+        self.current(session, channel, message, false)
+    }
+
+    fn delete(
+        &self,
+        session: &mut ClientSession,
+        request: &MessageDelete,
+        (actor, generation): (&str, i64),
+        manages: bool,
+    ) -> MongoResult<Reply> {
+        let MessageDelete {
+            channel,
+            message: id @ MessageId(seq),
+            nonce,
+            ..
+        } = request;
+        let key = self.message_nonce(channel, actor, nonce.as_str());
+        match self.receipt(session, &key, "delete", *seq, None)? {
+            Receipt::New => {}
+            Receipt::Repeated => return Ok(Ok(json!({"ok":true, "id":id, "replay":true}))),
+            Receipt::Gone | Receipt::Other => return Ok(Err(Failure::Conflict)),
+        }
+        let Some(row) = self.live_row(session, channel, *seq)? else {
+            return Ok(Err(Failure::NotFound));
+        };
+        let message = self.message(&row, channel, *seq)?;
+        let author = message.author_id.as_str();
+        if author != actor && !manages {
+            return Ok(Err(Failure::Denied));
+        }
+        let now = DateTime::now();
+        if self.changes_limited(session, channel, actor, now)? {
+            return Ok(Err(Failure::RateLimited));
+        }
+        let seen = self.counter(session)?;
+        self.advance(session, seen, doc! {"next":1_i64})?;
+        let message_key = self.message_key(channel, *seq);
+        changed(
+            self.db
+                .collection::<Document>("messages")
+                .replace_one(doc! {"_id":&message_key}, doc! {"deletedAt":now})
+                .session(&mut *session)
+                .run()?,
+        )?;
+        // A hash of the content would confirm a guess at the deleted text.
+        // Without it, the author's old requests are known but not repeated.
+        self.db
+            .collection::<Document>("nonces")
+            .update_many(
+                doc! {"_id":{
+                    "$gte":self.message_nonce(channel, author, ""),
+                    "$lt":self.message_nonce(channel, author, Bson::MaxKey)
+                }, "seq":seq},
+                doc! {"$unset":{"hash":""}},
+            )
+            .session(&mut *session)
+            .run()?;
+        self.withdraw_files(session, channel, &message)?;
+        self.record_change(session, channel, *seq, Change::Delete, now)?;
+        self.count_change(session, channel, actor, now)?;
+        let posted = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        self.count_deleted_post(session, channel, author, posted, now)?;
+        if author != actor {
+            // Keyed by the message, which can be deleted only once.
+            let mut audit = rows::key(self.scope);
+            audit.insert("event", DELETE_EVENT);
+            audit.insert("channel", channel);
+            audit.insert("seq", seq);
+            self.db
+                .collection::<Document>("audit")
+                .insert_one(doc! {
+                    "_id":audit, "event":DELETE_EVENT, "actor":actor, "actorGeneration":generation,
+                    "channel":channel, "seq":seq, "target":author, "createdAt":now
+                })
+                .session(&mut *session)
+                .run()?;
+        }
+        self.db
+            .collection::<Document>("nonces")
+            .insert_one(doc! {"_id":key, "seq":seq, "kind":"delete"})
+            .session(session)
+            .run()?;
+        Ok(Ok(json!({"ok":true, "id":id, "replay":false})))
+    }
+}

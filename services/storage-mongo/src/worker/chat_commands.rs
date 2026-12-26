@@ -1,11 +1,13 @@
 //! The text-channel commands. `chat.rs` holds the queries and writes.
 use super::{
     access::{Access, Policy},
-    attachment, chat, corrupt,
+    attachment,
+    chat::{self, MessageId},
+    corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::{collection, indexed, Index, Kind},
     valid_id,
-    wire::{request, Digest},
+    wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
 use intercord_storage::roles::{self, Action, Config};
@@ -21,14 +23,16 @@ pub(super) struct Post {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<String>,
+    #[serde(default, rename = "replyTo", deserialize_with = "optional_non_null")]
+    pub reply_to: Option<MessageId>,
 }
 
 request!(
     Post,
     "post",
-    optional: ["attachments"],
+    optional: ["attachments", "replyTo"],
     example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1", "content": "Hello",
-        "attachments": [] }
+        "attachments": [], "replyTo": "msg-1" }
 );
 
 #[derive(Deserialize)]
@@ -117,9 +121,18 @@ pub(super) struct TextChannel {
 }
 
 pub(super) struct TextGrant {
-    config: Config,
-    owner: String,
+    pub(super) config: Config,
+    pub(super) owner: String,
     slowmode_seconds: u32,
+}
+
+impl TextChannel {
+    pub(super) fn read(channel: &str) -> Self {
+        Self {
+            channel: channel.to_owned(),
+            write: false,
+        }
+    }
 }
 
 impl Policy for TextChannel {
@@ -204,6 +217,7 @@ impl MemberCommand for Post {
                 nonce: &input.nonce,
                 content: &input.content,
                 attachments: &input.attachments,
+                reply_to: input.reply_to,
                 max_files: ctx.attachment_limits.max_files_per_message,
                 slowmode_seconds: granted.slowmode_seconds,
                 bypass_slowmode: *member == granted.owner
@@ -225,10 +239,7 @@ impl MemberCommand for History {
     }
 
     fn policy(input: &Self) -> TextChannel {
-        TextChannel {
-            channel: input.channel.clone(),
-            write: false,
-        }
+        TextChannel::read(&input.channel)
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
@@ -248,10 +259,7 @@ impl MemberCommand for HistoryPage {
     }
 
     fn policy(input: &Self) -> TextChannel {
-        TextChannel {
-            channel: input.channel.clone(),
-            write: false,
-        }
+        TextChannel::read(&input.channel)
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
