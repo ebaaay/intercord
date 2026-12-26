@@ -24,6 +24,7 @@ moderation::durable_member_timeouts
 moderation::timeouts_survive_kick_and_rejoin
 owner_invite::a_stranger_cannot_become_the_owner
 owner_invite::an_owner_invite_expires_and_can_be_replaced
+owner_invite::changes_between_reading_and_writing_are_noticed
 owner_invite::communities_made_before_owner_invites
 owner_invite::through_the_gateway
 roles::departure_strips_assignments_and_member_overwrites

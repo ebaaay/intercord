@@ -94,9 +94,11 @@ Those refusals come before the first write. Rows of other communities are never 
 The new community is closed, whatever `--join` says, so that a stranger cannot become the owner by joining first. `--init` shows one owner invite, a 43-character code. Start the worker and gateway, sign in from Discord as the future owner and enter the code. That person becomes the owner, the code stops working and the `--join` setting takes effect.
 
 - The code is shown only on a terminal, once. Over SSH use `ssh -t`. The command refuses to write it to a pipe, a file or the service journal, before it changes anything.
+- A terminal can be recorded too, and the command cannot detect that. Do not run it inside `script`, a tmux session that is logged or shared, `ssh -tt` with its output sent to a pipe, or `systemd-run --pty`. `docker run -t` keeps the code in `docker logs`. If the code may have been recorded, make a new one before anyone uses it.
 - The database holds only its SHA-256 digest, in the `policies` row.
-- It expires after 24 hours. The community stays closed until someone uses a valid one.
+- It expires after 23 hours and 55 minutes. The community stays closed until someone uses a valid one.
 - If it is lost or expired, run `intercord-mongo --owner-invite` on a terminal with the same settings. It shows a new code, and the old one stops working. It refuses once anyone has joined.
+- If somebody else used the code first, they are the owner, and both `--owner-invite` and `--init` refuse this community. Before anyone relies on it, run `--init` with a new community ID, or delete all data of this community and run it again.
 
 Communities made before this command keep their owner. In one that nobody has joined yet, the first person to join still becomes the owner. Run `intercord-mongo --owner-invite` to close it and choose the owner instead. Upgrade the worker first: an older worker refuses a community that has an owner invite.
 

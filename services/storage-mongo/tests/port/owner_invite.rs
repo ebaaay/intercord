@@ -4,9 +4,10 @@ use super::{
     check,
     desktop::{gateway, Service},
     hash,
-    init::{contents, refused},
+    init::{contents, hold_mode, refused},
     key, proof, Checked, Fixture, Port, COMMUNITY,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use mongodb::{
     bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
     sync::Database,
@@ -180,7 +181,9 @@ fn an_owner_invite_expires_and_can_be_replaced() {
         invite.get_i64("expires").unwrap()
     };
     let left = expires(policy(&db)) - DateTime::now().timestamp_millis();
-    assert!((86_000_000..=86_400_000).contains(&left));
+    // The worker refuses an invite with more than 24 hours left. Five minutes
+    // remain for a clock that is set back.
+    assert!((85_800_000..=86_100_000).contains(&left));
     db.collection::<Document>("policies")
         .update_one(
             doc! {"_id":key()},
@@ -202,7 +205,15 @@ fn an_owner_invite_expires_and_can_be_replaced() {
     refused(fixture.show(extra), "Usage:");
     let second = shown(fixture.show(owner_invite(&fixture, COMMUNITY)));
     let third = shown(fixture.show(owner_invite(&fixture, COMMUNITY)));
-    assert!(first != second && second != third);
+    // 32 random bytes in each: no part is fixed, repeated or shared.
+    let parts: std::collections::HashSet<_> = [&first, &second, &third]
+        .iter()
+        .flat_map(|code| URL_SAFE_NO_PAD.decode(code).unwrap())
+        .collect::<Vec<_>>()
+        .chunks(4)
+        .map(<[u8]>::to_vec)
+        .collect();
+    assert_eq!(parts.len(), 3 * 8);
     port.reject(join('a', "a2", Some(&first)), "denied");
     port.reject(join('a', "a3", Some(&second)), "denied");
     assert_eq!(port.send(join('a', "a4", Some(&third)))["revision"], 1);
@@ -230,6 +241,62 @@ fn communities_made_before_owner_invites() {
     port.reject(join('s', "s", None), "denied");
     assert_eq!(port.send(join('b', "b", Some(&code)))["revision"], 1);
     assert!(is_owner(&mut port, "b"));
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn changes_between_reading_and_writing_are_noticed() {
+    let fixture = Fixture::empty(&["enableTestCommands=1"]);
+    let (db, admin) = (fixture.database(), fixture.admin());
+    let code = shown(fixture.init(COMMUNITY, "Retro Games"));
+    let mut port = worker(&fixture);
+    let hold = || hold_mode(&admin, &["update"], doc! {"times":1}, 1500);
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(500));
+    let nobody = || {
+        for name in ["members", "ownership", "audit"] {
+            let rows = db.collection::<Document>(name);
+            assert_eq!(rows.count_documents(doc! {}).run().checked(), 0, "{name}");
+        }
+    };
+
+    // The code expires after the join read it and before the join saves.
+    db.collection::<Document>("policies")
+        .update_one(
+            doc! {"_id":key()},
+            doc! {"$set":{"owner_invite.expires":DateTime::now().timestamp_millis() + 700}},
+        )
+        .run()
+        .checked();
+    hold();
+    assert_eq!(port.send(join('a', "a1", Some(&code)))["ok"], false);
+    nobody();
+
+    // A new code is made while a join holds the old one.
+    let code = shown(fixture.show(owner_invite(&fixture, COMMUNITY)));
+    hold();
+    let (joined, new) = std::thread::scope(|scope| {
+        let join = scope.spawn(|| port.send(join('s', "s1", Some(&code))));
+        pause();
+        let new = fixture.show(owner_invite(&fixture, COMMUNITY));
+        assert!(!join.is_finished(), "the join was not held");
+        (join.join().unwrap(), new)
+    });
+    assert_eq!(joined["ok"], false);
+    nobody();
+
+    // The owner joins while --owner-invite is about to save another code.
+    let code = shown(new);
+    hold();
+    let late = std::thread::scope(|scope| {
+        let late = scope.spawn(|| fixture.show(owner_invite(&fixture, COMMUNITY)));
+        pause();
+        assert_eq!(port.send(join('a', "a2", Some(&code)))["revision"], 1);
+        assert!(!late.is_finished(), "--owner-invite was not held");
+        late.join().unwrap()
+    });
+    refused(late, "already joined");
+    assert!(is_owner(&mut port, "a2"));
+    assert_eq!(policy(&db), doc! {"_id":key(),"direct":true,"joins":1_i64});
 }
 
 #[test]
