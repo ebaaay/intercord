@@ -31,9 +31,15 @@ function openChannel(member) {
     const names = ["history", "send", "edit", "remove", "watchMessages", "nextMessages", "unwatchMessages"];
     const api = Object.fromEntries(names.map(name => [name, async (...args) => call(name)(...args)]));
     const reads = [], key = randomUUID();
-    let revoked = false, stopped = false;
+    let revoked = false, stopped = false, announced = false;
+    const noted = name => async (...args) => {
+        const notice = await api[name](...args);
+        if (notice !== "idle") announced = notice === "refresh";
+        return notice;
+    };
     const host = {
-        ...runtime.react, messageLive: api,
+        ...runtime.react,
+        messageLive: { ...api, watchMessages: noted("watchMessages"), nextMessages: noted("nextMessages") },
         api: { ...api, history(...args) {
             reads.push(args[6]);
             return api.history(...args);
@@ -74,8 +80,8 @@ function openChannel(member) {
     const find = message => view().messages?.find(item => item.id === message);
     return {
         view, find, reads,
-        // No timer means that this client relies on notices alone.
-        live: () => until("live messages", () => view().messages && timers.size === 0),
+        // The host announces changes, and no timer is left to read without them.
+        live: () => until("live messages", () => view().messages && announced && timers.size === 0),
         polling: () => timers.size > 0,
         revoked: () => revoked,
         text: content => view().messages?.find(item => item.content === content),
