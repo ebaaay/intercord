@@ -2,7 +2,7 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import ts from "typescript";
 import {groupMap} from "../apps/vencord/plugin/rail.ts";
-import {sidebarLoader, sidebarPatch} from "../apps/vencord/plugin/sidebarPatch.ts";
+import {serverViewLoaders, sidebarPatch} from "../apps/vencord/plugin/sidebarPatch.ts";
 
 // Static structural checks only. Never execute the supplied Discord bundle.
 // Discord loads the server sidebar from its own script, so accept several files.
@@ -53,9 +53,11 @@ for (const text of sources) {
 }
 const sidebarFound = headerMarkers.size + headerClasses.length > 0;
 const sidebarPatched = headerMarkers.size === 1 && headerClasses.length === 1 && headerMarkers.has(headerClasses[0]);
-// Opening from Friends relies on Discord's loader for the class's module.
-const loaders = sources.flatMap(text => [...text.matchAll(vencordPattern(sidebarLoader.match))]);
-const sidebarLoadable = sidebarPatched && loaders.length === 1 && loaders[0][2] === headerClasses[0].name?.text;
+// Opening before Discord's own server view relies on its loaders for both parts.
+const loaders = match => sources.flatMap(text => [...text.matchAll(vencordPattern(match))]);
+const sidebarLoaders = loaders(serverViewLoaders.sidebar);
+const sidebarLoadable = sidebarPatched && sidebarLoaders.length === 1 && sidebarLoaders[0][2] === headerClasses[0].name?.text;
+const channelLoadable = loaders(serverViewLoaders.channel).length === 1;
 const checks = {
   sha256: createHash("sha256").update(source).digest("hex"),
   rail,
@@ -65,6 +67,7 @@ const checks = {
   sidebarClasses: headerClasses.length,
   sidebarPatched,
   sidebarLoadable,
+  channelLoadable,
   aboveCandidate: /return\(.{0,150}?tutorialId:"friends-list".{0,650}?}\)}function/.test(source),
   aboveLegacyMarker: source.includes('tutorialId:"friends-list"'),
   directMessagesMarker: source.includes('tutorialId:"direct-messages"'),
@@ -78,8 +81,8 @@ else if (sidebarFound && !sidebarPatched) {
   console.error("The server sidebar marker and class are not in one module, so communities cannot open.");
   process.exitCode = 1;
 }
-else if (sidebarFound && !sidebarLoadable) {
-  console.error("Discord's loader for the server sidebar was not found, so communities cannot open from Friends.");
+else if (sidebarFound && !(sidebarLoadable && channelLoadable)) {
+  console.error("Discord's loaders for the server view were not found, so communities cannot open from Friends.");
   process.exitCode = 1;
 }
 else if (crossModule) {

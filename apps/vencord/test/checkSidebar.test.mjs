@@ -16,8 +16,10 @@ const wrapped = '({gap:"xs",children:Vencord.Api.ServerList.renderAll(Vencord.Ap
 const guildClass = 'class t extends l.PureComponent{historyUnlisten=()=>{};guildHeaderRef=l.createRef();render(){return this.renderChannelList()}}';
 const favorites = 'let menu=e=>open(e,"favorite-guild-header-context");';
 const sidebars = `{20(e,t,n){${guildClass}}}`;
-// The main script names the chunk and module that hold the class.
-const loader = 'let routes=[load({createPromise:()=>Promise.all([n.e(1),n.e(2)]).then(n.bind(n,20)),webpackId:20,name:"GuildSidebar",renderLoader:wait})];';
+// The main script names the chunks and module of each part of the server view.
+const sidebarRoute = 'load({createPromise:()=>Promise.all([n.e(1),n.e(2)]).then(n.bind(n,20)),webpackId:20,name:"GuildSidebar",renderLoader:wait})';
+const channelRoute = 'load({createPromise:async function(){let e=init(),t=await Promise.all([n.e(3),n.e(4)]).then(n.bind(n,30));return await e,t},webpackId:30,name:"Channel",renderLoader:wait})';
+const loader = `let routes=[${sidebarRoute},${channelRoute}];`;
 const chunk = (modules, routes = loader) => "chunks.push([[2]," + modules + "]);" + routes;
 
 for (const [label, lists, matches] of [
@@ -84,7 +86,8 @@ const builds = [
     ["a marker apart from its class", `{20(e,t,n){this.guildHeaderRef=null},21(e,t,n){${guildClass}}}`, 1],
     ["a duplicated class", `{20(e,t,n){${guildClass}},21(e,t,n){${guildClass}}}`, 1],
     ["a missing server sidebar", `{21(e,t,n){${favorites}}}`, 2],
-    ["a missing sidebar loader", sidebars, 1, ""],
+    ["a missing sidebar loader", sidebars, 1, channelRoute],
+    ["a missing channel view loader", sidebars, 1, sidebarRoute],
     ["a loader for another module", sidebars, 1, loader.replaceAll("20", "21")]
 ];
 for (const [label, modules, status, routes] of builds) {
@@ -97,7 +100,7 @@ for (const [label, modules, status, routes] of builds) {
         const result = spawnSync(process.execPath, [checker, web, sidebar], { encoding: "utf8" });
         assert.ifError(result.error);
         assert.equal(result.status, status, result.stderr);
-        assert.equal(JSON.parse(result.stdout).sidebarLoadable, status === 0);
+        assert.equal(JSON.parse(result.stdout).sidebarLoadable, status === 0 || routes === sidebarRoute);
     });
 }
 

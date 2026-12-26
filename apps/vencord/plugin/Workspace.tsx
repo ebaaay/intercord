@@ -116,7 +116,7 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
 
     if (!slots) return null;
     return <>
-        {ReactDOM.createPortal(<SidebarLoader><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
+        {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} />}
         </Membership></SidebarLoader>, slots.page)}
