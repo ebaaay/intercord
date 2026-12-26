@@ -35,7 +35,7 @@ const marker = "export const identityLab: IdentityLab | undefined = undefined;";
 const base = readFileSync(source, "utf8");
 if (base.split(marker).length !== 2) throw new Error("Missing disabled membership route");
 
-const adapter = `export const identityLab: IdentityLab = {
+const adapter = `export const identityLab: IdentityLab = createLab({
     gateway: ${JSON.stringify(gateway)},
     issuer: ${JSON.stringify(issuer)},
     async pair(handle, signal) {
@@ -47,6 +47,9 @@ const adapter = `export const identityLab: IdentityLab = {
         });
         if (response !== 0 || signal.aborted) throw new Error("Pairing cancelled");
     }
-};`;
-writeFileSync(source, 'import { dialog } from "electron";\n\n' + base.replace(marker, adapter));
+});`;
+// The plugin has no lab route of its own. Its files are siblings once staged.
+writeFileSync(join(dest, "labRoute.ts"), readFileSync(new URL("../apps/vencord/lab/labRoute.ts", import.meta.url), "utf8").replaceAll("../plugin/", "./"),
+    { flag: "wx" });
+writeFileSync(source, 'import { dialog } from "electron";\n\nimport { createLab } from "./labRoute";\n' + base.replace(marker, adapter));
 console.log("Staged synthetic Intercord membership on loopback only. Use the separately authenticated test browser.");
