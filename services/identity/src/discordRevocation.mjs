@@ -8,8 +8,9 @@ const capacity = 64;
 const lateCapacity = 32;
 const pause = 1000;
 const grace = 2000;
-// Seconds to hold off after a 429 that does not say how long.
+// Seconds to hold off after a 429 that does not say how long, and at most.
 const holdOff = 60;
+const longestHoldOff = 3600;
 
 // Discord tokens are useless to this service after one profile read, but stay
 // valid for days. Revoke each one in the background: at most two attempts, a
@@ -37,7 +38,7 @@ export function createRevoker(clientId) {
             const { status, headers } = await revokeToken(clientId, token, stop.signal);
             if (status === 429) {
                 const wait = headers.get("retry-after") ?? "";
-                const seconds = /^\d{1,9}(?:\.\d+)?$/.test(wait) ? Number(wait) : holdOff;
+                const seconds = /^\d{1,9}(?:\.\d+)?$/.test(wait) ? Math.min(Number(wait), longestHoldOff) : holdOff;
                 limitedUntil = Math.max(limitedUntil, performance.now() + seconds * 1000);
             }
             return status;
