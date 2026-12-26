@@ -33,6 +33,7 @@ use std::{
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
 [--description <text>]
        intercord-mongo --owner-invite
+       intercord-mongo --verify
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -82,6 +83,10 @@ pub(super) enum Refusal {
     /// Someone has joined, so the community has an owner.
     Joined,
     InviteUnknown,
+    /// A long read stopped before its end.
+    Interrupted,
+    /// The attachment directory could not be read.
+    Files,
 }
 
 impl fmt::Display for Refusal {
@@ -163,6 +168,16 @@ impl fmt::Display for Refusal {
                 out,
                 "The connection was lost while saving. Older invites may no longer work. Run \
                  --owner-invite again."
+            ),
+            Self::Interrupted => write!(
+                out,
+                "MongoDB stopped answering before everything was read. By default it lets one \
+                 read of a whole community take 300 seconds. If this happens again, ask the \
+                 database administrator to raise minSnapshotHistoryWindowInSeconds."
+            ),
+            Self::Files => write!(
+                out,
+                "The files in INTERCORD_ATTACHMENT_OBJECT_DIR could not be read."
             ),
         }
     }
@@ -344,7 +359,7 @@ fn displayable(value: &str, max: usize) -> bool {
 /// Rows of one community. A key holds its scope directly, or one level down in
 /// the audit log. Ranges over the whole key use the index on `_id`, so this
 /// stays fast beside a large community. MaxKey sorts after every other value.
-fn owned_by(scope: Scope) -> Document {
+pub(super) fn owned_by(scope: Scope) -> Document {
     let first = rows::key(scope);
     let mut last = first.clone();
     last.insert("", Bson::MaxKey);

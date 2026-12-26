@@ -23,6 +23,7 @@ mod schema;
 mod sessions;
 mod support;
 mod two_communities;
+mod verify;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};

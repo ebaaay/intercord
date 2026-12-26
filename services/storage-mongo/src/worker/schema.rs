@@ -1,8 +1,9 @@
 //! Every collection and index in the community database.
 //!
 //! Each feature lists its own. Startup, `--check` and each ping refuse a
-//! database that lacks a required entry, and `--init` creates every entry.
-use super::{corrupt, rows, FEATURES};
+//! database that lacks a required entry, `--init` creates every entry, and
+//! `--verify` checks the rows of every entry with the function it names.
+use super::{corrupt, rows, verify::survey::Check, FEATURES};
 use crate::Store;
 use mongodb::{
     bson::{doc, Bson, Document},
@@ -17,6 +18,8 @@ pub struct Collection {
     /// Whether the worker refuses to run without it.
     pub required: bool,
     pub indexes: &'static [Index],
+    /// Takes each row when `--verify` reads the community.
+    pub(super) check: Check,
 }
 
 pub struct Index {
@@ -45,15 +48,20 @@ pub enum Kind {
     UniqueString(&'static str),
 }
 
-pub(super) const fn collection(name: &'static str) -> Collection {
-    indexed(name, &[])
+pub(super) const fn collection(name: &'static str, check: Check) -> Collection {
+    indexed(name, check, &[])
 }
 
-pub(super) const fn indexed(name: &'static str, indexes: &'static [Index]) -> Collection {
+pub(super) const fn indexed(
+    name: &'static str,
+    check: Check,
+    indexes: &'static [Index],
+) -> Collection {
     Collection {
         name,
         required: true,
         indexes,
+        check,
     }
 }
 

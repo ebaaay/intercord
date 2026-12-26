@@ -13,6 +13,11 @@ fn main() -> ExitCode {
             io::stdout().lock(),
             io::stderr().lock(),
         ),
+        Some(flag) if flag == "--verify" => {
+            let verdict =
+                intercord_storage_mongo::run_verify(args, io::stdout().lock(), io::stderr().lock());
+            return ExitCode::from(verdict as u8);
+        }
         flag => {
             let check = match (flag, args.next()) {
                 (None, None) => false,

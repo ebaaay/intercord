@@ -1,6 +1,6 @@
 use super::{
     attachment_objects::AttachmentObjects, corrupt, dispatch::Context, valid_id, ClientSession,
-    Failure, MongoResult, Reply, Store,
+    Failure, MongoResult, Reply, Scope, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mongodb::bson::{doc, DateTime, Document};
@@ -10,10 +10,10 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FILENAME: usize = 255;
-const MAX_CONTENT_TYPE: usize = 128;
+pub(super) const MAX_FILENAME: usize = 255;
+pub(super) const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
-const OBJECT_STORAGE: &str = "object-v1";
+pub(super) const OBJECT_STORAGE: &str = "object-v1";
 
 pub(super) struct UploadRequest {
     pub(super) channel: String,
@@ -28,10 +28,10 @@ pub(super) struct UploadRequest {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Reference {
     pub(super) id: String,
-    filename: String,
-    content_type: String,
-    size: i64,
-    sha256: String,
+    pub(super) filename: String,
+    pub(super) content_type: String,
+    pub(super) size: i64,
+    pub(super) sha256: String,
 }
 
 impl Reference {
@@ -60,7 +60,7 @@ impl Reference {
     }
 }
 
-fn valid_text(value: &str, max: usize) -> bool {
+pub(super) fn valid_text(value: &str, max: usize) -> bool {
     !value.is_empty()
         && value.chars().count() <= max
         && !value
@@ -136,6 +136,17 @@ impl Store<'_> {
     }
 }
 
+pub(super) fn scoped_id(
+    scope: Scope<'_>,
+    member: &str,
+    nonce: &str,
+    hash: &str,
+) -> MongoResult<String> {
+    let upload = serde_json::to_vec(&(scope.origin, scope.community_id, member, nonce, hash))
+        .map_err(|_| corrupt())?;
+    Ok(format!("att-{}", hex::encode(Sha256::digest(upload))))
+}
+
 fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     let mut value = super::rows::key(store.scope);
     value.insert("member", member);
@@ -143,7 +154,7 @@ fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     value
 }
 
-fn request_hash(
+pub(super) fn request_hash(
     channel: &str,
     filename: &str,
     content_type: &str,
@@ -164,7 +175,7 @@ fn request_hash(
     )))
 }
 
-fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
+pub(super) fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     if row.len() != 3 {
         return Err(super::corrupt());
     }
@@ -282,11 +293,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
     let id = if *scoped {
         // An upload has its own identity even if another channel or member
         // uses the same bytes. The content digest is still returned separately.
-        let scope = ctx.store.scope;
-        let upload =
-            serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
-                .map_err(|_| corrupt())?;
-        format!("att-{}", hex::encode(Sha256::digest(upload)))
+        scoped_id(ctx.store.scope, &grant.member, nonce, hash)?
     } else {
         format!("att-{digest}")
     };

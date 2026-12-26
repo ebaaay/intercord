@@ -193,6 +193,42 @@ intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
 ```
 
+## Check a community's data
+
+`intercord-mongo --check` shows that the worker can start. It does not notice most lost rows. `intercord-mongo --verify` reads everything one community stores and checks that it fits together. Use the same settings as for the worker, as the same system user:
+
+```sh
+intercord-mongo --verify
+```
+
+It reads all rows as they were at one moment, so the community can stay in use, and it never writes. It needs the `find`, `listCollections` and `listIndexes` rights. It looks for:
+
+- a missing collection or index, a row that the worker cannot read, and rows of this community in a collection that this version does not know,
+- the owner, roles, timeouts, consents and removed channels, compared with the members and the audit history,
+- joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
+- messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
+- a message counter that does not match the rows it counted,
+- every attachment: its row, its receipt, its file and the SHA-256 of its content.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | No problems found |
+| 1 | Damage found. Stdout names each problem and how often it occurs |
+| 2 | The check could not be completed. Stderr says why |
+
+```text
+Checked 75 rows and 1 attachment files.
+PROBLEM attachments: files that are missing: 1
+```
+
+The output holds no names, IDs or content. A line that starts with `Note` is not damage, for example a file left over from an upload that failed. One lost row can cause several problems.
+
+It cannot notice a loss that nothing else records: an unused invite, a pending ownership consent, a spent sign-in proof, the audit row of a role or channel change, or a removed channel that had no messages. Sessions are never stored, so there are none to check.
+
+On a small virtual machine with three cores, 400,000 messages took 7 seconds and 100 MB of memory. Each further message needs about 150 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2. A database administrator can raise the limit with `minSnapshotHistoryWindowInSeconds`, at the cost of disk space. Attachment files are read afterwards and do not count.
+
+Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs).
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index and the forum write-limit index on `audit` were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).

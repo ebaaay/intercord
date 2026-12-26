@@ -5,6 +5,7 @@ use super::{
     dispatch::{member, After, Context, Feature, MemberCommand},
     pairwise,
     schema::{collection, Collection},
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
@@ -80,8 +81,9 @@ pub(super) const FEATURE: Feature = Feature {
             name: "ownership",
             required: false,
             indexes: &[],
+            check: read::ownership,
         },
-        collection("ownership_consents"),
+        collection("ownership_consents", read::ownership_consents),
     ],
 };
 

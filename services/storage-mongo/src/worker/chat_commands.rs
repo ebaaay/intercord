@@ -5,6 +5,7 @@ use super::{
     dispatch::{member, Context, Feature, MemberCommand},
     schema::{collection, indexed, Index, Kind},
     valid_id,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -77,10 +78,11 @@ pub(super) const FEATURE: Feature = Feature {
         member::<Post>(),
     ],
     collections: &[
-        collection("chat_counters"),
+        collection("chat_counters", read::chat_counters),
         // Queries are correct without these two indexes, only slower.
         indexed(
             "messages",
+            read::messages,
             &[
                 Index {
                     keys: &[
@@ -106,7 +108,7 @@ pub(super) const FEATURE: Feature = Feature {
                 },
             ],
         ),
-        collection("nonces"),
+        collection("nonces", read::nonces),
     ],
 };
 

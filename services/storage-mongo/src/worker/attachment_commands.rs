@@ -4,6 +4,7 @@ use super::{
     attachment, corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::collection,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -50,7 +51,10 @@ request!(
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AttachmentGet>(), member::<AttachmentUpload>()],
-    collections: &[collection("attachment_nonces"), collection("attachments")],
+    collections: &[
+        collection("attachment_nonces", read::attachment_nonces),
+        collection("attachments", read::attachments),
+    ],
 };
 
 /// Send in the channel that the upload is for.

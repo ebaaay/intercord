@@ -97,7 +97,8 @@ const REFUSALS: &[(&str, &str)] = &[
     (
         "",
         "\nUsage: intercord-mongo --init --name <text> --join open|invite \
-         [--description <text>]\n       intercord-mongo --owner-invite\n\n\
+         [--description <text>]\n       intercord-mongo --owner-invite\n       \
+         intercord-mongo --verify\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
          --join invite  nobody else can join until a later version can create invites",

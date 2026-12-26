@@ -24,6 +24,7 @@ mod ownership;
 mod roles_ops;
 pub mod schema;
 mod session;
+mod verify;
 mod voice;
 mod wire;
 
@@ -32,6 +33,7 @@ pub use dispatch::{commands, Command};
 use dispatch::{Feature, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
+pub use verify::run_verify;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};

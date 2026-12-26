@@ -19,8 +19,9 @@ pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
 const MAX_CURSOR_CHARS: usize = 1024;
 const MAX_TITLE_CHARS: usize = 100;
-const POST_CREATED: &str = "forum_post_created";
-const REPLY_CREATED: &str = "forum_reply_created";
+pub(super) const POST_CREATED: &str = "forum_post_created";
+pub(super) const REPLY_CREATED: &str = "forum_reply_created";
+pub(super) const THREAD_UPDATED: &str = "forum_thread_updated";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sort {
@@ -234,24 +235,24 @@ pub(super) struct ThreadRow {
     pub(super) channel: String,
     visibility: Visibility,
     title: String,
-    author: String,
+    pub(super) author: String,
     tags: Vec<String>,
-    starter_seq: i64,
+    pub(super) starter_seq: i64,
     pinned: bool,
     locked: bool,
     archived: bool,
-    created_order: i64,
-    activity_order: i64,
-    created_at: DateTime,
+    pub(super) created_order: i64,
+    pub(super) activity_order: i64,
+    pub(super) created_at: DateTime,
     activity_at: DateTime,
-    revision: i64,
+    pub(super) revision: i64,
 }
 
-struct MessageRow {
+pub(super) struct MessageRow {
     id: String,
-    author: String,
+    pub(super) author: String,
     content: String,
-    created_at: DateTime,
+    pub(super) created_at: DateTime,
     starter: bool,
 }
 
@@ -292,6 +293,28 @@ fn canonical_string(value: &Value) -> MongoResult<String> {
         return Err(corrupt());
     }
     Ok(serialized)
+}
+
+/// The request hash, the stored text and the parsed response of a
+/// `forum_nonces` row.
+pub(super) fn parse_receipt(row: &Document) -> MongoResult<(String, String, Value)> {
+    if row.len() != 3 {
+        return Err(corrupt());
+    }
+    let hash = string_field(row, "hash")?.to_owned();
+    if hash.len() != 64
+        || hash
+            .bytes()
+            .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
+    {
+        return Err(corrupt());
+    }
+    let stored = string_field(row, "response")?.to_owned();
+    let response: Value = serde_json::from_str(&stored).map_err(|_| corrupt())?;
+    if canonical_string(&response)? != stored {
+        return Err(corrupt());
+    }
+    Ok((hash, stored, response))
 }
 
 fn request_hash(value: &Value) -> MongoResult<String> {
@@ -575,7 +598,7 @@ impl Store<'_> {
         key
     }
 
-    fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
+    pub(super) fn parse_thread(&self, row: &Document, thread: &str) -> MongoResult<ThreadRow> {
         exact_key(row, &self.thread_key(thread))?;
         if !valid_thread_id(thread) {
             return Err(corrupt());
@@ -645,14 +668,14 @@ impl Store<'_> {
         })
     }
 
-    fn parse_message(
+    pub(super) fn parse_message(
         &self,
         row: &Document,
-        thread: &ThreadRow,
+        thread: &str,
         seq: i64,
         starter: bool,
     ) -> MongoResult<MessageRow> {
-        exact_key(row, &self.forum_message_key(&thread.id, seq))?;
+        exact_key(row, &self.forum_message_key(thread, seq))?;
         let author = string_field(row, "author")?.to_owned();
         let content = string_field(row, "content")?.to_owned();
         let created_at = *row.get_datetime("createdAt").map_err(|_| corrupt())?;
@@ -747,7 +770,7 @@ impl Store<'_> {
                 self.forum_message_key(&thread.id, seq),
             )?
             .ok_or_else(corrupt)?;
-        self.parse_message(&row, thread, seq, starter)
+        self.parse_message(&row, &thread.id, seq, starter)
     }
 
     fn starter(&self, session: &mut ClientSession, thread: &ThreadRow) -> MongoResult<MessageRow> {
@@ -804,26 +827,10 @@ impl Store<'_> {
         let Some(row) = self.read(session, "forum_nonces", key)? else {
             return Ok(None);
         };
-        if row.len() != 3 {
-            return Err(corrupt());
-        }
-        let hash = string_field(&row, "hash")?.to_owned();
-        if hash.len() != 64
-            || hash
-                .bytes()
-                .any(|byte| !byte.is_ascii_hexdigit() || byte.is_ascii_uppercase())
-        {
-            return Err(corrupt());
-        }
-        let stored = string_field(&row, "response")?.to_owned();
-        let response: Value = serde_json::from_str(&stored).map_err(|_| corrupt())?;
-        if canonical_string(&response)? != stored {
-            return Err(corrupt());
-        }
-        Ok(Some((hash, stored, response)))
+        parse_receipt(&row).map(Some)
     }
 
-    fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
+    pub(super) fn verify_receipt_shape(response: &Value, keys: &[&str]) -> MongoResult<()> {
         let object = response.as_object().ok_or_else(corrupt)?;
         if object.get("ok") != Some(&json!(true))
             || object.contains_key("replay")
@@ -1300,7 +1307,7 @@ impl Store<'_> {
                 return Err(corrupt());
             }
             previous = seq;
-            let message = self.parse_message(&row, thread, seq, seq == thread.starter_seq)?;
+            let message = self.parse_message(&row, &thread.id, seq, seq == thread.starter_seq)?;
             messages.push(self.message_value(&message)?);
         }
         if messages.is_empty() {
@@ -1541,13 +1548,13 @@ impl Store<'_> {
         )?;
         self.write_nonce(session, nonce_key, &hash, &core)?;
         let mut audit_id = self.forum_key();
-        audit_id.insert("event", "forum_thread_updated");
+        audit_id.insert("event", THREAD_UPDATED);
         audit_id.insert("thread", &thread.id);
         audit_id.insert("revision", thread.revision);
         self.write_audit_outbox(
             session,
             audit_id,
-            "forum_thread_updated",
+            THREAD_UPDATED,
             order,
             access.member,
             access.generation,

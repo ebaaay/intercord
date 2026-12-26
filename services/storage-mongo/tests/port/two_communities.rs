@@ -192,7 +192,7 @@ fn assert_unchanged(before: &Rows, after: &Rows) {
 }
 
 /// MongoDB deletes spent proofs once they expire. Keep them for the test.
-fn keep_proofs(db: &Database) {
+pub fn keep_proofs(db: &Database) {
     db.collection::<Document>("proofs")
         .update_many(
             doc! {},

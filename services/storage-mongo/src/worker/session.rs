@@ -8,6 +8,7 @@ use super::{
     },
     now, pairwise, rows,
     schema::{collection, indexed, Index, Kind, PROOFS},
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION, MAX_MEMBERS,
 };
@@ -190,6 +191,7 @@ pub(super) const FEATURE: Feature = Feature {
         // The forum write limits read this index on every forum write.
         indexed(
             "audit",
+            read::audit,
             &[Index {
                 keys: &[
                     ("_id.origin", 1),
@@ -203,20 +205,22 @@ pub(super) const FEATURE: Feature = Feature {
                 required: true,
             }],
         ),
-        collection("invites"),
+        collection("invites", read::invites),
         // One Discord account maps to one member in each community.
         indexed(
             "members",
+            read::members,
             &[Index {
                 keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],
                 kind: Kind::UniqueString("discord_id"),
                 required: true,
             }],
         ),
-        collection("policies"),
+        collection("policies", read::policies),
         // Spent sign-in proofs are kept until they expire.
         indexed(
             PROOFS,
+            read::proofs,
             &[Index {
                 keys: &[("expires", 1)],
                 kind: Kind::Expiry,

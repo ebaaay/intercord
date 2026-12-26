@@ -5,6 +5,7 @@ use super::{
     moderation, pairwise, rows,
     schema::collection,
     valid_id,
+    verify::survey::read,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
@@ -67,7 +68,7 @@ pub(super) const FEATURE: Feature = Feature {
         member::<Kick>(),
         member::<Timeouts>(),
     ],
-    collections: &[collection("member_timeouts")],
+    collections: &[collection("member_timeouts", read::member_timeouts)],
 };
 
 impl MemberCommand for ApplyTimeout {

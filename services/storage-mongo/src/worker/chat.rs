@@ -59,13 +59,13 @@ pub(super) fn valid_post_content(content: &str, has_attachments: bool) -> bool {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Message {
+pub(super) struct Message {
     id: String,
-    author_id: String,
-    content: String,
+    pub(super) author_id: String,
+    pub(super) content: String,
     created_at: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    attachments: Vec<attachment::Reference>,
+    pub(super) attachments: Vec<attachment::Reference>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,7 +99,7 @@ pub(super) fn timestamp(value: DateTime) -> MongoResult<String> {
     ))
 }
 
-fn bucket(value: DateTime) -> i64 {
+pub(super) fn bucket(value: DateTime) -> i64 {
     value.timestamp_millis().div_euclid(86_400_000)
 }
 
@@ -127,7 +127,7 @@ fn message_attachments(row: &Document) -> MongoResult<Vec<attachment::Reference>
     Ok(references)
 }
 
-fn post_hash(content: &str, ids: &[&str]) -> MongoResult<String> {
+pub(super) fn post_hash(content: &str, ids: &[&str]) -> MongoResult<String> {
     if ids.is_empty() {
         // Preserve receipt hashes for existing text-only messages.
         return Ok(hex::encode(Sha256::digest(content.as_bytes())));
@@ -137,6 +137,22 @@ fn post_hash(content: &str, ids: &[&str]) -> MongoResult<String> {
     hasher.update([0]); // Text-only messages cannot start with a NUL.
     hasher.update(body);
     Ok(hex::encode(hasher.finalize()))
+}
+
+/// The scope-wide write counter in a `chat_counters` row.
+pub(super) fn counter_value(row: &Document) -> MongoResult<i64> {
+    let next = row.get_i64("next").map_err(|_| corrupt())?;
+    let valid = match row.len() {
+        2 => true,
+        3 => row
+            .get_i64("departures")
+            .is_ok_and(|n| (1..i64::MAX).contains(&n)),
+        _ => false,
+    };
+    if !valid || next < 0 {
+        return Err(corrupt());
+    }
+    Ok(next)
 }
 
 fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
@@ -246,18 +262,7 @@ impl Store<'_> {
         let counter = self
             .read(session, "chat_counters", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
-        let next = counter.get_i64("next").map_err(|_| corrupt())?;
-        let valid = match counter.len() {
-            2 => true,
-            3 => counter
-                .get_i64("departures")
-                .is_ok_and(|n| (1..i64::MAX).contains(&n)),
-            _ => false,
-        };
-        if !valid || next < 0 {
-            return Err(corrupt());
-        }
-        Ok(next)
+        counter_value(&counter)
     }
 
     pub(super) fn advance(
@@ -329,7 +334,7 @@ impl Store<'_> {
         Ok((seq, self.message(row, channel, seq)?))
     }
 
-    fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
+    pub(super) fn message(&self, row: &Document, channel: &str, seq: i64) -> MongoResult<Message> {
         exact_key(row, self.message_key(channel, seq))?;
         let message_id = seq.to_string();
         let author = field(row, "author")?;
