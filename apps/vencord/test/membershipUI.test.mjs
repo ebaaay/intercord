@@ -830,7 +830,7 @@ test("member history UI renders departed page authors without adding them to the
 function memberHistoryHarness() {
     const code = compile("Community.tsx", "useHistory");
     const calls = [], slots = [], stub = () => {};
-    let position = 0, history;
+    let position = 0, history, sent;
     const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
     function useRef(initial) {
         const i = position++;
@@ -853,7 +853,7 @@ function memberHistoryHarness() {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findComponentByCodeLazy: stub, findExportedComponentLazy: stub,
         createHistorySync, refreshHistory, mergeHistoryPages, memberHistoryRefreshHasGap, guardHistoryWrite,
-        get api() { return { history: async (...args) => { calls.push(args); return history(args[5]); } }; },
+        get api() { return { history: async (...args) => { calls.push(args); return history(args[5]); }, send: async () => sent }; },
         useState(initial) {
             const i = position++;
             if (!(i in slots)) slots[i] = { value: initial };
@@ -880,6 +880,7 @@ function memberHistoryHarness() {
     return {
         calls, room,
         setHistory(handler) { history = handler; },
+        setSent(message) { sent = message; },
         render,
         unmount() { for (const slot of slots) slot?.cleanup?.(); }
     };
@@ -1129,4 +1130,20 @@ test("member visit validates timeout results and reconciles revoked or expired s
     await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
     assert.equal(active.screen.state, "active");
     active.close();
+});
+
+test("loading older member history right after a send leaves no gap", async () => {
+    const responses = [historyPage(101, 50, historyCursor(101)), historyPage(51, 50, historyCursor(51))];
+    const harness = memberHistoryHarness();
+    harness.setHistory(() => responses.shift());
+    harness.setSent(historyRow(151));
+    harness.render();
+    await setImmediate();
+    await harness.render().send({ text: "seeded 151" }, "nonce");
+    harness.render().loadOlder(() => {});
+    await setImmediate();
+    assert.equal(harness.calls.at(-1)[5], historyCursor(101));
+    assert.deepEqual(Array.from(harness.render().messages, message => message.id),
+        Array.from({ length: 101 }, (_, index) => "msg-" + (51 + index)));
+    harness.unmount();
 });

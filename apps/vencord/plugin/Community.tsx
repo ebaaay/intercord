@@ -345,7 +345,9 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 return saved;
             },
             saved => {
-                const keepOlder = expanded.current;
+                // The member cursor resumes below the first row of the last page.
+                // Dropping that row here would leave a gap after loading more.
+                const keepOlder = expanded.current || memberMode.current;
                 setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
             },
             refresh, !!failedNonce
