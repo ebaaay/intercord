@@ -76,10 +76,16 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp valid?(
          :client,
          "join",
-         %{"channel_id" => channel, "seat" => seat, "muted" => muted, "deafened" => deafened} =
-           fields
+         %{
+           "channel_id" => channel,
+           "seat" => seat,
+           "muted" => muted,
+           "deafened" => deafened,
+           "takeover" => takeover
+         } = fields
        )
-       when map_size(fields) == 4 and is_boolean(muted) and is_boolean(deafened),
+       when map_size(fields) == 5 and is_boolean(muted) and is_boolean(deafened) and
+              is_boolean(takeover),
        do: matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"]
 
   defp valid?(from, type, %{"sdp" => sdp} = fields)

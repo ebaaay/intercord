@@ -47,7 +47,7 @@ export interface VoiceParticipant {
 type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
 
 export type ClientVoiceSignal =
-    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; }>
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; }>
     | Signal<"offer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"mute", { muted: boolean; }>
@@ -153,9 +153,9 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
         case "client join":
-            return fields("channel_id", "seat", "muted", "deafened") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+            return fields("channel_id", "seat", "muted", "deafened", "takeover") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
                 (value.seat === "listen" || value.seat === "publish") &&
-                typeof value.muted === "boolean" && typeof value.deafened === "boolean";
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean";
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
