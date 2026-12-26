@@ -115,6 +115,7 @@ for test_name in \
     denied_operations_do_not_report_an_invalid_session \
     two_communities::communities_sharing_a_database_stay_separate \
     voice_channels_are_listed_without_message_history \
+    voice_admission_checks_one_snapshot \
     forum_private_threads_are_author_and_moderator_only \
     desktop::forced_cleanup \
     desktop::two_members; do
