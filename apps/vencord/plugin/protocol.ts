@@ -14,6 +14,14 @@ export function domainName(host: string) {
     return domain;
 }
 
+// A canonical HTTPS origin on port 443, with nothing after the name.
+export function httpsOrigin(value: unknown) {
+    if (typeof value !== "string" || !value.startsWith("https://") || value !== `https://${domainName(value.slice(8))}`) {
+        throw new Error("Expected a canonical HTTPS origin on port 443");
+    }
+    return value;
+}
+
 export function parseAddress(address: string) {
     const [host, slug, ...rest] = address.split("/");
     if (rest.length || (slug !== undefined && !slugPattern.test(slug))) throw new Error("Invalid community slug");
@@ -30,9 +38,7 @@ export function parseDiscovery(doc: unknown, slug?: string) {
         throw new Error("Invalid discovery document or unsupported version");
     }
     const { origin, communities } = doc;
-    if (!origin.startsWith("https://") || origin !== `https://${domainName(origin.slice(8))}`) {
-        throw new Error("Expected a canonical HTTPS origin on port 443");
-    }
+    httpsOrigin(origin);
     for (const [key, id] of Object.entries(communities)) {
         if (!slugPattern.test(key) || typeof id !== "string" || !idPattern.test(id)) {
             throw new Error("Invalid community entry");
@@ -71,6 +77,28 @@ export function parseVoiceChatCapability(doc: unknown): VoiceChatCapability | un
         capability.version !== 1 || capability.transport !== "sfu" ||
         capability.encryption !== "dtls-srtp" || capability.audioOnly !== true) return undefined;
     return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+}
+
+export interface MembershipCapability { version: 1; direct: boolean; }
+
+export function parseMembership(doc: unknown): MembershipCapability | undefined {
+    if (!record(doc) || !("membership" in doc)) return undefined;
+    const capability = doc.membership;
+    if (!record(capability) || capability.version !== 1 || typeof capability.direct !== "boolean" ||
+        Object.keys(capability).length !== 2) throw new Error("Unsupported membership");
+    return { version: 1, direct: capability.direct };
+}
+
+// The sign-in service whose proofs the host accepts. Hosts from before it was
+// added omit it. A later form counts as unknown, so the person is told that
+// they can't sign in here instead of that the community is broken.
+export function parseSignIn(doc: unknown): { version: 1; issuer: string; } | undefined {
+    if (!record(doc) || !("signIn" in doc)) return undefined;
+    const service = doc.signIn;
+    if (!record(service) || !Number.isSafeInteger(service.version)) throw new Error("Unsupported sign-in service");
+    if (service.version !== 1) return undefined;
+    if (Object.keys(service).length !== 2) throw new Error("Unsupported sign-in service");
+    return { version: 1, issuer: httpsOrigin(service.issuer) };
 }
 
 export interface CommunityBranding { version: 1; description?: string; icon?: string; }

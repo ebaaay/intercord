@@ -12,6 +12,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+mod page;
+
 pub(super) const DEFAULT_LIMIT: usize = 20;
 pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
@@ -913,7 +915,7 @@ impl Store<'_> {
         access: &Access<'_>,
         entry: &Channel,
         now: DateTime,
-    ) -> MongoResult<bool> {
+    ) -> MongoResult<Option<chat::RateLimit>> {
         let written = doc! {
             "_id.origin": self.scope.origin,
             "_id.community": self.scope.community_id,
@@ -1063,8 +1065,8 @@ impl Store<'_> {
             Err(error) => return Ok(Err(error)),
         };
         let now = DateTime::now();
-        if self.forum_write_limited(session, access, entry, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
         let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
@@ -1266,6 +1268,8 @@ impl Store<'_> {
         )?))
     }
 
+    /// The first messages of a thread, for clients from before pages. Longer
+    /// threads need `forum_thread_page`.
     pub(super) fn forum_thread(
         &self,
         session: &mut ClientSession,
@@ -1275,13 +1279,11 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>("forum_messages")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "_id.thread": &thread.id,
-                "_id.seq": {"$gte": 1_i64}
-            })
-            .sort(doc! {"_id.seq": 1})
+            .find(doc! {"_id": {
+                "$gte": self.forum_message_key(&thread.id, 1),
+                "$lte": self.forum_message_key(&thread.id, i64::MAX)
+            }})
+            .sort(doc! {"_id": 1})
             .limit(DETAIL_MESSAGES)
             .session(&mut *session)
             .run()?;
@@ -1375,8 +1377,8 @@ impl Store<'_> {
         // Compare against the real clock. `activity_at` can be ahead of it, and
         // would make this member's earlier writes look older than they are.
         let clock = DateTime::now();
-        if self.forum_write_limited(session, access, entry, clock)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, clock)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let seq = seen.checked_add(1).ok_or_else(corrupt)?;
         let previous_revision = thread.revision;

@@ -88,12 +88,13 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
             {loadOlder && <li className="ic-status">
                 <Button size="small" variant="secondary" disabled={older === "loading" || older === "end"}
                     onClick={() => {
-                        if (older === "idle" || older === "failed") loadOlder(capturePosition);
+                        if (older !== "loading" && older !== "end") loadOlder(capturePosition);
                     }}>
                     {older === "failed" ? "Retry loading older messages" : "Load older messages"}
                 </Button>
                 <span role="status">{older === "loading" ? "Loading…" : older === "end" ? "Beginning of channel" :
-                    older === "failed" ? "Couldn’t load older messages." : ""}</span>
+                    older === "failed" ? "Couldn’t load older messages." :
+                        older === "restarted" ? "This list started again from the newest messages." : ""}</span>
             </li>}
             {needle && <div className="ic-status" role="status">
                 <span>{authorId && <>Messages by <bdi>{filter}</bdi>: </>}{visible.length} of {messages.length} recent messages</span>
