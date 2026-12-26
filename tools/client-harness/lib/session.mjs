@@ -12,14 +12,43 @@ const starts = {channel: `/channels/${guild.id}/${channel.id}`, friends: "/chann
 
 // Each launch gets a new temporary profile. Every name and address leads to the trap, except one operator's.
 // WebRTC ignores that rule for addresses, so its own policy forbids direct UDP.
+// Discord's live code runs in here, so the browser starts with Chromium's sandbox or not at all.
 export async function launch({trap, operator} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
   const {chromium} = await import("playwright-core");
   const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
-  return chromium.launch({headless: true, args: [
-    `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap : "~NOTFOUND"}`,
-    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
-  ]});
+  let browser;
+  try {
+    browser = await chromium.launch({headless: true, chromiumSandbox: true, args: [
+      // Lets the check below read the command line.
+      "--enable-automation",
+      `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap : "~NOTFOUND"}`,
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+    ]});
+  } catch (error) {
+    throw new Error(launchFailure(error.message), {cause: error});
+  }
+  try {
+    const devtools = await browser.newBrowserCDPSession();
+    requireSandbox((await devtools.send("Browser.getBrowserCommandLine")).arguments);
+    await devtools.detach();
+  } catch (error) {
+    await browser.close();
+    throw error;
+  }
+  return browser;
+}
+
+export function launchFailure(message) {
+  return /no usable sandbox|sandbox_host|setuid sandbox|namespace/i.test(message) ?
+    "Chromium cannot start its sandbox on this machine, and the harness never runs Discord's code without it. See \"Sandbox\" in tools/client-harness/README.md.\n" + message :
+    "Chromium did not start. Run npm run setup.\n" + message;
+}
+
+export function requireSandbox(args) {
+  if (!args?.length) throw new Error("Chromium did not say how it was started, so its sandbox cannot be checked");
+  const unsafe = args.filter(arg => /^--(?:no-sandbox|disable-[\w-]*sandbox|no-zygote-sandbox|single-process)(?:=|$)/.test(arg));
+  if (unsafe.length) throw new Error("Chromium was started without its full sandbox: " + unsafe.join(" "));
 }
 
 // Uncaught errors with Vencord's bundle, which contains the plugin, in the stack.
@@ -42,7 +71,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const context = await browser.newContext({
     bypassCSP: true, serviceWorkers: "block", ignoreHTTPSErrors: web, viewport: {width: 1400, height: 900}, locale: "en-US", reducedMotion: "reduce"
   });
-  const session = {browser, context, violations, answered: [], frames: [], log: [], errors: [], held: [], page: undefined};
+  const session = {browser, context, violations, answered: [], frames: [], log: [], errors: [], held: [], loading: new Set(), page: undefined};
   const released = new Promise(resolve => { session.release = resolve; });
   let last = Date.now();
   const activity = () => { last = Date.now(); };
@@ -71,7 +100,8 @@ export async function openDiscord({assets, build, start = "channel", operators =
         return await route.fulfill(answerApi(request.method(), new URL(address).pathname));
       }
       if (kind === "document" || kind === "asset") {
-        const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address);
+        session.loading.add(address);
+        const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
         if (kind === "document") assets.discordBuild ??= buildNumber(reply.body);
         if (holdModule && kind === "asset" && reply.body.includes(holdModule)) {
           session.held.push(address);
@@ -158,7 +188,7 @@ export async function openDiscord({assets, build, start = "channel", operators =
   } catch (error) {
     await browser.close();
     await trap.close();
-    throw new Error([error.message, ...violations].join("\n"), {cause: error});
+    throw new Error([`Discord's page did not load, with ${session.loading.size} files still on their way. ${error.message}`, ...violations].join("\n"), {cause: error});
   }
   return session;
 }

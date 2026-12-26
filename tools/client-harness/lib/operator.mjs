@@ -8,6 +8,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createInterface} from "node:readline";
 import {repository} from "./config.mjs";
+import {gatewayStage} from "./diagnose.mjs";
 import {run, start} from "./exec.mjs";
 
 const script = "tools/client-harness/lib/gateway.exs";
@@ -32,11 +33,15 @@ export async function startOperator(host) {
   delete env.INTERCORD_RETRO_ROLES_PATH;
   let front;
   let halt = async () => {};
+  let log = "";
+  let running = false;
 
   async function boot() {
     const child = start("elixir", [script], {cwd: repository, env, stdio: ["pipe", "pipe", "pipe"]});
     const stopped = new Promise(resolve => child.once("close", resolve));
-    let log = "";
+    log = "";
+    running = true;
+    child.once("close", () => { running = false; });
     child.stderr.on("data", chunk => { log = (log + chunk).slice(-4000); });
     halt = async () => {
       child.stdin.end();
@@ -46,9 +51,9 @@ export async function startOperator(host) {
     };
     const lines = createInterface({input: child.stdout});
     await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("The gateway did not start in 120 seconds\n" + log)), 120_000);
+      const timeout = setTimeout(() => reject(new Error(`The gateway did not start in 120 seconds. ${gatewayStage(log)}`)), 120_000);
       child.once("error", reject);
-      child.once("close", () => reject(new Error("The gateway stopped early. Run npm run setup.\n" + log)));
+      child.once("close", () => reject(new Error(`The gateway process stopped early. Run npm run setup. ${gatewayStage(log)}`)));
       lines.on("line", line => {
         log = (log + line + "\n").slice(-4000);
         if (!line.includes("harness-ready")) return;
@@ -56,8 +61,17 @@ export async function startOperator(host) {
         resolve();
       });
     });
-    const health = await fetch(`http://127.0.0.1:${port}/health`, {signal: AbortSignal.timeout(15_000)});
-    if (!health.ok) throw new Error(`The gateway answered ${health.status} to a health check`);
+    const answer = await probe();
+    if (answer !== "answers") throw new Error(`The gateway process is up, but its port ${port} ${answer}. ${gatewayStage(log)}`);
+  }
+
+  async function probe() {
+    try {
+      const {status} = await fetch(`http://127.0.0.1:${port}/health`, {signal: AbortSignal.timeout(15_000)});
+      return status === 200 ? "answers" : "answers with " + status;
+    } catch (error) {
+      return "does not answer: " + (error.cause?.message ?? error.message);
+    }
   }
 
   async function stop() {
@@ -77,8 +91,11 @@ export async function startOperator(host) {
   const received = [];
   async function request(via, path, {method = "GET", headers = {}, body} = {}) {
     // Record before sending, including requests the gateway rejects.
-    received.push({at: Date.now(), via, method, path, headers, body: body?.toString()});
-    return fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+    const record = {at: Date.now(), via, method, path, headers, body: body?.toString(), status: "no answer"};
+    received.push(record);
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+    record.status = response.status;
+    return response;
   }
 
   const sockets = [];
@@ -87,6 +104,7 @@ export async function startOperator(host) {
   const community = async () => (await read("/.well-known/communities")).communities.retro;
   return {
     host, token, received, sockets, events, stop, request, community, address: host + "/retro",
+    state: async () => ({log, text: running ? `its process runs and its port ${port} ${await probe()}` : "its process has stopped"}),
     guild: async () => read("/api/v10/guilds/" + (await read("/v1/communities/" + await community())).guildSnapshot.id),
     socket(path) {
       const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);

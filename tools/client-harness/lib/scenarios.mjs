@@ -1,10 +1,11 @@
 import {readdirSync} from "node:fs";
-import {mkdir, readFile} from "node:fs/promises";
+import {mkdir, readFile, writeFile} from "node:fs/promises";
 import {join} from "node:path";
 import {stripVTControlCharacters} from "node:util";
 import {createBridge} from "./bridge.mjs";
 import {Client} from "./client.mjs";
 import {results} from "./config.mjs";
+import {diagnose} from "./diagnose.mjs";
 import {findLeaks, operatorData} from "./leaks.mjs";
 import {startOperator} from "./operator.mjs";
 import {openDiscord} from "./session.mjs";
@@ -79,6 +80,9 @@ export async function runScenario(scenario, {assets, build, transport}) {
   } catch (error) {
     problems.push(stripVTControlCharacters(error.message), ...client?.errors().map(line => "  logged " + line) ?? []);
     await mkdir(results, {recursive: true});
+    const {lines, log} = await diagnose({operators, sessions});
+    problems.push(...lines);
+    await writeFile(join(results, scenario.name + ".log"), stripVTControlCharacters(log));
     await sessions.at(-1)?.page?.screenshot({path: join(results, scenario.name + ".png")}).catch(() => {});
   }
   // These hold for every scenario, including one that has already failed. The browser is gone by then,

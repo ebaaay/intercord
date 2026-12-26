@@ -4,18 +4,19 @@ import {spawnSync} from "node:child_process";
 import {createSocket} from "node:dgram";
 import {once} from "node:events";
 import {mkdtemp, rm, writeFile} from "node:fs/promises";
-import {connect} from "node:net";
+import {connect, createServer} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {pathToFileURL} from "node:url";
 import {buildDirectory} from "../lib/config.mjs";
 import {account} from "../lib/discord.mjs";
+import {diagnose, gatewayStage} from "../lib/diagnose.mjs";
 import {driftProblems} from "../lib/drift.mjs";
 import {findLeaks, operatorData} from "../lib/leaks.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict, withLimit} from "../lib/scenarios.mjs";
-import {fromPlugin} from "../lib/session.mjs";
+import {fromPlugin, launchFailure, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
 import {required} from "../scenarios/index.mjs";
 
@@ -132,6 +133,51 @@ test("the trap records and names whoever connects", async () => {
   packet.close();
   await trap.close();
   assert.deepEqual(reports, ["Direct connection to gateway.example", "Direct UDP packet"]);
+});
+
+test("the trap tries other ports and keeps the first cause", async t => {
+  const taken = createServer().listen(0, "127.0.0.1");
+  await once(taken, "listening");
+  t.after(() => taken.close());
+  const {port} = taken.address();
+  const trap = await openTrap(() => {}, [port, port, 0]);
+  assert.notEqual(trap.port, port);
+  await trap.close();
+  await assert.rejects(openTrap(() => {}, [port]), error => /free for both.*EADDRINUSE/.test(error.message) && error.cause.code === "EADDRINUSE");
+});
+
+test("a browser without its sandbox is refused", () => {
+  requireSandbox(["--headless", "--host-resolver-rules=MAP * 127.0.0.1:1"]);
+  for (const flag of ["--no-sandbox", "--disable-setuid-sandbox", "--disable-seccomp-filter-sandbox", "--disable-gpu-sandbox", "--single-process"]) {
+    assert.throws(() => requireSandbox(["--headless", flag]), new RegExp(flag));
+  }
+  assert.throws(() => requireSandbox([]), /cannot be checked/);
+  assert.match(launchFailure("FATAL:zygote_host_impl_linux.cc No usable sandbox!"), /never runs Discord's code without it/);
+  assert.match(launchFailure("Executable doesn't exist"), /npm run setup/);
+});
+
+test("a gateway that is not ready says how far it got", () => {
+  assert.match(gatewayStage(""), /Elixir itself has not started/);
+  assert.match(gatewayStage("harness-loading\n"), /loading its modules/);
+  assert.match(gatewayStage("harness-loading\nharness-starting\nsome warning\n"), /starting its services[^]*some warning/);
+  assert.match(gatewayStage("harness-loading\nharness-starting\nharness-ready\n"), /reported ready/);
+});
+
+test("a failure names the part that was not ready", async () => {
+  const operator = {
+    host: "intercord.test", received: [{via: "browser", method: "GET", path: "/v1/x", status: "no answer"}],
+    state: async () => ({text: "its process runs and its port 1 does not answer: timeout", log: "first\nlast gateway line\n"})
+  };
+  const page = {evaluate: async () => ({vencord: true, plugin: true, pins: 0, text: "Couldn’t open"})};
+  const session = {page, loading: new Set(["https://discord.com/assets/slow.js"]), log: ["log: hello", "error: last page line"]};
+  const {lines, log} = await diagnose({operators: [operator], sessions: [session]});
+  const text = lines.join("\n");
+  for (const part of ["port 1 does not answer", "1 files still loading", "slow.js", "plugin started, 0 pins", "Couldn’t open", "GET /v1/x: no answer", "last gateway line", "last page line"]) {
+    assert.ok(text.includes(part), part);
+  }
+  assert.match(log, /first/);
+  const hung = await diagnose({operators: [], sessions: [{...session, page: {evaluate: () => new Promise(() => {})}}], patience: 20});
+  assert.match(hung.lines.join("\n"), /page does not respond/);
 });
 
 test("a scenario that hangs is stopped", async () => {

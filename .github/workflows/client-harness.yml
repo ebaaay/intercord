@@ -35,4 +35,6 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run setup
+      # Chromium's sandbox needs user namespaces, which Ubuntu 24.04 restricts. This machine is thrown away.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npm run check

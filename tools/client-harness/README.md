@@ -30,6 +30,12 @@ After each scenario the page gets five more seconds, which covers the plugin's f
 
 Do not add a real account, token or browser profile.
 
+If the plugin ever compresses or encodes its traffic in another way, extend the search in [leaks.mjs](lib/leaks.mjs) in the same change.
+
+## Sandbox
+
+The page runs Discord's live code, so Chromium must start with its own sandbox. The harness checks this on every start and stops if the sandbox is missing. There is no fallback. Windows and macOS need nothing. Linux needs unprivileged user namespaces. Ubuntu 23.10 and later restrict them with AppArmor: allow them for the Chromium in the harness cache with an [AppArmor profile](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md). `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` also works until the next restart, but lifts the restriction for every program, so keep it to throwaway machines. Do not run the harness as root.
+
 ## Results
 
 The run exits with 0 only if every name in [scenarios/index.mjs](scenarios/index.mjs), the patch check and the network check ran and passed. A scenario also fails after three minutes, or if the plugin leaves an error uncaught. `results.json` names the plugin's hash, the repository commit, the Discord build and the pinned versions. `--only NAME,NAME` runs part of the list for development and always exits with 1. `--jobs N` sets how many run at once, 3 by default.
@@ -55,5 +61,7 @@ export async function run({client, operators: [operator]}) {
 Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`) and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
 
 ## When it fails without a change here
+
+A failure names what was not ready: the gateway process or its port, files still loading, Vencord, the plugin or the community. It prints the end of the gateway and page logs, and `results/` has both in full next to the screenshot.
 
 Discord ships new builds often. Start with `patch-drift`, then the logged errors and the screenshot in `results/`. An "Unexpected network use" line can be a new background request. Add it to the list only if it is harmless to answer with 404.
