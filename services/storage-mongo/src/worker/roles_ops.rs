@@ -352,3 +352,49 @@ impl Worker<'_> {
         Ok(channels)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use intercord_storage::admission::Scope;
+
+    #[test]
+    fn stored_roles_keep_every_permission_bit() {
+        let scope = Scope {
+            origin: "https://intercord.test",
+            community_id: "community",
+        };
+        for permissions in (0..64).map(|bit| 1_u64 << bit).chain([0, u64::MAX]) {
+            let config = Config {
+                revision: 0,
+                roles: vec![Role {
+                    id: "everyone".into(),
+                    name: "@everyone".into(),
+                    position: 0,
+                    color: None,
+                    hoist: false,
+                    permissions,
+                }],
+                assignments: vec![],
+                channels: vec![Channel {
+                    id: "general".into(),
+                    name: "general".into(),
+                    kind: "text".into(),
+                    parent_id: None,
+                    position: 0,
+                    topic: None,
+                    slowmode_seconds: 0,
+                    permissions_mode: "custom".into(),
+                    overwrites: vec![],
+                    forum: None,
+                }],
+            };
+            let row = rows::role_config_row(scope, &config);
+            let Ok(stored) = rows::role_config(scope, &row) else {
+                panic!("refused permissions {permissions}");
+            };
+            assert!(stored == config);
+            assert!(roles::validate(&stored, |_| None).is_ok());
+        }
+    }
+}
