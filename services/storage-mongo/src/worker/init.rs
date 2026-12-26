@@ -31,7 +31,12 @@ use std::{
 };
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
-[--description <text>]\n       intercord-mongo --owner-invite";
+[--description <text>]
+       intercord-mongo --owner-invite
+
+--join applies once the owner has joined with the invite that --init shows:
+  --join open    anyone can join
+  --join invite  nobody else can join until a later version can create invites";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -507,7 +512,16 @@ pub fn run_init(
         })??;
         writeln!(output, "Created the community {}.\n", community.name)
             .map_err(|_| Refusal::NotShown)?;
-        invite.show(&mut output)
+        invite.show(&mut output)?;
+        if !community.direct {
+            // The invite is out, so a failure here is no reason for a new one.
+            let _ = writeln!(
+                output,
+                "\nWith --join invite, nobody else can join after the owner until a later \
+                 version can create invites."
+            );
+        }
+        Ok(())
     };
     report(run(), errors)
 }

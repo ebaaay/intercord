@@ -25,6 +25,71 @@ const SEEDED: [&str; 4] = [
     "role_config",
 ];
 
+/// Every collection and index that a community needs, by the server's names.
+/// Written out by hand on purpose. The table in schema.rs drives `--init`, the
+/// checks and the other tests, so an entry lost there would go unnoticed.
+const EXPECTED: [(&str, &[&str]); 20] = [
+    ("attachment_nonces", &[]),
+    ("attachments", &[]),
+    (
+        "audit",
+        &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
+    ),
+    ("channel_tombstones", &[]),
+    ("chat_counters", &[]),
+    ("community_settings", &[]),
+    ("forum_messages", &[]),
+    ("forum_nonces", &[]),
+    ("forum_threads", &[]),
+    ("invites", &[]),
+    ("member_timeouts", &[]),
+    (
+        "members",
+        &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
+    ),
+    (
+        "messages",
+        &[
+            "_id.origin_1__id.community_1__id.channel_1_author_1_createdAt_-1",
+            "_id.origin_1__id.community_1__id.channel_1_bucket_1_messageId_-1",
+        ],
+    ),
+    ("nonces", &[]),
+    ("outbox", &[]),
+    ("ownership", &[]),
+    ("ownership_consents", &[]),
+    ("policies", &[]),
+    ("proofs", &["expires_1 expiry"]),
+    ("role_config", &[]),
+];
+
+/// The names of a collection's own indexes, with the options that matter.
+fn index_names(db: &Database, collection: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for index in db
+        .run_cursor_command(doc! {"listIndexes":collection})
+        .run()
+        .checked()
+    {
+        let index = index.checked();
+        let mut name = index.get_str("name").unwrap().to_owned();
+        for (option, label) in [
+            ("unique", " unique"),
+            ("partialFilterExpression", " partial"),
+            ("expireAfterSeconds", " expiry"),
+        ] {
+            if index.contains_key(option) {
+                name += label;
+            }
+        }
+        if name != "_id_" {
+            names.push(name);
+        }
+    }
+    names.sort();
+    names
+}
+
 /// A refusal says why on stderr and nothing on stdout.
 #[track_caller]
 pub fn refused(output: Output, reason: &str) {
@@ -133,21 +198,18 @@ fn creates_what_the_worker_needs() {
     assert!(output.status.success() && output.stderr.is_empty());
     assert!(String::from_utf8(output.stdout)
         .unwrap()
-        .contains("Retro Games"));
+        .contains("Created the community Retro Games.\n"));
     fixture.grant(Some(WORKER_RIGHTS));
     check(&fixture, true);
 
-    let found = contents(&fixture.database());
-    assert!(found
-        .keys()
-        .eq(COLLECTIONS.iter().map(|collection| collection.name)));
-    for collection in COLLECTIONS {
-        // Its own indexes and the one on _id.
-        let rows = usize::from(SEEDED.contains(&collection.name));
-        assert_eq!(
-            found[collection.name].len(),
-            2 + collection.indexes.len() + rows
-        );
+    let db = fixture.database();
+    let found = contents(&db);
+    assert!(found.keys().eq(EXPECTED.iter().map(|(name, _)| name)));
+    for (name, indexes) in EXPECTED {
+        assert_eq!(index_names(&db, name), indexes, "{name}");
+        // The first entry describes the collection, then its index on _id.
+        let rows = found[name].len() - 2 - indexes.len();
+        assert_eq!(rows, usize::from(SEEDED.contains(&name)), "{name}");
     }
 
     let member = format!("m_{}", "a".repeat(43));
@@ -176,6 +238,16 @@ fn creates_what_the_worker_needs() {
     let before = contents(&fixture.database());
     refused(fixture.init(COMMUNITY, "Again"), "already has data");
     assert!(before == contents(&fixture.database()));
+    let mut cmd = super::command(&fixture);
+    cmd.env("INTERCORD_COMMUNITY_ID", OTHER)
+        .args(["--init", "--name", "Other", "--join", "invite"]);
+    let output = fixture.show(cmd);
+    assert!(output.status.success());
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        shown.contains("nobody else can join after the owner"),
+        "{shown}"
+    );
     let mut port = Port::start(&fixture);
     assert_eq!(port.send(proof(&member, "b", None))["active"], true);
     assert_eq!(port.send(history("b"))["messages"][0]["content"], "first");
