@@ -133,7 +133,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       |> put_req_header("content-type", "application/json")
       |> put_req_header("authorization", "Bearer " <> token)
 
-    assert delete(lease_request).status == 204
+    assert delete(lease_request, @community <> "/voice/lease").status == 204
   end
 
   test "attachment routes pass the documented payload size through both boundaries" do
