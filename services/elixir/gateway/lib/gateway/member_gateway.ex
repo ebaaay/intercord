@@ -17,6 +17,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     Retro,
+    VoiceGrant,
     VoiceLeases
   }
 
@@ -28,7 +29,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_attachment_body 12 * 1024 * 1024
   @max_attachment_bytes 8 * 1024 * 1024
   @max_message_attachments 4
-  @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Cn}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
+  @invalid_forum_text ~r/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\x{061C}\x{200E}\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u
 
   @impl true
   def init(opts), do: opts
@@ -203,6 +204,21 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, lease} <- VoiceLeases.admit({config.origin, config.community}, session, member, channel, seat) do
       {:ok, voice_lease_response(lease)}
     else
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
+  defp dispatch(conn, config, "POST", @community <> "/voice/grant") do
+    scope = {config.origin, config.community}
+
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
+         {:ok, lease} <- VoiceLeases.lookup(scope, token, session),
+         {:ok, grant} <- VoiceGrant.issue(config, lease) do
+      {:ok, grant}
+    else
+      {:error, :expired} -> {:error, 403}
       {:error, _} = error -> error
       _ -> {:error, 403}
     end

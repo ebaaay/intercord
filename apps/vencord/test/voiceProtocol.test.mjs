@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
     MAX_VOICE_CANDIDATE_CHARS,
     MAX_VOICE_SDP_CHARS,
+    MAX_VOICE_SIGNAL_CHARS,
     parseVoiceSignal,
     parseVoiceSignalJson,
 } from "../../../packages/protocol/voice.ts";
@@ -55,4 +56,17 @@ test("voice JSON decoding rejects duplicate keys and malformed JSON", () => {
         '{"version":1,"type":"leave"} trailing',
         "not-json",
     ]) assert.throws(() => parseVoiceSignalJson(invalid), /Invalid voice signaling message/);
+});
+
+test("voice signaling limits count UTF-8 bytes like the gateway", () => {
+    const offer = length => ({ version: 1, type: "offer", sdp: "é".repeat(length) });
+    const candidate = length => ({ version: 1, type: "candidate", candidate: "candidate:1", sdp_mid: "é".repeat(length) });
+    for (const [message, limit] of [[offer, MAX_VOICE_SDP_CHARS / 2], [candidate, 128]]) {
+        assert.deepEqual(parseVoiceSignal(message(limit)), message(limit));
+        assert.throws(() => parseVoiceSignal(message(limit + 1)), /Invalid voice signaling message/);
+    }
+    const frame = length => JSON.stringify({ version: 1, type: "leave" }) + " ".repeat(length);
+    const room = MAX_VOICE_SIGNAL_CHARS - frame(0).length;
+    assert.deepEqual(parseVoiceSignalJson(frame(room)), { version: 1, type: "leave" });
+    assert.throws(() => parseVoiceSignalJson(frame(room + 1)), /Invalid voice signaling message/);
 });

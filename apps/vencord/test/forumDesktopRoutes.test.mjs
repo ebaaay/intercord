@@ -236,6 +236,7 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
     for (const [method, path, body] of [
         ["GET", base + "/channels", undefined],
         ["POST", base + "/voice/admit", { channel_id: "voice", seat: "listen" }],
+        ["POST", base + "/voice/grant", { lease: "a".repeat(43) }],
         ["POST", base + "/voice/renew", { lease: "a".repeat(43) }],
         ["DELETE", base + "/voice/lease", { lease: "a".repeat(43) }],
         ["GET", channelMessages, undefined],
@@ -298,6 +299,7 @@ test("member route guard rejects arbitrary paths, wrong methods, malformed queri
     assert.equal(allowedMemberRequest("retro/../x", "GET", base + "/channels"), false);
     assert.equal(allowedMemberRequest(id, "POST", base + "/voice/admit", { channel_id: "voice", seat: "admin" }), false);
     assert.equal(allowedMemberRequest(id, "POST", base + "/voice/renew", { lease: "a".repeat(42) }), false);
+    assert.equal(allowedMemberRequest(id, "GET", base + "/voice/grant", { lease: "a".repeat(43) }), false);
     assert.equal(allowedMemberRequest(id, "DELETE", base + "/voice/renew", { lease: "a".repeat(43) }), false);
     assert.equal(allowedMemberRequest(id, "POST", base + "/voice/lease", { lease: "a".repeat(43) }), false);
 });
@@ -409,4 +411,25 @@ test("a forum nonce conflict is reported without disconnecting and exact retries
     assert.deepEqual(replay.thread, first.thread);
     assert.deepEqual(replay.starter, first.starter);
     assert.equal(state.requests.length, before + 2);
+});
+
+test("a denied forum write keeps the session; only a 401 ends it", async t => {
+    // The directory still offers moderation after the server has withdrawn it.
+    const { state, event } = await signedIn(t, { forum: { canModerate: true, postStatus: 403 }, moderators: [bob] });
+    const moderator = { sender: new EventEmitter() };
+    await joinVisitor(moderator, bobVisit, "102", bob);
+    await native.forumUpdate(moderator, address, origin, id, "help", "thread-1", validUpdate, bobVisit);
+    const reply = () => native.forumReply(event, address, origin, id, "help", "thread-1", validReply, aliceVisit);
+    for (const write of [
+        reply,
+        () => native.forumUpdate(event, address, origin, id, "help", "thread-1", validUpdate, aliceVisit),
+        () => native.forumPost(event, address, origin, id, "help", validPost, aliceVisit)
+    ]) {
+        await assert.rejects(write(), /Unexpected HTTP status 403/);
+        assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+    }
+    assert.equal((await native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)).thread.locked, true);
+    state.sessions.clear();
+    await assert.rejects(reply(), /Member access revoked/);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
 });

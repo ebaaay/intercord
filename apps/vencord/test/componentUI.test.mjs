@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createRuntime, modules } from "./componentRuntime.mjs";
+
+const { ForbiddenResponse, UnauthorizedResponse } = modules["./chat"];
+
+const alice = "m_" + "A".repeat(43), bob = "m_" + "B".repeat(43);
+const at = "2026-01-02T03:04:05.000Z";
+const tag = id => ({ id, name: id, required: false, restricted: false });
+const forumChannel = (tags = [tag("bug")]) => ({
+    id: "help", name: "Help", category: "Text channels", topic: "", type: "forum", canPost: true, canModerate: true,
+    forum: { guidelines: "Read before posting.", tags }
+});
+const thread = (number, changes) => ({
+    id: "thread-" + number, channelId: "help", title: "Thread " + number, authorId: alice, tags: [], starterId: "fmsg-" + number * 10,
+    pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at, ...changes
+});
+const message = (number, content = "Details") => ({ id: "fmsg-" + number, authorId: alice, content, createdAt: at });
+const page = (...numbers) => ({
+    threads: numbers.map(number => ({ thread: thread(number), starter: message(number * 10) })), nextCursor: null
+});
+const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
+const event = { preventDefault() {} };
+
+function setup() {
+    const ended = [];
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
+        disconnect: () => ended.push("disconnected"), check() {} };
+    const directory = channel => ({
+        id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
+        members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]
+    });
+    const refresh = { current() {} };
+    const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
+        revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
+    return { ended, session, directory, room, refresh, ui: createRuntime() };
+}
+
+async function openForum(forum) {
+    const view = setup();
+    const { ui, room } = view;
+    const { ForumConversation } = ui.load("Community.tsx", "ForumConversation", { forum });
+    const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
+    show(forumChannel());
+    await ui.settle();
+    return {
+        ...view, show,
+        threads: () => ui.all(({ props }) => props.className === "ic-forum-thread"),
+        title: () => ui.text(ui.all(({ type }) => type === "h2")[0]),
+        async type(label, value) {
+            ui.find(label).props.onChange({ target: { value } });
+            await ui.settle();
+        },
+        async submit() {
+            await ui.all(({ type }) => type === "form")[0].props.onSubmit(event);
+            await ui.settle();
+        },
+        async press(button) {
+            button.props.onClick();
+            await ui.settle();
+        }
+    };
+}
+
+test("a denied forum write shows its error and reloads without ending the session", async () => {
+    let locked = false, lists = 0;
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1); },
+        forumThread: async () => detail(1, { locked }),
+        forumReply: async () => { locked = true; throw new ForbiddenResponse("Reply denied"); },
+        forumUpdate: async () => { locked = false; throw new ForbiddenResponse("Update denied"); },
+        forumPost: async () => { throw new ForbiddenResponse("Post denied"); }
+    });
+    const { ui, ended } = forum;
+    await forum.type("New thread title", "Title");
+    await forum.type("Starter message", "Content");
+    await forum.submit();
+    assert.match(ui.text(), /Post denied/);
+    assert.equal(lists, 2);
+
+    await forum.press(forum.threads()[0]);
+    await forum.type("Reply to thread", "Hello");
+    await forum.submit();
+    assert.match(ui.text(), /Reply denied/);
+    assert.match(ui.text(), /This thread is locked\./);
+    await forum.press(ui.button("Unlock"));
+    assert.match(ui.text(), /Update denied/);
+    assert.ok(ui.button("Lock"), "the thread was read again");
+    assert.deepEqual(ended, []);
+});
+
+test("an unauthorized forum write still ends the session", async () => {
+    const forum = await openForum({
+        forumList: async () => page(1), forumThread: async () => detail(1),
+        forumReply: async () => { throw new UnauthorizedResponse("401"); }
+    });
+    await forum.press(forum.threads()[0]);
+    await forum.type("Reply to thread", "Hello");
+    await forum.submit();
+    assert.deepEqual(forum.ended, ["disconnected"]);
+});
+
+test("an idle notice reads nothing and a background refresh keeps the thread list", async () => {
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    let lists = 0, directories = 0, result = async () => ({ ...page(1), nextCursor: "vfc1.aa" });
+    const { ui, session, directory } = setup();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => { directories++; return directory(forumChannel()); } },
+        forum: { forumList: (...args) => { lists++; return args[5].cursor ? Promise.resolve(page(2)) : result(); } },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    const shown = () => ui.all(({ props }) => props.className === "ic-forum-thread").length;
+    const before = [lists, directories];
+    notices.shift()("idle");
+    await ui.settle();
+    assert.deepEqual([lists, directories], before);
+
+    const pending = Promise.withResolvers();
+    result = () => pending.promise;
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.equal(lists, before[0] + 1);
+    assert.equal(shown(), 1);
+    assert.equal(ui.button("Load more threads").props.disabled, true);
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    assert.equal(lists, before[0] + 1, "an old cursor is not used during a refresh");
+    pending.reject(new Error("offline"));
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    assert.equal(shown(), 1);
+
+    result = async () => page(1);
+    notices.shift()("idle");
+    await ui.settle();
+    assert.equal(lists, before[0] + 2, "an idle notice retries a failed read");
+    assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
+});
+
+test("an idle notice rereads the open thread only after a failure", async () => {
+    let reads = 0, offline = false;
+    const forum = await openForum({
+        forumList: async () => page(1),
+        forumThread: async () => {
+            reads++;
+            if (offline) throw new Error("offline");
+            return detail(1);
+        }
+    });
+    const { ui, refresh } = forum;
+    await forum.press(forum.threads()[0]);
+    const settle = async failedOnly => { refresh.current(failedOnly); await ui.settle(); return reads; };
+    const before = reads;
+    assert.equal(await settle(true), before);
+    offline = true;
+    assert.equal(await settle(false), before + 1);
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    offline = false;
+    assert.equal(await settle(true), before + 2);
+    assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+});
+
+test("a late moderator response does not reopen a thread the user left", async () => {
+    const update = Promise.withResolvers();
+    const forum = await openForum({
+        forumList: async () => page(1, 2), forumUpdate: () => update.promise,
+        forumThread: async (...args) => detail(Number(args[4].slice("thread-".length)))
+    });
+    const { ui } = forum;
+    await forum.press(forum.threads()[0]);
+    await forum.press(ui.button("Pin"));
+    await forum.press(ui.button("Back to threads"));
+    await forum.press(forum.threads()[1]);
+    assert.equal(forum.title(), "Thread 2");
+    update.resolve({ thread: thread(1, { pinned: true }) });
+    await ui.settle();
+    assert.equal(forum.title(), "Thread 2");
+});
+
+test("a removed or newly restricted tag leaves the forum filter and draft", async () => {
+    const queries = [], posts = [];
+    const forum = await openForum({
+        forumList: async (...args) => { queries.push(args[5].tag); return page(); },
+        forumPost: async (...args) => { posts.push([...args[4].tags]); throw new Error("offline"); }
+    });
+    const { ui } = forum;
+    const boxes = () => ui.all(({ props }) => props.type === "checkbox").slice(0, -1);
+    forum.show(forumChannel([tag("bug"), tag("old"), tag("staff")]));
+    await forum.type("Filter by tag", "old");
+    for (const box of boxes()) box.props.onChange();
+    await ui.settle();
+    assert.equal(boxes().filter(({ props }) => props.checked).length, 3);
+
+    forum.show({ ...forumChannel([tag("bug"), { ...tag("staff"), restricted: true }]), canModerate: false });
+    await ui.settle();
+    assert.equal(ui.find("Filter by tag").props.value, "");
+    assert.deepEqual(queries.slice(-2), ["old", undefined]);
+    await forum.type("New thread title", "Title");
+    await forum.type("Starter message", "Content");
+    await forum.submit();
+    assert.deepEqual(posts, [["bug"]]);
+});
+
+test("a slow older thread read cannot replace a newer one", async () => {
+    for (const fail of [false, true]) {
+        const slow = Promise.withResolvers();
+        const answer = message(11, "My reply");
+        const reads = [async () => detail(1), () => slow.promise, async () => detail(1, {}, answer)];
+        const forum = await openForum({
+            forumList: async () => page(1), forumThread: () => reads.shift()(),
+            forumReply: async () => ({ thread: thread(1), message: answer })
+        });
+        const { ui, refresh } = forum;
+        await forum.press(forum.threads()[0]);
+        refresh.current();
+        await ui.settle();
+        await forum.type("Reply to thread", "My reply");
+        await forum.submit();
+        assert.match(ui.text(), /My reply/);
+        if (fail) slow.reject(new Error("offline"));
+        else slow.resolve(detail(1));
+        await ui.settle();
+        assert.match(ui.text(), /My reply/);
+        assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+    }
+});
+
+test("recorded ownership consent only hides the action for its own revision", async () => {
+    const { ui, room, session } = setup();
+    const { Composer } = ui.load("Community.tsx", "Composer");
+    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
+    const text = { id: "general", name: "general", type: "text", canSend: true };
+    const show = revision => ui.render(Composer, {
+        room: { ...room(text), ownership: { owner: bob, revision } }, people: [], draft: { text: "" }, update() {}, send() {}, sent() {}
+    });
+    show(3);
+    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
+        ui.button(label).props.onClick();
+        await ui.settle();
+    }
+    assert.equal(ui.button("Consent to ownership"), undefined);
+    show(4);
+    assert.ok(ui.button("Consent to ownership"));
+    show(2); // The consent can be newer than the view that offered it.
+    assert.equal(ui.button("Consent to ownership"), undefined);
+});
+
+test("a live notice offers consent again after someone else becomes the owner", async () => {
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const { ui, session, directory } = setup();
+    let owner = { owner: bob, revision: 3, targets: [] };
+    const reads = [];
+    session.ownership = async background => { reads.push(!!background); return owner; };
+    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
+    const text = { id: "general", name: "general", category: "Text", topic: "", type: "text", canSend: true };
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => directory(text), history: () => new Promise(() => {}) },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
+        ui.button(label).props.onClick();
+        await ui.settle();
+    }
+    assert.equal(ui.button("Consent to ownership"), undefined);
+    owner = { owner: "m_" + "C".repeat(43), revision: 4, targets: [] };
+    reads.length = 0;
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.deepEqual(reads, [true]);
+    assert.ok(ui.button("Consent to ownership"));
+});
+
+test("slowmode ignores input that is not a number", async () => {
+    const { ui } = setup();
+    const { ChannelSettings } = ui.load("ChannelSettings.tsx", "draft");
+    const saved = [];
+    const channel = { id: "general", name: "general", type: "text", parentId: null, topic: null, slowmode: 5 };
+    ui.render(ChannelSettings, { modal: {}, session: {
+        ownerChannels: async () => ({ revision: 0, channels: [channel] }),
+        replaceChannels: async (_revision, [edit]) => { saved.push(edit.slowmode); return { state: "unavailable" }; }
+    } });
+    await ui.settle();
+    const field = () => ui.find("Channel general slowmode").props;
+    for (const [value, shown] of [["5s", "5"], ["-5", "5"], ["1e3", "5"], ["", "0"], ["21600", "21600"]]) {
+        field().onChange(value);
+        await ui.settle();
+        assert.equal(field().value, shown);
+    }
+    ui.button("Save channel settings").props.onClick();
+    await ui.settle();
+    assert.deepEqual(saved, [21600]);
+});

@@ -25,6 +25,7 @@ export type TimeoutState = { members: { member: string; generation: number; }[];
 export type KickResult = { memberId: string; targetGeneration: number; revision: number; retry: boolean; };
 export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
 export type VoiceLease = { lease: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
+export type VoiceGrant = { grant: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -67,6 +68,10 @@ export function allowedMemberRequest(communityId: string, method: MemberRequest[
         return method === "POST" && record(body) && Object.keys(body).length === 2 &&
             typeof body.channel_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.channel_id) &&
             (body.seat === "listen" || body.seat === "publish");
+    }
+    if (path === voice + "/grant") {
+        return method === "POST" && record(body) && Object.keys(body).length === 1 &&
+            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
     }
     if (path === voice + "/renew") {
         return method === "POST" && record(body) && Object.keys(body).length === 1 &&
@@ -213,9 +218,11 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         return result;
                     } catch (error) {
                         // Attachment denial can mean a missing file or a channel
-                        // permission change. Session failures use HTTP 401.
+                        // permission change. A forum write can race with a lock
+                        // or a role change. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
-                            (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) throw error;
+                            (path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
+                                write && parseMemberForumRequest(id, write.method, path, write.body))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
@@ -329,6 +336,17 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             throw new Error("Invalid voice lease");
         }
         return { lease: doc.lease, channelId, seat, expiresAt: doc.expires_at };
+    }
+
+    function voiceGrantResponse(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceGrant {
+        if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
+            typeof doc.grant !== "string" || !/^icvg1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
+            doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
+            !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
+            doc.expires_at > Date.now() + 120_000) {
+            throw new Error("Invalid voice grant");
+        }
+        return { grant: doc.grant, channelId, seat, expiresAt: doc.expires_at };
     }
 
     function ownershipState(doc: unknown, memberId: string): OwnershipState {
@@ -676,6 +694,38 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return pending;
     }
 
+    async function voiceGrant(memberId: string, lease: VoiceLease): Promise<VoiceGrant> {
+        if (!currentMember(memberId)) throw new Error("No member session");
+        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
+            (lease.seat !== "listen" && lease.seat !== "publish")) {
+            throw new Error("Invalid voice lease");
+        }
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let response: Promise<unknown> | undefined;
+        if (!active!.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/voice/grant", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                body: { lease: lease.lease }
+            });
+        }) || !response) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        try {
+            const result = await response;
+            if (status().state !== "active") throw new Error("No member session");
+            return voiceGrantResponse(result, lease.channelId, lease.seat);
+        } catch (error) {
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw error;
+            }
+            if (error instanceof ForbiddenResponse) throw new Error("Voice grant was denied", { cause: error });
+            throw new Error("Voice grant request failed", { cause: error });
+        }
+    }
+
     async function voiceLeave(memberId: string, lease: VoiceLease): Promise<boolean> {
         if (!currentMember(memberId)) throw new Error("No member session");
         if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) throw new Error("Invalid voice lease");
@@ -903,7 +953,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout, kickMember,
-        voiceAdmit, voiceRenew, voiceLeave, watch, chat: () => {
+        voiceAdmit, voiceRenew, voiceGrant, voiceLeave, watch, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         } };
@@ -1039,6 +1089,13 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.voiceRenew(status.memberId, lease);
+        },
+        voiceGrant(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceGrant(status.memberId, lease);
         },
         voiceLeave(sender: Sender, visit: string, lease: VoiceLease) {
             const owner = find(sender, visit);
