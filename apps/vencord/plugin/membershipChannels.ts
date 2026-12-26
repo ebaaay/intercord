@@ -1,6 +1,6 @@
 import { type EditableChannel, type OwnerChannelSnapshot, parseOwnerChannels, type RawChannel, serializeChannels } from "./channelCatalog";
 import { ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
-import { type FeatureSession, fields, noBody, type RequestRule, route } from "./membershipFeature";
+import { type FeatureSession, fields, noBody, requestTable, route } from "./membershipFeature";
 import { record } from "./validation";
 
 export type ChannelReplacementResult =
@@ -8,10 +8,10 @@ export type ChannelReplacementResult =
     | { state: "conflict"; }
     | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
 
-export const channelRequests: RequestRule[] = [
+export const channelRequests = requestTable(
     route("GET", "/roles", noBody),
     route("PUT", "/channels", fields("revision", "channels"))
-];
+);
 
 export function createChannels({ base, status, stop, currentMember, send }: FeatureSession) {
     let channelMutation: Promise<ChannelReplacementResult> | undefined;
