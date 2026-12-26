@@ -1287,6 +1287,30 @@ fn deleted_messages_do_not_slow_down_the_others() {
     let examined = updates[0].get("keysExamined").unwrap();
     let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
     assert!(examined.unwrap() <= 5, "{}", updates[0]);
+    // Nor does it read all of the author's messages to see who shows a file.
+    let file = doc! {"id":format!("att-{}", "a".repeat(64)), "filename":"a.txt",
+    "contentType":"text/plain", "size":1_i64, "sha256":"b".repeat(64)};
+    let rows = (1_i64..=3_000).map(|seq| {
+        let mut id = channel_key("seq", seq.into());
+        id.insert("channel", "other");
+        let at = DateTime::from_millis(now - 100_000_000 + seq);
+        let mut row = doc! {"_id":id, "author":ANN, "content":"text", "createdAt":at};
+        if seq == 5 {
+            row.insert("attachments", vec![file.clone()]);
+        }
+        row
+    });
+    messages.insert_many(rows).run().checked();
+    let before = fixture.profiled_reads("messages", || {}).len();
+    let reads = fixture.profiled_reads("messages", || {
+        assert_eq!(port.send(delete("ann", "other", "msg-5", "d2"))["ok"], true);
+    });
+    for read in &reads[before..] {
+        let examined = read.get("docsExamined").unwrap();
+        let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
+        assert!(examined.unwrap() <= 5, "{read}");
+    }
+
     // A post after them takes the next number.
     let next = sent(&mut port, say("bob", "general", "next", "text"));
     assert_eq!(next["id"], "msg-3061");
