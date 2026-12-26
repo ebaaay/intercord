@@ -261,8 +261,8 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
         client.talking = true;
         (client, claims)
     };
-    let (short, short_claims) = open(1, 8_000);
-    let (renewed, renewed_claims) = open(2, 8_000);
+    let (short, short_claims) = open(1, 12_000);
+    let (renewed, renewed_claims) = open(2, 12_000);
     let (long, _) = open(3, 50_000);
     let mut clients = [short, renewed, long];
     connect(&mut gateway, &mut clients);
@@ -308,8 +308,9 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
     until(&mut gateway, &mut clients, "the expiry", |gateway, _| {
         gateway.saw("seat_closed", &seat)
     });
+    // The engine tests check the exact moment. This machine may be busy.
     let late = now_ms().saturating_sub(end);
-    assert!(now_ms() >= end && late < 500, "closed {late} ms late");
+    assert!(now_ms() >= end && late < 5_000, "closed {late} ms late");
     assert_eq!(
         gateway.last("seat_closed", &seat).unwrap()["reason"],
         "expired"
@@ -337,8 +338,13 @@ fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
         client
     };
     let started = Instant::now();
-    let mut clients = [open(1, 8_000), open(2, 50_000), open(3, 50_000)];
+    let mut clients = [open(1, 12_000), open(2, 50_000), open(3, 50_000)];
     connect(&mut gateway, &mut clients);
+    // However long that took, the first grant now has six seconds left. So it
+    // ends well within the ten that seats outlive the gateway.
+    until(&mut gateway, &mut clients, "six seconds left", |_, _| {
+        started.elapsed() > Duration::from_secs(6)
+    });
 
     // A second connection is not served while the first one lives.
     let mut waiting = sfu.dial();
@@ -351,7 +357,7 @@ fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
 
     let pump = |clients: &mut [Client], done: &dyn Fn(&[Client]) -> bool| {
         while !done(clients) {
-            assert!(started.elapsed() < Duration::from_secs(30), "timed out");
+            assert!(started.elapsed() < Duration::from_secs(40), "timed out");
             clients.iter_mut().for_each(Client::pump);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -360,7 +366,7 @@ fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
     clients.iter_mut().for_each(|client| client.note = 1);
     pump(&mut clients, &|c| c[1].count_note(1, 1) >= ENOUGH);
     pump(&mut clients, &|_| {
-        started.elapsed() > Duration::from_millis(8_300)
+        started.elapsed() > Duration::from_millis(12_300)
     });
     // The first one has expired.
     clients.iter_mut().for_each(|client| client.note = 2);
@@ -511,12 +517,19 @@ fn a_short_gateway_outage_drops_only_the_seats_it_does_not_keep() {
         "keep": [clients[0].seat, clients[1].seat, clients[3].seat, cut_off["seat_id"]]
     });
     assert_eq!(gateway.ask(keep)["type"], "done");
-    gateway.collect();
-    for kept in &clients[..2] {
-        assert!(gateway.saw("connected", &kept.seat));
-        let speaking = gateway.last("speaking", &kept.seat).unwrap();
-        assert_eq!(speaking["speaking"], true);
-    }
+    // The kept seats are described again, and they go on speaking.
+    until(
+        &mut gateway,
+        &mut clients,
+        "the kept seats",
+        |gateway, c| {
+            c[..2].iter().all(|kept| {
+                let speaking = gateway.last("speaking", &kept.seat);
+                gateway.saw("connected", &kept.seat)
+                    && speaking.is_some_and(|event| event["speaking"] == true)
+            })
+        },
+    );
     assert!(!gateway.saw("connected", &clients[2].seat));
     assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 4);
     let (_, offer) = Client::new(6, true);
@@ -559,7 +572,7 @@ fn a_long_gateway_outage_ends_every_seat() {
     connect(&mut gateway, &mut clients);
     drop(gateway);
     let lost = Instant::now();
-    alone(&mut clients, &|_| lost.elapsed() > Duration::from_secs(8));
+    alone(&mut clients, &|_| lost.elapsed() > Duration::from_secs(5));
     clients.iter_mut().for_each(|client| client.note = 1);
     alone(&mut clients, &|c| {
         c[0].count_note(2, 1) >= 5 && c[1].count_note(1, 1) >= 5

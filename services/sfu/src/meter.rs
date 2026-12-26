@@ -2,8 +2,10 @@
 
 use std::time::{Duration, Instant};
 
+use crate::contract::{SPEAKER_BYTES, SPEAKER_PACKETS};
+
 /// A token bucket.
-pub struct Bucket {
+struct Bucket {
     tokens: f64,
     burst: f64,
     per_second: f64,
@@ -11,7 +13,7 @@ pub struct Bucket {
 }
 
 impl Bucket {
-    pub fn new(per_second: u32, burst: u32, now: Instant) -> Self {
+    fn new(per_second: u32, burst: u32, now: Instant) -> Self {
         Self {
             tokens: burst.into(),
             burst: burst.into(),
@@ -20,7 +22,7 @@ impl Bucket {
         }
     }
 
-    pub fn take(&mut self, cost: usize, now: Instant) -> bool {
+    fn take(&mut self, cost: usize, now: Instant) -> bool {
         let earned = now.saturating_duration_since(self.at).as_secs_f64() * self.per_second;
         self.tokens = (self.tokens + earned).min(self.burst);
         self.at = now;
@@ -30,6 +32,27 @@ impl Bucket {
             self.tokens -= cost;
         }
         enough
+    }
+}
+
+/// What one speaker may send.
+pub struct Allowance {
+    packets: Bucket,
+    bytes: Bucket,
+}
+
+impl Allowance {
+    pub fn new(now: Instant) -> Self {
+        // Half a second in one go is what a short network stall delivers.
+        let bucket = |limit: usize| Bucket::new(limit as u32, limit as u32 / 2, now);
+        Self {
+            packets: bucket(SPEAKER_PACKETS),
+            bytes: bucket(SPEAKER_BYTES),
+        }
+    }
+
+    pub fn take(&mut self, payload: usize, now: Instant) -> bool {
+        self.packets.take(1, now) && self.bytes.take(payload, now)
     }
 }
 
@@ -96,6 +119,32 @@ mod tests {
         let much_later = start + Duration::from_secs(60);
         assert!(!bucket.take(6, much_later));
         assert!(bucket.take(5, much_later));
+    }
+
+    #[test]
+    fn the_best_quality_fits_and_a_flood_is_cut() {
+        let start = Instant::now();
+        let passed = |payload: usize, times: &mut dyn Iterator<Item = u64>| {
+            let mut allowance = Allowance::new(start);
+            let at = |ms| start + Duration::from_millis(ms);
+            times.filter(|ms| allowance.take(payload, at(*ms))).count()
+        };
+        // 96 kbit/s for a minute, with 0.4 seconds that arrive in one go.
+        let stalled = (0..3_000).map(|n| {
+            if (100..120).contains(&n) {
+                2_400
+            } else {
+                n * 20
+            }
+        });
+        assert_eq!(passed(240, &mut { stalled }), 3_000);
+        // Frames of 10 ms at 64 kbit/s.
+        assert_eq!(passed(80, &mut (0..6_000).map(|n| n * 10)), 6_000);
+        // A thousand packets a second for ten seconds, small and large.
+        let small = passed(20, &mut (0..10_000));
+        assert!((1_000..=1_050).contains(&small), "{small}");
+        let large = passed(1_000, &mut (0..10_000));
+        assert!((120..=126).contains(&large), "{large}");
     }
 
     #[test]

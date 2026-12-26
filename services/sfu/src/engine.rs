@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use str0m::rtp::RtpPacket;
 
 use crate::config::{Community, Limits};
-use crate::contract::{MAX_PUBLISHERS, PACKET_OVERHEAD, SLOTS, SPEAKER_BYTES};
+use crate::contract::{MAX_PUBLISHERS, SLOTS};
 use crate::ended::Ended;
 use crate::grant::{self, Binding, Role, Room, SeatId};
-use crate::meter::{Bucket, Voice};
+use crate::meter::{Allowance, Voice};
 use crate::offer;
 use crate::peer::{self, Net, Peer};
 use crate::slots::{self, Position, Slot};
@@ -21,8 +21,6 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(20);
 /// How long seats outlive the gateway connection. A short interruption drops
 /// nobody, and a kick during a longer one still takes effect soon.
 const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
-/// Twice what Opus sends in frames of 20 ms. The bytes have their own limit.
-const PACKETS_PER_SECOND: u32 = 100;
 
 #[derive(Clone, Copy)]
 pub struct Clock {
@@ -58,8 +56,7 @@ struct Seat {
     muted: bool,
     deafened: bool,
     voice: Voice,
-    packets: Bucket,
-    bytes: Bucket,
+    allowance: Allowance,
     peer: Peer,
     slots: [Slot; SLOTS],
     /// Speakers without a slot, because the free ones are resting.
@@ -259,9 +256,7 @@ impl Engine {
             muted: open.muted,
             deafened: open.deafened,
             voice: Voice::default(),
-            // A second in one go is what a short network stall delivers.
-            packets: Bucket::new(PACKETS_PER_SECOND, PACKETS_PER_SECOND, now.mono),
-            bytes: Bucket::new(SPEAKER_BYTES as u32, SPEAKER_BYTES as u32, now.mono),
+            allowance: Allowance::new(now.mono),
             peer,
             slots,
             waiting: Vec::new(),
@@ -421,11 +416,7 @@ impl Engine {
             return;
         }
         let seat = &mut self.seats[from];
-        if !seat.packets.take(1, now.mono)
-            || !seat
-                .bytes
-                .take(packet.payload.len() + PACKET_OVERHEAD, now.mono)
-        {
+        if !seat.allowance.take(packet.payload.len(), now.mono) {
             return;
         }
         let level = packet.header.ext_vals.audio_level;
