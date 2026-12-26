@@ -59,7 +59,7 @@ try {
   if (checkout) {
     const serein = fileURLToPath(new URL("./check-serein.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [serein, checkout, ...saved, ...options], {stdio: "inherit"});
-    assert.equal(result.status, 0, "Serein could not decode the gateway's answers");
+    assert.equal(result.status, 0, "Serein did not build, or could not decode the gateway's answers");
   } else {
     console.log("Serein was not checked. Pass a clean checkout to include it.");
   }

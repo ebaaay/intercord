@@ -32,7 +32,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      RUSTUP_TOOLCHAIN: '1.96.0'
+      # The version in Serein's own rust-toolchain.toml. It does not build with older ones.
+      RUSTUP_TOOLCHAIN: '1.100.1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

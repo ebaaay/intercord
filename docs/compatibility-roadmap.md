@@ -102,7 +102,7 @@ node tools/check-serein.mjs /path/to/clean/Serein "$page"
 rm "$page"
 ```
 
-The [checker](../tools/check-serein.mjs) requires Git, Node, Cargo, a linker and the clean revision linked above. The first run permits Cargo dependency downloads. Subsequent runs default to offline mode. The [Rust check](../tools/check-serein.rs) deserializes the page using Serein's own `MessageDto`, converts each row into its model and verifies IDs, content, edits and reply metadata. No Discord credentials are needed. Keep real history files out of source control.
+The [checker](../tools/check-serein.mjs) requires Git, Node, a linker, the clean revision linked above and Cargo from the Rust version in its `rust-toolchain.toml`. The first run permits Cargo dependency downloads. Subsequent runs default to offline mode. The [Rust check](../tools/check-serein.rs) deserializes the page using Serein's own `MessageDto`, converts each row into its model and verifies IDs, content, edits and reply metadata. No Discord credentials are needed. Keep real history files out of source control.
 
 The first lab run compared both history endpoints across all 12 channels. Serein decoded a four-message sample with an edited reply and a deleted parent. Vesktop displayed the updated history. Desktop and web builds compiled, with live client verification limited to Vesktop.
 

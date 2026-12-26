@@ -1,5 +1,5 @@
 // node tools/check-serein.mjs <clean Serein checkout> <UTF-8 history.json or guild.json>... [--fetch]
-// Requires Git, Cargo and a Rust linker. Allow Cargo to download dependencies
+// Requires Git, a Rust linker and Cargo from the Rust version in Serein's rust-toolchain.toml. Allow Cargo to download dependencies
 // with --fetch on the first run. Subsequent checks run offline by default.
 import {execFileSync, spawnSync} from "node:child_process";
 import {copyFileSync, mkdtempSync, rmSync, writeFileSync} from "node:fs";
