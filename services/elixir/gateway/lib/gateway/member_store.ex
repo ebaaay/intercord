@@ -11,14 +11,15 @@ defmodule Intercord.Gateway.MemberStore do
   @max_reply 1_048_576
   @max_attachment_request 12 * 1024 * 1024
   @max_attachment_reply 12 * 1024 * 1024
+  # The longest slowmode, six hours.
+  @max_wait 21_600_000
   @unavailable {:error, 503}
   @errors %{
     "unauthorized" => 401,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
-    "invalid" => 422,
-    "rate_limited" => 429
+    "invalid" => 422
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
@@ -26,7 +27,8 @@ defmodule Intercord.Gateway.MemberStore do
   @doc """
   Send one command. `{:error, :not_sent}` means the worker never received it,
   so nothing can have changed. `{:error, 503}` means the outcome is unknown.
-  Clients see both as 503.
+  Clients see both as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}` is a
+  429 whose wait is known.
   """
   def request(command) do
     max_request = request_limit(command)
@@ -40,6 +42,7 @@ defmodule Intercord.Gateway.MemberStore do
 
       case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 500) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
+        %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         _ -> @unavailable
@@ -52,6 +55,13 @@ defmodule Intercord.Gateway.MemberStore do
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> @unavailable
   end
+
+  # A worker from before waits names only the error.
+  defp rate_limit(%{"retryAfterMs" => wait, "slowmode" => slowmode})
+       when is_integer(wait) and wait in 1..@max_wait and is_boolean(slowmode),
+       do: {:rate_limited, wait, slowmode}
+
+  defp rate_limit(_), do: 429
 
   @impl true
   def init(config) do

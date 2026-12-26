@@ -291,6 +291,21 @@ impl Fixture {
                 "mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
             ),
         );
+
+        // Reads the profiler, which the worker's account must not.
+        let watcher = random();
+        client(&self.setup)
+            .database("intercord")
+            .run_command(doc! {"createUser":"watcher","pwd":&watcher,
+            "roles":[{"db":"intercord","role":"dbAdmin"}]})
+            .run()
+            .checked();
+        secret(
+            &self.dir.join("watcher"),
+            &format!(
+                "mongodb://watcher:{watcher}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
+            ),
+        );
     }
 
     /// Run `intercord-mongo --init` for one more community.
@@ -354,6 +369,22 @@ impl Fixture {
 
     pub fn admin(&self) -> Database {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
+    }
+
+    /// The reads of one collection that `work` causes, as MongoDB's profiler
+    /// records them.
+    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+        let db =
+            client(&fs::read_to_string(self.dir.join("watcher")).unwrap()).database("intercord");
+        db.run_command(doc! {"profile": 2}).run().checked();
+        work();
+        db.run_command(doc! {"profile": 0}).run().checked();
+        db.collection::<Document>("system.profile")
+            .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
     }
 
     /// Rename a collection, which keeps its rows and indexes.

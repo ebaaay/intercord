@@ -24,7 +24,11 @@ defmodule Intercord.Gateway.MemberGateway do
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
-    6. Put tests in `test/member/<name>_test.exs`, with a denied case.
+       Add the module to the `alias` list above it. Keep the routes below the
+       community path: apart from discovery, `feature/1` sends every other path
+       to `Messages`.
+    6. Put tests in `test/member/<name>_test.exs`, with a denied case. Add the
+       routes to `@routes` in `test/member_community_test.exs`.
 
   Checks that several features need are in `member/fields.ex`.
   """
@@ -100,6 +104,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
           {:ok, data} ->
             json(conn, data)
+
+          {:error, {:rate_limited, wait, slowmode}} ->
+            # The header has whole seconds, so round up. Never invite a client
+            # back too early.
+            conn
+            |> put_resp_header("retry-after", Integer.to_string(div(wait + 999, 1000)))
+            |> put_status(429)
+            |> json(%{
+              error: Plug.Conn.Status.reason_phrase(429),
+              retryAfterMs: wait,
+              reason: if(slowmode, do: "slowmode", else: "burst")
+            })
 
           {:error, code} ->
             code = normalize_error_code(code)
@@ -180,6 +196,10 @@ defmodule Intercord.Gateway.MemberGateway do
         authority_changed(config, data)
 
       {:error, code} = refused when code in @refusals ->
+        refused
+
+      # Also a refusal: the worker stored nothing and says when to try again.
+      {:error, {:rate_limited, _, _}} = refused ->
         refused
 
       unclear ->

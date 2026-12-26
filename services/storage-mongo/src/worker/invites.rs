@@ -5,6 +5,7 @@
 //! the list cannot show it again and a copy of the database lets nobody in.
 use super::{
     access::{Access, Policy},
+    chat::RateLimit,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     pairwise, rows,
@@ -386,19 +387,27 @@ impl MemberCommand for InviteCreate {
         recent.insert("actor", &actor.member);
         recent.insert("event", CREATED);
         recent.insert("createdAt", doc! { "$gt": at(now - RECENT_MS) });
-        let recent = store
-            .db
-            .collection::<Document>("audit")
-            .count_documents(recent)
-            .limit(MAX_RECENT)
-            .session(&mut *ctx.session)
-            .run()?;
+        let tenth = store.nth_newest(ctx.session, "audit", recent, MAX_RECENT - 1)?;
         let own = live
             .iter()
-            .filter(|invite| invite.inviter.as_ref() == Some(&actor.member))
-            .count();
-        if live.len() >= MAX_LIVE || own >= MAX_LIVE_PER_MEMBER || recent >= MAX_RECENT {
-            return Ok(Err(Failure::RateLimited));
+            .filter(|invite| invite.inviter.as_ref() == Some(&actor.member));
+        // How long until the same request would pass, if nothing else changes.
+        // A place among the working invites is free when the next one expires.
+        let next_expiry = |invites: &mut dyn Iterator<Item = &Stored>| {
+            invites.map(|invite| invite.expires - now).min()
+        };
+        let mut waits = vec![tenth.map(|at| at.timestamp_millis() + RECENT_MS - now)];
+        if live.len() >= MAX_LIVE {
+            waits.push(next_expiry(&mut live.iter()));
+        }
+        if own.clone().count() >= MAX_LIVE_PER_MEMBER {
+            waits.push(next_expiry(&mut own.clone()));
+        }
+        if let Some(wait) = waits.into_iter().flatten().max() {
+            return Ok(Err(Failure::RateLimited(RateLimit {
+                wait_ms: wait.max(1),
+                slowmode: false,
+            })));
         }
 
         // Role changes, kicks and other new invites write the same row, so

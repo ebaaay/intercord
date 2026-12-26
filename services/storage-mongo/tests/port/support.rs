@@ -48,6 +48,7 @@ impl Port {
                 == json!({
                     "ok":true,"origin":ORIGIN,"communityId":COMMUNITY,"direct":true,
                     "historyPagination":1, "invites":1, "messageAttachments":1,
+                    "forumPagination":1,
                     "attachmentLimits":{"version":1,"maxFileBytes":max_file_bytes,"maxFilesPerMessage":max_files}
                 })
         );
@@ -86,8 +87,28 @@ impl Port {
     }
 
     pub fn reject(&mut self, request: Value, expected: &str) {
+        if expected == "rate_limited" {
+            self.limited(request);
+            return;
+        }
         assert!(self.send(request) == json!({"ok":false,"error":expected}));
     }
+
+    /// The wait in milliseconds of a refused write, and whether slowmode is
+    /// the reason.
+    pub fn limited(&mut self, request: Value) -> (i64, bool) {
+        let reply = self.send(request);
+        rate_limited(&reply).unwrap_or_else(|| panic!("not a refused write: {reply}"))
+    }
+}
+
+/// The wait and reason, if this is exactly the reply to a refused write.
+pub fn rate_limited(reply: &Value) -> Option<(i64, bool)> {
+    let wait = reply["retryAfterMs"].as_i64()?;
+    let slowmode = reply["slowmode"].as_bool()?;
+    let expected = json!({"ok":false,"error":"rate_limited","retryAfterMs":wait,
+        "slowmode":slowmode});
+    ((1..=21_600_000).contains(&wait) && *reply == expected).then_some((wait, slowmode))
 }
 
 impl Drop for Port {
@@ -282,6 +303,14 @@ pub fn forum_list_archived(
 
 pub fn forum_thread(seed: &str, thread: &str) -> Value {
     json!({"op":"forum_thread","session":hash(seed),"thread":thread})
+}
+
+pub fn forum_thread_page(seed: &str, thread: &str, before: Option<i64>) -> Value {
+    let mut body = json!({"op":"forum_thread_page","session":hash(seed),"thread":thread});
+    if let Some(before) = before {
+        body["before"] = json!(before);
+    }
+    body
 }
 
 pub fn forum_reply(seed: &str, thread: &str, nonce: &str, content: &str) -> Value {

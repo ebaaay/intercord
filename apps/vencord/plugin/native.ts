@@ -9,9 +9,12 @@ import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
 import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
-import { noMemberRoute } from "./memberRoute";
+import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
+import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
+import { reportLimit } from "./rateLimit";
+import { signInOrigin } from "./signInOrigin";
 import { record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 
@@ -49,9 +52,9 @@ function connect(address: string): Connection {
 }
 
 const chat = createChat(connect);
-// Decided once, when the module loads. An ordinary build does not contain the
-// lab's route.
-const route = lab ? noMemberRoute : identityLab?.route ?? noMemberRoute;
+// Decided once, when the module loads. A lab build never reaches the public
+// route, and an ordinary build does not contain the lab's route.
+const route = lab ? noMemberRoute : identityLab ? identityLab.route : createMemberRoute(signInOrigin, pairingBrowser);
 const membership = createDesktopMembership({ anonymous: chat, connect, ...route });
 
 type Event = { sender: Sender; };
@@ -313,7 +316,7 @@ export async function send(event: Event, address: string, origin: string, id: st
     replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
     if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
-    return client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds);
+    return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
 }
 
 export async function forumList(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, options?: unknown) {
@@ -323,25 +326,25 @@ export async function forumList(event: Event, address: string, origin: string, i
     return client(event, visit, address).forumList(address, origin, id, channelId, options);
 }
 
-export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string) {
+export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string, cursor?: unknown) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum thread request");
     }
-    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId);
+    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor);
 }
 
 export async function forumPost(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum post request");
     }
-    return client(event, visit, address).forumPost(address, origin, id, channelId, input);
+    return reportLimit(client(event, visit, address).forumPost(address, origin, id, channelId, input));
 }
 
 export async function forumReply(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown, visit?: string) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum reply request");
     }
-    return client(event, visit, address).forumReply(address, origin, id, channelId, threadId, input);
+    return reportLimit(client(event, visit, address).forumReply(address, origin, id, channelId, threadId, input));
 }
 
 export async function forumUpdate(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, input: unknown, visit?: string) {

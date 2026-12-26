@@ -422,7 +422,9 @@ fn invites_are_limited_per_member_and_over_time() {
     };
     for number in 0..20 {
         if number == 10 {
-            port.reject(create("owner", "x", 1, "too-fast"), "rate_limited");
+            // The wait ends when the first of the ten is ten minutes old.
+            let (wait, slowmode) = port.limited(create("owner", "x", 1, "too-fast"));
+            assert!((500_000..=600_000).contains(&wait) && !slowmode, "{wait}");
             // Another member has their own allowance.
             made(&mut port, "inviter", "theirs", 1, "theirs");
             age(600_001);
@@ -436,7 +438,12 @@ fn invites_are_limited_per_member_and_over_time() {
         );
     }
     age(600_001);
-    port.reject(create("owner", "x", 1, "too-many"), "rate_limited");
+    // A place is free when the first invite expires, after an hour.
+    let (wait, slowmode) = port.limited(create("owner", "x", 1, "too-many"));
+    assert!(
+        (3_500_000..=3_600_000).contains(&wait) && !slowmode,
+        "{wait}"
+    );
     // An exact retry is not a new invite.
     assert_eq!(port.send(create("owner", "c0", 1, "r0"))["retry"], true);
     let live = port.send(list("owner"));

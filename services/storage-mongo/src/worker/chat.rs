@@ -15,6 +15,36 @@ const PAGE: i64 = 50;
 const BURST_WRITES: u64 = 10;
 const BURST_MS: i64 = 10_000;
 
+/// Why a write was refused, and how long until the same write would pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RateLimit {
+    pub(super) wait_ms: i64,
+    pub(super) slowmode: bool,
+}
+
+/// `burst` is the time of the tenth newest write in the burst window, and
+/// `last` of the newest write under slowmode. The longer wait counts. A write
+/// stamped ahead of this clock never makes a wait longer than its limit, so the
+/// wait can then be too short, and the next refusal names the rest.
+fn rate_limit(
+    burst: Option<i64>,
+    last: Option<i64>,
+    slowmode_seconds: u32,
+    now: i64,
+) -> Option<RateLimit> {
+    let wait = |at: Option<i64>, length: i64| {
+        at.map_or(0, |at| at.saturating_add(length).saturating_sub(now))
+            .clamp(0, length)
+    };
+    let burst = wait(burst, BURST_MS);
+    let slowmode = wait(last, i64::from(slowmode_seconds) * 1_000);
+    let wait_ms = burst.max(slowmode);
+    (wait_ms > 0).then_some(RateLimit {
+        wait_ms,
+        slowmode: slowmode >= burst,
+    })
+}
+
 pub(super) fn valid_content(s: &str) -> bool {
     !s.trim().is_empty()
         && s.chars().count() <= 2000
@@ -415,11 +445,11 @@ impl Store<'_> {
         }))
     }
 
-    /// Whether one more write now would break the burst limit or slowmode.
-    /// `written` selects one member's accepted writes in one channel, each
-    /// with a BSON `createdAt`. Both limits are read from those durable rows
-    /// in the caller's transaction, which must also advance the scope counter
-    /// so that concurrent writes conflict and check again.
+    /// The limit that one more write now would break, if any. `written` selects
+    /// one member's accepted writes in one channel, each with a BSON
+    /// `createdAt`. Both limits are read from those durable rows in the caller's
+    /// transaction, which must also advance the scope counter so that
+    /// concurrent writes conflict and check again.
     pub(super) fn write_limited(
         &self,
         session: &mut ClientSession,
@@ -427,37 +457,48 @@ impl Store<'_> {
         written: &Document,
         slowmode_seconds: u32,
         now: DateTime,
-    ) -> MongoResult<bool> {
-        let rows = self.db.collection::<Document>(collection);
+    ) -> MongoResult<Option<RateLimit>> {
+        // The burst limit ends when the tenth newest write is old enough.
         let mut recent = written.clone();
         recent.insert(
             "createdAt",
             doc! {"$gt":DateTime::from_millis(now.timestamp_millis() - BURST_MS)},
         );
-        if rows
-            .count_documents(recent)
-            .limit(BURST_WRITES)
-            .session(&mut *session)
-            .run()?
-            >= BURST_WRITES
-        {
-            return Ok(true);
-        }
-        if slowmode_seconds == 0 {
-            return Ok(false);
-        }
-        let mut cursor = rows
-            .find(written.clone())
+        let burst = self.nth_newest(session, collection, recent, BURST_WRITES - 1)?;
+        let last = if slowmode_seconds == 0 {
+            None
+        } else {
+            self.nth_newest(session, collection, written.clone(), 0)?
+        };
+        Ok(rate_limit(
+            burst.map(|at| at.timestamp_millis()),
+            last.map(|at| at.timestamp_millis()),
+            slowmode_seconds,
+            now.timestamp_millis(),
+        ))
+    }
+
+    pub(super) fn nth_newest(
+        &self,
+        session: &mut ClientSession,
+        collection: &str,
+        filter: Document,
+        skip: u64,
+    ) -> MongoResult<Option<DateTime>> {
+        let mut cursor = self
+            .db
+            .collection::<Document>(collection)
+            .find(filter)
             .sort(doc! {"createdAt": -1})
+            .skip(skip)
             .limit(1)
             .session(&mut *session)
             .run()?;
         let Some(row) = cursor.next(session) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let row = row?;
-        let at = row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        Ok(now.timestamp_millis() - at.timestamp_millis() < i64::from(slowmode_seconds) * 1_000)
+        let at = *row?.get_datetime("createdAt").map_err(|_| corrupt())?;
+        Ok(Some(at))
     }
 
     pub(super) fn post(
@@ -521,8 +562,10 @@ impl Store<'_> {
         written.insert("_id.channel", channel);
         written.insert("author", author);
         let slowmode_seconds = if bypass_slowmode { 0 } else { slowmode_seconds };
-        if self.write_limited(session, "messages", &written, slowmode_seconds, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) =
+            self.write_limited(session, "messages", &written, slowmode_seconds, now)?
+        {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
         let seq = self
@@ -560,6 +603,36 @@ impl Store<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {
+        let limit = |wait_ms, slowmode| Some(RateLimit { wait_ms, slowmode });
+        let now = 1_000_000;
+        assert_eq!(rate_limit(None, None, 5, now), None);
+        assert_eq!(rate_limit(Some(now - 9_999), None, 0, now), limit(1, false));
+        assert_eq!(rate_limit(Some(now - 10_000), None, 0, now), None);
+        assert_eq!(rate_limit(None, Some(now - 4_999), 5, now), limit(1, true));
+        assert_eq!(rate_limit(None, Some(now - 5_000), 5, now), None);
+        // The longer of the two is the one that has to end.
+        assert_eq!(
+            rate_limit(Some(now - 1_000), Some(now), 5, now),
+            limit(9_000, false)
+        );
+        assert_eq!(
+            rate_limit(Some(now - 9_000), Some(now), 5, now),
+            limit(5_000, true)
+        );
+        // Rows from a clock that ran ahead.
+        assert_eq!(
+            rate_limit(Some(i64::MAX), None, 0, now),
+            limit(10_000, false)
+        );
+        assert_eq!(
+            rate_limit(None, Some(now + 99_000), 21_600, now),
+            limit(21_600_000, true)
+        );
+    }
+
     #[test]
     fn content_limit_counts_scalars_and_timestamp_includes_milliseconds() {
         assert!(valid_content(&"🟩".repeat(2000)));
