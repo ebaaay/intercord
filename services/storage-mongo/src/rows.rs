@@ -415,6 +415,15 @@ pub(super) fn key(scope: Scope) -> Document {
     doc! { "origin": scope.origin, "community": scope.community_id }
 }
 
+/// Every key of this community, as a range over the index on `_id`. MaxKey
+/// sorts after every other value.
+pub(super) fn scope_range(scope: Scope) -> Document {
+    let first = key(scope);
+    let mut last = first.clone();
+    last.insert("", Bson::MaxKey);
+    doc! { "$gte": first, "$lt": last }
+}
+
 pub(super) fn member_key(member: Member) -> Document {
     let mut id = key(member.scope);
     id.insert("member", member.id);

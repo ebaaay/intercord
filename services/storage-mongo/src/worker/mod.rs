@@ -34,7 +34,7 @@ pub use dispatch::{commands, Command};
 use dispatch::{Feature, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
-pub use upgrade::run_upgrade;
+pub use upgrade::{run_upgrade, Mismatch};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -141,15 +141,41 @@ const FEATURES: &[Feature] = &[
     voice::FEATURE,
 ];
 
+/// How `run_port` ended.
+pub enum Ended {
+    Done,
+    Failed,
+    /// The community and this version do not match. The gateway recognizes the
+    /// exit code, so that it can tell the operator.
+    Mismatch(Mismatch),
+}
+
 /// Entry point for the gateway's local subprocess, never a network listener.
-/// Returning false is fatal. Startup and --check never create missing data.
-pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
+/// Startup and --check never create missing data.
+pub fn run_port(
+    check: bool,
+    input: impl io::Read,
+    output: impl io::Write,
+    mut errors: impl io::Write,
+) -> Ended {
     configured(|host| {
         let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
-        worker.ready()
-            && (check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok())
+        if !worker.ready() {
+            return match worker.upgrade_mismatch() {
+                Some(mismatch) => {
+                    let _ = writeln!(errors, "{mismatch}");
+                    Ended::Mismatch(mismatch)
+                }
+                None => Ended::Failed,
+            };
+        }
+        if check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok() {
+            Ended::Done
+        } else {
+            Ended::Failed
+        }
     })
-    .unwrap_or(false)
+    .unwrap_or(Ended::Failed)
 }
 
 /// The operator's configuration. `--init`, `--owner-invite` and

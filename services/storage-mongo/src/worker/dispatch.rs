@@ -13,6 +13,7 @@ use super::{
     ownership::TransferReceipt,
     schema::Collection,
     session::{establish, Admit, Grant, Grants},
+    upgrade::Mismatch,
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
@@ -73,6 +74,26 @@ pub(super) trait MemberCommand: Request {
 
     fn policy(input: &Self::Input) -> Self::Policy;
 
+    /// Whether the command also has work outside the database that would make
+    /// its transaction long, such as writing a file.
+    const HAS_SLOW_PART: bool = false;
+
+    /// Whether this request needs that work. Asked in a transaction of its own,
+    /// after the session and the policy have passed.
+    fn needs_slow_part(
+        _: &Self::Input,
+        _: &mut Context<'_>,
+        _: <Self::Policy as Policy>::Granted,
+    ) -> MongoResult<bool> {
+        Ok(false)
+    }
+
+    /// Runs once, between that transaction and the command's own. Everything is
+    /// checked again after it, so it must be harmless if `run` then refuses.
+    fn slow_part(_: &Self::Input, _: Option<&AttachmentObjects>) -> Result<(), Failure> {
+        Ok(())
+    }
+
     /// Runs once the session and the policy have passed. The driver may run it
     /// again, so anything outside the database belongs in `ctx.after`.
     fn run(
@@ -110,7 +131,15 @@ pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
 pub(super) const fn member<C: MemberCommand>() -> Command {
     command::<C>(<C::Policy as Policy>::ACCESS, |worker, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
-        let (reply, after) = worker.authorized::<C>(session, &input)?;
+        if C::HAS_SLOW_PART {
+            let (needed, _) = worker.authorized::<C>(session, &input, |input, ctx, granted| {
+                Ok(Ok(Value::Bool(C::needs_slow_part(input, ctx, granted)?)))
+            })?;
+            if needed == Value::Bool(true) {
+                C::slow_part(&input, worker.attachment_objects.as_ref())?;
+            }
+        }
+        let (reply, after) = worker.authorized::<C>(session, &input, C::run)?;
         worker.finish(session, after);
         Ok(reply)
     })
@@ -215,6 +244,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    pub(super) fn upgrade_mismatch(&self) -> Option<Mismatch> {
+        self.store.upgrade_mismatch()
+    }
+
     pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         (command.ok_or(Failure::Invalid)?.run)(self, body)
@@ -224,6 +257,7 @@ impl Worker<'_> {
         &self,
         session: Digest,
         input: &C::Input,
+        run: impl Fn(&C::Input, &mut Context<'_>, <C::Policy as Policy>::Granted) -> MongoResult<Reply>,
     ) -> Result<(Value, After), Failure> {
         let grant = self.grants.get(&session.0).ok_or(Failure::Unauthorized)?;
         let member = Member {
@@ -264,7 +298,7 @@ impl Worker<'_> {
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
-                Ok(granted) => C::run(input, &mut ctx, granted),
+                Ok(granted) => run(input, &mut ctx, granted),
                 Err(refusal) => Ok(Err(refusal)),
             });
             let after = ctx.after;

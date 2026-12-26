@@ -2,8 +2,6 @@
 //! and uploads that race with a kick or a role change.
 use super::*;
 use std::{
-    io::Write,
-    process::{Child, ChildStdin, Command},
     thread,
     time::{Duration, Instant},
 };
@@ -276,10 +274,13 @@ fn unposted_files_belong_to_their_uploader() {
 fn private_channel(kind: &str, denied: u64) -> Value {
     let mut files = json!({"id":"files","name":"files","type":kind,"parentId":"private",
         "position":2,"topic":null,"slowmode":0,"permissionsMode":"category"});
-    if kind == "forum" {
-        files["forum"] = json!({"guidelines":"Read first",
-            "tags":forum_tags(&[("bug", "Bug", false, false)])});
-    }
+    // Without this field a channel keeps its old forum settings.
+    files["forum"] = if kind == "forum" {
+        json!({"guidelines":"Read first",
+            "tags":forum_tags(&[("bug", "Bug", false, false)])})
+    } else {
+        Value::Null
+    };
     json!([
         {"id":"general","name":"general","type":"text","parentId":null,
          "position":0,"topic":null,"slowmode":0,"overwrites":[]},
@@ -446,115 +447,22 @@ fn an_upload_does_not_tell_whether_others_have_the_file() {
     );
 }
 
-/// Stops and resumes a worker. The shell's built-in `kill` starts no process,
-/// so the signal arrives while the worker is still busy with the file.
-struct Signals {
-    shell: Child,
-    input: ChildStdin,
-}
-
-impl Signals {
-    fn new() -> Self {
-        let mut shell = Command::new("/bin/sh")
-            .stdin(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let input = shell.stdin.take().unwrap();
-        Self { shell, input }
-    }
-
-    fn send(&mut self, name: &str, pid: u32) {
-        writeln!(self.input, "kill -{name} {pid}").unwrap();
-        self.input.flush().unwrap();
-    }
-
-    fn stop(&mut self, pid: u32) {
-        self.send("STOP", pid);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !fs::read_to_string(format!("/proc/{pid}/stat"))
-            .unwrap()
-            .contains(") T ")
-        {
-            assert!(Instant::now() < deadline, "the worker did not stop");
-        }
-    }
-}
-
-impl Drop for Signals {
-    fn drop(&mut self) {
-        let _ = self.shell.kill();
-        let _ = self.shell.wait();
-    }
-}
-
-/// Send an upload, stop the worker while it handles the file, which is after it
-/// read the permissions and before it writes to the database, then make
-/// `change`. Returns nothing if the worker was too quick to stop there.
-fn interrupted(
-    signals: &mut Signals,
-    worker: &mut Port,
-    request: Value,
-    busy: impl Fn(u32) -> bool,
-    change: impl FnOnce(),
-) -> Option<Value> {
-    let pid = worker.0.id();
-    thread::scope(|scope| {
-        let reply = scope.spawn(|| worker.send(request));
-        while !reply.is_finished() {
-            if !busy(pid) {
-                continue;
-            }
-            signals.stop(pid);
-            let caught = busy(pid);
-            if caught {
-                change();
-            }
-            signals.send("CONT", pid);
-            let reply = reply.join().unwrap();
-            return caught.then_some(reply);
-        }
-        None
-    })
-}
-
+/// The kick or role change commits after the upload has checked the member and
+/// the permission, and before it writes. Only the shared fence stops it then.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn long_uploads_cannot_outlive_a_kick_or_role_change() {
+fn uploads_cannot_outlive_a_kick_or_role_change() {
     let fixture = Fixture::create();
     let db = fixture.database();
-    let owner = member('a');
     let mut one = Port::start(&fixture);
     let mut two = Port::start(&fixture);
-    let mut signals = Signals::new();
-    join(&mut one, &owner, "owner");
-    let objects = fixture.dir.join("objects");
-    // A new file is written to a staging name first.
-    let writing = |_| {
-        fs::read_dir(&objects)
-            .unwrap()
-            .flatten()
-            .any(|entry| entry.file_name().to_string_lossy().starts_with(".upload-"))
-    };
-    // The repair of a missing receipt reads the stored file.
-    let reading = |pid| {
-        fs::read_dir(format!("/proc/{pid}/fd"))
-            .unwrap()
-            .flatten()
-            .filter_map(|entry| fs::read_link(entry.path()).ok())
-            .any(|path| path.starts_with(&objects) && path.extension().is_some())
-    };
-    let rows = |name: &str, author: &str| {
-        let field = if name == "attachments" {
-            "author"
-        } else {
-            "_id.member"
-        };
+    join(&mut one, &member('a'), "owner");
+    let rows = |name: &str, field: &str, author: &str| {
         db.collection::<Document>(name)
             .count_documents(doc! {field: author})
             .run()
             .checked()
     };
-
     let mut revision = 0;
     for (letter, repair, kicked) in [
         ('b', false, true),
@@ -566,55 +474,110 @@ fn long_uploads_cannot_outlive_a_kick_or_role_change() {
         let seed = format!("author-{letter}");
         join(&mut one, &id, &format!("join-{letter}"));
         resume(&mut two, &id, &seed);
-        let mut reply = None;
-        for attempt in 0..200_u8 {
-            // Other bytes each time, so that each new file is really written.
-            let mut bytes = vec![letter as u8; 8 * 1024 * 1024];
-            bytes[0] = if repair { 0 } else { attempt };
-            let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
-            let nonce = if repair { 0 } else { attempt };
-            let request = upload_to(&seed, "general", &format!("long-{nonce}"), &data);
-            if repair {
-                accepted(&mut two, request.clone());
-            }
+        let request = upload_to(&seed, "general", &test_nonce(), "aGVsbG8=");
+        if repair {
+            // The upload finds its file and only the receipt is missing.
+            accepted(&mut two, request.clone());
             db.collection::<Document>("attachment_nonces")
                 .delete_many(doc! {"_id.member": &id})
                 .run()
                 .checked();
-            if !repair {
-                db.collection::<Document>("attachments")
-                    .delete_many(doc! {"author": &id})
-                    .run()
-                    .checked();
-            }
-            let change = || {
-                let request = if kicked {
-                    kick("owner", &id, 1, &format!("kick-{letter}"))
-                } else {
-                    everyone("owner", revision, READ | SEND, json!([]))
-                };
-                accepted(&mut one, request);
-            };
-            reply = if repair {
-                interrupted(&mut signals, &mut two, request, reading, change)
-            } else {
-                interrupted(&mut signals, &mut two, request, writing, change)
-            };
-            if reply.is_some() {
-                break;
-            }
         }
+        let change = if kicked {
+            kick("owner", &id, 1, &test_nonce())
+        } else {
+            everyone("owner", revision, READ | SEND, json!([]))
+        };
+        // A repaired receipt starts with the fence, which is an update.
+        let first_write = if repair { "update" } else { "insert" };
+        let reply = fixture.during(
+            first_write,
+            || two.send(request),
+            || {
+                accepted(&mut one, change);
+            },
+        );
         let error = if kicked { "unauthorized" } else { "denied" };
-        let reply = reply.expect("the worker was never caught during an upload");
-        assert_eq!(reply["error"], error, "{letter}");
-        assert_eq!(rows("attachments", &id), u64::from(repair), "{letter}");
-        assert_eq!(rows("attachment_nonces", &id), 0, "{letter}");
-        if kicked {
-            // Departing changes the roles only for a member who has some.
-            continue;
+        assert_eq!(reply["error"], error, "{letter}: {reply}");
+        let stored = rows("attachments", "author", &id);
+        assert_eq!(stored, u64::from(repair), "{letter}");
+        assert_eq!(rows("attachment_nonces", "_id.member", &id), 0, "{letter}");
+        if !kicked {
+            let restored = everyone("owner", revision + 1, READ | SEND | ATTACH, json!([]));
+            accepted(&mut one, restored);
+            revision += 2;
         }
-        let restored = everyone("owner", revision + 1, READ | SEND | ATTACH, json!([]));
-        accepted(&mut one, restored);
-        revision += 2;
     }
+}
+
+/// The file is written before the transaction. Inside it, each of the other
+/// worker's writes would make the upload write its 8 MiB again.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_large_upload_finishes_beside_a_busy_worker() {
+    let fixture = Fixture::create();
+    let mut one = Port::start(&fixture);
+    let mut two = Port::start(&fixture);
+    join(&mut one, &member('a'), "owner");
+    join(&mut one, &member('b'), "author");
+    resume(&mut two, &member('b'), "author-2");
+    let objects = || fs::read_dir(fixture.dir.join("objects")).unwrap().count();
+
+    // Refused uploads never reach the directory.
+    accepted(&mut one, everyone("owner", 0, READ | SEND, json!([])));
+    let refused = upload_to("author-2", "general", &test_nonce(), "aGVsbG8=");
+    two.reject(refused, "denied");
+    assert_eq!(objects(), 0);
+    accepted(
+        &mut one,
+        everyone("owner", 1, READ | SEND | ATTACH, json!([])),
+    );
+
+    let data = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        vec![7_u8; 8 * 1024 * 1024],
+    );
+    let large = upload_to("author-2", "general", &test_nonce(), &data);
+    let started = Instant::now();
+    let (reply, small) = thread::scope(|scope| {
+        let large = scope.spawn(|| two.send(large));
+        let mut small = 0;
+        while !large.is_finished() {
+            // Small uploads take the same fence and have no rate limit.
+            accepted(
+                &mut one,
+                upload_to("author", "general", &test_nonce(), "aGVsbG8="),
+            );
+            small += 1;
+        }
+        (large.join().unwrap(), small)
+    });
+    let took = started.elapsed();
+    assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    // The gateway gives up after five seconds.
+    assert!(took < Duration::from_secs(5), "{took:?} beside {small}");
+    assert_eq!(objects(), 2);
+}
+
+/// Posting opens a file to the channel, so both must be saved or neither.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_failed_post_leaves_its_file_private() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, &member('a'), "owner");
+    join(&mut port, &member('b'), "reader");
+    let upload = upload_to("owner", "general", &test_nonce(), "aGVsbG8=");
+    let file = file_id(&accepted(&mut port, upload));
+    let request = post_with("owner", "general", &test_nonce(), &file);
+    // The receipt is the last write of a post.
+    fixture.fail_commands(
+        "alwaysOn",
+        doc! {"failCommands": ["insert"], "namespace": "intercord.nonces", "errorCode": 2},
+    );
+    port.reject(request.clone(), "unavailable");
+    fixture.fail_commands("off", doc! {});
+    port.reject(attachment_get("reader", &file), "denied");
+    assert_eq!(accepted(&mut port, request)["replay"], false);
+    accepted(&mut port, attachment_get("reader", &file));
 }

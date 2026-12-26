@@ -367,6 +367,39 @@ impl Fixture {
             .checked();
     }
 
+    /// Hold the next command of this name for a while, and run `meanwhile` once
+    /// `first` has reached it. Returns the result of `first`.
+    pub fn during<T: Send>(
+        &self,
+        command: &str,
+        first: impl FnOnce() -> T + Send,
+        meanwhile: impl FnOnce(),
+    ) -> T {
+        let admin = client(&self.faults).database("admin");
+        let set = admin
+            .run_command(doc! {
+                "configureFailPoint": "failCommand", "mode": {"times": 1},
+                "data": {"failCommands": [command], "blockConnection": true, "blockTimeMS": 3_000}
+            })
+            .run()
+            .checked();
+        let entered = match set.get("count") {
+            Some(Bson::Int64(count)) => *count,
+            Some(Bson::Int32(count)) => i64::from(*count),
+            _ => 0,
+        };
+        thread::scope(|scope| {
+            let running = scope.spawn(first);
+            admin
+                .run_command(doc! {"waitForFailPoint": "failCommand",
+                "timesEntered": entered + 1, "maxTimeMS": 20_000})
+                .run()
+                .checked();
+            meanwhile();
+            running.join().unwrap()
+        })
+    }
+
     pub fn admin(&self) -> Database {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
     }

@@ -23,7 +23,11 @@ pub fn command(host: &Fixture) -> Command {
 pub fn check(host: &Fixture, expected: bool) {
     let output = command(host).arg("--check").output().unwrap();
     assert_eq!(output.status.success(), expected);
-    assert!(output.stderr.is_empty() && output.stdout.is_empty());
+    assert!(output.stdout.is_empty());
+    // The one thing it explains is an upgrade that is missing or too new.
+    let explained = matches!(output.status.code(), Some(3 | 4));
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(errors.lines().count(), usize::from(explained), "{errors}");
 }
 
 impl Port {

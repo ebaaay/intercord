@@ -1,7 +1,9 @@
 //! The attachment commands. `attachment.rs` holds the rules and storage.
 use super::{
     access::{Access, Policy},
-    attachment, corrupt,
+    attachment,
+    attachment_objects::AttachmentObjects,
+    corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::collection,
     wire::{request, Digest},
@@ -113,6 +115,23 @@ impl MemberCommand for AttachmentUpload {
             scoped: self.scoped,
         })?;
         Ok((self.session, upload))
+    }
+
+    const HAS_SLOW_PART: bool = true;
+
+    fn needs_slow_part(
+        input: &attachment::Upload,
+        ctx: &mut Context<'_>,
+        (): (),
+    ) -> MongoResult<bool> {
+        attachment::is_new_object(ctx, input)
+    }
+
+    fn slow_part(
+        input: &attachment::Upload,
+        objects: Option<&AttachmentObjects>,
+    ) -> Result<(), Failure> {
+        attachment::write(input, objects)
     }
 
     fn policy(input: &attachment::Upload) -> UploadChannel {

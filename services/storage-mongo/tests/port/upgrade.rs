@@ -6,14 +6,40 @@ use super::*;
 
 const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
 
-fn upgrade(host: &Fixture, expected: bool) {
+/// Runs the command. Returns whether it worked and what it printed as an error.
+fn run(host: &Fixture) -> (bool, String) {
     let output = command(host).arg("--upgrade").output().unwrap();
-    assert_eq!(output.status.success(), expected);
-    // One stream has a short answer. Neither may repeat the credentials.
-    assert_eq!(output.stdout.is_empty(), !expected);
-    assert_eq!(output.stderr.is_empty(), expected);
-    for text in [output.stdout, output.stderr] {
-        assert!(!String::from_utf8(text).unwrap().contains("mongodb://"));
+    let [out, errors] = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
+    assert!(!out.contains("mongodb://") && !errors.contains("mongodb://"));
+    let worked = output.status.success();
+    assert_eq!(out.contains("The database is ready"), worked, "{out}");
+    (worked, errors)
+}
+
+fn upgrade(host: &Fixture) {
+    assert_eq!(run(host), (true, String::new()));
+}
+
+fn stopped(host: &Fixture, reason: &str) {
+    let (worked, errors) = run(host);
+    assert!(!worked && errors.contains(reason), "{errors}");
+}
+
+/// What `--check` answers and what the worker answers the gateway.
+fn mismatch(host: &Fixture, code: i32, reason: &str) {
+    let mut worker = command(host);
+    worker.stdin(Stdio::null());
+    let mut check = command(host);
+    check.arg("--check");
+    for mut cmd in [check, worker] {
+        let output = cmd.output().unwrap();
+        assert_eq!(output.status.code(), Some(code));
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            errors.contains(reason) && errors.lines().count() == 1,
+            "{errors}"
+        );
+        assert!(output.stdout.is_empty());
     }
 }
 
@@ -107,9 +133,10 @@ fn upgrade_grants_attach_files_once() {
     port.reject(json!({"op":"ping"}), "unavailable");
     accepted(&mut port, json!({"op":"roles","session":hash("owner")}));
     drop(port);
-    check(&fixture, false);
+    let command = "run `intercord-mongo --upgrade`";
+    mismatch(&fixture, 3, command);
     db.create_collection("upgrades").run().checked();
-    check(&fixture, false);
+    mismatch(&fixture, 3, command);
     let old = (vec![68608, 66560, SEND | ATTACH], vec![0, SEND, SEND]);
     assert_eq!(bits(&db, COMMUNITY), old);
 
@@ -118,7 +145,7 @@ fn upgrade_grants_attach_files_once() {
     refuse_mistakes(&fixture);
     assert_eq!(bits(&db, COMMUNITY), old);
     fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
-    upgrade(&fixture, true);
+    upgrade(&fixture);
     fixture.grant(None);
     check(&fixture, true);
     let new = (
@@ -136,26 +163,45 @@ fn upgrade_grants_attach_files_once() {
 
     // A second run changes nothing, not even after the owner took the
     // permission away.
-    upgrade(&fixture, true);
+    upgrade(&fixture);
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(2));
     let mut port = Port::start(&fixture);
     let mut again = proof(&owner, "owner-again", None);
     again["session"] = json!(hash("owner"));
     assert_eq!(port.send(again)["active"], true);
     assert_eq!(port.send(old_roles(2))["revision"], 3);
-    upgrade(&fixture, true);
+    upgrade(&fixture);
     assert_eq!(bits(&db, COMMUNITY), old);
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     let upgrades = db.collection::<Document>("upgrades");
     assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
     assert_counts(&db, &[("upgrades", 1)]);
 
-    // A malformed row is not a finished step.
+    // Later versions can add fields and steps that this one does not know.
+    let mut later = key();
+    later.insert("upgrade", "a-later-step");
+    let later = |oldest: i32| doc! {"_id":&later,"oldestWorker":oldest,"note":"new"};
     upgrades
-        .update_many(doc! {}, doc! {"$set":{"appliedAt":"now"}})
+        .update_many(doc! {}, doc! {"$set":{"note":"new"}})
+        .run()
+        .checked();
+    upgrades.insert_one(later(1)).run().checked();
+    check(&fixture, true);
+    upgrade(&fixture);
+    // One that needs a newer worker stops this one, also from upgrading.
+    upgrades
+        .replace_one(doc! {"_id.upgrade":"a-later-step"}, later(2))
+        .run()
+        .checked();
+    mismatch(&fixture, 4, "A newer version has upgraded this community");
+    stopped(&fixture, "A newer version has upgraded this community");
+    // A row that does not say it is not trusted either.
+    upgrades
+        .update_many(doc! {}, doc! {"$set":{"oldestWorker":"1"}})
         .run()
         .checked();
     check(&fixture, false);
+    stopped(&fixture, "a stored row that is not valid");
 
     // A step that cannot finish leaves no trace of itself.
     upgrades.delete_many(doc! {}).run().checked();
@@ -164,13 +210,35 @@ fn upgrade_grants_attach_files_once() {
         .update_one(doc! {"_id":key()}, doc! {"$set":{"unknown":1}})
         .run()
         .checked();
-    upgrade(&fixture, false);
+    stopped(&fixture, "a stored row that is not valid");
     assert_counts(&db, &[("upgrades", 0)]);
     roles
         .update_one(doc! {"_id":key()}, doc! {"$unset":{"unknown":1}})
         .run()
         .checked();
-    upgrade(&fixture, true);
+
+    // The grant and the row that records it are saved together. A grant on its
+    // own would be made again, after the owner has taken it away.
+    fixture.fail_commands(
+        "alwaysOn",
+        doc! {"failCommands": ["insert"], "namespace": "intercord.upgrades", "errorCode": 2},
+    );
+    stopped(&fixture, "a request failed");
+    fixture.fail_commands("off", doc! {});
+    assert_eq!(bits(&db, COMMUNITY), old);
+    assert_counts(&db, &[("upgrades", 0)]);
+
+    // An address of another community, which would otherwise look empty.
+    let mut elsewhere = super::command(&fixture);
+    elsewhere.arg("--upgrade").env(
+        "INTERCORD_COMMUNITY_ID",
+        "0194ad36-298f-7b7a-aee5-a860e50fef25",
+    );
+    let output = elsewhere.output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(errors.contains("no such community"), "{errors}");
+    upgrade(&fixture);
     assert_eq!(bits(&db, COMMUNITY), new);
 }
 
@@ -224,7 +292,7 @@ fn upgrade_gives_old_files_a_state() {
             .iter()
             .map(|file| {
                 let row = attachments
-                    .find_one(doc! {"_id.attachment":file})
+                    .find_one(doc! {"_id.attachment":file,"_id.community":COMMUNITY})
                     .run()
                     .checked()
                     .unwrap();
@@ -232,10 +300,30 @@ fn upgrade_gives_old_files_a_state() {
             })
             .collect::<Vec<_>>()
     };
+    // Files of another community in the same database are not its business.
+    let foreign = {
+        let mut id = doc! {"origin":ORIGIN,"community":OTHER};
+        id.insert("attachment", &files[0]);
+        doc! {"_id":id,"author":&author,"channel":"general","revoked":false}
+    };
+    attachments.insert_one(&foreign).run().checked();
     for _ in 0..2 {
-        upgrade(&fixture, true);
+        upgrade(&fixture);
         assert_eq!(states(), ["attached", "pending", "attached"]);
     }
+    let kept = attachments.find_one(doc! {"_id.community":OTHER}).run();
+    assert_eq!(kept.checked(), Some(foreign));
+    // An older worker, back for a while, posts a file without opening it.
+    attachments
+        .update_one(
+            doc! {"_id.attachment":&files[2],"_id.community":COMMUNITY},
+            doc! {"$set":{"state":"pending"}},
+        )
+        .run()
+        .checked();
+    port.reject(attachment_get("reader", &files[2]), "denied");
+    upgrade(&fixture);
+    accepted(&mut port, attachment_get("reader", &files[2]));
     accepted(&mut port, attachment_get("reader", &files[0]));
     port.reject(attachment_get("reader", &files[1]), "denied");
 
@@ -244,17 +332,17 @@ fn upgrade_gives_old_files_a_state() {
     id.insert("attachment", format!("att-{}", "d".repeat(64)));
     let erased = doc! {"_id":id,"revoked":true};
     attachments.insert_one(&erased).run().checked();
-    upgrade(&fixture, true);
+    upgrade(&fixture);
     let kept = attachments.find_one(doc! {"revoked":true}).run().checked();
     assert_eq!(kept, Some(erased));
 
     // A collection that an incomplete restore left out is not made anew. That
     // would drop every timeout and look healthy.
     fixture.rename("member_timeouts", "elsewhere");
-    upgrade(&fixture, false);
+    stopped(&fixture, "The collection member_timeouts is missing");
     check(&fixture, false);
     fixture.rename("elsewhere", "member_timeouts");
-    upgrade(&fixture, true);
+    upgrade(&fixture);
 
     // An unknown state is an error, not an open file.
     attachments

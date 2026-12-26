@@ -564,8 +564,8 @@ fn both_directories_agree_with_the_post_command() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "8192")]);
+    // Manage messages, which decides who may announce, and attach files.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);

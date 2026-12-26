@@ -6,7 +6,8 @@ mod rows;
 mod worker;
 
 pub use worker::{
-    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command,
+    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command, Ended,
+    Mismatch,
 };
 
 use intercord_storage::admission::{

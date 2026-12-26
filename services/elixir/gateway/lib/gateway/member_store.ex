@@ -5,6 +5,7 @@ defmodule Intercord.Gateway.MemberStore do
   """
 
   use GenServer
+  require Logger
 
   @timeout 5_000
   @max_request 262_144
@@ -15,6 +16,18 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
+  # The worker's exit codes when it and the community do not match. Only an
+  # operator can change that, so say what to do and look again less often.
+  @mismatches %{
+    3 =>
+      "This community needs an upgrade. Stop the gateway, take a backup, then run " <>
+        "`intercord-mongo --upgrade`.",
+    4 =>
+      "A newer version has upgraded this community, and this version cannot read it. " <>
+        "Run the newer version, or restore a backup from before that upgrade."
+  }
+  @retry 1_000
+  @mismatch_retry 60_000
   @unavailable {:error, 503}
   @errors %{
     "unauthorized" => 401,
@@ -69,7 +82,7 @@ defmodule Intercord.Gateway.MemberStore do
   def init(config) do
     Process.flag(:trap_exit, true)
     send(self(), :connect)
-    {:ok, Map.put(config, :port, nil)}
+    {:ok, Map.merge(config, %{port: nil, told: nil})}
   end
 
   @impl true
@@ -81,10 +94,14 @@ defmodule Intercord.Gateway.MemberStore do
       %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct} = ping
       when origin == state.origin and id == state.community and is_boolean(direct) ->
         case Map.fetch(ping, "historyPagination") do
-          :error -> {:noreply, %{state | port: port}}
-          {:ok, 1} -> {:noreply, %{state | port: port}}
+          :error -> {:noreply, %{state | port: port, told: nil}}
+          {:ok, 1} -> {:noreply, %{state | port: port, told: nil}}
           _ -> {:noreply, disconnect(%{state | port: port})}
         end
+
+      {:exited, code} when is_map_key(@mismatches, code) ->
+        if state.told != code, do: Logger.error(@mismatches[code])
+        {:noreply, disconnect(%{state | port: port, told: code}, @mismatch_retry)}
 
       _ ->
         {:noreply, disconnect(%{state | port: port})}
@@ -108,6 +125,7 @@ defmodule Intercord.Gateway.MemberStore do
     if state.port && remaining > 0 do
       case exchange(state.port, bytes, remaining, max_reply) do
         failed when failed in [nil, :not_sent] -> {:reply, failed, disconnect(state)}
+        {:exited, _} -> {:reply, nil, disconnect(state)}
         reply -> {:reply, reply, state}
       end
     else
@@ -134,6 +152,9 @@ defmodule Intercord.Gateway.MemberStore do
             {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> reply
             _ -> nil
           end
+
+        {^port, {:exit_status, code}} ->
+          {:exited, code}
 
         {^port, _} ->
           nil
@@ -166,9 +187,9 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(%{op: "directory"}), do: @max_directory_reply
   defp reply_limit(_), do: @max_reply
 
-  defp disconnect(state) do
+  defp disconnect(state, retry \\ @retry) do
     if state.port && Port.info(state.port), do: Port.close(state.port)
-    Process.send_after(self(), :connect, 1_000)
+    Process.send_after(self(), :connect, retry)
     %{state | port: nil}
   end
 end

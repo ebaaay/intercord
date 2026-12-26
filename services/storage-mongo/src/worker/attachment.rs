@@ -8,7 +8,10 @@ use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{borrow::Cow, cell::OnceCell};
+use std::{
+    borrow::Cow,
+    cell::{Cell, OnceCell},
+};
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
@@ -171,7 +174,7 @@ impl Store<'_> {
         let messages = self
             .db
             .collection::<Document>("messages")
-            .find(doc! {"_id": scope_range(self), "attachments": {"$exists": true}})
+            .find(doc! {"_id": super::rows::scope_range(self.scope), "attachments": {"$exists": true}})
             .projection(doc! {"author": 1, "attachments.id": 1})
             .run()?;
         for message in messages {
@@ -202,22 +205,13 @@ impl Store<'_> {
         }
         attachments
             .update_many(
-                doc! {"_id": scope_range(self), "revoked": false,
+                doc! {"_id": super::rows::scope_range(self.scope), "revoked": false,
                 "state": {"$exists": false}},
                 doc! {"$set": {"state": PENDING}},
             )
             .run()?;
         Ok(())
     }
-}
-
-/// Every key of this community, as a range over the index on `_id`. MaxKey
-/// sorts after every other value.
-fn scope_range(store: &Store<'_>) -> Document {
-    let first = super::rows::key(store.scope);
-    let mut last = first.clone();
-    last.insert("", Bson::MaxKey);
-    doc! {"$gte": first, "$lt": last}
 }
 
 /// A file without a state was stored by an older worker. Treat it as unused, so
@@ -238,20 +232,14 @@ fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     value
 }
 
-fn request_hash(
-    channel: &str,
-    filename: &str,
-    content_type: &str,
-    encoded: &str,
-    scoped: bool,
-) -> super::MongoResult<String> {
+fn request_hash(request: &UploadRequest) -> super::MongoResult<String> {
     let mut value = serde_json::json!({
-        "channel": channel,
-        "filename": filename,
-        "contentType": content_type,
-        "data": encoded,
+        "channel": request.channel,
+        "filename": request.filename,
+        "contentType": request.content_type,
+        "data": request.data,
     });
-    if scoped {
+    if request.scoped {
         value["scoped"] = json!(true);
     }
     Ok(hex::encode(Sha256::digest(
@@ -303,11 +291,15 @@ pub(super) fn channel_allows(
 pub(super) struct Upload {
     request: UploadRequest,
     file: OnceCell<Option<File>>,
+    /// Whether `write` has stored the bytes in the object directory.
+    written: Cell<bool>,
 }
 
 struct File {
     bytes: Vec<u8>,
     digest: String,
+    /// Of the whole request, to recognize an exact retry.
+    hash: String,
 }
 
 impl Upload {
@@ -323,6 +315,7 @@ impl Upload {
         Ok(Self {
             request,
             file: OnceCell::new(),
+            written: Cell::new(false),
         })
     }
 
@@ -335,8 +328,12 @@ impl Upload {
         self.file
             .get_or_init(|| {
                 let bytes = STANDARD.decode(self.request.data.as_bytes()).ok()?;
-                (1..=MAX_BYTES).contains(&bytes.len()).then(|| File {
+                if !(1..=MAX_BYTES).contains(&bytes.len()) {
+                    return None;
+                }
+                Some(File {
                     digest: hex::encode(Sha256::digest(&bytes)),
+                    hash: request_hash(&self.request).ok()?,
                     bytes,
                 })
             })
@@ -344,9 +341,53 @@ impl Upload {
     }
 }
 
+/// The file's own ID. It does not follow from the bytes alone, because that
+/// would tell whether somebody else has stored them.
+fn own_id(store: &Store<'_>, member: &str, nonce: &str, hash: &str) -> MongoResult<String> {
+    let scope = store.scope;
+    let upload = serde_json::to_vec(&(scope.origin, scope.community_id, member, nonce, hash))
+        .map_err(|_| corrupt())?;
+    Ok(format!("att-{}", hex::encode(Sha256::digest(upload))))
+}
+
+/// Whether this upload adds a file to the object directory.
+pub(super) fn is_new_object(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<bool> {
+    let Some(File { bytes, hash, .. }) = upload.file() else {
+        return Ok(false);
+    };
+    if ctx.attachment_objects.is_none() || bytes.len() > ctx.attachment_limits.max_file_bytes {
+        return Ok(false);
+    }
+    let (member, nonce) = (&ctx.actor.member, &upload.request.nonce);
+    let receipt = nonce_key(ctx.store, member, nonce);
+    let row = key(ctx.store, &own_id(ctx.store, member, nonce, hash)?);
+    Ok(ctx
+        .store
+        .read(ctx.session, "attachment_nonces", receipt)?
+        .is_none()
+        && ctx.store.read(ctx.session, "attachments", row)?.is_none())
+}
+
+/// Write the bytes before the transaction that stores the row. Inside it, every
+/// message in the community would make a long write start again.
+pub(super) fn write(upload: &Upload, objects: Option<&AttachmentObjects>) -> Result<(), Failure> {
+    if let (Some(file), Some(objects)) = (upload.file(), objects) {
+        objects
+            .put(&file.digest, &file.bytes)
+            .map_err(|_| Failure::Unavailable)?;
+        upload.written.set(true);
+    }
+    Ok(())
+}
+
 /// Store the file. The caller may post files in the channel.
 pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Reply> {
-    let Some(File { bytes, digest }) = upload.file() else {
+    let Some(File {
+        bytes,
+        digest,
+        hash,
+    }) = upload.file()
+    else {
         return Ok(Err(Failure::Invalid));
     };
     let UploadRequest {
@@ -358,14 +399,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         scoped,
     } = &upload.request;
     let grant = ctx.actor;
-    let hash = &request_hash(channel, filename, content_type, encoded, *scoped)?;
-    // An upload has its own identity even if another channel or member uses the
-    // same bytes. An ID made from the bytes alone would tell whether somebody
-    // else has stored them. The digest is still returned separately.
-    let scope = ctx.store.scope;
-    let own = serde_json::to_vec(&(scope.origin, scope.community_id, &grant.member, nonce, hash))
-        .map_err(|_| corrupt())?;
-    let mut id = format!("att-{}", hex::encode(Sha256::digest(own)));
+    let mut id = own_id(ctx.store, &grant.member, nonce, hash)?;
     let nonces = ctx.store.db.collection::<Document>("attachment_nonces");
     let nonce_id = nonce_key(ctx.store, &grant.member, nonce);
     let receipt = ctx
@@ -386,7 +420,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         }
     }
     // Every path that writes ends here. The shared fence makes a kick or a
-    // role change that commits during a long upload conflict with it, and the
+    // role change that commits during the upload conflict with it, and the
     // retry then checks the member and the permission again.
     let write_receipt = |session: &mut super::ClientSession| {
         ctx.store.departure_fence(session)?;
@@ -454,7 +488,10 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         "state": PENDING
     };
     if let Some(objects) = ctx.attachment_objects {
-        objects.put(digest, bytes).map_err(object_unavailable)?;
+        // Only if the state changed since `is_new_object`.
+        if !upload.written.get() {
+            objects.put(digest, bytes).map_err(object_unavailable)?;
+        }
         row.insert("storage", OBJECT_STORAGE);
     } else {
         row.insert("data", encoded);
