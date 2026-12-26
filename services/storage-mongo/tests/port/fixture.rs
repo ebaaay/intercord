@@ -143,12 +143,13 @@ pub struct Fixture {
     server: Option<Child>,
     /// Manages users and roles. The worker never receives it.
     setup: String,
+    faults: String,
 }
 
 impl Fixture {
     /// A database with one community whose first member becomes the owner.
     pub fn create() -> Self {
-        let fixture = Self::empty(&[]);
+        let fixture = Self::empty(&["enableTestCommands=1"]);
         assert!(fixture.open(COMMUNITY, NAME), "init failed");
         fixture
     }
@@ -184,6 +185,7 @@ impl Fixture {
             port,
             server: None,
             setup: String::new(),
+            faults: String::new(),
         };
         fs::create_dir(fixture.dir.join("data")).unwrap();
         DirBuilder::new()
@@ -269,6 +271,13 @@ impl Fixture {
         let bootstrap = random();
         admin.run_command(doc!{"createUser":"setup","pwd":&bootstrap,"roles":[{"db":"admin","role":"userAdminAnyDatabase"}]}).run().checked();
         self.setup = format!("mongodb://setup:{bootstrap}@{socket}/admin?directConnection=true");
+        let faults = random();
+        client(&self.setup)
+            .database("admin")
+            .run_command(doc! {"createUser":"faults","pwd":&faults,"roles":["root"]})
+            .run()
+            .checked();
+        self.faults = format!("mongodb://faults:{faults}@{socket}/admin?directConnection=true");
         let password = random();
         client(&self.setup)
             .database("intercord")
@@ -344,6 +353,18 @@ impl Fixture {
         let db = client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("intercord");
         wait_primary(&db);
         db
+    }
+
+    /// Configure the server's `failCommand` fail point. The worker never sees
+    /// this account.
+    pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        client(&self.faults)
+            .database("admin")
+            .run_command(doc! {
+                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
+            })
+            .run()
+            .checked();
     }
 
     pub fn admin(&self) -> Database {
