@@ -2,9 +2,12 @@ import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import ts from "typescript";
 import {groupMap} from "../apps/vencord/plugin/rail.ts";
+import {sidebarPatch} from "../apps/vencord/plugin/sidebarPatch.ts";
 
 // Static structural checks only. Never execute the supplied Discord bundle.
-const source = readFileSync(process.argv[2], "utf8");
+// Discord loads the server sidebar from its own script, so accept several files.
+const sources = process.argv.slice(2).map(file => readFileSync(file, "utf8"));
+const [source] = sources;
 const rail = source.indexOf(".setGuildsTree(");
 const nearby = rail < 0 ? "" : source.slice(Math.max(0, rail - 12000), rail + 12000);
 const matches = [...nearby.matchAll(new RegExp(groupMap, "g"))];
@@ -22,16 +25,41 @@ function moduleAt(tree, offset) {
   })(tree);
   return found;
 }
+const parse = text => ts.createSourceFile("web.js", text, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
 function inOtherModule(marker, match) {
-  const tree = ts.createSourceFile("web.js", source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const tree = parse(source);
   return moduleAt(tree, marker) !== moduleAt(tree, match);
 }
 const crossModule = intercordMatches === 1 && inOtherModule(rail, Math.max(0, rail - 12000) + matches[0].index);
+
+// Vencord applies the patch in the modules that contain the marker. Compare
+// them with the modules that contain the class, wherever Discord put either.
+function offsets(text, pattern) {
+  return [...text.matchAll(pattern)].map(match => match.index);
+}
+const {find, replacement} = sidebarPatch;
+const classPattern = new RegExp(replacement.match.source.replaceAll("\\i", "[$\\w]+"), "g");
+const markerPattern = new RegExp(find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+const headerMarkers = new Set(), headerClasses = [];
+for (const text of sources) {
+  const markers = offsets(text, markerPattern), classes = offsets(text, classPattern);
+  if (!markers.length && !classes.length) continue;
+  const tree = parse(text);
+  // Code outside a numbered module still counts, as one unnamed module per file.
+  const owner = offset => moduleAt(tree, offset) ?? tree;
+  for (const offset of markers) headerMarkers.add(owner(offset));
+  for (const offset of classes) headerClasses.push(owner(offset));
+}
+const sidebarFound = headerMarkers.size + headerClasses.length > 0;
+const sidebarPatched = headerMarkers.size === 1 && headerClasses.length === 1 && headerMarkers.has(headerClasses[0]);
 const checks = {
   sha256: createHash("sha256").update(source).digest("hex"),
   rail,
   intercordMatches,
   crossModule,
+  sidebarMarkers: headerMarkers.size,
+  sidebarClasses: headerClasses.length,
+  sidebarPatched,
   aboveCandidate: /return\(.{0,150}?tutorialId:"friends-list".{0,650}?}\)}function/.test(source),
   aboveLegacyMarker: source.includes('tutorialId:"friends-list"'),
   directMessagesMarker: source.includes('tutorialId:"direct-messages"'),
@@ -41,7 +69,15 @@ const checks = {
 };
 console.log(JSON.stringify(checks, null, 2));
 if (!checks.inListCandidate || checks.intercordMatches !== 1) process.exitCode = 1;
+else if (sidebarFound && !sidebarPatched) {
+  console.error("The server sidebar marker and class are not in one module, so communities cannot open.");
+  process.exitCode = 1;
+}
 else if (crossModule) {
   console.error("Inconclusive. The marker and the list appear to be in different modules, where the patch would not apply.");
+  process.exitCode = 2;
+}
+else if (!sidebarFound) {
+  console.error("Inconclusive. No supplied file contains the server sidebar. Add the script that Discord loads when a server opens.");
   process.exitCode = 2;
 }
