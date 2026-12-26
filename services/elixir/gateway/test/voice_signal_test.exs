@@ -17,7 +17,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
         assert {name, result} ==
                  {name, if(ok, do: {:ok, Jason.decode!(text)}, else: {:error, :invalid})}
 
-        "#{name}\t#{match?({:ok, _}, result)}\t#{sha256(text)}"
+        "#{name}\t#{vector["from"]}\t#{seq}\t#{match?({:ok, _}, result)}\t#{sha256(text)}"
       end
 
     streams =
@@ -34,7 +34,7 @@ defmodule Intercord.Gateway.VoiceSignalTest do
           |> length()
 
         assert {name, count} == {name, accepted}
-        "#{name}\t#{count}\t#{sha256(Enum.join(texts, "\n"))}"
+        "#{name}\t#{vector["from"]}\t#{count}\t#{sha256(Enum.join(texts, "\n"))}"
       end
 
     # A vector that was skipped, removed or read differently changes this hash.
