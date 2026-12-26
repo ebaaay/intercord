@@ -529,6 +529,7 @@ export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
+export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 
 // Only what identifies the host and the member. The owner can edit the name,
@@ -744,6 +745,8 @@ export function createChat(connect: (address: string) => Connection) {
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             return "revoked" as const;
                         }
+                        // The host signs its cursors, and stops accepting them once its key changes.
+                        if (cursor !== undefined && error instanceof BadRequestResponse) return "expired" as const;
                         const detail = error instanceof Error ? error.message : String(error);
                         throw new Error("Community request failed: " + detail, { cause: error });
                     }

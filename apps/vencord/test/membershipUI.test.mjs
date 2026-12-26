@@ -958,6 +958,30 @@ const historyPage = (first, size, nextCursor) => ({
     authors: [alice], nextCursor
 });
 
+test("a history cursor from an old host key starts again from the newest page", async () => {
+    let key = "A", last = 200;
+    const signed = sequence => historyCursor(sequence).slice(0, -2) + key + "A";
+    const harness = memberHistoryHarness();
+    harness.setHistory(cursor => {
+        if (cursor && cursor.at(-2) !== key) return "expired";
+        const before = cursor ? Number(Buffer.from(cursor.split(".")[1], "base64url").readBigInt64BE()) : last + 1;
+        return historyPage(before - 50, 50, signed(before - 50));
+    });
+    const step = async act => { const state = harness.render(); act?.(state); await setImmediate(); await setImmediate(); return harness.render(); };
+    const older = () => step(state => state.loadOlder(() => {}));
+    const shown = state => [state.messages[0].id, state.messages.at(-1).id, state.messages.length, state.older];
+    await step();
+    assert.deepEqual(shown(await older()), ["msg-101", "msg-200", 100, "idle"]);
+    key = "Q";
+    last = 203;
+    assert.deepEqual(shown(await older()), ["msg-154", "msg-203", 50, "restarted"]);
+    assert.deepEqual(shown(await older()), ["msg-104", "msg-203", 100, "idle"]);
+    assert.equal(harness.calls.length, 5, "one refused read, one restart");
+    // A refresh keeps the older messages again.
+    assert.deepEqual(shown(await step(state => state.refresh())), ["msg-104", "msg-203", 100, "idle"]);
+    harness.unmount();
+});
+
 test("member history refresh resets past a gap larger than one page and keeps an older frontier usable", async () => {
     const recent = historyPage(151, 50, historyCursor(151));
     const older = historyPage(101, 50, historyCursor(101));
