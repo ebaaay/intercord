@@ -447,7 +447,7 @@ test("a public sign-in names the service and says who learns what, in either pai
 test("a failed sign-in says what happened and what to do next", async () => {
     const issuer = "https://signin.unregisteredzone", titles = new Set();
     for (const [reason, next] of [
-        ["cancelled", /start over/], ["timeout", /new code/], ["unreachable", /internet connection/], ["browser", /default browser/],
+        ["cancelled", /start over/], ["timeout", /question in the app wasn't answered.*new code/], ["unreachable", /already approved.*internet connection/], ["browser", /default browser/],
         ["refused", /doesn't say which/], ["unlisted", /operator/], ["account", /sign in to Discord with the account/],
         ["community", /didn't give a clear reason/], [undefined, /can't tell what/]
     ]) {
