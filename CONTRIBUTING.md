@@ -60,6 +60,8 @@ The standalone TypeScript check covers protocol and client modules that build wi
 
 For a gateway smoke test run `mix run --no-halt`, then open [local discovery](http://127.0.0.1:4000/.well-known/communities). For a live UI check, follow the [plugin setup](apps/vencord/README.md) and use synthetic communities. The [private lab](deploy/README.md) is optional and shares one guest identity across clients.
 
+For anything a person sees or clicks in Discord, run the [client harness](tools/client-harness/README.md). It loads the current Discord web app with an invented user and answers every API call locally.
+
 ## Work from a failing case
 
 For fixes, put a regression test next to the behavior it protects. Run it on the old implementation with only the new test applied. Check that it fails for the expected reason. Then make the smallest fix and rerun the focused test and the affected suites. For features, cover the normal path and at least one meaningful rejection or boundary case.
