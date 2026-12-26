@@ -17,25 +17,25 @@ import type { FindMessages, MessageQuery } from "./MemberRoles";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
-import { api as Native, attachmentApi, directoryLive, forum as ForumApi, live, type OwnershipState } from "./api";
+import { api as Native, attachmentApi, directoryLive, forum as ForumApi, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import { canPost, ForbiddenResponse, UnauthorizedResponse, type Channel, type Member, type Message } from "./chat";
 import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, type ForumThread, type ForumThreadDetail, type ForumVisibility } from "./forum";
 import { DiscordMessage } from "./DiscordMessage";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
-import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile, uploadName } from "./attachment";
+import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import { matchesSearch } from "./transcriptSearch";
 import {
     changeDraft, changeDraftAttachments, channelDraftKey, deliverDraft, hasReplyTarget, syncChannelDrafts, updateChannelDraft,
-    uploadDraftAttachments, type ChannelDrafts, type Draft, type DraftAttachment, type DraftChange, type SendDraft
+    type ChannelDrafts, type Draft, type DraftAttachment, type DraftChange, type SendDraft
 } from "./draft";
-import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import type { Directory, OwnershipSummary, OwnershipView, Room } from "./room";
+import { useHistory } from "./history";
 
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
@@ -98,272 +98,6 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     event.preventDefault();
     event.stopPropagation();
     items.at(next % items.length)?.focus();
-}
-
-function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
-    attachmentReceipts, beginDelete }: Room) {
-    const [messages, setMessages] = useState<Message[]>();
-    const [offline, setOffline] = useState(false);
-    const [older, setOlder] = useState<"idle" | "loading" | "failed" | "end">("idle");
-    const [pageAuthors, setPageAuthors] = useState<string[]>([]);
-    const requestOlder = useRef<(cursor: string | undefined, capture: () => void) => void>(() => {});
-    const sync = useMemo(createHistorySync, []);
-    const expanded = useRef(false);
-    const viewOpen = useRef(false);
-    const pollNow = useRef<() => void>(() => {});
-    const memberMode = useRef(false);
-    const pageCursor = useRef<string | null | undefined>(undefined);
-    const people = useRef(members);
-    people.current = members;
-    const loaded = useRef<Message[] | undefined>(undefined);
-    loaded.current = messages;
-    function rememberAuthors(authors: string[]) {
-        if (!authors.length) return;
-        setPageAuthors(old => {
-            const known = new Set(old);
-            const next = [...old];
-            for (const id of authors) if (!known.has(id)) {
-                known.add(id);
-                next.push(id);
-            }
-            return next.length === old.length ? old : next;
-        });
-    }
-    const onRevoked = useRef(revoked);
-    onRevoked.current = revoked;
-    useLayoutEffect(() => {
-        viewOpen.current = true;
-        return () => { viewOpen.current = false; };
-    }, []);
-    useEffect(() => {
-        let stopped = false;
-        let timer: ReturnType<typeof setTimeout>;
-        let busy = false;
-        let queued = false;
-        let streaming = !session && !!live && !!liveDelivery;
-        const key = crypto.randomUUID();
-        function revoke() {
-            viewOpen.current = false;
-            stopped = true;
-            clearTimeout(timer);
-            sync.invalidate();
-            setMessages(undefined);
-            setOffline(true);
-            if (streaming) live?.unwatch(key).catch(() => {});
-            streaming = false;
-            onRevoked.current();
-        }
-        async function subscribe() {
-            if (!live || !streaming) return;
-            try {
-                let notice = await live.watch(key, address, origin, id, channel.id);
-                while (!stopped && notice !== "closed") {
-                    if (notice === "revoked") return revoke();
-                    if (notice === "resync") refreshDirectory.current();
-                    if (notice !== "idle") poll();
-                    notice = await live.nextUpdate(key);
-                }
-            } catch {
-                // Keep history available if the native bridge is unavailable.
-            } finally {
-                streaming = false;
-                if (!stopped) {
-                    live.unwatch(key).catch(() => {});
-                    poll();
-                }
-            }
-        }
-        async function poll() {
-            clearTimeout(timer);
-            if (document.hidden || stopped) return;
-            if (busy) {
-                queued = true;
-                return;
-            }
-            busy = true;
-            queued = false;
-            let success = false;
-            try {
-                const accept = sync.beginRead();
-                const result = await Native.history(address, origin, id, channel.id, session?.visit);
-                if (stopped) return;
-                if (result === "revoked") return revoke();
-                if (!accept()) {
-                    queued = true;
-                    return;
-                }
-                const page = Array.isArray(result) ? result : result.messages;
-                // A second member can join and post between directory polls. Don't
-                // render their message against a roster that can't identify them.
-                // Member history pages carry authoritative per-page authors instead.
-                if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
-                    refreshDirectory.current();
-                    return;
-                }
-                let resetMemberHistory = false;
-                if (!Array.isArray(result)) {
-                    memberMode.current = true;
-                    rememberAuthors(result.authors);
-                    // A complete page, or a refreshed page beyond the cached sequence
-                    // frontier, cannot be merged without hiding an unrecoverable gap.
-                    // Reset to the refreshed page and keep its cursor usable.
-                    resetMemberHistory = result.nextCursor === null ||
-                        memberHistoryRefreshHasGap(loaded.current ?? [], page);
-                    if (!expanded.current || resetMemberHistory) {
-                        pageCursor.current = result.nextCursor;
-                        if (expanded.current) setOlder(result.nextCursor === null ? "end" : "idle");
-                    }
-                }
-                // The server returns a complete recent page, including edits and deletions.
-                const keepOlder = expanded.current && !resetMemberHistory &&
-                    (Array.isArray(result) || result.nextCursor !== null);
-                setMessages(old => refreshHistory(old, page, keepOlder));
-                setOffline(false);
-                success = true;
-            } catch {
-                if (!stopped) {
-                    session?.check();
-                    setOffline(true);
-                }
-            } finally {
-                busy = false;
-                if (!stopped && (queued || !streaming || !success)) timer = setTimeout(poll, queued ? 50 : 4000);
-            }
-        }
-        let loading = false;
-        setOlder(status => status === "loading" ? "idle" : status);
-        requestOlder.current = async (cursor, capture) => {
-            const member = memberMode.current;
-            if (loading || stopped || !viewOpen.current || (member ? cursor === undefined : !channel.discordId)) return;
-            loading = true;
-            expanded.current = true;
-            setOlder("loading");
-            const accept = sync.beginPrepend();
-            const failOlder = () => {
-                // A newer member-page read may have replaced the cursor or reached
-                // the beginning while this older request was in flight.
-                if (member && pageCursor.current !== cursor) return;
-                setOlder("failed");
-            };
-            try {
-                const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
-                if (stopped || !viewOpen.current) return;
-                if (result === "revoked") return revoke();
-                const page = Array.isArray(result) ? result : result.messages;
-                if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
-                    refreshDirectory.current();
-                    failOlder();
-                    return;
-                }
-                if (!accept()) {
-                    failOlder();
-                    return;
-                }
-                capture();
-                if (!Array.isArray(result)) {
-                    rememberAuthors(result.authors);
-                    pageCursor.current = result.nextCursor;
-                }
-                if (page.length) setMessages(old => old?.length ? mergeHistoryPages(page, old) : old);
-                setOlder(Array.isArray(result) ? page.length < 50 ? "end" : "idle" : result.nextCursor === null ? "end" : "idle");
-            } catch {
-                if (!stopped) {
-                    session?.check();
-                    failOlder();
-                }
-            } finally {
-                loading = false;
-            }
-        };
-        pollNow.current = poll;
-        poll();
-        subscribe();
-        document.addEventListener("visibilitychange", poll);
-        return () => {
-            stopped = true;
-            sync.invalidate();
-            pollNow.current = () => {};
-            if (streaming) live?.unwatch(key).catch(() => {});
-            clearTimeout(timer);
-            document.removeEventListener("visibilitychange", poll);
-        };
-    }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
-
-    const before = channel.discordId && messages?.[0]?.discordId;
-    const frontier = pageCursor.current;
-    const memberEnd = frontier === null && expanded.current && older === "end";
-    const loadOlder = messages && (
-        memberMode.current
-            ? (typeof frontier === "string" || memberEnd)
-            : before && (messages.length >= 50 || expanded.current)
-    ) ? (capture: () => void) => requestOlder.current(memberMode.current ? frontier ?? undefined : before, capture) : undefined;
-
-    // Reuse the current poll queue and live subscription for reconciliation.
-    function refresh() {
-        pollNow.current();
-    }
-    function send({ text, reply, failedNonce, attachments }: Draft, nonce: string) {
-        return sync.write(
-            async () => {
-                let saved: Message;
-                if (attachments?.length) {
-                    if (!attachmentApi || !session || !attachmentReceipts) throw new Error("Member visit required");
-                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
-                        const data = await readAttachmentFile(file);
-                        if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
-                            data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit);
-                        return uploaded.id;
-                    });
-                    if (!viewOpen.current) throw new Error("Channel view is closed");
-                    saved = await attachmentApi.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        undefined, undefined, session.visit, files);
-                } else {
-                    saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
-                }
-                if (session && saved.authorId !== session.memberId) {
-                    session.disconnect();
-                    throw new Error("Unexpected sender");
-                }
-                return saved;
-            },
-            saved => {
-                // The member cursor resumes below the first row of the last page.
-                // Dropping that row here would leave a gap after loading more.
-                const keepOlder = expanded.current || memberMode.current;
-                setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
-            },
-            refresh, !!failedNonce
-        ).catch(error => {
-            session?.check();
-            throw error;
-        });
-    }
-    function edit(message: Message, content: string) {
-        return sync.write(
-            () => Native.edit(address, origin, id, channel.id, message.id, content, message.discordId, session?.visit),
-            saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),
-            refresh
-        );
-    }
-    async function remove(message: Message) {
-        const confirmDeleted = beginDelete(channel.id, message.id);
-        await sync.write(
-            () => Native.remove(address, origin, id, channel.id, message.id, message.discordId, session?.visit),
-            deleted => setMessages(old => old?.filter(m => m.id !== deleted.id).map(m =>
-                m.replyTo === deleted.id ? { ...m, parentDeleted: true } : m)),
-            refresh
-        );
-        // A faster history poll can suppress the page update, not the verified deletion.
-        confirmDeleted();
-    }
-    return {
-        messages, offline, refresh, older, loadOlder, authors: pageAuthors,
-        send: guardHistoryWrite(viewOpen, send),
-        edit: guardHistoryWrite(viewOpen, edit),
-        remove: guardHistoryWrite(viewOpen, remove)
-    };
 }
 
 function groupingRecord(message: Message) {

@@ -851,7 +851,7 @@ function memberHistoryHarness() {
     const { useHistory } = createLoader({ host, globals: {
         document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
         React: { createElement: stub }, setTimeout: () => 0, clearTimeout: stub
-    } })("Community.tsx", "useHistory");
+    } })("history.ts", "useHistory");
     const room = {
         address, session: { visit: "visit", memberId: alice, check: stub, disconnect: stub },
         server: { origin, id, members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }] },
