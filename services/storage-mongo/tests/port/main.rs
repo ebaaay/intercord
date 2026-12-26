@@ -1,6 +1,7 @@
 //! The worker process against a real MongoDB server, one file per feature.
 //! The integration workflow asks the compiled tests for their names.
 #![cfg(target_os = "linux")]
+mod access;
 mod attachments;
 mod catalog;
 mod desktop;

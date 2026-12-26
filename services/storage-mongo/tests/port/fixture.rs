@@ -1,6 +1,6 @@
 //! Private, synthetic, authenticated replica set. The caller supplies only the
 //! pinned mongod executable, never a URI, existing data directory, or account.
-use intercord_storage_mongo::schema::COLLECTIONS;
+use intercord_storage_mongo::schema::collections;
 use mongodb::{
     bson::{doc, Document},
     options::ClientOptions,
@@ -184,7 +184,7 @@ impl Fixture {
         );
 
         let db = self.database();
-        for collection in COLLECTIONS {
+        for collection in collections() {
             db.create_collection(collection.name).run().checked();
             for index in collection.indexes {
                 db.collection::<Document>(collection.name)

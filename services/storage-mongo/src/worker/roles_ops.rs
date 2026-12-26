@@ -1,10 +1,13 @@
 //! Reading and replacing the stored roles, assignments and overwrites.
 use super::{
+    access::OwnerOnly,
     catalog::{forum_from_wire, forum_value, ChannelInput},
-    corrupt, rows,
-    session::Grant,
-    wire::Digest,
-    Failure, Reply, Worker,
+    corrupt,
+    dispatch::{member, Context, Feature, MemberCommand},
+    rows,
+    schema::collection,
+    wire::{request, Digest},
+    Failure, Reply,
 };
 use crate::{changed, Store, StoreError};
 use intercord_storage::{
@@ -26,6 +29,13 @@ pub(super) struct Roles {
     pub session: Digest,
 }
 
+request!(
+    Roles,
+    "roles",
+    optional: [],
+    example: { "session": "b".repeat(64) }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplaceRoles {
@@ -35,6 +45,21 @@ pub(super) struct ReplaceRoles {
     pub assignments: Vec<AssignmentInput>,
     pub channels: Vec<ChannelInput>,
 }
+
+request!(
+    ReplaceRoles,
+    "replace_roles",
+    optional: ["channels.name", "channels.type", "channels.parentId", "channels.position", "channels.topic", "channels.slowmode", "channels.permissionsMode", "channels.overwrites", "channels.overwrites.generation", "channels.forum", "roles.color"],
+    example: { "session": "b".repeat(64), "revision": 0,
+        "roles": [{"id":"everyone","name":"@everyone","position":0,"color":"#ffffff",
+            "hoist":false,"permissions":"68608"}],
+        "assignments": [{"member":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"roleIds":["helper"]}],
+        "channels": [{"id":"help","name":"Help","type":"forum","parentId":"top","position":1,
+            "topic":"Questions","slowmode":5,"permissionsMode":"custom",
+            "overwrites":[{"type":"member","id":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"allow":"1024","deny":"0"}],
+            "forum":{"guidelines":"Be kind.",
+                "tags":[{"id":"bug","name":"Bug","required":true,"restricted":false}]}}] }
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,26 +92,40 @@ pub(super) struct OverwriteInput {
     pub deny: String,
 }
 
+/// Validate against the members' current generations.
+fn validate_with(
+    config: &Config,
+    mut generation: impl FnMut(&str) -> MongoResult<Option<i64>>,
+) -> MongoResult<Result<(), &'static str>> {
+    Ok(roles::validate(config, |id| generation(id).ok().flatten()))
+}
+
 impl Store<'_> {
+    fn validate_roles(
+        &self,
+        session: &mut ClientSession,
+        config: &Config,
+    ) -> MongoResult<Result<(), &'static str>> {
+        validate_with(config, |id| {
+            let member = Member {
+                scope: self.scope,
+                id,
+            };
+            let row = self.read(session, "members", rows::member_key(member))?;
+            Ok(match rows::membership(member, row.as_ref()) {
+                Ok(Membership::Active { generation, .. }) => Some(generation),
+                _ => None,
+            })
+        })
+    }
+
     pub(super) fn roles(&self, session: &mut ClientSession) -> MongoResult<Config> {
         let row = self
             .read(session, "role_config", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
         let config = rows::role_config(self.scope, &row).map_err(Error::custom)?;
-        roles::validate(&config, |id| {
-            let member = Member {
-                scope: self.scope,
-                id,
-            };
-            self.read(session, "members", rows::member_key(member))
-                .ok()
-                .flatten()
-                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
-                    Membership::Active { generation, .. } => Some(generation),
-                    Membership::Inactive { .. } => None,
-                })
-        })
-        .map_err(|_| corrupt())?;
+        self.validate_roles(session, &config)?
+            .map_err(|_| corrupt())?;
         Ok(config)
     }
 
@@ -96,20 +135,8 @@ impl Store<'_> {
         config: &Config,
         next: &Config,
     ) -> MongoResult<()> {
-        roles::validate(next, |id| {
-            let member = Member {
-                scope: self.scope,
-                id,
-            };
-            self.read(session, "members", rows::member_key(member))
-                .ok()
-                .flatten()
-                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
-                    Membership::Active { generation, .. } => Some(generation),
-                    Membership::Inactive { .. } => None,
-                })
-        })
-        .map_err(|_| Error::custom(StoreError::Invalid))?;
+        self.validate_roles(session, next)?
+            .map_err(|_| Error::custom(StoreError::Invalid))?;
         self.departure_fence(session)?;
         let mut stored = next.clone();
         stored.revision = config
@@ -139,218 +166,206 @@ impl Store<'_> {
     }
 }
 
-impl Worker<'_> {
-    pub(super) fn roles(&self, Roles { session }: Roles) -> Reply {
-        self.owner_authorized(session, |s, _state, grant| {
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            if owner != grant.member || owner_generation != grant.revision {
-                return Ok(Err(Failure::Denied));
-            }
-            let config = self.store.roles(s)?;
-            Ok(Ok(self.roles_response(s, grant, &config)?))
-        })
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[member::<ReplaceRoles>(), member::<Roles>()],
+    collections: &[collection("role_config")],
+};
+
+impl MemberCommand for Roles {
+    type Input = Self;
+    type Policy = OwnerOnly;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        Ok((self.session, self))
     }
 
-    pub(super) fn replace_roles(
-        &self,
-        ReplaceRoles {
-            session,
-            revision,
-            roles,
-            assignments,
-            channels,
-        }: ReplaceRoles,
-    ) -> Reply {
-        let config = self.config_from_wire(revision, roles, assignments, channels)?;
-        self.owner_authorized(session, |s, _state, grant| {
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            if owner != grant.member || owner_generation != grant.revision {
-                return Ok(Err(Failure::Denied));
-            }
-            let current = self.store.roles(s)?;
-            if current.revision != config.revision {
-                return Ok(Err(Failure::Conflict));
-            }
-            if current
+    fn policy(_: &Self) -> OwnerOnly {
+        OwnerOnly
+    }
+
+    fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let config = ctx.store.roles(ctx.session)?;
+        Ok(Ok(roles_response(ctx, &config)?))
+    }
+}
+
+impl MemberCommand for ReplaceRoles {
+    type Input = Config;
+    type Policy = OwnerOnly;
+
+    fn prepare(self) -> Result<(Digest, Config), Failure> {
+        let config = config_from_wire(self.revision, self.roles, self.assignments, self.channels)?;
+        Ok((self.session, config))
+    }
+
+    fn policy(_: &Config) -> OwnerOnly {
+        OwnerOnly
+    }
+
+    fn run(config: &Config, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let grant = ctx.actor;
+        let current = ctx.store.roles(ctx.session)?;
+        if current.revision != config.revision {
+            return Ok(Err(Failure::Conflict));
+        }
+        if current
+            .assignments
+            .iter()
+            .any(|assignment| assignment.member == grant.member)
+            && !config
                 .assignments
                 .iter()
                 .any(|assignment| assignment.member == grant.member)
-                && !config
-                    .assignments
-                    .iter()
-                    .any(|assignment| assignment.member == grant.member)
-            {
-                return Ok(Err(Failure::Denied));
-            }
-            let mut next = config.clone();
-            next.channels = match self.merge_role_channels(&current, &config) {
-                Ok(channels) => channels,
-                Err(error) => return Ok(Err(error)),
-            };
-            self.store.replace_roles(s, &current, &next)?;
-            Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
-        })
+        {
+            return Ok(Err(Failure::Denied));
+        }
+        let mut next = config.clone();
+        next.channels = match merge_role_channels(&current, config) {
+            Ok(channels) => channels,
+            Err(error) => return Ok(Err(error)),
+        };
+        ctx.store.replace_roles(ctx.session, &current, &next)?;
+        Ok(Ok(json!({"ok":true,"revision":config.revision + 1})))
     }
+}
 
-    fn config_from_wire(
-        &self,
-        revision: i64,
-        role_inputs: Vec<RoleInput>,
-        assignments: Vec<AssignmentInput>,
-        channels: Vec<ChannelInput>,
-    ) -> Result<Config, Failure> {
-        if !(0..=roles::MAX_REVISION).contains(&revision)
-            || role_inputs.len() > roles::MAX_ROLES
-            || assignments.len() > roles::MAX_ASSIGNMENTS
-            || channels.is_empty()
-            || channels.len() > intercord_storage::channels::MAX_CHANNELS
+fn config_from_wire(
+    revision: i64,
+    role_inputs: Vec<RoleInput>,
+    assignments: Vec<AssignmentInput>,
+    channels: Vec<ChannelInput>,
+) -> Result<Config, Failure> {
+    if !(0..=roles::MAX_REVISION).contains(&revision)
+        || role_inputs.len() > roles::MAX_ROLES
+        || assignments.len() > roles::MAX_ASSIGNMENTS
+        || channels.is_empty()
+        || channels.len() > intercord_storage::channels::MAX_CHANNELS
+    {
+        return Err(Failure::Invalid);
+    }
+    let decimal = |value: String| -> Result<u64, Failure> {
+        if value.is_empty()
+            || (value.len() > 1 && value.starts_with('0'))
+            || !value.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(Failure::Invalid);
         }
-        let decimal = |value: String| -> Result<u64, Failure> {
-            if value.is_empty()
-                || (value.len() > 1 && value.starts_with('0'))
-                || !value.bytes().all(|b| b.is_ascii_digit())
-            {
-                return Err(Failure::Invalid);
-            }
-            value.parse().map_err(|_| Failure::Invalid)
-        };
-        let roles = role_inputs
-            .into_iter()
-            .map(|role| {
-                Ok(Role {
-                    id: role.id,
-                    name: role.name,
-                    position: role.position,
-                    color: role.color,
-                    hoist: role.hoist,
-                    permissions: decimal(role.permissions)?,
-                })
+        value.parse().map_err(|_| Failure::Invalid)
+    };
+    let roles = role_inputs
+        .into_iter()
+        .map(|role| {
+            Ok(Role {
+                id: role.id,
+                name: role.name,
+                position: role.position,
+                color: role.color,
+                hoist: role.hoist,
+                permissions: decimal(role.permissions)?,
             })
-            .collect::<Result<Vec<_>, Failure>>()?;
-        let assignments = assignments
-            .into_iter()
-            .map(|assignment| {
-                Ok(Assignment {
-                    member: assignment.member,
-                    generation: assignment.generation,
-                    role_ids: assignment.role_ids,
-                })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let assignments = assignments
+        .into_iter()
+        .map(|assignment| {
+            Ok(Assignment {
+                member: assignment.member,
+                generation: assignment.generation,
+                role_ids: assignment.role_ids,
             })
-            .collect::<Result<Vec<_>, Failure>>()?;
-        let channels = channels
-            .into_iter()
-            .enumerate()
-            .map(|(index, channel)| {
-                let id = channel.id;
-                let forum = channel.forum.flatten().map(forum_from_wire);
-                let overwrites = channel
-                    .overwrites
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|overwrite| {
-                        Ok(Overwrite {
-                            kind: overwrite.kind,
-                            id: overwrite.id,
-                            generation: overwrite.generation,
-                            allow: decimal(overwrite.allow)?,
-                            deny: decimal(overwrite.deny)?,
-                        })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let channels = channels
+        .into_iter()
+        .enumerate()
+        .map(|(index, channel)| {
+            let id = channel.id;
+            let forum = channel.forum.flatten().map(forum_from_wire);
+            let overwrites = channel
+                .overwrites
+                .unwrap_or_default()
+                .into_iter()
+                .map(|overwrite| {
+                    Ok(Overwrite {
+                        kind: overwrite.kind,
+                        id: overwrite.id,
+                        generation: overwrite.generation,
+                        allow: decimal(overwrite.allow)?,
+                        deny: decimal(overwrite.deny)?,
                     })
-                    .collect::<Result<Vec<_>, Failure>>()?;
-                Ok(Channel {
-                    id: id.clone(),
-                    name: channel.name.unwrap_or(id),
-                    kind: channel.kind.unwrap_or_else(|| "text".into()),
-                    parent_id: channel.parent_id.unwrap_or(None),
-                    position: channel.position.unwrap_or(index as u16),
-                    topic: channel.topic.unwrap_or(None),
-                    slowmode_seconds: channel.slowmode.unwrap_or(0),
-                    permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
-                    overwrites,
-                    forum,
                 })
+                .collect::<Result<Vec<_>, Failure>>()?;
+            Ok(Channel {
+                id: id.clone(),
+                name: channel.name.unwrap_or(id),
+                kind: channel.kind.unwrap_or_else(|| "text".into()),
+                parent_id: channel.parent_id.unwrap_or(None),
+                position: channel.position.unwrap_or(index as u16),
+                topic: channel.topic.unwrap_or(None),
+                slowmode_seconds: channel.slowmode.unwrap_or(0),
+                permissions_mode: channel.permissions_mode.unwrap_or_else(|| "custom".into()),
+                overwrites,
+                forum,
             })
-            .collect::<Result<Vec<_>, Failure>>()?;
-        let config = Config {
-            revision,
-            roles,
-            assignments,
-            channels,
-        };
-        Ok(config)
-    }
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let config = Config {
+        revision,
+        roles,
+        assignments,
+        channels,
+    };
+    Ok(config)
+}
 
-    fn roles_response(
-        &self,
-        session: &mut ClientSession,
-        grant: &Grant,
-        config: &Config,
-    ) -> MongoResult<Value> {
-        let active = |id: &str| {
-            let member = Member {
-                scope: self.store.scope,
-                id,
-            };
-            self.store
-                .read(session, "members", rows::member_key(member))
-                .ok()
-                .flatten()
-                .and_then(|row| match rows::membership(member, Some(&row)).ok()? {
-                    Membership::Active { generation, .. } => Some(generation),
-                    _ => None,
-                })
-        };
-        roles::validate(config, active).map_err(|_| corrupt())?;
-        let (owner, _) = self.store.ownership_binding(session)?;
-        let permissions = roles::permissions(
-            config,
-            Some((&grant.member, grant.revision)),
-            Some(&owner),
-            "general",
-            Action::Send,
-        )
+fn roles_response(ctx: &mut Context<'_>, config: &Config) -> MongoResult<Value> {
+    let grant = ctx.actor;
+    ctx.store
+        .validate_roles(ctx.session, config)?
         .map_err(|_| corrupt())?;
-        Ok(json!({
-            "ok": true,
-            "revision": config.revision,
-            "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
-            "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
-            "channels": config.channels.iter().map(|channel| {
-                let mut value = json!({
-                    "id":channel.id,"name":channel.name,"type":channel.kind,
-                    "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
-                    "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
-                    "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
-                });
-                if let Some(forum) = &channel.forum {
-                    value["forum"] = forum_value(forum);
-                }
-                value
-            }).collect::<Vec<_>>(),
-            "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)}]
-        }))
-    }
-
-    fn merge_role_channels(
-        &self,
-        current: &Config,
-        incoming: &Config,
-    ) -> Result<Vec<Channel>, Failure> {
-        let mut seen = HashSet::new();
-        let mut channels = current.channels.clone();
-        for update in &incoming.channels {
-            if !seen.insert(update.id.as_str()) {
-                return Err(Failure::Invalid);
+    let (owner, _) = ctx.store.ownership_binding(ctx.session)?;
+    let permissions = roles::permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(&owner),
+        "general",
+        Action::Send,
+    )
+    .map_err(|_| corrupt())?;
+    Ok(json!({
+        "ok": true,
+        "revision": config.revision,
+        "roles": config.roles.iter().map(|role| json!({"id":role.id,"name":role.name,"position":role.position,"color":role.color,"hoist":role.hoist,"permissions":role.permissions.to_string()})).collect::<Vec<_>>(),
+        "assignments": config.assignments.iter().map(|assignment| json!({"member":assignment.member,"generation":assignment.generation,"roleIds":assignment.role_ids})).collect::<Vec<_>>(),
+        "channels": config.channels.iter().map(|channel| {
+            let mut value = json!({
+                "id":channel.id,"name":channel.name,"type":channel.kind,
+                "parentId":channel.parent_id,"position":channel.position,"topic":channel.topic,
+                "slowmode":channel.slowmode_seconds,"permissionsMode":channel.permissions_mode,
+                "overwrites":channel.overwrites.iter().map(|overwrite| json!({"type":overwrite.kind,"id":overwrite.id,"generation":overwrite.generation,"allow":overwrite.allow.to_string(),"deny":overwrite.deny.to_string()})).collect::<Vec<_>>()
+            });
+            if let Some(forum) = &channel.forum {
+                value["forum"] = forum_value(forum);
             }
-            let Some(existing) = channels.iter_mut().find(|channel| channel.id == update.id) else {
-                return Err(Failure::Invalid);
-            };
-            existing.overwrites = update.overwrites.clone();
+            value
+        }).collect::<Vec<_>>(),
+        "effectivePermissions": [{"channel":"general","permissions":permissions.to_string(),"canRead":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY),"canSend":(permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)) == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)}]
+    }))
+}
+
+fn merge_role_channels(current: &Config, incoming: &Config) -> Result<Vec<Channel>, Failure> {
+    let mut seen = HashSet::new();
+    let mut channels = current.channels.clone();
+    for update in &incoming.channels {
+        if !seen.insert(update.id.as_str()) {
+            return Err(Failure::Invalid);
         }
-        Ok(channels)
+        let Some(existing) = channels.iter_mut().find(|channel| channel.id == update.id) else {
+            return Err(Failure::Invalid);
+        };
+        existing.overwrites = update.overwrites.clone();
     }
+    Ok(channels)
 }
 
 #[cfg(test)]

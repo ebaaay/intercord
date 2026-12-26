@@ -1,10 +1,14 @@
-use super::{
-    attachment_commands, catalog, chat_commands, departure, digest, forum_commands,
-    moderation_commands, ownership, roles_ops, session, voice, Failure,
+use super::{digest, Failure, Reply};
+use serde::{
+    de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer,
 };
-use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
-use std::io::{self, Read, Write};
+use std::{
+    cell::RefCell,
+    fmt,
+    io::{self, Read, Write},
+};
 
 const MAX_FRAME: usize = 12 * 1024 * 1024;
 
@@ -30,57 +34,85 @@ where
     T::deserialize(input).map(Some)
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Command {
-    Ping {},
-    Settings {},
-    Roles(roles_ops::Roles),
-    Channels(catalog::Channels),
-    #[serde(rename = "replace_channels")]
-    ReplaceChannels(catalog::ReplaceChannels),
-    #[serde(rename = "replace_roles")]
-    ReplaceRoles(roles_ops::ReplaceRoles),
-    Resume(session::Resume),
-    Join(session::Join),
-    Auth(session::Auth),
-    #[serde(rename = "voice_admit")]
-    VoiceAdmit(voice::VoiceAdmit),
-    Ownership(ownership::Ownership),
-    #[serde(rename = "consent_ownership")]
-    ConsentOwnership(ownership::ConsentOwnership),
-    Revoke(session::Revoke),
-    Leave(departure::Leave),
-    #[serde(rename = "transfer_ownership")]
-    TransferOwnership(ownership::TransferOwnership),
-    #[serde(rename = "apply_timeout")]
-    ApplyTimeout(moderation_commands::ApplyTimeout),
-    Kick(moderation_commands::Kick),
-    Timeouts(moderation_commands::Timeouts),
-    Post(chat_commands::Post),
-    History(chat_commands::History),
-    #[serde(rename = "history_page")]
-    HistoryPage(chat_commands::HistoryPage),
-    #[serde(rename = "attachment_upload")]
-    AttachmentUpload(attachment_commands::AttachmentUpload),
-    #[serde(rename = "attachment_get")]
-    AttachmentGet(attachment_commands::AttachmentGet),
-    #[serde(rename = "forum_post")]
-    ForumPost(forum_commands::ForumPost),
-    #[serde(rename = "forum_list")]
-    ForumList(forum_commands::ForumList),
-    #[serde(rename = "forum_thread")]
-    ForumThread(forum_commands::ForumThread),
-    #[serde(rename = "forum_reply")]
-    ForumReply(forum_commands::ForumReply),
-    #[serde(rename = "forum_update")]
-    ForumUpdate(forum_commands::ForumUpdate),
+/// One operation on the wire. Use `request!` to implement it.
+pub(super) trait Request: DeserializeOwned {
+    const OP: &'static str;
+    const OPTIONAL: &'static [&'static str];
+    /// A valid request with a value for every field, including optional ones.
+    fn example() -> Value;
+    /// `None` for anything but exactly this operation with its own fields.
+    fn parse(body: &[u8]) -> Option<Self>;
+}
+
+/// Names a request's operation and optional fields, and gives an example for
+/// the tests that send every command. Fields inside a list or object are
+/// written as `channels.forum`.
+macro_rules! request {
+    ($type:ident, $op:literal, optional: $optional:expr, example: $example:tt) => {
+        impl $crate::worker::wire::Request for $type {
+            const OP: &'static str = $op;
+            const OPTIONAL: &'static [&'static str] = &$optional;
+
+            fn example() -> serde_json::Value {
+                let mut example = serde_json::json!($example);
+                example["op"] = serde_json::json!($op);
+                example
+            }
+
+            fn parse(body: &[u8]) -> Option<Self> {
+                #[derive(serde::Deserialize)]
+                #[serde(tag = "op", deny_unknown_fields)]
+                enum Tagged {
+                    #[serde(rename = $op)]
+                    Request($type),
+                }
+                let Tagged::Request(request) = serde_json::from_slice(body).ok()?;
+                Some(request)
+            }
+        }
+    };
+}
+pub(super) use request;
+
+/// Find the operation without judging the rest of the request. The command's
+/// own parser reads the whole body again and refuses a repeated operation.
+fn operation(body: &[u8]) -> Option<String> {
+    struct Find<'a>(&'a RefCell<Option<String>>);
+
+    impl<'de> Visitor<'de> for Find<'_> {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a command")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
+            while let Some(name) = fields.next_key::<String>()? {
+                if name == "op" {
+                    self.0.replace(Some(fields.next_value()?));
+                    return Ok(());
+                }
+                fields.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut items: A) -> Result<(), A::Error> {
+            self.0.replace(items.next_element()?);
+            Ok(())
+        }
+    }
+
+    let found = RefCell::new(None);
+    // Stopping at the operation leaves input behind, which is an error here.
+    let _ = serde_json::Deserializer::from_slice(body).deserialize_any(Find(&found));
+    found.into_inner()
 }
 
 pub(super) fn serve(
     mut input: impl Read,
     mut output: impl Write,
-    mut dispatch: impl FnMut(Command) -> Result<Value, Failure>,
+    mut dispatch: impl FnMut(&str, &[u8]) -> Reply,
 ) -> io::Result<()> {
     // One request in flight, no unsolicited replies or output before a frame.
     loop {
@@ -95,9 +127,9 @@ pub(super) fn serve(
         }
         let mut body = vec![0; len];
         input.read_exact(&mut body)?;
-        let result = serde_json::from_slice::<Command>(&body)
-            .map_err(|_| Failure::Invalid)
-            .and_then(&mut dispatch)
+        let result = operation(&body)
+            .ok_or(Failure::Invalid)
+            .and_then(|op| dispatch(&op, &body))
             .unwrap_or_else(|error| json!({"ok":false, "error":error}));
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_FRAME {
@@ -110,14 +142,36 @@ pub(super) fn serve(
 }
 
 #[cfg(test)]
+pub(super) mod testing {
+    use super::{super::commands, operation, Request};
+
+    pub(in crate::worker) fn parse<C: Request>(body: impl ToString) -> Option<C> {
+        C::parse(body.to_string().as_bytes())
+    }
+
+    /// Whether some command accepts these fields.
+    pub(in crate::worker) fn accepted(body: impl ToString) -> bool {
+        let body = body.to_string();
+        operation(body.as_bytes()).is_some_and(|op| {
+            commands().any(|command| command.op == op && (command.accepts)(body.as_bytes()))
+        })
+    }
+}
+
+#[cfg(test)]
 mod strict;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        testing::{accepted, parse},
+        *,
+    };
     use crate::worker::{
         catalog::{Channels, ReplaceChannels},
         chat_commands::HistoryPage,
+        dispatch::offline,
+        host::Settings,
         moderation_commands::{ApplyTimeout, Timeouts},
         ownership::{ConsentOwnership, Ownership, TransferOwnership},
         roles_ops::{ReplaceRoles, Roles},
@@ -130,21 +184,21 @@ mod tests {
         let good = json!({"op":"join","member":"member","discord_id":"1","proof":"a".repeat(64),
             "expires":5,"session":"b".repeat(64),"revision":0});
         assert!(matches!(
-            serde_json::from_value::<Command>(good.clone()),
-            Ok(Command::Join(Join {
+            parse::<Join>(good.clone()),
+            Some(Join {
                 invite: Method::Direct,
                 discord_id: Some(discord_id),
                 ..
-            })) if discord_id == "1"
+            }) if discord_id == "1"
         ));
         let mut maximum = good.clone();
         maximum["discord_id"] = json!("18446744073709551615");
         assert!(matches!(
-            serde_json::from_value::<Command>(maximum),
-            Ok(Command::Join(Join {
+            parse::<Join>(maximum),
+            Some(Join {
                 discord_id: Some(discord_id),
                 ..
-            })) if discord_id == "18446744073709551615"
+            }) if discord_id == "18446744073709551615"
         ));
         for (key, bad) in [
             ("invite", Value::Null),
@@ -169,120 +223,108 @@ mod tests {
         ] {
             let mut cmd = good.clone();
             cmd[key] = bad;
-            assert!(
-                serde_json::from_value::<Command>(cmd).is_err(),
-                "accepted invalid field {key}"
-            );
+            assert!(!accepted(cmd), "accepted invalid field {key}");
         }
         let mut missing = good.clone();
         missing.as_object_mut().unwrap().remove("discord_id");
         assert!(matches!(
-            serde_json::from_value::<Command>(missing),
-            Ok(Command::Join(Join {
+            parse::<Join>(missing),
+            Some(Join {
                 discord_id: None,
                 ..
-            }))
+            })
         ));
         let resume = json!({"op":"resume","member":"member","proof":"a".repeat(64),
             "expires":5,"session":"b".repeat(64)});
         assert!(matches!(
-            serde_json::from_value::<Command>(resume.clone()),
-            Ok(Command::Resume(Resume {
+            parse::<Resume>(resume.clone()),
+            Some(Resume {
                 discord_id: None,
                 ..
-            }))
+            })
         ));
         let mut resume_with_id = resume;
         resume_with_id["discord_id"] = json!("1");
         assert!(matches!(
-            serde_json::from_value::<Command>(resume_with_id),
-            Ok(Command::Resume(Resume {
+            parse::<Resume>(resume_with_id),
+            Some(Resume {
                 discord_id: Some(discord_id),
                 ..
-            })) if discord_id == "1"
+            }) if discord_id == "1"
         ));
         let mut unknown = good;
         unknown["extra"] = json!(true);
-        assert!(serde_json::from_value::<Command>(unknown).is_err());
+        assert!(!accepted(unknown));
         for input in [
             r#"{"op":"ping","extra":0}"#,
             r#"{"op":"ping","op":"ping"}"#,
             r#"{"op":"resume","member":"member","discord_id":"1","discord_id":"2","proof":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","expires":5,"session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
         ] {
-            assert!(serde_json::from_str::<Command>(input).is_err());
+            assert!(!accepted(input));
         }
         let transfer = json!({"op":"transfer_ownership","session":"b".repeat(64),
             "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "target_generation":1,
             "revision":0});
         assert!(matches!(
-            serde_json::from_value::<Command>(transfer.clone()),
-            Ok(Command::TransferOwnership(TransferOwnership {
+            parse::<TransferOwnership>(transfer.clone()),
+            Some(TransferOwnership {
                 target_generation: 1,
                 revision: 0,
                 ..
-            }))
+            })
         ));
         let mut duplicate = transfer;
         duplicate["unknown"] = json!(true);
-        assert!(serde_json::from_value::<Command>(duplicate).is_err());
+        assert!(!accepted(duplicate));
         let ownership = json!({"op":"ownership","session":"b".repeat(64)});
         assert!(matches!(
-            serde_json::from_value::<Command>(ownership),
-            Ok(Command::Ownership(Ownership { .. }))
+            parse::<Ownership>(ownership),
+            Some(Ownership { .. })
         ));
         assert!(matches!(
-            serde_json::from_value::<Command>(json!({"op":"settings"})),
-            Ok(Command::Settings {})
+            parse::<Settings>(json!({"op":"settings"})),
+            Some(Settings {})
         ));
         let roles = json!({"op":"roles","session":"b".repeat(64)});
-        assert!(matches!(
-            serde_json::from_value::<Command>(roles),
-            Ok(Command::Roles(Roles { .. }))
-        ));
+        assert!(matches!(parse::<Roles>(roles), Some(Roles { .. })));
         let channels = json!({"op":"channels","session":"b".repeat(64)});
-        assert!(matches!(
-            serde_json::from_value::<Command>(channels),
-            Ok(Command::Channels(Channels { .. }))
-        ));
+        assert!(matches!(parse::<Channels>(channels), Some(Channels { .. })));
         let replacement = json!({"op":"replace_channels","session":"b".repeat(64),"revision":0,
             "channels":[{"id":"general","name":"general","type":"text","parentId":null,
                 "position":0,"topic":null,"slowmode":0,"overwrites":[]} ]});
         assert!(matches!(
-            serde_json::from_value::<Command>(replacement),
-            Ok(Command::ReplaceChannels(ReplaceChannels { .. }))
+            parse::<ReplaceChannels>(replacement),
+            Some(ReplaceChannels { .. })
         ));
         let replacement = json!({"op":"replace_roles","session":"b".repeat(64),"revision":0,
             "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"}],
             "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
         assert!(matches!(
-            serde_json::from_value::<Command>(replacement),
-            Ok(Command::ReplaceRoles(ReplaceRoles { .. }))
+            parse::<ReplaceRoles>(replacement),
+            Some(ReplaceRoles { .. })
         ));
         let consent = json!({"op":"consent_ownership","session":"b".repeat(64),"revision":0});
         assert!(matches!(
-            serde_json::from_value::<Command>(consent.clone()),
-            Ok(Command::ConsentOwnership(ConsentOwnership {
-                revision: 0,
-                ..
-            }))
+            parse::<ConsentOwnership>(consent.clone()),
+            Some(ConsentOwnership { revision: 0, .. })
         ));
         let mut duplicate = consent;
         duplicate["unknown"] = json!(true);
-        assert!(serde_json::from_value::<Command>(duplicate).is_err());
+        assert!(!accepted(duplicate));
 
         let page = json!({"op":"history_page","session":"b".repeat(64),"channel":"general"});
         assert!(matches!(
-            serde_json::from_value::<Command>(page.clone()),
-            Ok(Command::HistoryPage(HistoryPage { before: None, .. }))
+            parse::<HistoryPage>(page.clone()),
+            Some(HistoryPage { before: None, .. })
         ));
         let mut page_with_cursor = page.clone();
         page_with_cursor["before"] = json!(50);
         assert!(matches!(
-            serde_json::from_value::<Command>(page_with_cursor),
-            Ok(Command::HistoryPage(HistoryPage {
+            parse::<HistoryPage>(page_with_cursor),
+            Some(HistoryPage {
                 before: Some(50),
                 ..
-            }))
+            })
         ));
         for bad in [
             Value::Null,
@@ -294,27 +336,26 @@ mod tests {
         ] {
             let mut command = page.clone();
             command["before"] = bad;
-            assert!(serde_json::from_value::<Command>(command).is_err());
+            assert!(!accepted(command));
         }
         let mut extra = page.clone();
         extra["unknown"] = json!(true);
-        assert!(serde_json::from_value::<Command>(extra).is_err());
-        assert!(serde_json::from_str::<Command>(
+        assert!(!accepted(extra));
+        assert!(!accepted(
             r#"{"op":"history_page","session":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","channel":"general","before":1,"before":2}"#
-        )
-        .is_err());
+        ));
         let timeout = json!({
             "op":"apply_timeout","session":"b".repeat(64),
             "target":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "target_generation":1,"duration_seconds":60,"request_id":"req-1"
         });
         assert!(matches!(
-            serde_json::from_value::<Command>(timeout.clone()),
-            Ok(Command::ApplyTimeout(ApplyTimeout {
+            parse::<ApplyTimeout>(timeout.clone()),
+            Some(ApplyTimeout {
                 target_generation: 1,
                 duration_seconds: 60,
                 ..
-            }))
+            })
         ));
         for (key, bad) in [
             ("target", json!(1)),
@@ -326,10 +367,7 @@ mod tests {
         ] {
             let mut cmd = timeout.clone();
             cmd[key] = bad;
-            assert!(
-                serde_json::from_value::<Command>(cmd).is_err(),
-                "accepted invalid timeout field {key}"
-            );
+            assert!(!accepted(cmd), "accepted invalid timeout field {key}");
         }
         for missing in [
             "target",
@@ -339,22 +377,18 @@ mod tests {
         ] {
             let mut cmd = timeout.clone();
             cmd.as_object_mut().unwrap().remove(missing);
-            assert!(
-                serde_json::from_value::<Command>(cmd).is_err(),
-                "accepted missing timeout field {missing}"
-            );
+            assert!(!accepted(cmd), "accepted missing timeout field {missing}");
         }
         let mut extra = timeout;
         extra["extra"] = json!(true);
-        assert!(serde_json::from_value::<Command>(extra).is_err());
+        assert!(!accepted(extra));
         assert!(matches!(
-            serde_json::from_value::<Command>(json!({"op":"timeouts","session":"b".repeat(64)})),
-            Ok(Command::Timeouts(Timeouts { .. }))
+            parse::<Timeouts>(json!({"op":"timeouts","session":"b".repeat(64)})),
+            Some(Timeouts { .. })
         ));
-        assert!(serde_json::from_value::<Command>(
+        assert!(!accepted(
             json!({"op":"timeouts","session":"b".repeat(64),"extra":true})
-        )
-        .is_err());
+        ));
     }
 
     #[test]
@@ -367,10 +401,9 @@ mod tests {
         bytes.extend(payload.as_bytes());
         let mut replies = vec![];
         let mut dispatched = None;
-        serve(bytes.as_slice(), &mut replies, |command| {
-            let Command::Resume(Resume { discord_id, .. }) = command else {
-                unreachable!()
-            };
+        serve(bytes.as_slice(), &mut replies, |op, body| {
+            assert_eq!(op, "resume");
+            let Resume { discord_id, .. } = Resume::parse(body).unwrap();
             dispatched = Some(discord_id);
             Ok(json!({"ok":true}))
         })
@@ -388,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_discord_id_is_rejected_before_dispatch() {
+    fn malformed_discord_id_is_rejected_before_the_handler() {
         let payload =
             json!({"op":"resume","member":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "discord_id":"01","proof":"a".repeat(64),"expires":5,"session":"b".repeat(64)})
@@ -396,7 +429,12 @@ mod tests {
         let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
         bytes.extend(payload.as_bytes());
         let mut replies = vec![];
-        serve(bytes.as_slice(), &mut replies, |_| unreachable!()).unwrap();
+        offline(|worker| {
+            serve(bytes.as_slice(), &mut replies, |op, body| {
+                worker.dispatch(op, body)
+            })
+            .unwrap();
+        });
         let mut input = replies.as_slice();
         let mut header = [0; 4];
         input.read_exact(&mut header).unwrap();
@@ -416,7 +454,10 @@ mod tests {
             bytes.extend(payload.as_bytes());
         }
         let mut replies = vec![];
-        serve(bytes.as_slice(), &mut replies, |_| Ok(json!({"ok":true}))).unwrap();
+        serve(bytes.as_slice(), &mut replies, |_, _| {
+            Ok(json!({"ok":true}))
+        })
+        .unwrap();
         let mut input = replies.as_slice();
         for ok in [true, false, true] {
             let mut header = [0; 4];
@@ -427,7 +468,7 @@ mod tests {
         }
         assert!(input.is_empty());
         for bad in [vec![0, 0], vec![0, 0, 0, 1], vec![0, 0, 64, 1]] {
-            assert!(serve(bad.as_slice(), vec![], |_| unreachable!()).is_err());
+            assert!(serve(bad.as_slice(), vec![], |_, _| unreachable!()).is_err());
         }
     }
 }

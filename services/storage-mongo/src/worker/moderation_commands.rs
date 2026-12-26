@@ -1,10 +1,16 @@
 //! The timeout and kick commands. `moderation.rs` holds the rules and writes.
 use super::{
-    moderation, pairwise, rows, valid_id, wire::Digest, Failure, Reply, Worker, MAX_GENERATION,
+    access::{Moderation, Moderator},
+    dispatch::{member, After, Context, Feature, MemberCommand},
+    moderation, pairwise, rows,
+    schema::collection,
+    valid_id,
+    wire::{request, Digest},
+    Failure, Reply, MAX_GENERATION,
 };
+use mongodb::error::Result as MongoResult;
 use serde::Deserialize;
 use serde_json::json;
-use std::cell::Cell;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +22,14 @@ pub(super) struct ApplyTimeout {
     pub request_id: String,
 }
 
+request!(
+    ApplyTimeout,
+    "apply_timeout",
+    optional: [],
+    example: { "session": "b".repeat(64), "target": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_generation": 1, "duration_seconds": 60, "request_id": "req-1" }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Kick {
@@ -25,138 +39,172 @@ pub(super) struct Kick {
     pub request_id: String,
 }
 
+request!(
+    Kick,
+    "kick",
+    optional: [],
+    example: { "session": "b".repeat(64), "target": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target_generation": 1, "request_id": "req-1" }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Timeouts {
     pub session: Digest,
 }
 
-impl Worker<'_> {
-    pub(super) fn apply_timeout(
-        &mut self,
-        ApplyTimeout {
-            session,
-            target,
-            target_generation,
-            duration_seconds,
-            request_id,
-        }: ApplyTimeout,
-    ) -> Reply {
-        if !pairwise(&target)
-            || !(1..=MAX_GENERATION).contains(&target_generation)
-            || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&duration_seconds)
-            || !valid_id(&request_id)
+request!(
+    Timeouts,
+    "timeouts",
+    optional: [],
+    example: { "session": "b".repeat(64) }
+);
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[
+        member::<ApplyTimeout>(),
+        member::<Kick>(),
+        member::<Timeouts>(),
+    ],
+    collections: &[collection("member_timeouts")],
+};
+
+impl MemberCommand for ApplyTimeout {
+    type Input = Self;
+    type Policy = Moderation;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !pairwise(&self.target)
+            || !(1..=MAX_GENERATION).contains(&self.target_generation)
+            || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&self.duration_seconds)
+            || !valid_id(&self.request_id)
         {
             return Err(Failure::Invalid);
         }
-        let active_timeout = Cell::new(false);
-        let reply = self.authorized(session, |session, grant| {
-            let outcome = self.store.apply_timeout_in_transaction(
-                session,
-                &grant.member,
-                grant.revision,
-                &target,
-                target_generation,
-                duration_seconds,
-                &request_id,
-            )?;
-            Ok(match outcome {
-                moderation::TimeoutOutcome::Committed {
-                    until,
-                    revision,
-                    retry,
-                    active_generation,
-                } => {
-                    active_timeout.set(active_generation);
-                    Ok(json!({
-                        "ok": true,
-                        "member": &target,
-                        "generation": target_generation,
-                        "until": until,
-                        "revision": revision,
-                        "retry": retry
-                    }))
-                }
-                moderation::TimeoutOutcome::Denied => Err(Failure::Denied),
-                moderation::TimeoutOutcome::Conflict => Err(Failure::Conflict),
-            })
-        })?;
-        if active_timeout.get() {
-            // Other workers reject stale grants from durable state on
-            // the target's next authorized operation. Locally, retire
-            // the affected exact-generation sessions as soon as an
-            // active timeout is observed, including when this worker
-            // lost an exact retry race to another worker. A retry for
-            // an older generation must not retire a newer active one.
-            self.grants
-                .retain(|_, grant| grant.member != target || grant.revision != target_generation);
-        }
-        Ok(reply)
+        Ok((self.session, self))
     }
 
-    pub(super) fn kick(
-        &mut self,
-        Kick {
-            session,
-            target,
-            target_generation,
-            request_id,
-        }: Kick,
-    ) -> Reply {
-        if !pairwise(&target)
-            || !(1..=MAX_GENERATION).contains(&target_generation)
-            || !valid_id(&request_id)
-        {
-            return Err(Failure::Invalid);
-        }
-        let reply = self.authorized(session, |session, grant| {
-            let outcome = self.store.kick_in_transaction(
-                session,
-                &grant.member,
-                grant.revision,
-                &target,
-                target_generation,
-                &request_id,
-            )?;
-            Ok(match outcome {
-                moderation::KickOutcome::Committed { revision, retry } => Ok(json!({
+    fn policy(_: &Self) -> Moderation {
+        Moderation::TimeOut
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
+        let outcome = ctx.store.apply_timeout_in_transaction(
+            ctx.session,
+            &moderator,
+            &ctx.actor.member,
+            ctx.actor.revision,
+            &input.target,
+            input.target_generation,
+            input.duration_seconds,
+            &input.request_id,
+        )?;
+        Ok(match outcome {
+            moderation::TimeoutOutcome::Committed {
+                until,
+                revision,
+                retry,
+                active_generation,
+            } => {
+                if active_generation {
+                    // Other workers reject stale grants from durable state on
+                    // the target's next authorized operation. Locally, retire
+                    // the affected exact-generation sessions as soon as an
+                    // active timeout is observed, including when this worker
+                    // lost an exact retry race to another worker. A retry for
+                    // an older generation must not retire a newer active one.
+                    ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
+                }
+                Ok(json!({
                     "ok": true,
-                    "member": &target,
-                    "generation": target_generation,
+                    "member": &input.target,
+                    "generation": input.target_generation,
+                    "until": until,
                     "revision": revision,
                     "retry": retry
-                })),
-                moderation::KickOutcome::Denied => Err(Failure::Denied),
-                moderation::KickOutcome::Conflict => Err(Failure::Conflict),
-            })
-        })?;
-        // The kicked generation can never become active again, so an
-        // exact retry may also retire it here. Other workers reject it
-        // from durable state. A newer generation keeps its sessions.
-        self.grants
-            .retain(|_, grant| grant.member != target || grant.revision != target_generation);
-        Ok(reply)
+                }))
+            }
+            moderation::TimeoutOutcome::Denied => Err(Failure::Denied),
+            moderation::TimeoutOutcome::Conflict => Err(Failure::Conflict),
+        })
+    }
+}
+
+impl MemberCommand for Kick {
+    type Input = Self;
+    type Policy = Moderation;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !pairwise(&self.target)
+            || !(1..=MAX_GENERATION).contains(&self.target_generation)
+            || !valid_id(&self.request_id)
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
     }
 
-    pub(super) fn timeouts(&self, Timeouts { session }: Timeouts) -> Reply {
-        self.authorized(session, |session, grant| {
-            Ok(
-                match self
-                    .store
-                    .observe_timeouts(session, &grant.member, grant.revision)?
-                {
-                    Some(value) => Ok(value),
-                    None => Err(Failure::Denied),
-                },
-            )
+    fn policy(_: &Self) -> Moderation {
+        Moderation::Kick
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
+        let outcome = ctx.store.kick_in_transaction(
+            ctx.session,
+            &moderator,
+            &ctx.actor.member,
+            ctx.actor.revision,
+            &input.target,
+            input.target_generation,
+            &input.request_id,
+        )?;
+        Ok(match outcome {
+            moderation::KickOutcome::Committed { revision, retry } => {
+                // The kicked generation can never become active again, so an
+                // exact retry may also retire it here. Other workers reject it
+                // from durable state. A newer generation keeps its sessions.
+                ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
+                Ok(json!({
+                    "ok": true,
+                    "member": &input.target,
+                    "generation": input.target_generation,
+                    "revision": revision,
+                    "retry": retry
+                }))
+            }
+            moderation::KickOutcome::Denied => Err(Failure::Denied),
+            moderation::KickOutcome::Conflict => Err(Failure::Conflict),
         })
+    }
+}
+
+impl MemberCommand for Timeouts {
+    type Input = Self;
+    type Policy = Moderation;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> Moderation {
+        Moderation::TimeOut
+    }
+
+    fn run(_: &Self, ctx: &mut Context<'_>, _: Moderator) -> MongoResult<Reply> {
+        Ok(Ok(ctx.store.observe_timeouts(ctx.session)?))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::wire::{serve, Command};
+    use crate::worker::{
+        dispatch::offline,
+        wire::{
+            serve,
+            testing::{accepted, parse},
+        },
+    };
     use serde_json::Value;
     use std::io::Read;
 
@@ -168,11 +216,11 @@ mod tests {
             "target_generation":1,"request_id":"req-1"
         });
         assert!(matches!(
-            serde_json::from_value::<Command>(kick.clone()),
-            Ok(Command::Kick(Kick {
+            parse::<Kick>(kick.clone()),
+            Some(Kick {
                 target_generation: 1,
                 ..
-            }))
+            })
         ));
         for (key, bad) in [
             ("target", json!(1)),
@@ -184,27 +232,21 @@ mod tests {
         ] {
             let mut cmd = kick.clone();
             cmd[key] = bad;
-            assert!(
-                serde_json::from_value::<Command>(cmd).is_err(),
-                "accepted invalid kick field {key}"
-            );
+            assert!(!accepted(cmd), "accepted invalid kick field {key}");
         }
         for missing in ["session", "target", "target_generation", "request_id"] {
             let mut cmd = kick.clone();
             cmd.as_object_mut().unwrap().remove(missing);
-            assert!(
-                serde_json::from_value::<Command>(cmd).is_err(),
-                "accepted missing kick field {missing}"
-            );
+            assert!(!accepted(cmd), "accepted missing kick field {missing}");
         }
         let duplicate = kick
             .to_string()
             .replacen('{', r#"{"request_id":"req-2","#, 1);
-        assert!(serde_json::from_str::<Command>(&duplicate).is_err());
+        assert!(!accepted(&duplicate));
     }
 
     #[test]
-    fn duplicate_timeout_fields_are_rejected_before_dispatch() {
+    fn duplicate_timeout_fields_are_rejected_before_the_handler() {
         for payload in [
             format!(
                 r#"{{"op":"timeouts","session":"{}","session":"{}"}}"#,
@@ -219,7 +261,12 @@ mod tests {
             let mut bytes = (payload.len() as u32).to_be_bytes().to_vec();
             bytes.extend(payload.as_bytes());
             let mut replies = vec![];
-            serve(bytes.as_slice(), &mut replies, |_| unreachable!()).unwrap();
+            offline(|worker| {
+                serve(bytes.as_slice(), &mut replies, |op, body| {
+                    worker.dispatch(op, body)
+                })
+                .unwrap();
+            });
             let mut input = replies.as_slice();
             let mut header = [0; 4];
             input.read_exact(&mut header).unwrap();

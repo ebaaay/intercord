@@ -1,0 +1,56 @@
+//! What the host tells anyone: its identity, limits and branding.
+use super::{
+    dispatch::{public, Feature, Host, PublicCommand},
+    schema::collection,
+    wire::request,
+    Failure, Reply,
+};
+use serde::Deserialize;
+use serde_json::json;
+
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[public::<Ping>(), public::<Settings>()],
+    collections: &[collection("community_settings")],
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Ping {}
+
+request!(Ping, "ping", optional: [], example: {});
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Settings {}
+
+request!(Settings, "settings", optional: [], example: {});
+
+impl PublicCommand for Ping {
+    fn run(self, host: &Host<'_>) -> Reply {
+        let direct = host.ready().map_err(|_| Failure::Unavailable)?;
+        Ok(json!({"ok":true, "origin":host.scope().origin,
+                    "communityId":host.scope().community_id, "direct":direct,
+                    "historyPagination":1, "messageAttachments":1,
+                    "attachmentLimits":{"version":1,
+                        "maxFileBytes": host.attachment_limits().max_file_bytes,
+                        "maxFilesPerMessage": host.attachment_limits().max_files_per_message}}))
+    }
+}
+
+impl PublicCommand for Settings {
+    fn run(self, host: &Host<'_>) -> Reply {
+        let settings = host.settings()?;
+        let mut branding = serde_json::Map::from_iter([("version".to_owned(), json!(1))]);
+        if let Some(description) = settings.description {
+            branding.insert("description".to_owned(), json!(description));
+        }
+        if let Some(icon) = settings.icon {
+            branding.insert("icon".to_owned(), json!(icon));
+        }
+        Ok(json!({
+            "ok": true,
+            "name": settings.name,
+            "branding": branding
+        }))
+    }
+}

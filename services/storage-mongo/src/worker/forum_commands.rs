@@ -1,9 +1,16 @@
 //! The forum commands. `forum.rs` holds the rules, queries and writes.
 use super::{
-    chat, forum, valid_id,
-    wire::{optional_non_null, Digest},
-    Failure, Reply, Worker,
+    access::{Access, Policy},
+    chat,
+    dispatch::{member, Context, Feature, MemberCommand},
+    forum,
+    schema::collection,
+    valid_id,
+    wire::{optional_non_null, request, Digest},
+    Failure, Reply,
 };
+use intercord_storage::roles::{Channel, Config};
+use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
 #[derive(Deserialize)]
@@ -18,6 +25,14 @@ pub(super) struct ForumPost {
     #[serde(default, deserialize_with = "optional_non_null")]
     pub visibility: Option<String>,
 }
+
+request!(
+    ForumPost,
+    "forum_post",
+    optional: ["visibility"],
+    example: { "session": "b".repeat(64), "channel": "help", "title": "Need help", "tags": ["bug"],
+        "content": "Details", "nonce": "n1", "visibility": "public" }
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,12 +53,27 @@ pub(super) struct ForumList {
     pub visibility: Option<String>,
 }
 
+request!(
+    ForumList,
+    "forum_list",
+    optional: ["tag", "sort", "limit", "cursor", "archived", "visibility"],
+    example: { "session": "b".repeat(64), "channel": "help", "tag": "bug", "sort": "created", "limit": 50,
+        "cursor": "vfc1.00", "archived": true, "visibility": "public" }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ForumThread {
     pub session: Digest,
     pub thread: String,
 }
+
+request!(
+    ForumThread,
+    "forum_thread",
+    optional: [],
+    example: { "session": "b".repeat(64), "thread": "thread-1" }
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +83,13 @@ pub(super) struct ForumReply {
     pub content: String,
     pub nonce: String,
 }
+
+request!(
+    ForumReply,
+    "forum_reply",
+    optional: [],
+    example: { "session": "b".repeat(64), "thread": "thread-1", "content": "Answer", "nonce": "n1" }
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +105,14 @@ pub(super) struct ForumUpdate {
     pub nonce: String,
 }
 
+request!(
+    ForumUpdate,
+    "forum_update",
+    optional: ["pinned", "locked", "archived"],
+    example: { "session": "b".repeat(64), "thread": "thread-1", "pinned": true, "locked": false, "archived": false,
+        "nonce": "n1" }
+);
+
 fn forum_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
     let limit = u32::deserialize(input)?;
     if (1..=50).contains(&limit) {
@@ -77,207 +122,369 @@ fn forum_limit<'de, D: Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Er
     }
 }
 
-impl Worker<'_> {
-    pub(super) fn forum_post(
-        &self,
-        ForumPost {
-            session,
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[
+        member::<ForumList>(),
+        member::<ForumPost>(),
+        member::<ForumReply>(),
+        member::<ForumThread>(),
+        member::<ForumUpdate>(),
+    ],
+    collections: &[
+        collection("forum_messages"),
+        collection("forum_nonces"),
+        collection("forum_threads"),
+        collection("outbox"),
+    ],
+};
+
+/// Read or write in one forum.
+pub(super) struct ForumChannel {
+    channel: String,
+    write: bool,
+    /// The archive is for moderators.
+    archived: bool,
+}
+
+/// Read, answer or moderate one visible thread.
+pub(super) struct ForumPostAccess {
+    thread: String,
+    write: bool,
+    moderate: bool,
+}
+
+pub(super) struct ForumGrant {
+    config: Config,
+    owner: String,
+    owner_generation: i64,
+    channel: Channel,
+}
+
+impl ForumGrant {
+    fn access<'a>(&'a self, ctx: &Context<'a>) -> forum::Access<'a> {
+        forum::Access {
+            config: &self.config,
+            owner: &self.owner,
+            owner_generation: self.owner_generation,
+            member: &ctx.actor.member,
+            generation: ctx.actor.revision,
+        }
+    }
+}
+
+impl Policy for ForumChannel {
+    const ACCESS: Access = Access::Permission;
+    type Granted = ForumGrant;
+
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<ForumGrant, Failure>> {
+        let config = ctx.store.roles(ctx.session)?;
+        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+        let access = forum::Access {
+            config: &config,
+            owner: &owner,
+            owner_generation,
+            member: &ctx.actor.member,
+            generation: ctx.actor.revision,
+        };
+        let channel = match ctx
+            .store
+            .found_channel(&config, &self.channel, &access, self.write)?
+        {
+            Ok(channel) => channel.clone(),
+            Err(error) => return Ok(Err(error)),
+        };
+        if self.archived && !access.is_moderator() {
+            return Ok(Err(Failure::Denied));
+        }
+        Ok(Ok(ForumGrant {
+            config,
+            owner,
+            owner_generation,
             channel,
-            title,
-            tags,
-            content,
-            nonce,
-            visibility,
-        }: ForumPost,
-    ) -> Reply {
-        let Some(visibility) = forum::Visibility::parse(visibility.as_deref()) else {
+        }))
+    }
+}
+
+impl Policy for ForumPostAccess {
+    const ACCESS: Access = Access::Permission;
+    type Granted = (ForumGrant, forum::ThreadRow);
+
+    fn check(
+        &self,
+        ctx: &mut Context<'_>,
+    ) -> MongoResult<Result<(ForumGrant, forum::ThreadRow), Failure>> {
+        let config = ctx.store.roles(ctx.session)?;
+        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+        let access = forum::Access {
+            config: &config,
+            owner: &owner,
+            owner_generation,
+            member: &ctx.actor.member,
+            generation: ctx.actor.revision,
+        };
+        let thread = match ctx
+            .store
+            .visible_thread(ctx.session, &access, &self.thread)?
+        {
+            Ok(thread) => thread,
+            Err(error) => return Ok(Err(error)),
+        };
+        let channel =
+            match ctx
+                .store
+                .found_channel(&config, &thread.channel, &access, self.write)?
+            {
+                Ok(channel) => channel.clone(),
+                Err(error) => return Ok(Err(error)),
+            };
+        if self.moderate && !access.is_moderator() {
+            return Ok(Err(Failure::Denied));
+        }
+        Ok(Ok((
+            ForumGrant {
+                config,
+                owner,
+                owner_generation,
+                channel,
+            },
+            thread,
+        )))
+    }
+}
+
+impl MemberCommand for ForumPost {
+    type Input = (Self, forum::Visibility);
+    type Policy = ForumChannel;
+
+    fn prepare(self) -> Result<(Digest, Self::Input), Failure> {
+        let Some(visibility) = forum::Visibility::parse(self.visibility.as_deref()) else {
             return Err(Failure::Invalid);
         };
-        if !valid_id(&channel)
-            || !valid_id(&nonce)
-            || !forum::valid_title(&title)
-            || !chat::valid_content(&content)
-            || tags.len() > 20
+        if !valid_id(&self.channel)
+            || !valid_id(&self.nonce)
+            || !forum::valid_title(&self.title)
+            || !chat::valid_content(&self.content)
+            || self.tags.len() > 20
         {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            let access = forum::Access {
-                config: &config,
-                owner: &owner,
-                owner_generation,
-                member: &grant.member,
-                generation: grant.revision,
-            };
-            self.store.forum_post(
-                s,
-                &access,
-                forum::PostRequest {
-                    channel: &channel,
-                    nonce: &nonce,
-                    title: &title,
-                    tags: &tags,
-                    content: &content,
-                    visibility,
-                },
-            )
-        })
+        Ok((self.session, (self, visibility)))
     }
 
-    pub(super) fn forum_list(
-        &self,
-        ForumList {
-            session,
-            channel,
-            tag,
-            sort,
-            limit,
-            cursor,
-            archived,
-            visibility,
-        }: ForumList,
-    ) -> Reply {
-        let Some(sort) = forum::Sort::parse(sort.as_deref()) else {
+    fn policy((input, _): &Self::Input) -> ForumChannel {
+        ForumChannel {
+            channel: input.channel.clone(),
+            write: true,
+            archived: false,
+        }
+    }
+
+    fn run(
+        (input, visibility): &Self::Input,
+        ctx: &mut Context<'_>,
+        granted: ForumGrant,
+    ) -> MongoResult<Reply> {
+        ctx.store.forum_post(
+            ctx.session,
+            &granted.access(ctx),
+            &granted.channel,
+            forum::PostRequest {
+                channel: &input.channel,
+                nonce: &input.nonce,
+                title: &input.title,
+                tags: &input.tags,
+                content: &input.content,
+                visibility: *visibility,
+            },
+        )
+    }
+}
+
+pub(super) struct ListInput {
+    request: ForumList,
+    sort: forum::Sort,
+    visibility: forum::Visibility,
+    limit: usize,
+}
+
+impl MemberCommand for ForumList {
+    type Input = ListInput;
+    type Policy = ForumChannel;
+
+    fn prepare(self) -> Result<(Digest, ListInput), Failure> {
+        let Some(sort) = forum::Sort::parse(self.sort.as_deref()) else {
             return Err(Failure::Invalid);
         };
-        let Some(visibility) = forum::Visibility::parse(visibility.as_deref()) else {
+        let Some(visibility) = forum::Visibility::parse(self.visibility.as_deref()) else {
             return Err(Failure::Invalid);
         };
-        let limit = limit
+        let limit = self
+            .limit
             .map(|value| value as usize)
             .unwrap_or(forum::DEFAULT_LIMIT);
-        if !valid_id(&channel)
+        if !valid_id(&self.channel)
             || !(1..=forum::MAX_LIMIT).contains(&limit)
-            || tag.as_deref().is_some_and(|tag| !valid_id(tag))
+            || self.tag.as_deref().is_some_and(|tag| !valid_id(tag))
         {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            let access = forum::Access {
-                config: &config,
-                owner: &owner,
-                owner_generation,
-                member: &grant.member,
-                generation: grant.revision,
-            };
-            self.store.forum_list(
-                s,
-                &access,
-                forum::ListRequest {
-                    channel: &channel,
-                    tag: tag.as_deref(),
-                    sort,
-                    limit,
-                    cursor: cursor.as_deref(),
-                    archived: archived.unwrap_or(false),
-                    visibility,
-                },
-            )
-        })
+        Ok((
+            self.session,
+            ListInput {
+                request: self,
+                sort,
+                visibility,
+                limit,
+            },
+        ))
     }
 
-    pub(super) fn forum_thread(&self, ForumThread { session, thread }: ForumThread) -> Reply {
-        if !forum::valid_thread_id(&thread) {
+    fn policy(input: &ListInput) -> ForumChannel {
+        ForumChannel {
+            channel: input.request.channel.clone(),
+            write: false,
+            archived: input.request.archived.unwrap_or(false),
+        }
+    }
+
+    fn run(input: &ListInput, ctx: &mut Context<'_>, granted: ForumGrant) -> MongoResult<Reply> {
+        let request = &input.request;
+        ctx.store.forum_list(
+            ctx.session,
+            &granted.access(ctx),
+            &granted.channel,
+            forum::ListRequest {
+                channel: &request.channel,
+                tag: request.tag.as_deref(),
+                sort: input.sort,
+                limit: input.limit,
+                cursor: request.cursor.as_deref(),
+                archived: request.archived.unwrap_or(false),
+                visibility: input.visibility,
+            },
+        )
+    }
+}
+
+impl MemberCommand for ForumThread {
+    type Input = Self;
+    type Policy = ForumPostAccess;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !forum::valid_thread_id(&self.thread) {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            let access = forum::Access {
-                config: &config,
-                owner: &owner,
-                owner_generation,
-                member: &grant.member,
-                generation: grant.revision,
-            };
-            self.store.forum_thread(s, &access, &thread)
-        })
+        Ok((self.session, self))
     }
 
-    pub(super) fn forum_reply(
-        &self,
-        ForumReply {
-            session,
-            thread,
-            content,
-            nonce,
-        }: ForumReply,
-    ) -> Reply {
-        if !forum::valid_thread_id(&thread) || !valid_id(&nonce) || !chat::valid_content(&content) {
-            return Err(Failure::Invalid);
+    fn policy(input: &Self) -> ForumPostAccess {
+        ForumPostAccess {
+            thread: input.thread.clone(),
+            write: false,
+            moderate: false,
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            let access = forum::Access {
-                config: &config,
-                owner: &owner,
-                owner_generation,
-                member: &grant.member,
-                generation: grant.revision,
-            };
-            self.store.forum_reply(
-                s,
-                &access,
-                forum::ReplyRequest {
-                    thread: &thread,
-                    nonce: &nonce,
-                    content: &content,
-                },
-            )
-        })
     }
 
-    pub(super) fn forum_update(
-        &self,
-        ForumUpdate {
-            session,
-            thread,
-            pinned,
-            locked,
-            archived,
-            nonce,
-        }: ForumUpdate,
-    ) -> Reply {
-        if !forum::valid_thread_id(&thread)
-            || !valid_id(&nonce)
-            || (pinned.is_none() && locked.is_none() && archived.is_none())
+    fn run(
+        _: &Self,
+        ctx: &mut Context<'_>,
+        (_, thread): (ForumGrant, forum::ThreadRow),
+    ) -> MongoResult<Reply> {
+        ctx.store.forum_thread(ctx.session, &thread)
+    }
+}
+
+impl MemberCommand for ForumReply {
+    type Input = Self;
+    type Policy = ForumPostAccess;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !forum::valid_thread_id(&self.thread)
+            || !valid_id(&self.nonce)
+            || !chat::valid_content(&self.content)
         {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            let access = forum::Access {
-                config: &config,
-                owner: &owner,
-                owner_generation,
-                member: &grant.member,
-                generation: grant.revision,
-            };
-            self.store.forum_update(
-                s,
-                &access,
-                forum::UpdateRequest {
-                    thread: &thread,
-                    nonce: &nonce,
-                    pinned,
-                    locked,
-                    archived,
-                },
-            )
-        })
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> ForumPostAccess {
+        ForumPostAccess {
+            thread: input.thread.clone(),
+            write: true,
+            moderate: false,
+        }
+    }
+
+    fn run(
+        input: &Self,
+        ctx: &mut Context<'_>,
+        (granted, thread): (ForumGrant, forum::ThreadRow),
+    ) -> MongoResult<Reply> {
+        ctx.store.forum_reply(
+            ctx.session,
+            &granted.access(ctx),
+            &granted.channel,
+            thread,
+            forum::ReplyRequest {
+                thread: &input.thread,
+                nonce: &input.nonce,
+                content: &input.content,
+            },
+        )
+    }
+}
+
+impl MemberCommand for ForumUpdate {
+    type Input = Self;
+    type Policy = ForumPostAccess;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !forum::valid_thread_id(&self.thread)
+            || !valid_id(&self.nonce)
+            || (self.pinned.is_none() && self.locked.is_none() && self.archived.is_none())
+        {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> ForumPostAccess {
+        ForumPostAccess {
+            thread: input.thread.clone(),
+            write: false,
+            moderate: true,
+        }
+    }
+
+    fn run(
+        input: &Self,
+        ctx: &mut Context<'_>,
+        (granted, thread): (ForumGrant, forum::ThreadRow),
+    ) -> MongoResult<Reply> {
+        ctx.store.forum_update(
+            ctx.session,
+            &granted.access(ctx),
+            &granted.channel,
+            thread,
+            forum::UpdateRequest {
+                thread: &input.thread,
+                nonce: &input.nonce,
+                pinned: input.pinned,
+                locked: input.locked,
+                archived: input.archived,
+            },
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::{catalog::ReplaceChannels, wire::Command};
+    use crate::worker::{
+        catalog::ReplaceChannels,
+        wire::testing::{accepted, parse},
+    };
     use serde_json::{json, Value};
 
     #[test]
@@ -286,21 +493,21 @@ mod tests {
         let post = json!({"op":"forum_post","session":session,"channel":"help",
             "title":"Need help","tags":["bug"],"content":"Details","nonce":"n1"});
         assert!(matches!(
-            serde_json::from_value::<Command>(post.clone()),
-            Ok(Command::ForumPost(ForumPost {
+            parse::<ForumPost>(post.clone()),
+            Some(ForumPost {
                 tags,
                 visibility: None,
                 ..
-            })) if tags == vec!["bug".to_owned()]
+            }) if tags == vec!["bug".to_owned()]
         ));
         let mut private_post = post.clone();
         private_post["visibility"] = json!("private");
         assert!(matches!(
-            serde_json::from_value::<Command>(private_post),
-            Ok(Command::ForumPost(ForumPost {
+            parse::<ForumPost>(private_post),
+            Some(ForumPost {
                 visibility: Some(visibility),
                 ..
-            })) if visibility == "private"
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tags", json!("bug")),
@@ -314,13 +521,13 @@ mod tests {
         ] {
             let mut command = post.clone();
             command[key] = bad;
-            assert!(serde_json::from_value::<Command>(command).is_err());
+            assert!(!accepted(command));
         }
 
         let list = json!({"op":"forum_list","session":session,"channel":"help"});
         assert!(matches!(
-            serde_json::from_value::<Command>(list.clone()),
-            Ok(Command::ForumList(ForumList {
+            parse::<ForumList>(list.clone()),
+            Some(ForumList {
                 tag: None,
                 sort: None,
                 limit: None,
@@ -328,7 +535,7 @@ mod tests {
                 archived: None,
                 visibility: None,
                 ..
-            }))
+            })
         ));
         let mut full = list.clone();
         full["tag"] = json!("bug");
@@ -338,8 +545,8 @@ mod tests {
         full["archived"] = json!(true);
         full["visibility"] = json!("private");
         assert!(matches!(
-            serde_json::from_value::<Command>(full),
-            Ok(Command::ForumList(ForumList {
+            parse::<ForumList>(full),
+            Some(ForumList {
                 tag: Some(_),
                 sort: Some(_),
                 limit: Some(50),
@@ -347,7 +554,7 @@ mod tests {
                 archived: Some(true),
                 visibility: Some(visibility),
                 ..
-            })) if visibility == "private"
+            }) if visibility == "private"
         ));
         for (key, bad) in [
             ("tag", Value::Null),
@@ -365,19 +572,19 @@ mod tests {
         ] {
             let mut command = list.clone();
             command[key] = bad;
-            assert!(serde_json::from_value::<Command>(command).is_err());
+            assert!(!accepted(command));
         }
 
         let update = json!({"op":"forum_update","session":session,"thread":"thread-1",
             "pinned":true,"nonce":"n1"});
         assert!(matches!(
-            serde_json::from_value::<Command>(update.clone()),
-            Ok(Command::ForumUpdate(ForumUpdate {
+            parse::<ForumUpdate>(update.clone()),
+            Some(ForumUpdate {
                 pinned: Some(true),
                 locked: None,
                 archived: None,
                 ..
-            }))
+            })
         ));
         for (key, bad) in [
             ("pinned", Value::Null),
@@ -389,7 +596,7 @@ mod tests {
         ] {
             let mut command = update.clone();
             command[key] = bad;
-            assert!(serde_json::from_value::<Command>(command).is_err());
+            assert!(!accepted(command));
         }
 
         let catalog = json!({"op":"replace_channels","session":session,"revision":0,
@@ -400,8 +607,7 @@ mod tests {
                 {"id":"bug","name":"Bug","required":true,"restricted":false}
              ]}}
         ]});
-        let Ok(Command::ReplaceChannels(ReplaceChannels { channels, .. })) =
-            serde_json::from_value::<Command>(catalog.clone())
+        let Some(ReplaceChannels { channels, .. }) = parse::<ReplaceChannels>(catalog.clone())
         else {
             panic!("valid forum catalog was rejected");
         };
@@ -410,17 +616,15 @@ mod tests {
 
         let mut nulled = catalog;
         nulled["channels"][1]["forum"] = Value::Null;
-        let Ok(Command::ReplaceChannels(ReplaceChannels { channels, .. })) =
-            serde_json::from_value::<Command>(nulled)
-        else {
+        let Some(ReplaceChannels { channels, .. }) = parse::<ReplaceChannels>(nulled) else {
             panic!("explicit null forum must parse for validation");
         };
         assert!(matches!(channels[1].forum, Some(None)));
 
         let mut extra = json!({"op":"replace_channels","session":session,"revision":0,
             "channels":[{"id":"general","forum":{"guidelines":"x","tags":[] ,"extra":1}}]});
-        assert!(serde_json::from_value::<Command>(extra.clone()).is_err());
+        assert!(!accepted(extra.clone()));
         extra["channels"][0]["forum"] = json!("forums");
-        assert!(serde_json::from_value::<Command>(extra).is_err());
+        assert!(!accepted(extra));
     }
 }
