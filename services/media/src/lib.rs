@@ -78,7 +78,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     limits.max_alloc = Some(MAX_METADATA);
     let mut reader = ImageReader::with_format(Cursor::new(file), format);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(refusal)?;
+    let decoder = reader.into_decoder().map_err(refusal)?;
     fits(decoder.dimensions())?;
     if decoder.total_bytes() > MAX_DECODED {
         return Err(Reason::TooManyPixels);
@@ -86,7 +86,7 @@ pub fn thumbnail(input: &[u8]) -> Result<Thumbnail, Reason> {
     let orientation = match &frame {
         Some(frame) => frame.orientation,
         None if format == ImageFormat::Png => exif::orientation(exif::in_png(input)),
-        None => exif::orientation(decoder.exif_metadata().ok().flatten().as_deref()),
+        None => exif::orientation(exif::in_jpeg(input)),
     };
     let mut image = DynamicImage::from_decoder(decoder).map_err(refusal)?;
     if let Some(Frame { canvas, at, .. }) = frame {

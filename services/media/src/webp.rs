@@ -128,14 +128,13 @@ impl<'a> Image<'a> {
         Ok(self)
     }
 
-    /// Transparency counts if either the container or the image announces it, as in libwebp.
-    fn file(&self, transparent: bool) -> Vec<u8> {
+    /// The container may announce transparency that only a later frame has. A lossless image can
+    /// carry it without saying so itself. A lossy one has it only in its own part.
+    fn file(&self, announced: bool) -> Vec<u8> {
         let mut info = [0; 10];
-        info[0] = if transparent || self.transparent {
-            ALPHA
-        } else {
-            0
-        };
+        if self.transparent || (announced && self.name == b"VP8L") {
+            info[0] = ALPHA;
+        }
         info[4..7].copy_from_slice(&(self.size.0 - 1).to_le_bytes()[..3]);
         info[7..].copy_from_slice(&(self.size.1 - 1).to_le_bytes()[..3]);
         let mut file = b"RIFF\0\0\0\0WEBP".to_vec();

@@ -30,7 +30,7 @@ First the program sends this frame, before it reads anything:
 {"version": 1, "status": "ready"}
 ```
 
-A request is two frames. The first has at most 256 bytes and exactly this content. The second is the image.
+The caller waits for it and then sends the request, which is two frames. The first has at most 256 bytes and exactly this content. The second is the image.
 
 ```json
 {"version": 1}
@@ -51,7 +51,7 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
 ### What the caller must do
 
 - **Queue.** Open no more connections at once than `MaxConnections` allows, which is one. systemd closes any further one at once. It may also do so for a moment after the last request, until that process has left.
-- **Know the two kinds of early end.** If the connection closes before `ready`, nobody has seen the request. Try again after a short wait. If it closes after `ready` but before the full result, the image needed too much time or memory or crashed the decoder. Do not try that image again. Other requests are not affected.
+- **Know the two kinds of early end.** If the connection closes before `ready`, nobody has seen the request. Try again after a short wait, but at most ten times. If it closes after `ready` but before the full result, the image probably needed too much time or memory or crashed the decoder. When the host itself runs short of memory, the kernel also ends this process first. So try that image once more, some minutes later, and then give up on it. Other requests are not affected.
 - **Treat the result as hostile.** A broken decoder could be made to say anything. Refuse a JSON frame above 512 bytes and a thumbnail above 1,100,000 bytes. Accept only `image/jpeg` and `image/png`, check that the first bytes agree, and that both sides are between 1 and 512.
 - **Do not take `ok` for undamaged.** A damaged or cut JPEG can give a gray or garbled picture, as in browsers.
 
@@ -68,7 +68,7 @@ systemctl daemon-reload
 
 `systemctl enable --now intercord-media.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-media.sock`. systemd starts one process for each request, one at a time, under a user of its own. To allow more, raise `MaxConnections` and plan 512 MiB for each.
 
-The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself, the system libraries, the name of the operating system and, read-only, the hardware information in `/sys`. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket or use io_uring, and cannot write data to any file.
+The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself, the system libraries, the name of the operating system and, read-only, `/sys`. That holds information about the hardware and the kernel, and it can include the names of other services on the host. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket or use io_uring, and cannot write data to any file.
 
 ## Tests
 

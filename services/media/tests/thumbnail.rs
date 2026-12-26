@@ -206,6 +206,27 @@ fn finds_the_orientation_in_every_form() {
             assert!(thumbnail(&input).is_ok(), "{length}");
         }
     }
+    // The first of two counts, as in Pillow. Text before it in the same kind of segment does not.
+    let six = jpeg(&exif(6));
+    let segment = |data: &[u8]| {
+        let length = (data.len() as u16 + 2).to_be_bytes();
+        [&[0xff, 0xe1], &length[..], data].concat()
+    };
+    let upright = [&b"Exif\0\0"[..], &exif(1)].concat();
+    let xmp = segment(b"http://ns.adobe.com/xap/1.0/\0<x/>");
+    let after = six.len() - plain(Format::Jpeg).len() + 2;
+    for second in [segment(&upright), segment(b"Exif\0\0broken")] {
+        let input = [
+            &six[..2],
+            &xmp,
+            &[0xff],
+            &six[2..after],
+            &second,
+            &six[after..],
+        ]
+        .concat();
+        close(&corners(&check(&input).1), &turned);
+    }
     for wrong in [0, 9, 262, u16::MAX] {
         for exif in exif_forms(wrong) {
             let (_, image) = check(&webp(&exif));
@@ -228,6 +249,25 @@ fn reads_lossy_webp_with_transparency() {
                 assert_eq!(pixel, Rgba([0; 4]));
             }
         }
+    }
+}
+
+/// Ordinary for an animation in which only a later frame has transparency.
+#[test]
+fn reads_opaque_lossy_webp_that_announces_transparency() {
+    let picture = &LOSSY_WEBP[12..];
+    let mut still = webp_extended(0x10, 8, 8);
+    still.extend(picture);
+    let mut animation = webp_extended(0x12, 8, 8);
+    animation.extend(webp_chunk(b"ANIM", &[0; 6]));
+    animation.extend(webp_frame((0, 0), (8, 8), picture));
+    // A second frame with transparency, which is never decoded.
+    let second = [&webp_chunk(b"ALPH", &[0; 65]), picture].concat();
+    animation.extend(webp_frame((0, 0), (8, 8), &second));
+    for input in [still, animation] {
+        let (result, image) = check(&webp_length(input));
+        assert_eq!(result.info.kind, "image/jpeg");
+        close(&corners(&image), &[[200, 30, 40]; 4]);
     }
 }
 

@@ -109,6 +109,8 @@ def talk(data):
         client.settimeout(20)
         client.connect(SOCKET)
         try:
+            if data and not client.recv(1, socket.MSG_PEEK):
+                return b""
             client.sendall(data)
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -255,7 +257,7 @@ def check_sandbox():
     assert inside["done"] == []
     assert inside["oom"] == "1000"
     assert set(inside["proc"]) <= {"self", "thread-self"}
-    # Hardware information stays readable, but not the network of the host.
+    # /sys stays readable, but it does not show the network of the host.
     assert inside["sys read-only"] and inside["interfaces"] == ["lo"]
     assert set(inside["dev"]) <= HARMLESS_DEVICES
     # systemd adds os-release. The private /tmp takes empty files only, and they vanish with it.

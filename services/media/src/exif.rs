@@ -46,6 +46,26 @@ fn find(data: &[u8]) -> Option<Orientation> {
     None
 }
 
+/// The first one counts if there are several. The decoder would give the last one.
+pub fn in_jpeg(input: &[u8]) -> Option<&[u8]> {
+    let mut rest = input.get(2..)?;
+    loop {
+        match rest {
+            // The pixels start here.
+            [0xff, 0xda, ..] | [] => return None,
+            [0xff, marker @ 1..=0xfe, a, b, ..] => {
+                let end = 2 + usize::from(u16::from_be_bytes([*a, *b]));
+                let data = rest.get(4..end)?;
+                if *marker == 0xe1 && data.starts_with(b"Exif\0\0") {
+                    return Some(data);
+                }
+                rest = &rest[end..];
+            }
+            _ => rest = &rest[1..],
+        }
+    }
+}
+
 /// The EXIF part of a PNG may stand before or after the pixels. The decoder sees only the former.
 pub fn in_png(input: &[u8]) -> Option<&[u8]> {
     let mut rest = input.get(8..)?;

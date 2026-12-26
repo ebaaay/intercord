@@ -13,8 +13,8 @@ StandardError=journal
 DynamicUser=yes
 User=intercord-media
 
-# It sees the program and the system libraries, and no other file of the host. The hardware
-# information in /sys stays readable. InaccessiblePaths did not hide it in unit.py.
+# It sees the program and the system libraries, and no other file of the host. Only /sys
+# stays readable, with the hardware and names of services. InaccessiblePaths did not hide it.
 # TemporaryFileSystem=/ has no effect here. unit.py found the files of the host with it.
 RootDirectory=/var/lib/intercord-media
 BindReadOnlyPaths=/usr/local/lib/intercord/intercord-media
