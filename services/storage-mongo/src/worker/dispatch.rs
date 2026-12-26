@@ -109,6 +109,13 @@ pub(super) const fn public<C: PublicCommand>() -> Command {
     })
 }
 
+/// As `public`, for the gateway's own timer. No HTTP route may lead to one.
+pub(super) const fn upkeep<C: PublicCommand>() -> Command {
+    command::<C>(Access::Upkeep, |worker, body| {
+        parse::<C>(body)?.run(&Host { worker })
+    })
+}
+
 pub(super) const fn proof<C: ProofCommand>() -> Command {
     command::<C>(Access::Proof, |worker, body| {
         let request = parse::<C>(body)?.admit();
@@ -177,6 +184,14 @@ impl Host<'_> {
 
     pub(super) fn scope(&self) -> Scope<'_> {
         self.worker.store.scope
+    }
+
+    pub(super) fn clean_up(&self) -> MongoResult<super::clean_up::Counts> {
+        let hours = i64::try_from(self.worker.attachment_limits.unused_hours);
+        self.worker.store.clean_up(
+            self.worker.attachment_objects.as_ref(),
+            hours.map_err(|_| super::corrupt())?,
+        )
     }
 
     pub(super) fn attachment_limits(&self) -> &AttachmentLimits {
@@ -353,6 +368,7 @@ pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
     let limits = AttachmentLimits {
         max_file_bytes: 1,
         max_files_per_message: 1,
+        unused_hours: 24,
     };
     test(&mut Worker::new(
         Store::new(&client, "intercord", scope),
@@ -385,7 +401,7 @@ mod tests {
                 let mut without = example.clone();
                 without.as_object_mut().unwrap().remove("session");
                 let (missing, unknown) = match command.access {
-                    Access::Public => {
+                    Access::Public | Access::Upkeep => {
                         assert!(example.get("session").is_none(), "{}", command.op);
                         continue;
                     }
@@ -416,6 +432,7 @@ mod tests {
             names
         };
         assert_eq!(open(Access::Public), ["ping", "settings"]);
+        assert_eq!(open(Access::Upkeep), ["clean_up"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
         assert_eq!(

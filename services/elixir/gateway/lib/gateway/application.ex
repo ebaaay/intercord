@@ -21,7 +21,8 @@ defmodule Intercord.Gateway.Application do
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
             LiveFeed,
-            Endpoint
+            Endpoint,
+            Intercord.Gateway.CleanUp
           ]
       end
 

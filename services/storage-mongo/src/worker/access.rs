@@ -13,6 +13,8 @@ use mongodb::error::Result as MongoResult;
 pub enum Access {
     /// Host metadata. Needs no session and changes nothing.
     Public,
+    /// Work that the gateway starts by itself. No request from outside reaches it.
+    Upkeep,
     /// Spends a fresh identity proof and starts a session.
     Proof,
     /// Ends the session that it names, if there is one.

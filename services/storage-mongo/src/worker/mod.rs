@@ -10,6 +10,7 @@ mod attachment_objects;
 mod catalog;
 mod chat;
 mod chat_commands;
+mod clean_up;
 mod config;
 mod departure;
 mod directory;
@@ -129,6 +130,7 @@ const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     catalog::FEATURE,
     chat_commands::FEATURE,
+    clean_up::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
@@ -200,9 +202,7 @@ fn configured<T>(run: impl FnOnce(Configured<'_>) -> T) -> Result<T, config::Pro
     if !valid_member(Member { scope, id: "check" }) {
         return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));
     }
-    let attachment_limits = config::AttachmentLimits::load().ok_or(Setting(
-        "INTERCORD_ATTACHMENT_MAX_BYTES or INTERCORD_ATTACHMENT_MAX_FILES",
-    ))?;
+    let attachment_limits = config::AttachmentLimits::load().map_err(Setting)?;
     let attachment_objects = env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR")
         .map(|root| attachment_objects::AttachmentObjects::open(root.into(), scope))
         .transpose()

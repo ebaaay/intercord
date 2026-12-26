@@ -2,9 +2,11 @@ use super::{attachment, Scope};
 use mongodb::bson::oid::ObjectId;
 use sha2::{Digest, Sha256};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 pub(super) struct AttachmentObjects {
@@ -13,7 +15,64 @@ pub(super) struct AttachmentObjects {
     scope: String,
 }
 
+/// The directory, held with other users of its files or alone. Dropping it, or
+/// the end of the process, lets go.
+pub(super) struct Held {
+    _directory: File,
+    alone: bool,
+}
+
+/// How long a writer waits for a clean-up to let go of the directory.
+const HOLD_ATTEMPTS: u32 = 40;
+const HOLD_PAUSE: Duration = Duration::from_millis(50);
+
 impl AttachmentObjects {
+    /// No file goes away while this is held. An upload holds it from before it
+    /// looks for the file until its transaction has ended. A backup must hold it
+    /// from before it reads the rows until it has copied the last file.
+    pub(super) fn hold(&self) -> io::Result<Held> {
+        // A second handle, because locks belong to the open file.
+        let directory = File::open(&self.root)?;
+        for _ in 0..HOLD_ATTEMPTS {
+            match directory.try_lock_shared() {
+                Ok(()) => {
+                    return Ok(Held {
+                        _directory: directory,
+                        alone: false,
+                    })
+                }
+                Err(TryLockError::WouldBlock) => thread::sleep(HOLD_PAUSE),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    /// Without anyone else, or nothing if someone holds it now.
+    pub(super) fn hold_alone(&self) -> io::Result<Option<Held>> {
+        let directory = File::open(&self.root)?;
+        match directory.try_lock() {
+            Ok(()) => Ok(Some(Held {
+                _directory: directory,
+                alone: true,
+            })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// Delete one file. That it is gone already is fine.
+    pub(super) fn remove(&self, held: &Held, digest: &str) -> io::Result<()> {
+        if !held.alone {
+            return Err(invalid_object());
+        }
+        match fs::remove_file(self.path(digest)?) {
+            Ok(()) => self.directory.sync_all(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(super) fn open(root: PathBuf, scope: Scope<'_>) -> io::Result<Self> {
         if !root.is_absolute() || !private_directory(&fs::symlink_metadata(&root)?) {
             return Err(invalid_object());
@@ -66,7 +125,9 @@ impl AttachmentObjects {
         Ok(bytes)
     }
 
-    pub(super) fn put(&self, digest: &str, bytes: &[u8]) -> io::Result<()> {
+    /// The caller holds the directory until its row is committed. Otherwise a
+    /// clean-up could remove the file that this found in place.
+    pub(super) fn put(&self, _: &Held, digest: &str, bytes: &[u8]) -> io::Result<()> {
         let path = self.path(digest)?;
         match self.get(digest, bytes.len()) {
             Ok(existing) if existing == bytes => return self.directory.sync_all(),

@@ -28,12 +28,20 @@ const SEEDED: [&str; 5] = [
     "upgrades",
 ];
 
+const UPGRADES: usize = 2;
+
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
 const EXPECTED: [(&str, &[&str]); 21] = [
     ("attachment_nonces", &[]),
-    ("attachments", &[]),
+    (
+        "attachments",
+        &[
+            "_id.origin_1__id.community_1_revoked_1_removeAfter_1_state_1_createdAt_1",
+            "_id.origin_1__id.community_1_sha256_1",
+        ],
+    ),
     (
         "audit",
         &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
@@ -66,6 +74,14 @@ const EXPECTED: [(&str, &[&str]); 21] = [
     ("role_config", &[]),
     ("upgrades", &[]),
 ];
+
+/// How many rows `--init` writes. A new community has every upgrade already.
+fn seeded_rows(name: &str) -> usize {
+    match name {
+        "upgrades" => UPGRADES,
+        _ => usize::from(SEEDED.contains(&name)),
+    }
+}
 
 /// The names of a collection's own indexes, with the options that matter.
 fn index_names(db: &Database, collection: &str) -> Vec<String> {
@@ -308,7 +324,7 @@ fn creates_what_the_worker_needs() {
         assert_eq!(index_names(&db, name), indexes, "{name}");
         // The first entry describes the collection, then its index on _id.
         let rows = found[name].len() - 2 - indexes.len();
-        assert_eq!(rows, usize::from(SEEDED.contains(&name)), "{name}");
+        assert_eq!(rows, seeded_rows(name), "{name}");
     }
 
     let member = format!("m_{}", "a".repeat(43));
@@ -613,7 +629,8 @@ fn two_runs_at_once() {
         check(&fixture, true);
         for name in SEEDED {
             let rows = db.collection::<Document>(name);
-            assert_eq!(rows.count_documents(doc! {}).run().checked(), 2);
+            let count = rows.count_documents(doc! {}).run().checked();
+            assert_eq!(count as usize, 2 * seeded_rows(name), "{name}");
         }
         release(&admin);
         clear(&db);

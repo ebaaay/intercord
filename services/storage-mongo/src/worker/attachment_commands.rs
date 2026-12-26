@@ -5,7 +5,7 @@ use super::{
     attachment_objects::AttachmentObjects,
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    schema::collection,
+    schema::{collection, indexed, Index, Kind},
     wire::{request, Digest},
     Failure, Reply,
 };
@@ -52,7 +52,34 @@ request!(
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<AttachmentGet>(), member::<AttachmentUpload>()],
-    collections: &[collection("attachment_nonces"), collection("attachments")],
+    collections: &[
+        collection("attachment_nonces"),
+        indexed(
+            "attachments",
+            &[
+                // What a clean-up looks for. Reading every row would hold up
+                // the worker's other requests.
+                Index {
+                    keys: &[
+                        ("_id.origin", 1),
+                        ("_id.community", 1),
+                        ("revoked", 1),
+                        ("removeAfter", 1),
+                        ("state", 1),
+                        ("createdAt", 1),
+                    ],
+                    kind: Kind::Plain,
+                    required: true,
+                },
+                // Which uploads share a file.
+                Index {
+                    keys: &[("_id.origin", 1), ("_id.community", 1), ("sha256", 1)],
+                    kind: Kind::Plain,
+                    required: true,
+                },
+            ],
+        ),
+    ],
 };
 
 /// Post files in the channel that the upload is for.

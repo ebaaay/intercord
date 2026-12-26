@@ -43,8 +43,10 @@ Desktop text messages with PNG, JPEG or WebP attachments can open an inline
 image gallery. Previews use an authenticated fetch for the selected image,
 validate its recorded digest and bound the decoded dimensions. Closing the
 gallery or leaving the conversation releases the preview. Other attachments
-remain available through the download control. Object storage, retention of
-unused uploads, a dedicated media gallery, server-generated thumbnails and
+remain available through the download control. Files that nobody posts
+within a day, and files of deleted messages, are set aside and removed a day
+later ([details](../services/storage-mongo/README.md#removing-files)). Object
+storage, limits for each member and community, a dedicated media gallery, server-generated thumbnails and
 embeds remain open. The private object-directory backend is now available for new uploads when the operator configures `INTERCORD_ATTACHMENT_OBJECT_DIR`. A separate [link preview fetcher](../services/unfurl/README.md) exists, but it is off by default and nothing calls it yet.
 
 ## Priority order

@@ -20,28 +20,38 @@ const SUFFIX: &str = "/intercord?authSource=intercord&replicaSet=intercord&direc
 pub(super) struct AttachmentLimits {
     pub(super) max_file_bytes: usize,
     pub(super) max_files_per_message: usize,
+    /// How long a file may wait for its message.
+    pub(super) unused_hours: usize,
 }
 
+const DEFAULT_UNUSED_HOURS: usize = 24;
+const MAX_UNUSED_HOURS: usize = 720;
+
 impl AttachmentLimits {
-    pub(super) fn load() -> Option<Self> {
+    /// Or the name of the setting that is not valid.
+    pub(super) fn load() -> Result<Self, &'static str> {
         Self::from_env(|name| env::var_os(name))
     }
 
-    fn from_env(env: impl Fn(&str) -> Option<OsString>) -> Option<Self> {
-        Some(Self {
-            max_file_bytes: limit(env("INTERCORD_ATTACHMENT_MAX_BYTES"), attachment::MAX_BYTES)?,
-            max_files_per_message: limit(
-                env("INTERCORD_ATTACHMENT_MAX_FILES"),
-                attachment::MAX_REFERENCES,
+    fn from_env(env: impl Fn(&str) -> Option<OsString>) -> Result<Self, &'static str> {
+        let read = |name, ceiling, default| match env(name) {
+            None => Ok(default),
+            Some(raw) => limit(raw, ceiling).ok_or(name),
+        };
+        let (bytes, files) = (attachment::MAX_BYTES, attachment::MAX_REFERENCES);
+        Ok(Self {
+            max_file_bytes: read("INTERCORD_ATTACHMENT_MAX_BYTES", bytes, bytes)?,
+            max_files_per_message: read("INTERCORD_ATTACHMENT_MAX_FILES", files, files)?,
+            unused_hours: read(
+                "INTERCORD_ATTACHMENT_UNUSED_HOURS",
+                MAX_UNUSED_HOURS,
+                DEFAULT_UNUSED_HOURS,
             )?,
         })
     }
 }
 
-fn limit(raw: Option<OsString>, ceiling: usize) -> Option<usize> {
-    let Some(raw) = raw else {
-        return Some(ceiling);
-    };
+fn limit(raw: OsString, ceiling: usize) -> Option<usize> {
     let raw = raw.into_string().ok()?;
     let value = raw.parse::<usize>().ok()?;
     ((1..=ceiling).contains(&value) && raw == value.to_string()).then_some(value)
@@ -145,6 +155,7 @@ mod tests {
             AttachmentLimits {
                 max_file_bytes: 8_388_608,
                 max_files_per_message: 4,
+                unused_hours: 24,
             }
         );
         assert_eq!(
@@ -154,7 +165,8 @@ mod tests {
             .unwrap(),
             AttachmentLimits {
                 max_file_bytes: 1,
-                max_files_per_message: 4
+                max_files_per_message: 4,
+                unused_hours: 24,
             }
         );
         for invalid in [
@@ -170,18 +182,29 @@ mod tests {
             "5",
             "9999999999999999999999",
         ] {
-            assert!(
+            assert_eq!(
                 AttachmentLimits::from_env(|name| {
                     (name == "INTERCORD_ATTACHMENT_MAX_FILES").then(|| invalid.into())
-                })
-                .is_none(),
+                }),
+                Err("INTERCORD_ATTACHMENT_MAX_FILES"),
                 "{invalid:?}"
             );
         }
-        assert!(AttachmentLimits::from_env(|name| {
-            (name == "INTERCORD_ATTACHMENT_MAX_BYTES").then(|| "8388609".into())
-        })
-        .is_none());
+        for (hours, valid) in [("1", true), ("720", true), ("0", false), ("721", false)] {
+            let limits = AttachmentLimits::from_env(|name| {
+                (name == "INTERCORD_ATTACHMENT_UNUSED_HOURS").then(|| hours.into())
+            });
+            let hours = valid
+                .then(|| hours.parse().unwrap())
+                .ok_or("INTERCORD_ATTACHMENT_UNUSED_HOURS");
+            assert_eq!(limits.map(|limits| limits.unused_hours), hours);
+        }
+        assert_eq!(
+            AttachmentLimits::from_env(|name| {
+                (name == "INTERCORD_ATTACHMENT_MAX_BYTES").then(|| "8388609".into())
+            }),
+            Err("INTERCORD_ATTACHMENT_MAX_BYTES")
+        );
     }
 
     #[cfg(unix)]

@@ -1,6 +1,8 @@
 use super::{
-    attachment_objects::AttachmentObjects, corrupt, dispatch::Context, valid_id, ClientSession,
-    Failure, MongoResult, Reply, Store,
+    attachment_objects::{AttachmentObjects, Held},
+    corrupt,
+    dispatch::Context,
+    valid_id, ClientSession, Failure, MongoResult, Reply, Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles::Config;
@@ -10,18 +12,18 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     borrow::Cow,
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
 };
 
 pub(super) const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILENAME: usize = 255;
 const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
-const OBJECT_STORAGE: &str = "object-v1";
+pub(super) const OBJECT_STORAGE: &str = "object-v1";
 /// Uploaded, but in no message yet. Only the uploader may read it.
-const PENDING: &str = "pending";
+pub(super) const PENDING: &str = "pending";
 /// Used by a message. Everyone who can read the channel may read it.
-const ATTACHED: &str = "attached";
+pub(super) const ATTACHED: &str = "attached";
 
 pub(super) struct UploadRequest {
     pub(super) channel: String,
@@ -225,7 +227,7 @@ pub(super) fn attached(row: &Document) -> MongoResult<bool> {
     }
 }
 
-fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
+pub(super) fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     let mut value = super::rows::key(store.scope);
     value.insert("member", member);
     value.insert("nonce", nonce);
@@ -293,6 +295,9 @@ pub(super) struct Upload {
     file: OnceCell<Option<File>>,
     /// Whether `write` has stored the bytes in the object directory.
     written: Cell<bool>,
+    /// The object directory, from before the file is written until this upload
+    /// is dropped after its transaction.
+    held: RefCell<Option<Held>>,
 }
 
 struct File {
@@ -316,6 +321,7 @@ impl Upload {
             request,
             file: OnceCell::new(),
             written: Cell::new(false),
+            held: RefCell::new(None),
         })
     }
 
@@ -338,6 +344,17 @@ impl Upload {
                 })
             })
             .as_ref()
+    }
+
+    /// Write the file, or find it in place, and keep it there until this upload
+    /// is dropped, which is after its transaction.
+    fn put(&self, file: &File, objects: &AttachmentObjects) -> std::io::Result<()> {
+        let mut held = self.held.borrow_mut();
+        let held = match &mut *held {
+            Some(held) => held,
+            none => none.insert(objects.hold()?),
+        };
+        objects.put(held, &file.digest, &file.bytes)
     }
 }
 
@@ -372,8 +389,8 @@ pub(super) fn is_new_object(ctx: &mut Context<'_>, upload: &Upload) -> MongoResu
 /// message in the community would make a long write start again.
 pub(super) fn write(upload: &Upload, objects: Option<&AttachmentObjects>) -> Result<(), Failure> {
     if let (Some(file), Some(objects)) = (upload.file(), objects) {
-        objects
-            .put(&file.digest, &file.bytes)
+        upload
+            .put(file, objects)
             .map_err(|_| Failure::Unavailable)?;
         upload.written.set(true);
     }
@@ -382,14 +399,14 @@ pub(super) fn write(upload: &Upload, objects: Option<&AttachmentObjects>) -> Res
 
 /// Store the file. The caller may post files in the channel.
 pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Reply> {
-    let Some(File {
+    let Some(file) = upload.file() else {
+        return Ok(Err(Failure::Invalid));
+    };
+    let File {
         bytes,
         digest,
         hash,
-    }) = upload.file()
-    else {
-        return Ok(Err(Failure::Invalid));
-    };
+    } = file;
     let UploadRequest {
         channel,
         nonce,
@@ -434,8 +451,11 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
         .store
         .read(ctx.session, "attachments", attachment_key.clone())?
     {
-        // First, because a revoked file may have lost its other fields.
-        if row.get_bool("revoked").map_err(|_| super::corrupt())? {
+        // First, because a revoked file may have lost its other fields. One that
+        // was set aside because nobody posted it can come back. One that a
+        // deleted message withdrew cannot.
+        let revoked = row.get_bool("revoked").map_err(|_| super::corrupt())?;
+        if revoked && (!row.contains_key("removeAfter") || attached(&row)?) {
             return Ok(Err(Failure::Denied));
         }
         let same_metadata = row.get_str("nonce") == Ok(nonce.as_str())
@@ -450,6 +470,9 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
             } else {
                 Ok(Err(Failure::Conflict))
             };
+        }
+        if revoked {
+            return restore(ctx, upload, file, row, receipt.is_none(), &write_receipt);
         }
         let data = stored_data(&row, ctx.attachment_objects)?;
         if data != *encoded {
@@ -490,7 +513,7 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
     if let Some(objects) = ctx.attachment_objects {
         // Only if the state changed since `is_new_object`.
         if !upload.written.get() {
-            objects.put(digest, bytes).map_err(object_unavailable)?;
+            upload.put(file, objects).map_err(object_unavailable)?;
         }
         row.insert("storage", OBJECT_STORAGE);
     } else {
@@ -504,6 +527,43 @@ pub(super) fn upload(ctx: &mut Context<'_>, upload: &Upload) -> MongoResult<Repl
     Ok(Ok(
         json!({"ok":true,"attachment":attachment_value(&row, encoded)?,"replay":false}),
     ))
+}
+
+/// Give a file that was set aside its full time again.
+fn restore(
+    ctx: &mut Context<'_>,
+    upload: &Upload,
+    file: &File,
+    mut row: Document,
+    needs_receipt: bool,
+    write_receipt: &impl Fn(&mut super::ClientSession) -> MongoResult<mongodb::results::InsertOneResult>,
+) -> MongoResult<Reply> {
+    if row.contains_key("storage") {
+        let objects = ctx
+            .attachment_objects
+            .ok_or_else(|| super::Error::custom(super::StoreError::Unavailable))?;
+        upload.put(file, objects).map_err(object_unavailable)?;
+    }
+    let now = DateTime::now();
+    super::changed(
+        ctx.store
+            .db
+            .collection::<Document>("attachments")
+            .update_one(
+                doc! {"_id": row.get_document("_id").map_err(|_| corrupt())?},
+                doc! {"$set": {"revoked": false, "createdAt": now}, "$unset": {"removeAfter": 1}},
+            )
+            .session(&mut *ctx.session)
+            .run()?,
+    )?;
+    if needs_receipt {
+        write_receipt(ctx.session)?;
+    } else {
+        ctx.store.departure_fence(ctx.session)?;
+    }
+    row.insert("createdAt", now);
+    Ok(Ok(json!({"ok":true,
+        "attachment":attachment_value(&row, &upload.request.data)?,"replay":true})))
 }
 
 /// The file in a row that the caller may read.

@@ -10,7 +10,7 @@ use super::{
     dispatch::Feature,
     init::{report, Refusal},
     rows,
-    schema::{collection, collections},
+    schema::{collection, collections, IndexState},
 };
 use crate::{Store, StoreError};
 use intercord_storage::{admission::Scope, roles};
@@ -47,6 +47,8 @@ struct Step {
     /// created with their indexes until the step has finished. After that, a
     /// missing one is an error, because an incomplete restore looks the same.
     collections: &'static [&'static str],
+    /// Older collections that get new indexes in this step.
+    indexes: &'static [&'static str],
     /// Work that is safe to interrupt and to repeat. Every run does it again,
     /// outside of a transaction, so it may take long.
     repeat: fn(&Store<'_>) -> MongoResult<()>,
@@ -62,8 +64,18 @@ const STEPS: &[Step] = &[
         name: "attach-files",
         oldest_worker: 1,
         collections: &[],
+        indexes: &[],
         repeat: |store| store.backfill_attachment_states(),
         once: |store, session| store.grant_attach_files(session),
+    },
+    // A clean-up finds its files through two indexes.
+    Step {
+        name: "attachment-clean-up",
+        oldest_worker: 1,
+        collections: &[],
+        indexes: &["attachments"],
+        repeat: |_| Ok(()),
+        once: |_, _| Ok(()),
     },
 ];
 
@@ -270,6 +282,9 @@ impl Store<'_> {
                 for name in step.collections {
                     self.create_missing(name)?;
                 }
+                for name in step.indexes {
+                    self.create_missing_indexes(name)?;
+                }
             }
         }
         if let Some(name) = self.unfit()? {
@@ -321,6 +336,29 @@ impl Store<'_> {
                 .collection::<Document>(name)
                 .create_index(index.model())
                 .run()?;
+        }
+        Ok(())
+    }
+
+    /// Add what an existing collection lacks. An index that is there but wrong
+    /// stays, and the check after it refuses it. So does a missing collection,
+    /// which MongoDB would otherwise create here.
+    fn create_missing_indexes(&self, name: &str) -> MongoResult<()> {
+        let entry = collections()
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .ok_or_else(corrupt)?;
+        let names = self.db.list_collection_names().run()?;
+        if !names.iter().any(|found| found == name) {
+            return Ok(());
+        }
+        for index in entry.indexes {
+            if self.index_state(name, index)? == IndexState::Missing {
+                self.db
+                    .collection::<Document>(name)
+                    .create_index(index.model())
+                    .run()?;
+            }
         }
         Ok(())
     }

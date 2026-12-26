@@ -6,6 +6,7 @@ mod announcements;
 mod attachment_permission;
 mod attachments;
 mod catalog;
+mod clean_up;
 mod consent_race;
 mod desktop;
 mod directory;

@@ -157,7 +157,7 @@ fn upgrade_grants_attach_files_once() {
     assert_eq!(config(&db, OTHER), before);
     let done = db
         .collection::<Document>("upgrades")
-        .find_one(doc! {})
+        .find_one(doc! {"_id.upgrade":"attach-files"})
         .run()
         .checked();
 
@@ -174,8 +174,14 @@ fn upgrade_grants_attach_files_once() {
     assert_eq!(bits(&db, COMMUNITY), old);
     assert_eq!(config(&db, COMMUNITY).get_i64("revision"), Ok(3));
     let upgrades = db.collection::<Document>("upgrades");
-    assert_eq!(upgrades.find_one(doc! {}).run().checked(), done);
-    assert_counts(&db, &[("upgrades", 1)]);
+    assert_eq!(
+        upgrades
+            .find_one(doc! {"_id.upgrade":"attach-files"})
+            .run()
+            .checked(),
+        done
+    );
+    assert_counts(&db, &[("upgrades", 2)]);
 
     // Later versions can add fields and steps that this one does not know.
     let mut later = key();
@@ -350,4 +356,33 @@ fn upgrade_gives_old_files_a_state() {
         .run()
         .checked();
     port.reject(attachment_get("reader", &files[0]), "unavailable");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn upgrade_adds_the_indexes_of_the_clean_up() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let attachments = db.collection::<Document>("attachments");
+    let indexes = || attachments.list_indexes().run().checked().count();
+    let complete = indexes();
+    attachments.drop_indexes().run().checked();
+    db.collection::<Document>("upgrades")
+        .delete_one(doc! {"_id.upgrade":"attachment-clean-up"})
+        .run()
+        .checked();
+    check(&fixture, false);
+    // The worker's own rights do not include creating an index.
+    fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
+    stopped(&fixture, "lacks a right");
+    fixture.grant(None);
+    check(&fixture, false);
+    for _ in 0..2 {
+        upgrade(&fixture);
+        assert_eq!(indexes(), complete);
+    }
+    check(&fixture, true);
+    // Later the indexes are there, and those rights are enough again.
+    fixture.grant(Some(super::two_communities::WORKER_RIGHTS));
+    upgrade(&fixture);
 }
