@@ -276,3 +276,24 @@ test("a live notice offers consent again after someone else becomes the owner", 
     assert.deepEqual(reads, [true]);
     assert.ok(ui.button("Consent to ownership"));
 });
+
+test("slowmode ignores input that is not a number", async () => {
+    const { ui } = setup();
+    const { ChannelSettings } = ui.load("ChannelSettings.tsx", "draft");
+    const saved = [];
+    const channel = { id: "general", name: "general", type: "text", parentId: null, topic: null, slowmode: 5 };
+    ui.render(ChannelSettings, { modal: {}, session: {
+        ownerChannels: async () => ({ revision: 0, channels: [channel] }),
+        replaceChannels: async (_revision, [edit]) => { saved.push(edit.slowmode); return { state: "unavailable" }; }
+    } });
+    await ui.settle();
+    const field = () => ui.find("Channel general slowmode").props;
+    for (const [value, shown] of [["5s", "5"], ["-5", "5"], ["1e3", "5"], ["", "0"], ["21600", "21600"]]) {
+        field().onChange(value);
+        await ui.settle();
+        assert.equal(field().value, shown);
+    }
+    ui.button("Save channel settings").props.onClick();
+    await ui.settle();
+    assert.deepEqual(saved, [21600]);
+});
