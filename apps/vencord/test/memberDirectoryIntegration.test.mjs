@@ -280,7 +280,7 @@ function liveView(live, { owner = () => alice, ownership } = {}) {
     });
     const ended = [];
     const session = {
-        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push(true), ownership
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push(true), ownership, renamed() {}
     };
     const show = visit => ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: visit });
     show(session);

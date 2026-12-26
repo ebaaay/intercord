@@ -13,9 +13,10 @@ const NAME = "Server name", DESCRIPTION = "Description", INVITE = "Require an in
 
 // The real window, opened as the menu opens it. The test supplies the session's
 // two calls and stands in for Discord's modal, which owns Escape.
-async function open({ read, save, sections } = {}, server = manager) {
-    const focused = [];
+async function open({ read, save, sections, loaded } = {}, server = manager) {
+    const focused = [], active = { field: false };
     const ui = createRuntime({
+        globals: { document: { get activeElement() { return { matches: list => active.field && list.includes("input") }; } } },
         commit(tree, all) {
             for (const node of all(({ props }) => props.ref && !props.ref.current)) {
                 node.props.ref.current = { focus: () => focused.push(node.props.className) };
@@ -32,6 +33,7 @@ async function open({ read, save, sections } = {}, server = manager) {
         openModal: (render, options) => opened.push({ render, options }),
         ...sections && { settingsSections: sections }
     });
+    loaded?.(ui);
     const source = createSettingsSource({
         readSettings: async () => read ? read({ ...host }) : { ...host },
         async saveSettings(revision, values, requestId) {
@@ -47,7 +49,7 @@ async function open({ read, save, sections } = {}, server = manager) {
     await ui.settle();
     const act = async run => { run(); await ui.settle(); };
     return {
-        ui, saves, closed, reloads, host, focused, act,
+        ui, saves, closed, reloads, host, focused, active, act,
         value: label => ui.find(label)?.props.value,
         type: (label, value) => act(() => ui.find(label).props.onChange(value)),
         submit: () => act(() => ui.all(node => node.type === "form")[0].props.onSubmit({ preventDefault() {} })),
@@ -108,11 +110,33 @@ test("every result is announced and takes the focus, from the first one on", asy
     assert.equal(screen.status(), "");
     assert.deepEqual(screen.focused, []);
     await screen.type(NAME, "Arcade");
-    await screen.press("Reset");
+    // Before the button disappears, and with the result.
+    screen.ui.button("Reset").props.onClick();
     assert.deepEqual(screen.focused, ["ic-settings-status"]);
+    await screen.ui.settle();
+    assert.equal(screen.status(), "Your changes were undone.");
+    const before = screen.focused.length;
     await screen.type(NAME, "Arcade");
     await screen.submit();
-    assert.equal(screen.focused.length, 2);
+    assert.equal(screen.focused.length, before + 1);
+    // Someone who is typing keeps the focus. The region announces the result.
+    screen.active.field = true;
+    await screen.type(NAME, "Arcade 2");
+    await screen.submit();
+    assert.equal(screen.status(), "Saved.");
+    assert.equal(screen.focused.length, before + 1);
+});
+
+test("a space typed at the end while a save runs stays", async () => {
+    const waiting = Promise.withResolvers();
+    const screen = await open({ save: () => waiting.promise });
+    await screen.type(NAME, "Arcade ");
+    await screen.type(DESCRIPTION, "Old ");
+    await screen.submit();
+    await screen.type(DESCRIPTION, "Old  ");
+    await screen.act(() => waiting.resolve({ state: "saved", revision: 5 }));
+    assert.deepEqual([NAME, DESCRIPTION].map(screen.value), ["Arcade", "Old  "]);
+    assert.equal(screen.bar(), undefined);
 });
 
 for (const [outcome, answer] of [["saved", { state: "saved", revision: 5 }], ["refused by a conflict", { state: "conflict" }]]) {
@@ -207,6 +231,41 @@ test("the window does not close while a save runs, and says why", async () => {
     assert.equal(screen.closed.length, 1);
 });
 
+test("a page that loses its right during a save stays until the answer, and the window still closes", async () => {
+    for (const answer of [{ state: "denied" }, { state: "saved", revision: 5 }]) {
+        const waiting = Promise.withResolvers();
+        const screen = await open({ save: () => waiting.promise });
+        await screen.type(NAME, "Arcade");
+        await screen.submit();
+        await screen.type(NAME, "Retro Games");
+        await screen.directory({ name: "Retro Games", can: {} });
+        assert.equal(screen.value(NAME), "Retro Games");
+        await screen.act(() => waiting.resolve(answer));
+        if (answer.state === "saved") await screen.press("Reset");
+        await screen.escape();
+        assert.equal(screen.closed.length, 1, answer.state);
+    }
+});
+
+test("a page stays while it saves, and one that disappears never holds the window", async () => {
+    let shown = true;
+    const page = ({ guard }) => shown ? { type: Form, props: { guard, status: { focus: 0 }, dirty: false, saving: true } } : "Gone";
+    let Form;
+    const screen = await open({
+        sections: [{ id: "one", label: "One", page, offered: server => server.one }],
+        loaded: ui => { Form = ui.load("SettingsParts.tsx", "SettingsForm").SettingsForm; }
+    }, { name: "Retro Games", one: true });
+    await screen.directory({ name: "Arcade" });
+    await screen.escape();
+    assert.deepEqual(screen.closed, []);
+    assert.match(screen.alert(), /Still saving/);
+    shown = false;
+    await screen.directory({ name: "Retro Games", one: true });
+    assert.match(screen.ui.text(), /Gone/);
+    await screen.escape();
+    assert.equal(screen.closed.length, 1);
+});
+
 test("after a conflict my edits stay, the others are taken over and a double edit is shown", async () => {
     let answer = { state: "conflict" };
     const screen = await open({ save: () => answer });
@@ -238,6 +297,14 @@ test("a conflict over the same change leaves nothing to save", async () => {
     await screen.submit();
     assert.match(screen.status(), /Someone else changed the name first\. Nothing of yours is left to save/);
     assert.equal(screen.bar(), undefined);
+});
+
+test("a conflict over values that were changed and changed back still says what happened", async () => {
+    const screen = await open({ save: () => ({ state: "conflict" }) });
+    await screen.type(NAME, "Arcade");
+    screen.host.revision = 6;
+    await screen.submit();
+    assert.match(screen.status(), /^Someone else saved these settings first\. Your changes were not saved and are still here/);
 });
 
 test("a conflict whose new values cannot be loaded keeps the edits and says so", async () => {
@@ -281,6 +348,20 @@ for (const arrived of [true, false]) {
         assert.equal(screen.value(NAME), arrived ? "Arcade" : "Retro Games");
         assert.match(screen.status(), arrived ? /settings that the community has now/ : /Your changes were undone/);
         assert.equal(screen.bar(), undefined);
+    });
+
+    test("the old text after the lost answer to " + what + " still counts as unsaved", async () => {
+        const screen = await lost();
+        await screen.type(NAME, "Retro Games");
+        await screen.escape();
+        assert.deepEqual(screen.closed, []);
+        await screen.submit();
+        // Saved again only if the host really has the other name.
+        assert.deepEqual(screen.saves.slice(1).map(({ revision, values }) => [revision, values.name]), arrived ? [[5, "Retro Games"]] : []);
+        assert.equal(screen.host.name, "Retro Games");
+        assert.match(screen.status(), arrived ? /^Saved\.$/ : /settings that the community has now/);
+        await screen.escape();
+        assert.equal(screen.closed.length, 1);
     });
 
     test("another edit after the lost answer to " + what + " blames nobody", async () => {
@@ -373,8 +454,11 @@ test("the window lists only the sections of this member, and follows a change of
     const screen = await open({ sections }, { name: "Retro Games", one: true, two: true });
     const listed = () => screen.ui.all(node => node.type === "nav").flatMap(nav => nav.children.flat()).map(node => screen.ui.text(node));
     assert.deepEqual(listed(), ["One", "Two"]);
+    const marked = () => screen.ui.all(({ props }) => props["aria-current"] === "page").map(node => screen.ui.text(node));
     assert.match(screen.ui.text(), /The page One/);
+    assert.deepEqual(marked(), ["One"]);
     await screen.press("Two");
+    assert.deepEqual(marked(), ["Two"]);
     assert.match(screen.ui.text(), /The page Two/);
     await screen.directory({ name: "Arcade", one: true });
     assert.match(screen.ui.text(), /Server settings Arcade.*The page One/);
@@ -382,6 +466,27 @@ test("the window lists only the sections of this member, and follows a change of
     assert.deepEqual(listed(), []);
     await screen.directory({ name: "Arcade" });
     assert.match(screen.ui.text(), /no longer change these settings/);
+});
+
+test("another section opens only after unsaved changes are saved or reset", async () => {
+    let Overview;
+    const screen = await open({
+        loaded: ui => { Overview = ui.load("CommunityOverview.tsx", "", { FormSwitch: () => null }).CommunityOverview; },
+        sections: [
+            { id: "overview", label: "Overview page", offered: () => true, page: props => ({ type: Overview, props }) },
+            right("Two", () => true)
+        ]
+    });
+    await screen.type(NAME, "Mine");
+    await screen.press("Two");
+    assert.equal(screen.value(NAME), "Mine");
+    assert.match(screen.alert(), /Save or reset your changes first/);
+    await screen.press("Reset");
+    await screen.press("Two");
+    assert.match(screen.ui.text(), /The page Two/);
+    // The new page starts without a warning, and nothing holds the window.
+    await screen.escape();
+    assert.equal(screen.closed.length, 1);
 });
 
 test("unsaved changes keep the section, also when its right has gone", async () => {
@@ -404,7 +509,7 @@ test("only a member who may change the settings is offered them, until that or t
         members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }], can: { manageCommunity: allowed }
     });
     const ui = createRuntime();
-    const settings = ui.load("SettingsScreen.tsx", "", { openModal: () => opened.push(true) });
+    const settings = ui.load("SettingsScreen.tsx", "", { openModal: render => opened.push(render) });
     const { Session } = ui.load("Community.tsx", "Session", {
         api: { community: directory, history: async () => [] },
         directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} },
@@ -420,6 +525,7 @@ test("only a member who may change the settings is offered them, until that or t
     await ui.settle();
     settings.settingsFor(address)();
     assert.equal(opened.length, 1);
+    const { source } = opened[0]({}).props;
     allowed = false;
     name = "Arcade";
     notices.pop()("refresh");
@@ -430,8 +536,11 @@ test("only a member who may change the settings is offered them, until that or t
     notices.pop()("refresh");
     await ui.settle();
     assert.ok(settings.settingsFor(address));
+    assert.equal(source.ended(), false);
     ui.render(() => null, {});
     assert.equal(settings.settingsFor(address), undefined);
+    // An open window learns that the visit is over.
+    assert.equal(source.ended(), true);
 });
 
 test("the desktop client reads and saves through its own session", async t => {
