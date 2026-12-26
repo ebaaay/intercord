@@ -27,7 +27,7 @@ target/release/intercord-sfu /etc/intercord/sfu.json
       "public_key": "s3f0-9HDW8xJy6hJjS-g57ijKqNRcefVR1hzT7rroA8"
     }
   ],
-  "limits": {"seats": 128, "rooms": 32, "seats_per_room": 64, "seats_per_member": 1}
+  "limits": {"seats": 64, "rooms": 32, "seats_per_room": 64, "seats_per_member": 1}
 }
 ```
 
@@ -62,9 +62,13 @@ These are its results from 2026-12-26. Each room had 64 people. Each speaker sen
 | | 3 rooms, 16 talking in each | 146,800 | none | 71% | 101 MB |
 | Hosted Ubuntu 24.04, 4 cores, Intel Xeon Platinum 8573C | 1 room, 16 talking | 49,600 | 0.01% | 36% | 40 MB |
 | | 3 rooms, 16 talking in each | 140,000 | 4% | 100% | 95 MB |
+| Hosted Ubuntu 24.04, 4 cores, AMD EPYC 7763 | 1 room, 16 talking | 49,500 | none | 50% | 39 MB |
+| | 2 rooms, 16 talking in each | 96,200 to 97,900 | up to 1.7% | 100% | 70 MB |
 | Debian 13 virtual machine, 3 cores, other work running | 1 room, 16 talking | 48,500 | none | 56% | 37 MB |
 
-The SFU uses one thread for all rooms, so one core is the end, and beyond it every call loses audio. The default of 128 seats is two full rooms. With all 32 speakers talking at once, that was measured at 48% on the faster hosted machine and would be about 72% on the other. A small machine may not carry it. Set `seats` to 64 there.
+The SFU uses one thread for all rooms, so one core is the end, and beyond it every call loses audio. So the default is 64 seats, one full room, which took between 24% and 56% of a core on these machines.
+
+This is the worst case. Most people in a call are silent and then send almost nothing, and small rooms cost far less, because the work grows with speakers times listeners. Sixteen rooms of 8 people need fewer packets than one full room even if all of them talk. If your rooms look like that, raise `seats` and watch the CPU time.
 
 ## Where things are
 

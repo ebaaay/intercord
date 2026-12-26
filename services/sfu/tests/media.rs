@@ -60,7 +60,7 @@ fn seats_in_one_room_hear_each_other_and_nobody_else_does() {
     let health = gateway.ask(json!({"type": "health"}));
     let expected = json!({
         "version": 1, "id": health["id"], "type": "health",
-        "seats": 4, "connected": 4, "rooms": 3, "max_seats": 128
+        "seats": 4, "connected": 4, "rooms": 3, "max_seats": 64
     });
     assert_eq!(health, expected);
 }
