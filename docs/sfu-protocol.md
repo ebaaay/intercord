@@ -31,7 +31,7 @@ The SFU closes the connection on a wrong length, an unknown type or version, or 
 | `renew` | `seat_id`, `grant` | `renewed` with `expires_at` |
 | `set` | `seat_id`, `muted`, `deafened` | `done` |
 | `close` | `seat_id` | `done` |
-| `close_community` | `origin`, `community`, `before` | `done` |
+| `close_community` | `origin`, `community`, `before`, `keep` | `done` |
 | `health` | | `health` with `seats`, `connected`, `rooms` and `max_seats` |
 
 The reply can also be `refused` with a `code`, except for `close` and `health`, which always succeed.
@@ -95,11 +95,11 @@ Both apply to every packet that arrives after the reply. `open` sets them from t
 **`done` means that media has stopped in both directions.** Before it answers, the SFU has forgotten the transport. Nothing the client sends is forwarded and nothing is sent to it, not even a connectivity check. The last thing sent is a DTLS close and an RTCP BYE. Browsers may not react to either, so the gateway must tell the client itself. The gateway may report a kick, timeout or lost role as successful only after this reply.
 
 - `close` ends one seat. It succeeds for an unknown `seat_id` too and then blocks it, so a close that overtakes its grant still wins.
-- `close_community` ends every seat in the community and refuses every grant issued at or before `before`, in Unix milliseconds. Use the time at which the leases were revoked, or any later one. A time in the future counts as now.
+- `close_community` ends every seat in the community that is not listed in `keep` and refuses every grant issued at or before `before`, in Unix milliseconds. `keep` is a list of seat IDs and is empty when an authority change ends all of them. Unknown IDs in it are ignored. Use the time at which the leases were revoked, or any later one. A time in the future counts as now.
 
-These match the events of `Intercord.Gateway.VoiceLeases`: `:seats` needs a `close` for each seat, and `:community` needs one `close_community`.
+These match the events of `Intercord.Gateway.VoiceLeases`: `:seats` needs a `close` for each seat, and `:community` needs one `close_community` with an empty `keep`.
 
-If the connection breaks before the reply, the outcome is unknown. The gateway must reconnect and close again, or wait one minute, before it reports success.
+If the connection breaks before the reply, the outcome is unknown. Before it reports success, the gateway must reconnect and close again, or stay disconnected for more than 10 seconds.
 
 ## Events
 
@@ -109,7 +109,7 @@ If the connection breaks before the reply, the outcome is unknown. The gateway m
 | `connected` | `seat_id` | The client's transport is up. Sent once, before any `speaking` |
 | `speaking` | `seat_id`, `speaking` | The seat started or stopped speaking |
 | `slot` | `seat_id`, `speaker_id`, `slot` | The listener `seat_id` now hears `speaker_id` in this slot. Sent only after an `open` that answered `null` for that listener |
-| `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds. Its slots are free |
+| `seat_closed` | `seat_id`, `reason` | The SFU ended the seat itself. `expired`: its grant ran out. `media`: it did not connect within 20 seconds, failed, or went silent for about 15 seconds. `unconfirmed`: a new connection did not confirm it in time, as described below. Its slots are free |
 
 A seat that the gateway closes has no `seat_closed` event, because the reply already says so.
 
@@ -119,11 +119,25 @@ Events are not repeated on a later connection.
 
 ### Starting a connection
 
-After `hello`, and before the first `open`, the gateway must send `close_community` for each of its communities with the current time as `before`. That ends what is left from an earlier connection and refuses every grant made before this one, whether the gateway or the SFU was restarted or only the connection broke. The gateway must already receive lease cancellations at that point.
+After `hello`, and before the first `open`, the gateway must send `close_community` for each of its communities with the current time as `before` and the seats it still wants in `keep`. It may keep a seat only if `hello` listed it, its lease is live and the gateway knows its slots. The gateway must already receive lease cancellations when it reads those leases.
+
+What happens to the seats from the earlier connection:
+
+| The gateway | The seat |
+| --- | --- |
+| names it in `keep` | Goes on without a break |
+| sends `close_community` for its community without naming it | Ends before the reply |
+| sends nothing about its community | Ends 10 seconds after the earlier connection was lost, with `seat_closed` and `unconfirmed` |
+
+Only `keep` confirms a seat. Renewing it or changing its flags does not. A grant from before the connection opens nothing, so a client whose `open` was cut off needs a fresh admission.
 
 ## When the connection is lost
 
-No seat opens without it. Live seats keep their audio, but nothing can renew them, so each one ends when its last grant expires, within a minute, or when the gateway connects again. If the SFU stops, all seats have ended. It keeps nothing on disk and does not remember ended seats.
+No seat opens without it. Live seats keep their audio for up to 10 seconds, so a short interruption drops nobody. Then the SFU closes every seat that a new connection has not confirmed. A seat whose grant expires earlier ends at that time. Losing the connection again does not extend the 10 seconds of a seat that is still unconfirmed.
+
+The SFU notices when the connection closes, not when the gateway hangs with the connection open. In that case the seats end when their grants expire, within a minute.
+
+If the SFU stops, all seats have ended. It keeps nothing on disk and does not remember ended seats.
 
 ## Offers
 
