@@ -5,7 +5,7 @@ import { createServer } from "node:https";
 import { test } from "node:test";
 
 import { createIntercordIssuer } from "../src/intercordIssuer.mjs";
-import { startIdentity } from "../src/startIdentity.mjs";
+import { configLimit, startIdentity } from "../src/startIdentity.mjs";
 import { ephemeralTls } from "./ephemeralTls.mjs";
 import { browser, callback, challenge, discord, host, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
 
@@ -316,6 +316,21 @@ test("destinations: the core refuses a session that names no destination, or ano
         b.jar.set(identityCookie, value);
         assert.equal((await b.page("/pair", { handle })).status, status);
     }
+});
+
+test("destinations: the longest valid list fits the size limit of identity.json", async () => {
+    const { config, keys } = listed();
+    // Limits: 16 entries, 253-character hosts and 100 characters of four bytes.
+    const destinations = Array.from({ length: 16 }, (_, i) => {
+        const domain = ("a".repeat(63) + ".").repeat(3) + String(i).padStart(44, "a") + ".unregisteredzone";
+        assert.equal(domain.length, 253);
+        return { origin: "https://" + domain, domain, communityId: retro.communityId, name: "\u{1f3ae}".repeat(100) };
+    });
+    const longest = { ...config, clientId: "18446744073709551615", port: 65_535, proofFormat: "icp2", destinations };
+    (await startIdentity({ ...longest, port: 0 }, keys)).close();
+    // Leave room for the longest possible issuer as well.
+    const size = Buffer.byteLength(JSON.stringify(longest) + "\n") + 261 - issuer.length;
+    assert.ok(size > 4096 && size <= configLimit);
 });
 
 test("destinations: startup accepts only a short, distinct and public reviewed list", async () => {

@@ -151,6 +151,9 @@ export async function startIdentity(config, keys) {
     }
 }
 
+// Bytes in identity.json. The longest valid list needs about 16 KiB.
+export const configLimit = 20_480;
+
 // Linux: one owner-only, read-only credential directory. Anchor reads to the
 // opened directory. No env secrets, symlinks, shared or unbounded files.
 function load(directory) {
@@ -175,8 +178,7 @@ function load(directory) {
     try {
         const info = fstatSync(dir);
         if (info.uid !== uid || (info.mode & 0o7777) !== 0o500) reject();
-        // Sixteen destinations with the longest names and hosts still fit.
-        const bytes = read("identity.json", 20_480, "size");
+        const bytes = read("identity.json", configLimit, "size");
         let raw, config;
         try {
             raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
