@@ -41,6 +41,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    ChannelSettings,
     Directory,
     Fields,
     Forum,
@@ -142,6 +143,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
+      ["", "channel-settings" | _] -> {:ok, ChannelSettings}
       ["", "channels" | _] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}

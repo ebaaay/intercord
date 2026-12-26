@@ -127,7 +127,7 @@ test("rejects every malformed or repeated part", async () => {
         "a bad colour": head({ roles: [everyone, { ...red, color: "red" }] }),
         "text direction characters": head({ roles: [everyone, { ...red, name: "a\u202eb" }] }),
         "a role manager without permissions": head({ can: { ...rights, manageRoles: true }, revision: 3 }),
-        "a manager without a revision": head({ can: { ...rights, manageChannels: true } }),
+        "a manager without a revision": head({ can: { ...rights, manageRoles: true }, roles: [{ ...everyone, permissions: "0" }] }),
         "a missing right": head({ can: { manageRoles: false } }), "a missing category": channel({ categoryId: "hidden" }),
         "a missing right to send": head({ channels: [silent] }),
         "a right that is not a boolean": head({ can: { ...rights, kick: "yes" } }), "a repeated channel": head({ channels: [text("general"), text("general")] }),

@@ -14,6 +14,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
     {"PUT", {:community, "/settings"}, :keeps_voice},
+    {"POST", {:community, "/channel-settings"}, :keeps_voice},
+    {"PATCH", {:community, "/channel-settings/:id"}, :keeps_voice},
+    {"POST", {:community, "/channel-settings/:id/move"}, :keeps_voice},
+    {"POST", {:community, "/channel-settings/:id/delete"}, :ends_voice},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/ownership/transfer"}, :ends_voice},
@@ -86,7 +90,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/moderation/kicks"}, %{target: target, target_generation: 3, request_id: "k"},
        %{member: target, generation: 3, revision: 4, retry: false}},
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
-       %{member: target, revision: 2, retry: false}}
+       %{member: target, revision: 2, retry: false}},
+      {"POST", {:community, "/channel-settings/:id/delete"}, %{name: "General", request_id: "d"},
+       %{channel: "thread-1", retry: false}}
     ]
   end
 
@@ -135,6 +141,14 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"PUT", {:community, "/settings"},
        %{revision: 1, name: "Arcade", description: nil, direct: true, request_id: "r"}, [%{revision: 2, retry: false}],
        :told},
+      {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
+       [%{channel: "c-1", retry: false}], :told},
+      {"PATCH", {:community, "/channel-settings/:id"},
+       %{changes: %{name: %{from: "News", to: "Old news"}}, request_id: "u"}, [%{channel: "thread-1", retry: false}],
+       :told},
+      {"POST", {:community, "/channel-settings/:id/move"},
+       %{from: %{parent: nil, after: nil}, to: %{parent: "top", after: nil}, request_id: "m"},
+       [%{channel: "thread-1", retry: false}], :told},
       {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},

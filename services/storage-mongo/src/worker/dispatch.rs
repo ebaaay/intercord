@@ -416,6 +416,9 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "channel_settings",
+                "create_channel",
+                "delete_channel",
                 "editable_settings",
                 "forum_list",
                 "forum_post",
@@ -426,8 +429,10 @@ mod tests {
                 "history",
                 "history_page",
                 "kick",
+                "move_channel",
                 "post",
                 "timeouts",
+                "update_channel",
                 "update_settings",
                 "voice_admit"
             ]

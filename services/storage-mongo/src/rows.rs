@@ -217,7 +217,7 @@ fn forum_from_row(value: &Bson) -> Result<ForumConfig, StoreError> {
     Ok(config)
 }
 
-fn channel_doc(channel: &Channel) -> Document {
+pub(super) fn channel_doc(channel: &Channel) -> Document {
     let mut row = doc! {
         "id": &channel.id,
         "name": &channel.name,

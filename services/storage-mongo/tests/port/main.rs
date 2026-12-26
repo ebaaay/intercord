@@ -4,6 +4,7 @@
 mod access;
 mod attachments;
 mod catalog;
+mod channel_commands;
 mod community_settings;
 mod consent_race;
 mod desktop;

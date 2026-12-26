@@ -164,8 +164,6 @@ function parseHead(value: unknown): Head {
         manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
         moderate: flag(rights.moderate), kick: flag(rights.kick)
     };
-    // Needed to save a change.
-    const managed = can.manageRoles || can.manageChannels;
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
@@ -178,7 +176,8 @@ function parseHead(value: unknown): Head {
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
-        ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
+        // Needed to save roles.
+        ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
     };
 }

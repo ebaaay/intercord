@@ -298,6 +298,37 @@ The gateway tells connected members to reload after a save, and when the answer
 to one was lost. Their sessions and
 calls continue. The icon cannot be changed yet, and no client shows it.
 
+### Changing channels
+
+The owner, and a member with `ADMINISTRATOR` or `MANAGE_CHANNELS`, can change
+single channels and categories. They need to see the channel too: a hidden one
+answers 404, as one that does not exist.
+
+| Request below `/v1/communities/{id}/channel-settings` | What it does |
+| --- | --- |
+| `GET /{channel}` | The stored values of one channel |
+| `POST` with `name`, `type`, `parent` and, for a forum, `forum` | Creates it as the last one in the category `parent`, or without one for null. The host chooses the ID |
+| `PATCH /{channel}` with `changes` | Changes any of `name`, `topic`, `slowmode`, `guidelines`, `tags` and `type`. The type can only change between text and announcement |
+| `POST /{channel}/move` with `from` and `to` | Puts it below `after` in the category `parent`. Null for `after` is the first place |
+| `POST /{channel}/delete` with `name` | Deletes it. `general` cannot be deleted |
+
+- **Conflicts.** Each change says what the member saw: `{"from": …, "to": …}` for
+  a value, the old place for a move, the name for a deletion. It is refused with
+  409 only if exactly that has changed since. Two people can therefore work on
+  different channels, or on different values of one, at the same time.
+- **Permissions stay.** A channel that leaves its category takes a copy of the
+  category's overwrites with it, unless the new category has the same ones. The
+  channels of a deleted category stay, without a category. So neither a move nor
+  a deletion shows a private channel to anyone.
+- **Deleting.** The messages stay in the database, but nobody can reach them, and
+  the ID is never used again.
+- **Retries and limit.** Each request has a `request_id`. Its audit row,
+  `channel_changed`, holds the member, the time and the channel before and after,
+  and answers the same request again. Ten changes in ten seconds for each member.
+
+`PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
+owner only.
+
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
 canonical message sequence and `bucket` from `createdAt` in UTC. Verify every
@@ -384,7 +415,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout, kick or settings request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, settings_changed, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout, kick, settings or channel request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, settings_changed, channel_changed, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |

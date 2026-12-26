@@ -624,9 +624,10 @@ fn members_who_may_act_on_others_receive_generations() {
         view.sync(&mut port);
         // The community's settings need one of these two.
         let community = ["8", "32"].contains(&bits);
+        let channels = ["8", "16"].contains(&bits);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":channels,"moderate":moderate,"kick":kick}),
             "{bits}"
         );
         for person in view.members() {

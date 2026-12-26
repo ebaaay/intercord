@@ -178,10 +178,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_revision?(%{"revision" => revision} = head, can),
     do:
       map_size(head) == 5 and is_integer(revision) and revision in 0..@max_revision and
-        (can["manageRoles"] or can["manageChannels"])
+        can["manageRoles"]
 
   defp valid_revision?(head, can),
-    do: map_size(head) == 4 and not can["manageRoles"] and not can["manageChannels"]
+    do: map_size(head) == 4 and not can["manageRoles"]
 
   defp valid_role?(
          %{"id" => id, "name" => name, "position" => position, "color" => color, "hoist" => hoist} = role,

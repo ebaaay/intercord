@@ -15,7 +15,7 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
 | Channels and forum settings | Members who may see the channel |
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
-| `revision` of roles and channels | Only the owner, because it also counts hidden changes |
+| `revision` of roles and channels | Only a member who may manage roles. Today that is the owner, because it also counts hidden changes |
 
 The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
 

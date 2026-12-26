@@ -208,7 +208,7 @@ pub(super) fn forum_value(forum: &ForumConfig) -> Value {
 }
 
 impl Store<'_> {
-    fn replace_channels(
+    pub(super) fn replace_channels(
         &self,
         session: &mut ClientSession,
         current: &Config,
