@@ -8,7 +8,7 @@ defmodule Intercord.Gateway.VoiceSignal do
   `voice-signal-vectors.json` beside it tests both. Limits count UTF-8 bytes.
   """
 
-  # Receive slots in every offer. One more person than this can publish in a room.
+  # Receive slots in every offer, and the most people who can publish in a room.
   @max_slots 16
   @max_participants 64
   # The session part, then one audio section to send and one for each slot.
@@ -19,7 +19,6 @@ defmodule Intercord.Gateway.VoiceSignal do
   @max_sdp_mid 256
   @max_turn_urls 4
   @max_lease_ms 60_000
-  @max_turn_ms 600_000
   @max_seq 9_007_199_254_740_991
 
   @closed_reasons ~w(leave session denied expired authority full replaced unavailable protocol)
@@ -74,15 +73,21 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp normalize(value), do: {:ok, value}
 
   # The last argument holds every field except version, seq and type.
-  defp valid?(:client, "join", %{"channel_id" => channel, "seat" => seat} = fields)
-       when map_size(fields) == 2,
+  defp valid?(
+         :client,
+         "join",
+         %{"channel_id" => channel, "seat" => seat, "muted" => muted, "deafened" => deafened} =
+           fields
+       )
+       when map_size(fields) == 4 and is_boolean(muted) and is_boolean(deafened),
        do: matches?(channel, ~r/\A[A-Za-z0-9_-]{1,128}\z/) and seat in ["listen", "publish"]
 
   defp valid?(from, type, %{"sdp" => sdp} = fields)
        when {from, type} in [{:client, "offer"}, {:gateway, "answer"}] and map_size(fields) == 1,
        do: bounded_text?(sdp, @max_sdp)
 
-  defp valid?(_, "candidate", %{"candidate" => candidate} = fields) do
+  # A browser cannot add a candidate that names no section.
+  defp valid?(_, "candidate", %{"candidate" => candidate} = fields) when map_size(fields) > 1 do
     Enum.all?(Map.keys(fields), &(&1 in ["candidate", "sdp_mid", "sdp_mline_index"])) and
       bounded_text?(candidate, @max_candidate) and not String.contains?(candidate, "://") and
       (not Map.has_key?(fields, "sdp_mid") or bounded_text?(fields["sdp_mid"], @max_sdp_mid)) and
@@ -101,7 +106,7 @@ defmodule Intercord.Gateway.VoiceSignal do
 
   defp valid?(:gateway, "ready", %{"expires_in_ms" => expires, "turn" => turn} = fields)
        when map_size(fields) == 2,
-       do: integer?(expires, 1, @max_lease_ms) and valid_turn?(turn)
+       do: integer?(expires, 1, @max_lease_ms) and valid_turn?(turn, expires)
 
   defp valid?(:gateway, "participants", %{"set" => set, "left" => left} = fields)
        when map_size(fields) == 2 do
@@ -112,7 +117,7 @@ defmodule Intercord.Gateway.VoiceSignal do
   end
 
   defp valid?(:gateway, "speaking", %{"members" => members} = fields) when map_size(fields) == 1,
-    do: unique_list?(members, 0, @max_slots + 1, &valid_member?/1)
+    do: unique_list?(members, 0, @max_slots, &valid_member?/1)
 
   defp valid?(:gateway, "closed", %{"reason" => reason} = fields) when map_size(fields) == 1,
     do: reason in @closed_reasons
@@ -120,16 +125,17 @@ defmodule Intercord.Gateway.VoiceSignal do
   defp valid?(_, _, _), do: false
 
   defp valid_turn?(
-         %{"urls" => urls, "username" => username, "credential" => credential} = turn
+         %{"urls" => urls, "username" => username, "credential" => credential} = turn,
+         lease_ms
        )
        when map_size(turn) == 4 do
     unique_list?(urls, 1, @max_turn_urls, &valid_turn_url?/1) and
       matches?(username, ~r/\A[0-9]{10}:[A-Za-z0-9_-]{1,64}\z/) and
       matches?(credential, ~r/\A[A-Za-z0-9+\/=_-]{16,128}\z/) and
-      integer?(turn["expires_in_ms"], 1, @max_turn_ms)
+      integer?(turn["expires_in_ms"], 1, lease_ms)
   end
 
-  defp valid_turn?(_), do: false
+  defp valid_turn?(_, _), do: false
 
   defp valid_turn_url?(url) when is_binary(url) do
     pattern = ~r/\A(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)\z/
@@ -157,8 +163,7 @@ defmodule Intercord.Gateway.VoiceSignal do
        )
        when map_size(entry) == 4 and is_boolean(muted) and is_boolean(deafened),
        do:
-         valid_member?(member) and (muted or not deafened) and
-           (slot == nil or integer?(slot, 0, @max_slots - 1))
+         valid_member?(member) and (slot == nil or integer?(slot, 0, @max_slots - 1))
 
   defp valid_participant?(_), do: false
 
