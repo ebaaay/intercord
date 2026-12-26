@@ -150,8 +150,9 @@ fn creates_what_the_worker_needs() {
     assert_eq!(port.send(proof(&member, "a", Some(0)))["revision"], 1);
     assert_eq!(port.send(post("a", "first"))["ok"], true);
     drop(port);
+    // A crashed server leaves its socket behind, so the settings are valid.
     fixture.stop();
-    refused(fixture.init(OTHER, "Other"), "INTERCORD_MONGO_URI_FILE");
+    refused(fixture.init(OTHER, "Other"), "MongoDB is not available");
     fixture.start();
     let before = contents(&fixture.database());
     refused(fixture.init(COMMUNITY, "Again"), "already has data");

@@ -82,7 +82,8 @@ impl fmt::Display for Refusal {
             Self::Unavailable => write!(
                 out,
                 "MongoDB is not available as a writable primary of the replica set intercord, or \
-                 a request failed. No community was created. It is safe to run --init again."
+                 a request failed. No community was created. If MongoDB has just started, \
+                 wait a few seconds. It is safe to run --init again."
             ),
             Self::Unknown => write!(
                 out,
