@@ -38,6 +38,8 @@ pub struct Engine {
     net: Net,
     /// Oldest first.
     seats: Vec<Seat>,
+    /// The communities that the current connection has closed or confirmed.
+    synced: Vec<bool>,
     ended: Ended,
     events: Vec<Event>,
 }
@@ -108,6 +110,7 @@ impl Seat {
 impl Engine {
     pub fn new(communities: Vec<Community>, limits: Limits, net: Net, now: Instant) -> Self {
         Self {
+            synced: vec![false; communities.len()],
             ended: Ended::new(communities.len(), now),
             communities,
             limits,
@@ -124,6 +127,11 @@ impl Engine {
     pub fn seat_ids(&self) -> Vec<String> {
         let ids = self.seats.iter().map(|s| s.binding.seat_id.to_string());
         ids.collect()
+    }
+
+    #[cfg(test)]
+    pub fn note(&mut self, event: Event) {
+        self.events.push(event);
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -167,6 +175,9 @@ impl Engine {
 
     fn open(&mut self, open: &Open, now: Clock) -> Result<Reply, Refusal> {
         let community = self.community(&open.origin, &open.community)?;
+        if !self.synced[community] {
+            return Err(Refusal::Unsynced);
+        }
         if !grant::is_channel(&open.channel) {
             return Err(Refusal::Grant);
         }
@@ -322,6 +333,7 @@ impl Engine {
         now: Clock,
     ) -> Result<Reply, Refusal> {
         let community = self.community(origin, community)?;
+        self.synced[community] = true;
         self.ended.end_community(community, before, now);
         for index in (0..self.seats.len()).rev() {
             let seat = &mut self.seats[index];
@@ -330,6 +342,16 @@ impl Engine {
             }
             if keep.contains(&seat.binding.seat_id) {
                 seat.confirm_by = None;
+                // An event may have been lost with the last connection.
+                if seat.announced {
+                    self.events.push(Event::Connected {
+                        seat_id: seat.binding.seat_id.to_string(),
+                    });
+                    self.events.push(Event::Speaking {
+                        seat_id: seat.binding.seat_id.to_string(),
+                        speaking: seat.voice.is_speaking(),
+                    });
+                }
             } else {
                 self.remove(index, now);
             }
@@ -346,6 +368,15 @@ impl Engine {
         }
     }
 
+    /// A new connection starts from what the SFU holds, not from old events.
+    pub fn gateway_connected(&mut self) -> Event {
+        self.events.clear();
+        self.synced.fill(false);
+        Event::Hello {
+            seats: self.seat_ids(),
+        }
+    }
+
     /// No later connection has asked for any seat yet. One that was already
     /// waiting to be confirmed gets no more time.
     pub fn gateway_lost(&mut self, now: Instant) {
@@ -354,7 +385,8 @@ impl Engine {
         }
     }
 
-    /// Take one datagram from the media socket.
+    /// Take one datagram from the media socket. The next `tick` sends what it
+    /// leads to.
     pub fn datagram(&mut self, bytes: &[u8], source: SocketAddr, now: Clock) {
         if source.ip() != self.net.relay {
             return;
@@ -375,24 +407,26 @@ impl Engine {
     fn forward(&mut self, from: usize, packet: &RtpPacket, now: Clock) {
         let seat = &mut self.seats[from];
         // The offer rules already leave a listener no section to send in.
-        if seat.binding.role != Role::Publish
-            || seat.is_silent()
-            || now.mono >= seat.deadline
-            || packet.payload.is_empty()
-            || !seat.packets.take(1, now.mono)
-            || !seat.bytes.take(packet.payload.len(), now.mono)
-        {
+        if seat.binding.role != Role::Publish || seat.is_silent() || now.mono >= seat.deadline {
             return;
         }
-        let level = packet.header.ext_vals.audio_level;
-        seat.voice.hear(level, packet.payload.len(), now.mono);
         let speaker = seat.binding.seat_id;
-        let (community, channel) = (seat.community, seat.channel.clone());
         let position = Position {
             ssrc: *packet.header.ssrc,
             seq: *packet.seq_no,
             time: packet.header.timestamp,
         };
+        if packet.payload.is_empty() {
+            self.at_listeners(speaker, |slot| slot.skip(position));
+            return;
+        }
+        let seat = &mut self.seats[from];
+        if !seat.packets.take(1, now.mono) || !seat.bytes.take(packet.payload.len(), now.mono) {
+            return;
+        }
+        let level = packet.header.ext_vals.audio_level;
+        seat.voice.hear(level, packet.payload.len(), now.mono);
+        let (community, channel) = (seat.community, seat.channel.clone());
 
         for listener in &mut self.seats {
             if !listener.is_in(community, &channel) || !listener.announced || listener.deafened {
@@ -404,7 +438,6 @@ impl Engine {
             };
             if let Some(rewritten) = listener.slots[slot].rewrite(position, now.mono) {
                 listener.peer.write(slot, &rewritten, packet, now.mono);
-                listener.peer.advance(&self.net, now.mono);
             }
         }
     }
@@ -530,7 +563,7 @@ mod tests {
 
     const OFFER: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
 
-    fn open(engine: &mut Engine, signer: &SigningKey, now: Clock) -> Reply {
+    fn grant(signer: &SigningKey, now: Clock) -> String {
         let claims = json!({
             "version": 2, "audience": "intercord-sfu", "origin": "o", "community": "c",
             "member": format!("m_{}", BASE64URL_NOPAD.encode(&[1; 32])), "generation": 1,
@@ -541,11 +574,15 @@ mod tests {
         let payload = BASE64URL_NOPAD.encode(claims.to_string().as_bytes());
         let signed = format!("icvg2.{payload}");
         let signature = signer.sign(signed.as_bytes()).to_bytes();
+        format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature))
+    }
+
+    fn open(engine: &mut Engine, signer: &SigningKey, now: Clock) -> Reply {
         let request = Request::Open(Open {
             origin: "o".into(),
             community: "c".into(),
             channel: "v".into(),
-            grant: format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature)),
+            grant: grant(signer, now),
             muted: false,
             deafened: false,
             sdp: OFFER.into(),
@@ -554,7 +591,6 @@ mod tests {
     }
 
     fn engine(signer: &SigningKey, now: Instant) -> Engine {
-        str0m::crypto::from_feature_flags().install_process_default();
         let socket = mio::net::UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let net = Net {
             local: socket.local_addr().unwrap(),
@@ -566,7 +602,9 @@ mod tests {
             community: "c".into(),
             key: signer.verifying_key(),
         };
-        Engine::new(vec![community], Limits::default(), net, now)
+        let mut engine = Engine::new(vec![community], Limits::default(), net, now);
+        engine.synced[0] = true;
+        engine
     }
 
     fn closed(engine: &mut Engine) -> Vec<Reason> {
@@ -675,5 +713,120 @@ mod tests {
         expired.seats[0].connect_by = after(90_000).mono;
         expired.tick(after(60_000));
         assert_eq!(closed(&mut expired), [Reason::Expired]);
+    }
+
+    fn after(start: Clock, ms: u64) -> Clock {
+        Clock {
+            mono: start.mono + Duration::from_millis(ms),
+            wall: start.wall + ms,
+        }
+    }
+
+    /// One connected seat, its ID and the time it was opened.
+    fn connected() -> (Engine, SigningKey, SeatId, Clock) {
+        let signer = SigningKey::from_bytes(&[5; 32]);
+        let start = Clock {
+            mono: Instant::now(),
+            wall: 1_000_000,
+        };
+        let mut engine = engine(&signer, start.mono);
+        open(&mut engine, &signer, start);
+        engine.seats[0].peer.pretend_ready();
+        engine.tick(start);
+        engine.take_events();
+        let seat = engine.seats[0].binding.seat_id;
+        (engine, signer, seat, start)
+    }
+
+    #[test]
+    fn only_new_credentials_put_a_seat_on_a_new_deadline() {
+        let (mut engine, _, seat, start) = connected();
+        let offer = |engine: &mut Engine, sdp: String, ms| {
+            let reply = engine.handle(Request::Restart { seat, sdp }, after(start, ms));
+            assert!(matches!(reply, Reply::Restarted { .. }));
+        };
+        // The same offer again is not a restart, so nothing has to reconnect.
+        offer(&mut engine, OFFER.into(), 5_000);
+        engine.tick(after(start, 26_000));
+        assert_eq!(engine.seats.len(), 1);
+
+        let old = OFFER.lines().find(|line| line.starts_with("a=ice-ufrag:"));
+        let restart = OFFER.replace(old.unwrap(), "a=ice-ufrag:abcd");
+        offer(&mut engine, restart, 26_000);
+        engine.tick(after(start, 45_999));
+        assert_eq!(engine.seats.len(), 1, "a restart gets its own 20 seconds");
+        engine.tick(after(start, 46_000));
+        assert_eq!(closed(&mut engine), [Reason::Media]);
+    }
+
+    #[test]
+    fn a_renewal_does_not_confirm_a_seat() {
+        let (mut engine, signer, seat, start) = connected();
+        engine.gateway_lost(after(start, 1_000).mono);
+        engine.gateway_connected();
+        let renew = Request::Renew {
+            seat,
+            grant: grant(&signer, after(start, 2_000)),
+        };
+        let renewed = engine.handle(renew, after(start, 2_000));
+        assert!(matches!(renewed, Reply::Renewed { .. }));
+        engine.tick(after(start, 10_999));
+        assert_eq!(engine.seats.len(), 1);
+        engine.tick(after(start, 11_000));
+        assert_eq!(closed(&mut engine), [Reason::Unconfirmed]);
+    }
+
+    #[test]
+    fn a_seat_stops_speaking_the_moment_it_is_muted() {
+        for (muted, deafened) in [(true, false), (false, true)] {
+            let (mut engine, _, seat, start) = connected();
+            let speaking = |speaking| Event::Speaking {
+                seat_id: seat.to_string(),
+                speaking,
+            };
+            engine.seats[0].voice.hear(Some(-10), 80, start.mono);
+            engine.tick(start);
+            assert_eq!(engine.take_events(), [speaking(true)]);
+            let set = Request::Set {
+                seat,
+                muted,
+                deafened,
+            };
+            assert_eq!(engine.handle(set, start), Reply::Done);
+            engine.tick(start);
+            assert_eq!(engine.take_events(), [speaking(false)]);
+        }
+    }
+
+    #[test]
+    fn a_kept_seat_is_described_again() {
+        let (mut engine, _, seat, start) = connected();
+        engine.seats[0].voice.hear(Some(-10), 80, start.mono);
+        engine.tick(start);
+        engine.gateway_lost(start.mono);
+        assert_eq!(
+            engine.gateway_connected(),
+            Event::Hello {
+                seats: vec![seat.to_string()]
+            }
+        );
+        let keep = Request::CloseCommunity {
+            origin: "o".into(),
+            community: "c".into(),
+            before: 0,
+            keep: vec![seat],
+        };
+        engine.handle(keep, start);
+        let seat_id = seat.to_string();
+        let expected = [
+            Event::Connected {
+                seat_id: seat_id.clone(),
+            },
+            Event::Speaking {
+                seat_id,
+                speaking: true,
+            },
+        ];
+        assert_eq!(engine.take_events(), expected);
     }
 }

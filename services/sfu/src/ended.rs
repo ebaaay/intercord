@@ -17,6 +17,8 @@ pub struct Ended {
     /// The same for every community.
     all: u64,
     capacity: usize,
+    /// Whether the operator has been told that the list is full.
+    reported: bool,
     prune_at: Instant,
 }
 
@@ -27,14 +29,28 @@ impl Ended {
             communities: vec![0; communities],
             all: 0,
             capacity: CAPACITY,
+            reported: false,
             prune_at: now + REMEMBER,
         }
     }
 
     /// Whether the seats that are open now could all still be remembered,
     /// plus one more.
-    pub fn has_room(&self, open: usize) -> bool {
-        self.seats.len() + open < self.capacity
+    pub fn has_room(&mut self, open: usize) -> bool {
+        let room = self.seats.len() + open < self.capacity;
+        if !room {
+            self.report();
+        }
+        room
+    }
+
+    fn report(&mut self) {
+        if !std::mem::replace(&mut self.reported, true) {
+            eprintln!(
+                "sfu: {} seats ended in the last 15 minutes, so no more can open for now",
+                self.seats.len()
+            );
+        }
     }
 
     pub fn refuses(&self, community: usize, seat: SeatId, issued_at: u64) -> bool {
@@ -47,6 +63,7 @@ impl Ended {
         } else {
             // No memory left for one ID, so refuse every grant made so far.
             self.all = self.all.max(now.wall);
+            self.report();
         }
     }
 
@@ -61,6 +78,7 @@ impl Ended {
         if now >= self.prune_at {
             self.prune_at = now + Duration::from_secs(10);
             self.seats.retain(|_, until| *until > now);
+            self.reported &= self.seats.len() >= self.capacity;
         }
     }
 }
@@ -118,8 +136,8 @@ mod tests {
         };
         let mut ended = Ended::new(1, now.mono);
         ended.capacity = 2;
-        assert!(ended.has_room(1));
-        assert!(!ended.has_room(2));
+        assert!(ended.has_room(1) && !ended.reported);
+        assert!(!ended.has_room(2) && ended.reported);
         ended.end_seat(seat(1), now);
         ended.end_seat(seat(2), now);
         assert!(!ended.has_room(0));
@@ -127,5 +145,8 @@ mod tests {
         assert!(ended.refuses(0, seat(3), 1_000));
         assert!(ended.refuses(0, seat(4), 1_000));
         assert!(!ended.refuses(0, seat(4), 1_001));
+        // Once they are forgotten, the next time is reported again.
+        ended.prune(now.mono + REMEMBER);
+        assert!(ended.has_room(0) && !ended.reported);
     }
 }

@@ -55,6 +55,10 @@ impl Voice {
         }
     }
 
+    pub fn is_speaking(&self) -> bool {
+        self.speaking
+    }
+
     pub fn silence(&mut self) {
         self.loud_at = None;
     }

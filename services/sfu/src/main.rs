@@ -16,12 +16,12 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn run() -> Result<(), String> {
-    Err("this service needs Unix sockets and runs on Unix only".into())
+    Err("this service runs on Linux only".into())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn run() -> Result<(), String> {
     use std::io::Read;
     use std::net::UdpSocket;
@@ -48,10 +48,16 @@ fn run() -> Result<(), String> {
         listener,
         media,
         config.relay,
+        config.gateway_uid,
         config.communities,
         config.limits,
     )
     .map_err(|error| format!("cannot start: {}", error.kind()))?;
+    if config.gateway_uid == rustix::process::geteuid().as_raw() {
+        eprintln!(
+            "sfu: warning: the gateway runs as the same user, so this service can read its secrets"
+        );
+    }
     eprintln!("sfu: ready");
     loop {
         server

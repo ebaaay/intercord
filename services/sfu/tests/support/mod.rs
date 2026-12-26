@@ -45,6 +45,14 @@ fn id(bytes: usize) -> String {
     BASE64URL_NOPAD.encode(&id)
 }
 
+/// The user of the gateway stand-in, which is this one.
+pub fn uid() -> u32 {
+    #[cfg(target_os = "linux")]
+    return rustix::process::geteuid().as_raw();
+    #[cfg(not(target_os = "linux"))]
+    0
+}
+
 /// The claims of a good grant. Tests change single claims before signing.
 pub fn claims(community: &str, channel: &str, role: &str) -> Value {
     let now = now_ms();
@@ -119,7 +127,8 @@ impl Sfu {
         let turns = Arc::new(AtomicU64::new(0));
         let (stopped, counted) = (stop.clone(), turns.clone());
         let thread = std::thread::spawn(move || {
-            let mut server = Server::new(listener, media, relay, communities, limits).unwrap();
+            let mut server =
+                Server::new(listener, media, relay, uid(), communities, limits).unwrap();
             while !stopped.load(Ordering::Relaxed) {
                 server.turn(Duration::from_millis(50)).unwrap();
                 counted.fetch_add(1, Ordering::Relaxed);
@@ -145,8 +154,18 @@ impl Sfu {
         self.turns.load(Ordering::Relaxed)
     }
 
-    pub fn gateway(&self) -> Gateway {
+    /// A connection that has only been greeted.
+    pub fn link(&self) -> Gateway {
         Gateway::new(self.dial())
+    }
+
+    /// A connection that keeps every seat and may open more.
+    pub fn gateway(&self) -> Gateway {
+        let mut gateway = self.link();
+        let keep = gateway.events[0]["seats"].clone();
+        gateway.sync("one", &keep);
+        gateway.sync("two", &keep);
+        gateway
     }
 }
 
@@ -207,6 +226,16 @@ impl Gateway {
             assert_eq!(message["id"], id);
             return message;
         }
+    }
+
+    pub fn sync(&mut self, community: &str, keep: &Value) {
+        // Claims from the same millisecond must still be new.
+        let before = now_ms() - 1;
+        let sync = json!({
+            "type": "close_community", "origin": ORIGIN, "community": community,
+            "before": before, "keep": keep
+        });
+        assert_eq!(self.ask(sync)["type"], "done");
     }
 
     pub fn open(&mut self, claims: &Value, sdp: &str) -> Value {
@@ -418,6 +447,11 @@ impl Client {
         place(&self.reply["heard_by"], &other.seat)
     }
 
+    /// How many frames it has sent, from an arbitrary start.
+    pub fn said(&self) -> u64 {
+        self.sequence
+    }
+
     /// Send one 20 ms frame, if this client can.
     pub fn say(&mut self) {
         let Some(mid) = self.publish else { return };
@@ -428,6 +462,17 @@ impl Client {
 
     pub fn say_as(&mut self, mid: Mid, ssrc: Option<Ssrc>) {
         let payload = [&[self.name, self.note][..], &[0x55; 78]].concat();
+        self.send(mid, ssrc, payload);
+    }
+
+    /// Send a packet without audio, like Chromium's bandwidth probes.
+    pub fn probe(&mut self) {
+        let Some(mid) = self.publish else { return };
+        self.sequence += 1;
+        self.send(mid, None, Vec::new());
+    }
+
+    fn send(&mut self, mid: Mid, ssrc: Option<Ssrc>, payload: Vec<u8>) {
         let extensions = ExtensionValues {
             audio_level: Some(self.level),
             voice_activity: Some(true),

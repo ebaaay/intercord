@@ -7,12 +7,13 @@ use std::time::Instant;
 
 use mio::net::UdpSocket;
 use str0m::change::SdpOffer;
-use str0m::format::Codec;
-use str0m::media::{Direction, MediaKind, Mid, Pt};
+use str0m::format::{Codec, FormatParams};
+use str0m::media::{Direction, Frequency, MediaKind, Mid, Pt};
 use str0m::net::{DatagramRecv, Protocol, Receive};
 use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite};
-use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
+use str0m::{Candidate, Event, IceConnectionState, IceCreds, Input, Output, Rtc};
 
+use crate::dtls;
 use crate::grant::Role;
 use crate::offer::Plan;
 use crate::slots::Rewritten;
@@ -66,12 +67,26 @@ impl Peer {
         now: Instant,
     ) -> Option<(Self, String)> {
         let mut rtc = guard(|| {
-            let mut rtc = Rtc::builder()
+            let mut config = dtls::configure(Rtc::builder())
                 .set_ice_lite(true)
                 .set_rtp_mode(true)
-                .clear_codecs()
-                .enable_opus(true, false)
-                .build(now);
+                .clear_codecs();
+            // Asks browsers to send almost nothing while nobody speaks.
+            let silence = FormatParams {
+                min_p_time: Some(10),
+                use_inband_fec: Some(true),
+                use_dtx: Some(true),
+                ..Default::default()
+            };
+            config.codec_config().add_config(
+                Pt::new_with_value(111),
+                None,
+                Codec::Opus,
+                Frequency::FORTY_EIGHT_KHZ,
+                Some(2),
+                silence,
+            );
+            let mut rtc = config.build(now);
             rtc.add_local_candidate(Candidate::host(local, "udp").ok()?)?;
             Some(rtc)
         })??;
@@ -93,19 +108,23 @@ impl Peer {
         Some((peer, answer))
     }
 
-    /// Answer a later offer with the same sections and new ICE credentials.
+    /// Answer a later offer with the same sections. It restarts ICE only if it
+    /// has new credentials. Otherwise the connection stays as it is.
     /// A failure may leave half of it applied, so it ends the peer.
     pub fn restart(&mut self, plan: &Plan, role: Role, now: Instant) -> Option<String> {
         let kept = plan.mids[1..].iter().map(|m| Mid::from(m.as_str()));
         if self.failed || !kept.eq(self.slots.iter().copied()) {
             return None;
         }
+        let before = self.credentials();
         let answer = negotiate(&mut self.rtc, plan, role);
         match answer {
             Some((answer, opus)) if opus == self.opus => {
-                // str0m has just forgotten the old addresses as well.
-                self.sources.clear();
-                self.reachable = false;
+                if self.credentials() != before {
+                    // str0m has just forgotten the old addresses as well.
+                    self.sources.clear();
+                    self.reachable = false;
+                }
                 self.next = now;
                 Some(answer)
             }
@@ -116,9 +135,19 @@ impl Peer {
         }
     }
 
+    fn credentials(&mut self) -> Option<IceCreds> {
+        guard(|| self.rtc.direct_api().local_ice_credentials())
+    }
+
     /// Whether the client is connected at this moment.
     pub fn is_ready(&self) -> bool {
         self.secured && self.reachable
+    }
+
+    #[cfg(test)]
+    pub fn pretend_ready(&mut self) {
+        self.secured = true;
+        self.reachable = true;
     }
 
     pub fn has_failed(&self) -> bool {
@@ -160,7 +189,8 @@ impl Peer {
         self.drain(net, now);
     }
 
-    /// Queue one packet for a slot. `advance` sends it.
+    /// Queue one packet for a slot. `advance` sends it, and is due at once. A
+    /// busy listener then gets the packets of many speakers in one pass.
     pub fn write(&mut self, slot: usize, position: &Rewritten, packet: &RtpPacket, now: Instant) {
         if self.failed {
             return;
@@ -188,6 +218,7 @@ impl Peer {
                 .map(|stream| stream.write_rtp(rtp))
         });
         self.failed |= written.flatten().is_none();
+        self.next = now;
     }
 
     /// Say goodbye with a DTLS alert and an RTCP BYE. Nothing is
@@ -326,7 +357,6 @@ mod tests {
     const LISTEN: &str = include_str!("../tests/fixtures/chromium_listen.sdp");
 
     fn open(offer: &str, role: Role) -> Option<(Peer, String)> {
-        str0m::crypto::from_feature_flags().install_process_default();
         let plan = offer::check(offer, role).unwrap();
         let local = "10.77.3.2:3479".parse().unwrap();
         Peer::open(&plan, role, local, Instant::now())
@@ -342,7 +372,7 @@ mod tests {
             assert!(answer.contains("a=ice-lite"));
             assert_eq!(answer.matches(first).count(), 1);
             assert_eq!(answer.matches("a=sendonly").count(), 16);
-            assert!(answer.contains("opus/48000"));
+            assert!(answer.contains("opus/48000") && answer.contains("usedtx=1"));
             assert!(!answer.contains("G722") && !answer.contains("red/"));
             let candidates: Vec<_> = answer
                 .lines()
@@ -353,6 +383,15 @@ mod tests {
                 assert!(candidate.contains(" 10.77.3.2 3479 typ host"));
             }
         }
+        // One certificate for the process, so a join does not wait for one.
+        let print = |answer: &str| {
+            let line = answer.lines().find(|l| l.starts_with("a=fingerprint:"));
+            line.unwrap().to_owned()
+        };
+        let (_, first) = open(PUBLISH, Role::Publish).unwrap();
+        let (_, second) = open(LISTEN, Role::Listen).unwrap();
+        assert_eq!(print(&first), print(&second));
+
         let no_opus = PUBLISH.replace("opus/48000/2", "speex/48000/2");
         assert!(open(&no_opus, Role::Publish).is_none());
     }
@@ -373,6 +412,26 @@ mod tests {
             line(&first, "a=fingerprint:"),
             line(&answer, "a=fingerprint:")
         );
+
+        // Naming streams at every restart leaves none of them behind.
+        for round in 0..12 {
+            let lines: String = (0..100)
+                .map(|n| {
+                    format!(
+                        "a=sendonly\na=ssrc:{} a:b\na=ssrc-group:FID 1 2\n",
+                        1_000 + round * 100 + n
+                    )
+                })
+                .map(|line| line.replacen("a=sendonly\n", "", 1))
+                .collect();
+            let offer = PUBLISH
+                .replace(&old, &format!("a=ice-ufrag:r{round:03}"))
+                .replacen("a=sendonly\n", &format!("a=sendonly\n{lines}"), 1);
+            let plan = offer::check(&offer, Role::Publish).unwrap();
+            assert!(peer.restart(&plan, Role::Publish, Instant::now()).is_some());
+        }
+        let mut direct = peer.rtc.direct_api();
+        assert!((1_000..2_200_u32).all(|ssrc| direct.stream_rx(&ssrc.into()).is_none()));
 
         let moved = offer.replace("a=mid:16", "a=mid:99");
         let plan = offer::check(&moved, Role::Publish).unwrap();

@@ -377,9 +377,10 @@ fn a_confused_gateway_is_disconnected() {
         br#"{"version":1,"id":1,"type":"health","extra":1}"#,
         br#"{"version":1,"id":1,"type":"shutdown"}"#,
         b"\xff\xff",
+        br#"["health",1,1]"#,
         b"",
     ] {
-        let mut gateway = sfu.gateway();
+        let mut gateway = sfu.link();
         gateway.send(bad);
         assert!(gateway.is_dropped());
     }

@@ -10,9 +10,14 @@ publish = false
 
 [dependencies]
 # str0m changes its API between minor versions, so the version is exact.
-str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
+str0m = { version = "=0.26.0", default-features = false, features = ["aws-lc-rs"] }
 data-encoding = "2.11"
+# The DTLS library inside str0m. It must be the version that str0m uses.
+dimpl = { version = "=0.9.0", default-features = false }
 ed25519-dalek = "3.0"
 mio = { version = "1.2", features = ["net", "os-poll"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["net", "process"] }

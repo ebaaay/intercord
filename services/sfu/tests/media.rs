@@ -261,8 +261,8 @@ fn a_seat_ends_with_its_grant_unless_the_same_seat_renews() {
         client.talking = true;
         (client, claims)
     };
-    let (short, short_claims) = open(1, 4_000);
-    let (renewed, renewed_claims) = open(2, 4_000);
+    let (short, short_claims) = open(1, 8_000);
+    let (renewed, renewed_claims) = open(2, 8_000);
     let (long, _) = open(3, 50_000);
     let mut clients = [short, renewed, long];
     connect(&mut gateway, &mut clients);
@@ -337,7 +337,7 @@ fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
         client
     };
     let started = Instant::now();
-    let mut clients = [open(1, 5_000), open(2, 50_000), open(3, 50_000)];
+    let mut clients = [open(1, 8_000), open(2, 50_000), open(3, 50_000)];
     connect(&mut gateway, &mut clients);
 
     // A second connection is not served while the first one lives.
@@ -360,7 +360,7 @@ fn losing_the_gateway_opens_nothing_and_keeps_seats_until_they_expire() {
     clients.iter_mut().for_each(|client| client.note = 1);
     pump(&mut clients, &|c| c[1].count_note(1, 1) >= ENOUGH);
     pump(&mut clients, &|_| {
-        started.elapsed() > Duration::from_millis(5_300)
+        started.elapsed() > Duration::from_millis(8_300)
     });
     // The first one has expired.
     clients.iter_mut().for_each(|client| client.note = 2);
@@ -446,6 +446,31 @@ fn an_ice_restart_keeps_the_seat_from_a_new_address() {
     assert_eq!(gateway.ask(json!({"type": "health"}))["connected"], 2);
 }
 
+#[test]
+fn bandwidth_probes_do_not_look_like_loss() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+    ];
+    clients.iter_mut().for_each(|client| client.talking = false);
+    connect(&mut gateway, &mut clients);
+    for round in 0..20 {
+        clients[0].say();
+        (0..round % 4).for_each(|_| clients[0].probe());
+        run(&mut gateway, &mut clients, Duration::from_millis(5));
+    }
+    until(&mut gateway, &mut clients, "every frame", |_, c| {
+        c[1].count(1) == 20
+    });
+    let seqs: Vec<_> = clients[1].heard.iter().map(|heard| heard.seq).collect();
+    assert!(
+        seqs.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{seqs:?}"
+    );
+}
+
 /// Run the clients without a gateway.
 fn alone(clients: &mut [Client], done: &dyn Fn(&[Client]) -> bool) {
     let end = Instant::now() + Duration::from_secs(15);
@@ -475,13 +500,24 @@ fn a_short_gateway_outage_drops_only_the_seats_it_does_not_keep() {
     alone(&mut clients, &|c| c[0].count_note(2, 1) >= ENOUGH);
 
     // The next connection keeps two seats and says nothing about "two".
-    let mut gateway = sfu.gateway();
+    let mut gateway = sfu.link();
     assert_eq!(gateway.events[0]["seats"].as_array().unwrap().len(), 5);
+    // It may not open anything before it has said what it keeps.
+    let (_, early) = Client::new(7, true);
+    let unsynced = gateway.open(&claims("two", "voice", "publish"), &early);
+    assert_eq!(unsynced["code"], "unsynced");
     let keep = json!({
         "type": "close_community", "origin": ORIGIN, "community": "one", "before": now_ms(),
         "keep": [clients[0].seat, clients[1].seat, clients[3].seat, cut_off["seat_id"]]
     });
     assert_eq!(gateway.ask(keep)["type"], "done");
+    gateway.collect();
+    for kept in &clients[..2] {
+        assert!(gateway.saw("connected", &kept.seat));
+        let speaking = gateway.last("speaking", &kept.seat).unwrap();
+        assert_eq!(speaking["speaking"], true);
+    }
+    assert!(!gateway.saw("connected", &clients[2].seat));
     assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 4);
     let (_, offer) = Client::new(6, true);
     assert_eq!(gateway.open(&cut_off, &offer)["code"], "ended");
@@ -540,5 +576,5 @@ fn a_long_gateway_outage_ends_every_seat() {
     });
     assert_eq!(clients[0].count_note(2, 2) + clients[1].count_note(1, 2), 0);
     assert_eq!(clients[0].datagrams + clients[1].datagrams, 0);
-    assert_eq!(sfu.gateway().events[0]["seats"], json!([]));
+    assert_eq!(sfu.link().events[0]["seats"], json!([]));
 }

@@ -1,5 +1,5 @@
 //! The real program with its real Unix socket.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 mod support;
 
@@ -39,11 +39,11 @@ fn mode(path: &Path) -> u32 {
 }
 
 #[test]
-fn the_control_socket_is_for_its_owner_only() {
-    let private = Directory::new("private", 0o700);
+fn the_control_socket_is_for_its_owner_and_group_only() {
+    let private = Directory::new("private", 0o750);
     let socket = private.0.join("control.sock");
     drop(listen(&socket).unwrap());
-    assert_eq!(mode(&socket), 0o600);
+    assert_eq!(mode(&socket), 0o660);
     // A stale socket is replaced, anything else is left alone.
     drop(listen(&socket).unwrap());
     let file = private.0.join("file");
@@ -51,7 +51,7 @@ fn the_control_socket_is_for_its_owner_only() {
     assert!(listen(&file).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
 
-    for open in [0o750, 0o701, 0o777] {
+    for open in [0o770, 0o751, 0o755, 0o777] {
         let shared = Directory::new("shared", open);
         assert!(listen(&shared.0.join("control.sock")).is_err());
     }
@@ -75,9 +75,8 @@ fn start(config: &Path) -> Program {
     Program(child.unwrap())
 }
 
-#[test]
-fn the_program_serves_a_call_and_logs_nothing_private() {
-    let directory = Directory::new("program", 0o700);
+/// Start the program and connect, as the gateway user `uid`.
+fn run(directory: &Directory, uid: u32) -> (Program, Stream, String) {
     let socket = directory.0.join("control.sock");
     let port = {
         let free = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -85,20 +84,42 @@ fn the_program_serves_a_call_and_logs_nothing_private() {
     };
     let key = BASE64URL_NOPAD.encode(signer().verifying_key().as_bytes());
     let config = json!({
-        "version": 1, "socket": socket, "media": format!("127.0.0.1:{port}"), "relay": "127.0.0.1",
+        "version": 1, "socket": socket, "gateway_uid": uid,
+        "media": format!("127.0.0.1:{port}"), "relay": "127.0.0.1",
         "communities": [{"origin": ORIGIN, "community": "one", "public_key": key}]
     });
     let path = directory.0.join("config.json");
     fs::write(&path, config.to_string()).unwrap();
-    let mut program = start(&path);
+    let program = start(&path);
+    let stream = (0..200).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(25));
+        Stream::connect(&socket).ok()
+    });
+    (program, stream.expect("the program opens its socket"), key)
+}
 
-    let stream = (0..200)
-        .find_map(|_| {
-            std::thread::sleep(Duration::from_millis(25));
-            Stream::connect(&socket).ok()
-        })
-        .expect("the program opens its socket");
+#[test]
+fn another_user_is_turned_away() {
+    let directory = Directory::new("stranger", 0o750);
+    let (mut program, mut stream, _) = run(&directory, uid() + 1);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    assert_eq!(stream.read(&mut [0; 64]).unwrap(), 0);
+    program.0.kill().unwrap();
+    let mut log = String::new();
+    let mut errors = program.0.stderr.take().unwrap();
+    errors.read_to_string(&mut log).unwrap();
+    assert!(log.contains("refused a connection from another user"));
+    assert!(!log.contains("the gateway connected"));
+}
+
+#[test]
+fn the_program_serves_a_call_and_logs_nothing_private() {
+    let directory = Directory::new("program", 0o750);
+    let (mut program, stream, key) = run(&directory, uid());
     let mut gateway = Gateway::new(stream);
+    gateway.sync("one", &json!([]));
     let good = claims("one", "voice", "publish");
     let (mut first, offer) = Client::new(1, true);
     first.accept(&gateway.open(&good, &offer));

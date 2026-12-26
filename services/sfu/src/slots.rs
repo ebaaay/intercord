@@ -37,6 +37,8 @@ struct Splice {
     time_out: u32,
     highest: u64,
     latest: u32,
+    /// Earlier packets no longer have a number here.
+    floor: u64,
 }
 
 struct Sent {
@@ -82,6 +84,21 @@ impl Slot {
         self.splice = None;
     }
 
+    /// Close the gap of a packet that is not forwarded because it carries no
+    /// audio. Chromium probes the bandwidth with such packets, and the listener
+    /// would count each one as lost.
+    pub fn skip(&mut self, packet: Position) {
+        if let Some(splice) = &mut self.splice
+            && splice.ssrc == packet.ssrc
+            && packet.seq > splice.highest
+            && packet.seq <= splice.highest + MAX_GAP
+        {
+            splice.seq_in += 1;
+            splice.highest = packet.seq;
+            splice.floor = packet.seq + 1;
+        }
+    }
+
     /// `None` for a packet from before the current stretch.
     pub fn rewrite(&mut self, packet: Position, now: Instant) -> Option<Rewritten> {
         let splice = self.splice.take().filter(|splice| {
@@ -108,13 +125,14 @@ impl Slot {
                 time_out,
                 highest: packet.seq,
                 latest: packet.time,
+                floor: packet.seq,
             }
         }));
-        if packet.seq + MAX_GAP < splice.highest {
+        if packet.seq < splice.floor || packet.seq + MAX_GAP < splice.highest {
             return None;
         }
 
-        let seq = packet.seq.checked_sub(splice.seq_in)? + splice.seq_out;
+        let seq = packet.seq - splice.seq_in + splice.seq_out;
         let time = packet
             .time
             .wrapping_sub(splice.time_in)
@@ -185,6 +203,25 @@ mod tests {
             Some((6, next + 960, false))
         );
         assert_eq!(write(packet(8, 59_999, 4_294_966_341), at(181)), None);
+    }
+
+    #[test]
+    fn packets_without_audio_leave_no_gap() {
+        let now = Instant::now();
+        let mut slot = Slot::default();
+        slot.skip(packet(7, 1, 0));
+        assert_eq!(slot.rewrite(packet(7, 10, 0), now).unwrap().seq, 1);
+        slot.skip(packet(7, 11, 0));
+        slot.skip(packet(7, 12, 0));
+        assert_eq!(slot.rewrite(packet(7, 13, 960), now).unwrap().seq, 2);
+        // 14 is lost, 15 has no audio, and 14 comes too late to be numbered.
+        slot.skip(packet(7, 15, 0));
+        assert_eq!(slot.rewrite(packet(7, 16, 2_880), now).unwrap().seq, 4);
+        assert_eq!(slot.rewrite(packet(7, 14, 1_920), now), None);
+        // Another stream or a repeated number changes nothing.
+        slot.skip(packet(8, 17, 0));
+        slot.skip(packet(7, 16, 0));
+        assert_eq!(slot.rewrite(packet(7, 17, 3_840), now).unwrap().seq, 5);
     }
 
     #[test]
