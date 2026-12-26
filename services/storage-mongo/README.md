@@ -63,21 +63,6 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. [One table](src/worker/schema.rs) lists every collection and index and says which of them these checks require. They never provision or repair a database.
 
-### Upgrading an existing community
-
-`intercord-mongo --upgrade` makes the one-time changes that a new version needs in existing rows. Stop the gateway, take a backup, run it with the worker's configuration, then start the new version:
-
-```sh
-intercord-mongo --upgrade && intercord-mongo --check
-```
-
-The worker and `--check` refuse a community without a finished upgrade. The command prints one line, and exit zero means that `--check` passes too. It is safe to interrupt and to repeat. Run it once for each community. It does this:
-
-- **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
-- **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. Run the command again if an older worker has stored files after a rollback. Until then, only their uploaders can read those.
-
-An older worker ignores the new permission, the state and the `upgrades` collection, so going back needs no database change. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
-
 Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700) when uploads should be stored as private immutable files instead of inline base64 fields. The worker writes and fsyncs a temporary 0600 file, hard-links it into the directory under a scope-bound digest name, verifies the digest on every read, and only then commits the MongoDB metadata and nonce receipt. A configured directory is required to be present and private at startup and at `--check`. Existing inline rows remain readable. Uploading to a text or announcement channel, and posting there with files, needs `ATTACH_FILES` as well as the right to post. The directory reports it as `canAttach`. Only the uploader can read a file until a message uses it. After that, everyone who can read the channel can. An upload shares the scope write fence with posts, departures and role changes, so one that began before a kick or a lost permission is checked again and refused. Object files are content-addressed within one community scope, so identical bytes are shared while attachment IDs and authorization remain separate. Include the object directory with the MongoDB database and keys in backups. The worker does not garbage-collect orphaned objects or restore missing files.
 
 Operators can lower either attachment write limit by adding the corresponding
@@ -163,6 +148,21 @@ An unexpired timeout applies to the member until its original `until`, including
 The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. A non-owner also needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. Nobody can kick themselves or the current owner. An absent target is denied. An inactive target or another generation conflicts.
 
 A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a ban, so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
+
+### Upgrading an existing community
+
+`intercord-mongo --upgrade` makes the one-time changes that a new version needs in existing rows. Stop the gateway, take a backup, run it with the worker's configuration, then start the new version:
+
+```sh
+intercord-mongo --upgrade && intercord-mongo --check
+```
+
+The worker and `--check` refuse a community without a finished upgrade. The command prints one line, and exit zero means that `--check` passes too. It is safe to interrupt and to repeat. Run it once for each community. It does this:
+
+- **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
+- **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. Run the command again if an older worker has stored files after a rollback. Until then, only their uploaders can read those.
+
+An older worker ignores the new permission, the state and the `upgrades` collection, so going back needs no database change. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
 
 ## Public and private forum projection
 

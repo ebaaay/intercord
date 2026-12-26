@@ -299,7 +299,9 @@ test("a refused post reads the permissions again, but other failures do not", as
 
 test("the upload button follows the permission, and chosen files can still be removed without it", () => {
     const { ui, room } = setup();
-    const { Composer } = ui.load("Composer.tsx", "Composer", { attachmentApi: {} });
+    const { Composer } = ui.load("Composer.tsx", "Composer", {
+        attachmentApi: {}, Tooltip: ({ children: [render] }) => render({})
+    });
     const file = { file: new File(["hi"], "a.txt"), nonce: "f" };
     let draft = { text: "", plain: true };
     const show = canAttach => {
