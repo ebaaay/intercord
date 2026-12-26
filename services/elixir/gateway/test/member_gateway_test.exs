@@ -1,5 +1,11 @@
 defmodule Intercord.Gateway.MemberGatewayTest do
-  use ExUnit.Case, async: false
+  # Every test runs for the sample community's ID and for another one, so no
+  # member route can depend on a compiled ID.
+  @communities [
+    %{community: Intercord.Gateway.Retro.id()},
+    %{community: "7c9e6679-7425-40de-944b-e07fc1f90ae7"}
+  ]
+  use ExUnit.Case, async: false, parameterize: @communities
 
   import Phoenix.ConnTest
   import Plug.Conn
@@ -14,18 +20,16 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   }
 
   @endpoint Intercord.Gateway.Endpoint
-  @id Intercord.Gateway.Retro.id()
   @origin "https://intercord.test"
   @issuer "https://id.intercord.test"
-  @community "/v1/communities/#{@id}"
   @messages "/v1/channels/general/messages"
 
-  setup do
+  setup %{community: community} do
     {public, private} = :crypto.generate_key(:eddsa, :ed25519)
 
     config = %{
       origin: @origin,
-      community: @id,
+      community: community,
       issuer: @issuer,
       public: public,
       key: :crypto.strong_rand_bytes(32)
@@ -39,6 +43,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     %{private: private, config: config}
   end
 
+  defp id, do: Application.fetch_env!(:gateway, :membership).community
+  defp community, do: "/v1/communities/" <> id()
+
   defp request do
     build_conn()
     |> Map.put(:host, "intercord.test")
@@ -47,7 +54,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   end
 
   test "membership mode never falls back to public sample, guest writes or anonymous live" do
-    for path <- [@messages, @community <> "/channels"] do
+    for path <- [@messages, community() <> "/channels"] do
       conn = get(request(), path)
       assert json_response(conn, 401) == %{"error" => "Unauthorized"}
       assert get_resp_header(conn, "access-control-allow-origin") == []
@@ -76,7 +83,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         post(
           auth(token),
-          @community <> "/attachments",
+          community() <> "/attachments",
           Jason.encode!(%{
             channel: "general",
             nonce: "large-upload",
@@ -118,7 +125,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     download =
       Task.async(fn ->
-        get(auth(token), @community <> "/attachments/" <> attachment_id)
+        get(auth(token), community() <> "/attachments/" <> attachment_id)
       end)
 
     answer(
@@ -174,7 +181,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         post(
           auth(token),
-          @community <> "/forums/help/threads",
+          community() <> "/forums/help/threads",
           Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
         )
       end)
@@ -198,7 +205,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     list_task =
       Task.async(fn ->
-        get(auth(token), @community <> "/forums/help/threads?sort=created&limit=10")
+        get(auth(token), community() <> "/forums/help/threads?sort=created&limit=10")
       end)
 
     answer(
@@ -254,7 +261,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         Task.async(fn ->
           post(
             auth(token),
-            @community <> "/forums/help/threads",
+            community() <> "/forums/help/threads",
             Jason.encode!(%{
               nonce: nonce,
               title: "A bug",
@@ -288,7 +295,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
       list_task =
         Task.async(fn ->
-          get(auth(token), @community <> "/forums/help/threads?visibility=" <> visibility)
+          get(auth(token), community() <> "/forums/help/threads?visibility=" <> visibility)
         end)
 
       answer(
@@ -312,7 +319,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         post(
           auth(token),
-          @community <> "/forums/help/threads",
+          community() <> "/forums/help/threads",
           Jason.encode!(%{nonce: "post-default", title: "A bug", tags: ["bug"], content: "Details"})
         )
       end)
@@ -337,7 +344,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     # A private list request never accepts a public entry.
     task =
       Task.async(fn ->
-        get(auth(token), @community <> "/forums/help/threads?visibility=private")
+        get(auth(token), community() <> "/forums/help/threads?visibility=private")
       end)
 
     answer(
@@ -366,7 +373,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         ] do
       bad_task =
         Task.async(fn ->
-          post(auth(token), @community <> "/forums/help/threads", Jason.encode!(body))
+          post(auth(token), community() <> "/forums/help/threads", Jason.encode!(body))
         end)
 
       answer(%{"op" => "auth", "session" => session}, active(member))
@@ -380,7 +387,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     token = random()
     session = sha(token)
 
-    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/threads/thread-1") end)
 
     answer(
       %{"op" => "forum_thread", "session" => session, "thread" => "thread-1"},
@@ -393,7 +400,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         post(
           auth(token),
-          @community <> "/threads/thread-1/messages",
+          community() <> "/threads/thread-1/messages",
           Jason.encode!(%{nonce: "reply-1", content: "A reply"})
         )
       end)
@@ -417,7 +424,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         patch(
           auth(token),
-          @community <> "/threads/thread-1",
+          community() <> "/threads/thread-1",
           Jason.encode!(%{nonce: "update-1", locked: true})
         )
       end)
@@ -445,14 +452,14 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           "visibility=",
           "visibility=public&visibility=private"
         ] do
-      assert get(auth(token), @community <> "/forums/help/threads?" <> query).status == 400
+      assert get(auth(token), community() <> "/forums/help/threads?" <> query).status == 400
     end
 
     refute_received { :"$gen_call", _, _ }
 
     task =
       Task.async(fn ->
-        get(auth(token), @community <> "/forums/help/threads")
+        get(auth(token), community() <> "/forums/help/threads")
       end)
 
     answer(
@@ -467,13 +474,13 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{nonce: "n", locked: "yes"},
           %{nonce: "n"}
         ] do
-      assert patch(auth(token), @community <> "/threads/thread-1", Jason.encode!(body)).status ==
+      assert patch(auth(token), community() <> "/threads/thread-1", Jason.encode!(body)).status ==
                422
     end
 
     for path <- [
-          @community <> "/threads/thread-0",
-          @community <> "/threads/thread-9223372036854775808"
+          community() <> "/threads/thread-0",
+          community() <> "/threads/thread-9223372036854775808"
         ] do
       assert patch(auth(token), path, Jason.encode!(%{nonce: "n", locked: true})).status == 404
       assert get(auth(token), path).status == 404
@@ -520,7 +527,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     bad_list = fn entries, cursor ->
       task =
-        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads") end)
+        Task.async(fn -> get(auth(token), community() <> "/forums/help/threads") end)
 
       answer(list_command, %{threads: entries, nextCursor: cursor, replay: false})
       assert Task.await(task).status == 503
@@ -545,7 +552,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_list.([good_entry], "vfc1.0000")
     bad_list.([], "vfc1.0000")
 
-    task = Task.async(fn -> get(auth(token), @community <> "/forums/help/threads") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/forums/help/threads") end)
     answer(list_command, %{threads: [good_entry], nextCursor: nil, replay: false})
 
     assert Task.await(task) |> json_response(200) == %{
@@ -556,7 +563,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     detail_command = %{"op" => "forum_thread", "session" => sha(token), "thread" => "thread-1"}
 
     bad_detail = fn detail ->
-      task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+      task = Task.async(fn -> get(auth(token), community() <> "/threads/thread-1") end)
       answer(detail_command, detail)
       assert Task.await(task).status == 503
     end
@@ -573,7 +580,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_detail.(%{thread: %{thread | "visibility" => "secret"}, messages: [starter, reply]})
     bad_detail.(%{thread: Map.put(thread, "extra", true), messages: [starter, reply]})
 
-    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/threads/thread-1") end)
     answer(detail_command, %{thread: thread, messages: [starter, reply]})
 
     assert Task.await(task) |> json_response(200) == %{
@@ -583,7 +590,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     private_thread = %{thread | "visibility" => "private"}
 
-    task = Task.async(fn -> get(auth(token), @community <> "/threads/thread-1") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/threads/thread-1") end)
     answer(detail_command, %{thread: private_thread, messages: [starter, reply]})
 
     assert Task.await(task) |> json_response(200) == %{
@@ -634,7 +641,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     bad = fn entries, cursor ->
       task =
-        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
+        Task.async(fn -> get(auth(token), community() <> "/forums/help/threads?limit=1") end)
 
       answer(command, %{threads: entries, nextCursor: cursor, replay: false})
       assert Task.await(task).status == 503
@@ -680,7 +687,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     for cursor <- [minimum, legacy_minimum, valid, private_archived, maximum] do
       task =
-        Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?limit=1") end)
+        Task.async(fn -> get(auth(token), community() <> "/forums/help/threads?limit=1") end)
 
       answer(command, %{threads: [first], nextCursor: cursor, replay: false})
 
@@ -720,17 +727,17 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     archived_thread = %{thread | "archived" => true}
 
     for value <- ["yes", "1", "TRUE", ""] do
-      assert get(auth(token), @community <> "/forums/help/threads?archived=" <> value).status ==
+      assert get(auth(token), community() <> "/forums/help/threads?archived=" <> value).status ==
                400
     end
 
-    assert get(auth(token), @community <> "/forums/help/threads?archived=true&archived=false").status ==
+    assert get(auth(token), community() <> "/forums/help/threads?archived=true&archived=false").status ==
              400
 
     refute_received {:"$gen_call", _, _}
 
     task =
-      Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?archived=true") end)
+      Task.async(fn -> get(auth(token), community() <> "/forums/help/threads?archived=true") end)
 
     answer(
       %{
@@ -769,13 +776,13 @@ defmodule Intercord.Gateway.MemberGatewayTest do
             %{threads: [%{thread: thread, starter: starter}], nextCursor: nil, replay: false}
           }
         ] do
-      task = Task.async(fn -> get(auth(token), @community <> path) end)
+      task = Task.async(fn -> get(auth(token), community() <> path) end)
       answer(command, reply)
       assert Task.await(task).status == 503
     end
 
     task =
-      Task.async(fn -> get(auth(token), @community <> "/forums/help/threads?archived=false") end)
+      Task.async(fn -> get(auth(token), community() <> "/forums/help/threads?archived=false") end)
 
     answer(
       %{
@@ -843,7 +850,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     bad_post = fn response ->
       task =
         Task.async(fn ->
-          post(auth(token), @community <> "/forums/help/threads", Jason.encode!(post_body))
+          post(auth(token), community() <> "/forums/help/threads", Jason.encode!(post_body))
         end)
 
       answer(%{"op" => "auth", "session" => session}, active(member))
@@ -863,7 +870,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     task =
       Task.async(fn ->
-        post(auth(token), @community <> "/forums/help/threads", Jason.encode!(post_body))
+        post(auth(token), community() <> "/forums/help/threads", Jason.encode!(post_body))
       end)
 
     answer(%{"op" => "auth", "session" => session}, active(member))
@@ -886,7 +893,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         Task.async(fn ->
           post(
             auth(token),
-            @community <> "/threads/thread-1/messages",
+            community() <> "/threads/thread-1/messages",
             Jason.encode!(reply_body)
           )
         end)
@@ -907,7 +914,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         post(
           auth(token),
-          @community <> "/threads/thread-1/messages",
+          community() <> "/threads/thread-1/messages",
           Jason.encode!(reply_body)
         )
       end)
@@ -930,7 +937,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
         Task.async(fn ->
           patch(
             auth(token),
-            @community <> "/threads/thread-1",
+            community() <> "/threads/thread-1",
             Jason.encode!(%{nonce: "update-1", locked: true})
           )
         end)
@@ -951,7 +958,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         patch(
           auth(token),
-          @community <> "/threads/thread-1",
+          community() <> "/threads/thread-1",
           Jason.encode!(%{nonce: "update-1", locked: true})
         )
       end)
@@ -984,7 +991,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       }
     }
 
-    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
     {from, params} = command()
     assert params == %{"op" => "channels", "session" => sha(token)}
 
@@ -1090,7 +1097,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "canSpeak" => false
     }
 
-    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
     {from, params} = command()
     assert params == %{"op" => "channels", "session" => sha(token)}
     respond(from, %{revision: 4, channels: [general, voice]})
@@ -1193,7 +1200,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     ]
 
     for channels <- invalid do
-      task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+      task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
       {from, params} = command()
       assert params == %{"op" => "channels", "session" => sha(token)}
       respond(from, %{revision: 4, channels: channels})
@@ -1205,7 +1212,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "owner channel replacement validates forum metadata and nested duplicate keys" do
     token = random()
-    path = @community <> "/channels"
+    path = community() <> "/channels"
 
     forum = %{
       "guidelines" => "Read the guidelines before posting.",
@@ -1296,7 +1303,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       Task.async(fn ->
         put(
           auth(token),
-          @community <> "/channels",
+          community() <> "/channels",
           Jason.encode!(%{revision: 0, channels: [channel]})
         )
       end)
@@ -1340,12 +1347,12 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "createdAt" => "2026-01-02T03:04:05.000Z"
     }
 
-    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     invalid_post = Task.async(fn ->
       post(
         auth(token),
-        @community <> "/forums/help/threads",
+        community() <> "/forums/help/threads",
         Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
       )
     end)
@@ -1370,7 +1377,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     invalid_reply = Task.async(fn ->
       post(
         auth(token),
-        @community <> "/threads/thread-1/messages",
+        community() <> "/threads/thread-1/messages",
         Jason.encode!(%{nonce: "reply-1", content: "A reply"})
       )
     end)
@@ -1393,7 +1400,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     invalid_update = Task.async(fn ->
       patch(
         auth(token),
-        @community <> "/threads/thread-1",
+        community() <> "/threads/thread-1",
         Jason.encode!(%{nonce: "update-1", locked: true})
       )
     end)
@@ -1415,7 +1422,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     post_task = Task.async(fn ->
       post(
         auth(token),
-        @community <> "/forums/help/threads",
+        community() <> "/forums/help/threads",
         Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
       )
     end)
@@ -1442,7 +1449,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     replay_task = Task.async(fn ->
       post(
         auth(token),
-        @community <> "/forums/help/threads",
+        community() <> "/forums/help/threads",
         Jason.encode!(%{nonce: "post-1", title: "A bug", tags: ["bug"], content: "Details"})
       )
     end)
@@ -1471,7 +1478,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     reply_task = Task.async(fn ->
       post(
         auth(token),
-        @community <> "/threads/thread-1/messages",
+        community() <> "/threads/thread-1/messages",
         Jason.encode!(%{nonce: "reply-1", content: "A reply"})
       )
     end)
@@ -1500,7 +1507,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     update_task = Task.async(fn ->
       patch(
         auth(token),
-        @community <> "/threads/thread-1",
+        community() <> "/threads/thread-1",
         Jason.encode!(%{nonce: "update-1", locked: true})
       )
     end)
@@ -1523,18 +1530,20 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "the configured operator must match; a scope mismatch is not a healthy member service" do
     missing = request() |> delete_req_header("x-forwarded-proto")
-    assert get(missing, @community).status == 404
-    assert get(request(), "https://elsewhere.test" <> @community).status == 404
+    assert get(missing, community()).status == 404
+    assert get(request(), "https://elsewhere.test" <> community()).status == 404
 
-    assert %{"origin" => @origin, "communities" => %{"retro" => @id}} =
+    id = id()
+
+    assert %{"origin" => @origin, "communities" => %{"retro" => ^id}} =
              get(request(), "/.well-known/communities") |> json_response(200)
 
     health = Task.async(fn -> get(build_conn(), "/health") end)
-    answer(%{"op" => "ping"}, %{origin: "https://other.test", communityId: @id, direct: true})
+    answer(%{"op" => "ping"}, %{origin: "https://other.test", communityId: id(), direct: true})
     assert Task.await(health).status == 503
 
-    metadata = Task.async(fn -> get(request(), @community) end)
-    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+    metadata = Task.async(fn -> get(request(), community()) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: false})
 
     answer(%{"op" => "settings"}, %{
       name: "Retro Games",
@@ -1547,7 +1556,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert Task.await(metadata) |> json_response(200) ==
              %{
-               "id" => @id,
+               "id" => id(),
                "name" => "Retro Games",
                "branding" => %{
                  "version" => 1,
@@ -1558,12 +1567,12 @@ defmodule Intercord.Gateway.MemberGatewayTest do
   end
 
   test "settings accepts the worker's omitted nullable branding fields" do
-    metadata = Task.async(fn -> get(request(), @community) end)
-    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
+    metadata = Task.async(fn -> get(request(), community()) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
     answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
 
     assert Task.await(metadata) |> json_response(200) == %{
-             "id" => @id,
+             "id" => id(),
              "name" => "Retro Games",
              "branding" => %{"version" => 1},
              "membership" => %{"version" => 1, "direct" => true}
@@ -1588,7 +1597,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       answer(command, history)
       assert Task.await(task) |> json_response(200) == [first, second]
 
-      task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+      task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
 
       answer(%{"op" => "channels", "session" => sha(token)}, %{
         revision: 0,
@@ -1616,15 +1625,15 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     end
 
     for {path, op} <- [{"/membership/session", "revoke"}, {"/membership", "leave"}] do
-      task = Task.async(fn -> delete(auth(a), @community <> path) end)
+      task = Task.async(fn -> delete(auth(a), community() <> path) end)
       answer(%{"op" => op, "session" => sha(a)}, %{})
       assert Task.await(task).status == 204
     end
   end
 
   test "community metadata comes from the scoped worker settings row" do
-    task = Task.async(fn -> get(request(), @community) end)
-    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: true})
+    task = Task.async(fn -> get(request(), community()) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
 
     answer(%{"op" => "settings"}, %{
       name: "Scoped Games",
@@ -1636,7 +1645,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     })
 
     assert Task.await(task) |> json_response(200) == %{
-             "id" => @id,
+             "id" => id(),
              "name" => "Scoped Games",
              "branding" => %{
                "version" => 1,
@@ -1649,8 +1658,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "a valid invite admits an eligible member when direct joining is disabled",
        %{private: key} do
-    metadata_task = Task.async(fn -> get(request(), @community) end)
-    answer(%{"op" => "ping"}, %{origin: @origin, communityId: @id, direct: false})
+    metadata_task = Task.async(fn -> get(request(), community()) end)
+    answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: false})
 
     answer(%{"op" => "settings"}, %{
       name: "Retro Games",
@@ -1692,7 +1701,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute Map.has_key?(offered, "credential")
 
     body = Jason.encode!(%{admission: offer, revision: 0, invite: invite})
-    join_task = Task.async(fn -> post(request(), @community <> "/membership/join", body) end)
+    join_task = Task.async(fn -> post(request(), community() <> "/membership/join", body) end)
     {join_from, join_command} = command()
     session = Map.fetch!(join_command, "session")
 
@@ -1746,14 +1755,14 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert post(
              request(),
-             @community <> "/membership/join",
+             community() <> "/membership/join",
              Jason.encode!(%{admission: tampered, revision: 0})
            ).status == 401
 
     # Re-labelling the canonical payload as a legacy offer fails closed.
     assert post(
              request(),
-             @community <> "/membership/join",
+             community() <> "/membership/join",
              Jason.encode!(%{
                admission: Enum.join(["ica1", payload, signature], "."),
                revision: 0
@@ -1762,7 +1771,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert post(
              request(),
-             @community <> "/membership/join",
+             community() <> "/membership/join",
              Jason.encode!(%{admission: offer, revision: 0, discord_id: "1"})
            ).status == 422
 
@@ -2257,7 +2266,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     target = "m_" <> random()
     token = encode(:crypto.strong_rand_bytes(32))
     body = Jason.encode!(%{target: target, target_generation: 3, revision: 0})
-    task = Task.async(fn -> post(auth(token), @community <> "/ownership/transfer", body) end)
+    task = Task.async(fn -> post(auth(token), community() <> "/ownership/transfer", body) end)
     {from, command} = command()
 
     assert command == %{
@@ -2281,7 +2290,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{target: "guest", target_generation: 1, revision: 0},
           %{target: target, target_generation: 1, revision: 0, extra: true}
         ] do
-      assert post(auth(token), @community <> "/ownership/transfer", Jason.encode!(invalid)).status ==
+      assert post(auth(token), community() <> "/ownership/transfer", Jason.encode!(invalid)).status ==
                422
     end
   end
@@ -2292,7 +2301,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     task =
       Task.async(fn ->
-        post(auth(token), @community <> "/ownership/consent", Jason.encode!(%{revision: 2}))
+        post(auth(token), community() <> "/ownership/consent", Jason.encode!(%{revision: 2}))
       end)
 
     {from, command} = command()
@@ -2317,7 +2326,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{revision: -1},
           %{revision: 9_007_199_254_740_992}
         ] do
-      assert post(auth(token), @community <> "/ownership/consent", Jason.encode!(invalid)).status ==
+      assert post(auth(token), community() <> "/ownership/consent", Jason.encode!(invalid)).status ==
                422
     end
   end
@@ -2326,7 +2335,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     owner = "m_" <> random()
     target = "m_" <> random()
     token = encode(:crypto.strong_rand_bytes(32))
-    task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/ownership") end)
     {from, command} = command()
     assert command == %{"op" => "ownership", "session" => sha(token)}
     respond(from, %{owner: owner, revision: 2, targets: [%{member: target, generation: 4}]})
@@ -2337,7 +2346,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "targets" => [%{"member" => target, "generation" => 4}]
            }
 
-    task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/ownership") end)
     {from, command} = command()
     assert command == %{"op" => "ownership", "session" => sha(token)}
     respond(from, %{owner: owner, revision: 2, targets: []})
@@ -2354,7 +2363,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{owner: owner, revision: 2, targets: [%{member: target, generation: 1, extra: true}]},
           %{owner: "guest", revision: 2, targets: []}
         ] do
-      task = Task.async(fn -> get(auth(token), @community <> "/ownership") end)
+      task = Task.async(fn -> get(auth(token), community() <> "/ownership") end)
       {bad_from, _} = command()
       respond(bad_from, invalid)
       assert Task.await(task).status == 503
@@ -2363,7 +2372,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "roles routes preserve the revisioned worker contract and reject malformed replacement bodies" do
     token = encode(:crypto.strong_rand_bytes(32))
-    task = Task.async(fn -> get(auth(token), @community <> "/roles") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/roles") end)
     {from, params} = command()
     assert params == %{"op" => "roles", "session" => sha(token)}
 
@@ -2388,7 +2397,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           Jason.encode!(%{revision: 7, roles: [], assignments: [], channels: [%{}, %{}]}),
           Jason.encode!(%{revision: -1, roles: [], assignments: [], channels: [%{}]})
         ] do
-      assert put(auth(token), @community <> "/roles", payload).status == 422
+      assert put(auth(token), community() <> "/roles", payload).status == 422
       refute_received {:"$gen_call", _, _}
     end
   end
@@ -2417,7 +2426,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       }
     ]
 
-    task = Task.async(fn -> get(auth(token), @community <> "/channels") end)
+    task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
     {from, params} = command()
     assert params == %{"op" => "channels", "session" => sha(token)}
     respond(from, %{revision: 4, channels: catalog})
@@ -2445,7 +2454,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     task =
       Task.async(fn ->
-        put(auth(token), @community <> "/channels", Jason.encode!(replacement))
+        put(auth(token), community() <> "/channels", Jason.encode!(replacement))
       end)
 
     {from, params} = command()
@@ -2481,7 +2490,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           },
           %{revision: -1, channels: catalog}
         ] do
-      assert put(auth(token), @community <> "/channels", Jason.encode!(invalid)).status == 422
+      assert put(auth(token), community() <> "/channels", Jason.encode!(invalid)).status == 422
       refute_received {:"$gen_call", _, _}
     end
   end
@@ -2496,7 +2505,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     first = send_message(alice, a, "hello from Alice", "msg-1")
     denied = %{ok: false, error: "unauthorized"}
 
-    task = Task.async(fn -> delete(auth(a), @community <> "/membership/session") end)
+    task = Task.async(fn -> delete(auth(a), community() <> "/membership/session") end)
     answer(%{"op" => "revoke", "session" => alice_session}, %{})
     assert Task.await(task).status == 204
 
@@ -2534,7 +2543,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert command == %{"op" => "auth", "session" => session}
 
     # Hold the positive auth reply until the independent revoke has completed.
-    revoke = Task.async(fn -> delete(auth(a), @community <> "/membership/session") end)
+    revoke = Task.async(fn -> delete(auth(a), community() <> "/membership/session") end)
     answer(%{"op" => "revoke", "session" => session}, %{})
     assert Task.await(revoke).status == 204
     respond(from, active(alice))
@@ -2702,15 +2711,15 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
     assert resume(pinned.token <> "=").status == 401
 
-    assert post(request(), @community <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
+    assert post(request(), community() <> "/membership/resume", ~s({"proof":1,"proof":2})).status ==
              400
 
-    assert post(request(), @community <> "/membership/resume", String.duplicate("x", 262_145)).status ==
+    assert post(request(), community() <> "/membership/resume", String.duplicate("x", 262_145)).status ==
              413
 
     assert post(
              request(),
-             @community <> "/membership/join",
+             community() <> "/membership/join",
              Jason.encode!(%{admission: pinned.token, revision: 0})
            ).status == 401
 
@@ -2788,7 +2797,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "contentType" => "text/plain", "data" => "aGVsbG8=", "scoped" => true
     }
 
-    path = @community <> "/attachments"
+    path = community() <> "/attachments"
     assert post(auth(token), path, Jason.encode!(%{upload_body | "scoped" => false})).status == 422
     refute_received {:"$gen_call", _, _}
     pending = Task.async(fn -> post(auth(token), path, Jason.encode!(upload_body)) end)
@@ -2945,7 +2954,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     payload = Jason.encode!(%{nonce: "n", content: "hello"})
     assert post(auth(token), @messages <> "?limit=50", payload).status == 400
     assert delete(auth(token), @messages <> "?limit=50").status == 400
-    assert get(auth(token), @community <> "/channels?limit=50").status == 400
+    assert get(auth(token), community() <> "/channels?limit=50").status == 400
     assert get(auth(token), @messages <> "/extra?limit=50").status == 400
     refute_received {:"$gen_call", _, _}
 
@@ -3175,8 +3184,8 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     ]
 
     for {capability, expected} <- cases do
-      task = Task.async(fn -> get(request(), @community) end)
-      ping = %{origin: @origin, communityId: @id, direct: true}
+      task = Task.async(fn -> get(request(), community()) end)
+      ping = %{origin: @origin, communityId: id(), direct: true}
 
       ping =
         case capability do
@@ -3204,7 +3213,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   test "attachment limits are additive and require message attachment support" do
     limits = %{"version" => 1, "maxFileBytes" => 4096, "maxFilesPerMessage" => 2}
-    base = %{origin: @origin, communityId: @id, direct: true, historyPagination: 1}
+    base = %{origin: @origin, communityId: id(), direct: true, historyPagination: 1}
     capable = Map.put(base, :messageAttachments, 1)
 
     for {ping, expected} <- [
@@ -3216,7 +3225,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           {Map.put(capable, :attachmentLimits, %{limits | "maxFilesPerMessage" => 2.0}), :invalid},
           {Map.put(capable, :attachmentLimits, Map.put(limits, "extra", 1)), :invalid}
         ] do
-      task = Task.async(fn -> get(request(), @community) end)
+      task = Task.async(fn -> get(request(), community()) end)
       answer(%{"op" => "ping"}, ping)
 
       if expected == :invalid do
@@ -3244,7 +3253,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
       "INTERCORD_MEMBERSHIP" => "1",
       "INTERCORD_ORIGIN" => @origin,
       "INTERCORD_ID_ISSUER" => @issuer,
-      "INTERCORD_COMMUNITY_ID" => @id,
+      "INTERCORD_COMMUNITY_ID" => id(),
       "INTERCORD_ID_PUBLIC_KEY_FILE" => public,
       "INTERCORD_MEMBER_KEY_FILE" => key,
       "INTERCORD_MEMBER_STORE" => __ENV__.file,
@@ -3266,7 +3275,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_ID_ISSUER" => @origin},
           %{"INTERCORD_MEMBER_STORE" => "untrusted"},
           %{"INTERCORD_ID_PUBLIC_KEY_FILE" => key},
-          %{"INTERCORD_COMMUNITY_ID" => "different"}
+          %{"INTERCORD_COMMUNITY_ID" => nil},
+          %{"INTERCORD_COMMUNITY_ID" => "different"},
+          %{"INTERCORD_COMMUNITY_ID" => String.upcase(id())}
         ] do
       config = Map.merge(env, changes)
       assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(config, &1)) end
@@ -3288,8 +3299,8 @@ defp member_message(sequence, author, overrides \\ %{}) do
 test "moderation timeout routes forward exact commands, validate state and publish catalog invalidation" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
-    path = @community <> "/moderation/timeouts"
-    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    path = community() <> "/moderation/timeouts"
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     task =
       Task.async(fn ->
@@ -3402,7 +3413,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
 
     state = %{
       origin: @origin,
-      community: @id,
+      community: id(),
       session: sha(token),
       epoch: epoch,
       seq: next,
@@ -3426,7 +3437,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
     socket = fn ->
       state = %{
         origin: @origin,
-        community: @id,
+        community: id(),
         session: session,
         epoch: "e",
         seq: 0,
@@ -3497,7 +3508,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
   test "moderation timeout input fails closed before any worker dispatch" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
-    path = @community <> "/moderation/timeouts"
+    path = community() <> "/moderation/timeouts"
     base = %{target: target, target_generation: 1, duration_seconds: 60, request_id: "req-1"}
 
     assert post(request(), path, Jason.encode!(base)).status == 401
@@ -3544,7 +3555,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
     other = "m_" <> random()
-    path = @community <> "/moderation/timeouts"
+    path = community() <> "/moderation/timeouts"
 
     request_body =
       Jason.encode!(%{
@@ -3562,7 +3573,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
       retry: false
     }
 
-    {:ok, [%{epoch: _epoch, seq: _seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    {:ok, [%{epoch: _epoch, seq: _seq}], _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     for response <- [
           %{valid_apply | member: other},
@@ -3628,9 +3639,9 @@ test "moderation timeout routes forward exact commands, validate state and publi
   test "moderation kicks forward exact commands and publish catalog invalidation" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
-    path = @community <> "/moderation/kicks"
+    path = community() <> "/moderation/kicks"
     body = Jason.encode!(%{target: target, target_generation: 3, request_id: "req-1"})
-    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     # An exact retry also invalidates the catalog.
     for {retry, offset} <- [{false, 1}, {true, 2}] do
@@ -3661,7 +3672,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
     # The invalidation closes a kicked member's live socket.
     state = %{
       origin: @origin,
-      community: @id,
+      community: id(),
       session: sha(token),
       epoch: epoch,
       seq: seq,
@@ -3677,7 +3688,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
   test "moderation kick input fails closed before any worker dispatch" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
-    path = @community <> "/moderation/kicks"
+    path = community() <> "/moderation/kicks"
     base = %{target: target, target_generation: 1, request_id: "req-1"}
 
     assert post(request(), path, Jason.encode!(base)).status == 401
@@ -3713,10 +3724,10 @@ test "moderation timeout routes forward exact commands, validate state and publi
   test "moderation kick failures and malformed worker replies do not publish" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
-    path = @community <> "/moderation/kicks"
+    path = community() <> "/moderation/kicks"
     body = Jason.encode!(%{target: target, target_generation: 3, request_id: "req-1"})
     valid = %{member: target, generation: 3, revision: 4, retry: false}
-    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     for {response, status} <- [
           {%{ok: false, error: "denied"}, 403},
@@ -3758,7 +3769,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
     claims = [
       iss: @issuer,
       aud: @origin,
-      community_id: @id,
+      community_id: id(),
       discord_id: discord_id(member),
       sub: member,
       jti: random(),
@@ -3776,7 +3787,7 @@ test "moderation timeout routes forward exact commands, validate state and publi
     claims = [
       iss: @issuer,
       aud: @origin,
-      community_id: @id,
+      community_id: id(),
       sub: member,
       jti: random(),
       iat: now - 20,
@@ -3915,12 +3926,14 @@ test "moderation timeout routes forward exact commands, validate state and publi
   end
 
   defp grant(conn, member, digest) do
+    id = id()
+
     assert %{
              "credential" => token,
              "metadata" => %{
                "member_id" => ^member,
                "origin" => @origin,
-               "community_id" => @id,
+               "community_id" => ^id,
                "remaining_ms" => remaining
              }
            } = json_response(conn, 200)
@@ -4018,13 +4031,13 @@ test "moderation timeout routes forward exact commands, validate state and publi
   defp auth(token), do: request() |> put_req_header("authorization", "Bearer " <> token)
 
   defp resume(proof),
-    do: post(request(), @community <> "/membership/resume", Jason.encode!(%{proof: proof}))
+    do: post(request(), community() <> "/membership/resume", Jason.encode!(%{proof: proof}))
 
   defp accept(offer, revision),
     do:
       post(
         request(),
-        @community <> "/membership/join",
+        community() <> "/membership/join",
         Jason.encode!(%{admission: offer, revision: revision})
       )
 end
