@@ -175,6 +175,10 @@ function fixture(t, options = {}) {
             memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return [204];
         }
+        if (path === base + "/voice/lease") {
+            assert.equal(method, "DELETE");
+            return [204];
+        }
         if (path === base + "/ownership") {
             assert.equal(method, "GET");
             if (options.ownershipStatus) return error(options.ownershipStatus);
@@ -324,6 +328,7 @@ function fixture(t, options = {}) {
                 return [200, { thread: entry.thread, messages: entry.messages }];
             }
             if (path === base + "/forums/help/threads" && method === "POST") {
+                if (options.forum.postStatus) return error(options.forum.postStatus);
                 const bodyKeys = Object.keys(body);
                 assert.ok(bodyKeys.every(key => ["content", "nonce", "tags", "title", "visibility"].includes(key)));
                 assert.ok(["content", "nonce", "tags", "title"].every(key => bodyKeys.includes(key)));

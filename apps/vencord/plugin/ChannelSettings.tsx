@@ -87,7 +87,9 @@ export function ChannelSettings({ modal, session, onSaved }: { modal: RenderModa
                     {channel.type !== "category" && <TextInput disabled={saving} aria-label={`Channel ${channel.id} topic`} value={channel.topic ?? ""}
                         onChange={topic => setChannels(current => current.map((item, i) => i === index ? { ...item, topic: topic || null } : item))} />}
                     {channel.type === "text" && <TextInput disabled={saving} aria-label={`Channel ${channel.id} slowmode`} value={String(channel.slowmode)}
-                        onChange={value => setChannels(current => current.map((item, i) => i === index ? { ...item, slowmode: Number(value) } : item))} />}
+                        onChange={value => {
+                            if (/^\d{0,5}$/.test(value)) setChannels(current => current.map((item, i) => i === index ? { ...item, slowmode: Number(value) } : item));
+                        }} />}
                 </section>)}
             </div>
             <Button onClick={() => void save()} disabled={saving || revision === undefined || loading}>

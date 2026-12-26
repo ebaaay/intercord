@@ -410,3 +410,24 @@ test("a forum nonce conflict is reported without disconnecting and exact retries
     assert.deepEqual(replay.starter, first.starter);
     assert.equal(state.requests.length, before + 2);
 });
+
+test("a denied forum write keeps the session; only a 401 ends it", async t => {
+    // The directory still offers moderation after the server has withdrawn it.
+    const { state, event } = await signedIn(t, { forum: { canModerate: true, postStatus: 403 }, moderators: [bob] });
+    const moderator = { sender: new EventEmitter() };
+    await joinVisitor(moderator, bobVisit, "102", bob);
+    await native.forumUpdate(moderator, address, origin, id, "help", "thread-1", validUpdate, bobVisit);
+    const reply = () => native.forumReply(event, address, origin, id, "help", "thread-1", validReply, aliceVisit);
+    for (const write of [
+        reply,
+        () => native.forumUpdate(event, address, origin, id, "help", "thread-1", validUpdate, aliceVisit),
+        () => native.forumPost(event, address, origin, id, "help", validPost, aliceVisit)
+    ]) {
+        await assert.rejects(write(), /Unexpected HTTP status 403/);
+        assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+    }
+    assert.equal((await native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)).thread.locked, true);
+    state.sessions.clear();
+    await assert.rejects(reply(), /Member access revoked/);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
+});

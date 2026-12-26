@@ -24,7 +24,7 @@ import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, 
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
-import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile } from "./attachment";
+import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile, uploadName } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { handleSearchKey, handleSubmitKey } from "./messageKeys";
 import {
@@ -71,7 +71,7 @@ type Room = {
     ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipView;
     ownershipChanged?: () => void;
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
-    forumRefresh?: React.MutableRefObject<() => void>;
+    forumRefresh?: React.MutableRefObject<(failedOnly?: boolean) => void>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };
@@ -328,7 +328,7 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
                         const uploaded = await attachmentApi.attachmentUpload(address, origin, id, channel.id, {
-                            data, nonce: uploadNonce, filename: file.name, contentType: file.type || "application/octet-stream"
+                            data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
                         }, session.visit);
                         return uploaded.id;
                     });
@@ -345,7 +345,9 @@ function useHistory({ address, server: { origin, id, liveDelivery, members }, se
                 return saved;
             },
             saved => {
-                const keepOlder = expanded.current;
+                // The member cursor resumes below the first row of the last page.
+                // Dropping that row here would leave a gap after loading more.
+                const keepOlder = expanded.current || memberMode.current;
                 setMessages((old = []) => old.some(m => m.id === saved.id) ? old : [...old, saved].slice(keepOlder ? 0 : -50));
             },
             refresh, !!failedNonce
@@ -516,7 +518,7 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
     const sending = !!draft.sending;
     const [consentPanel, setConsentPanel] = useState(false);
     const [consentState, setConsentState] = useState<"confirm" | "submitting" | "failed" | "recorded">("confirm");
-    const [consentRecorded, setConsentRecorded] = useState(false);
+    const [consentRevision, setConsentRevision] = useState(-1);
     const consentBusy = useRef(false);
     const consentMounted = useRef(true);
     const consentAvailable = !!session && !!ownership && ownership.owner !== session.memberId;
@@ -643,9 +645,9 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         consentBusy.current = true;
         setConsentState("submitting");
         try {
-            await session.consentOwnership();
+            const { revision } = await session.consentOwnership();
             if (!consentMounted.current) return;
-            setConsentRecorded(true);
+            setConsentRevision(revision);
             setConsentState("recorded");
         } catch {
             // A stale or denied response is terminal for this confirmation.
@@ -812,7 +814,7 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         {(canSend || session) && <div className="ic-identity">
             <span>{sending ? "Sending" : session ? "Signed in" : "Posting"}{!session && " publicly"} as <strong><bdi>{sender}</bdi></strong> · <bdi>{server.origin}</bdi></span>
             {remaining < 100 && <span role="status">{remaining}</span>}
-            {session && consentAvailable && !consentRecorded && <Button size="small" variant="secondary" disabled={sending}
+            {session && consentAvailable && ownership.revision > consentRevision && <Button size="small" variant="secondary" disabled={sending}
                 onClick={openConsent}>Consent to ownership</Button>}
             {session?.transfer && ownership?.owner === ownerId && <Button size="small" variant="secondary" disabled={sending || !transferable.length}
                 onClick={openTransfer}>Transfer ownership</Button>}
@@ -947,17 +949,22 @@ function useForum(room: Room, tag: string, sort: "latest" | "created", visibilit
     const [state, setState] = useState<{ key: string; status: "loading" | "ready" | "offline"; page?: ForumPage; }>();
     const [loadingMore, setLoadingMore] = useState(false);
     const loadingMoreRef = useRef(false);
-    const reload = useRef<() => void>(() => {});
+    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
     const requestGeneration = useRef(0);
 
     useEffect(() => {
-        let stopped = false;
+        let stopped = false, failed = false;
         async function load() {
             if (!ForumApi || !session) return;
             const generation = ++requestGeneration.current;
+            failed = false;
             loadingMoreRef.current = false;
             setLoadingMore(false);
-            setState({ key: queryKey, status: "loading" });
+            // Keep the current list visible while the same query is read again.
+            const keepPage = (status: "loading" | "offline") => setState(old => ({
+                key: queryKey, status, page: old?.key === queryKey ? old.page : undefined
+            }));
+            keepPage("loading");
             try {
                 const result = await ForumApi.forumList(address, origin, id, channel.id, session.visit,
                     { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility });
@@ -967,10 +974,11 @@ function useForum(room: Room, tag: string, sort: "latest" | "created", visibilit
             } catch (error) {
                 if (stopped || generation !== requestGeneration.current) return;
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) return revoked();
-                setState({ key: queryKey, status: "offline" });
+                failed = true;
+                keepPage("offline");
             }
         }
-        reload.current = () => { void load(); };
+        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
         void load();
         return () => {
             stopped = true;
@@ -986,7 +994,7 @@ function useForum(room: Room, tag: string, sort: "latest" | "created", visibilit
     const loading = available && (!active || active.status === "loading");
 
     async function loadMore() {
-        if (!available || !page?.nextCursor || loadingMoreRef.current) return;
+        if (!available || !page?.nextCursor || loading || loadingMoreRef.current) return;
         const generation = requestGeneration.current;
         loadingMoreRef.current = true;
         setLoadingMore(true);
@@ -1019,7 +1027,7 @@ function useForum(room: Room, tag: string, sort: "latest" | "created", visibilit
 
 function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }: {
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
-    threadReload: React.MutableRefObject<() => void>;
+    threadReload: React.MutableRefObject<(failedOnly?: boolean) => void>;
 }) {
     const { address, server: { origin, id, members, canSend }, channel, session, revoked } = room;
     const [loaded, setLoaded] = useState<{ threadId: string; detail: ForumThreadDetail; }>();
@@ -1029,7 +1037,7 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
     const [busy, setBusy] = useState(false);
     const replyAttempt = useRef<{ key: string; nonce: string }>();
     const updateAttempt = useRef<{ key: string; nonce: string }>();
-    const reload = useRef<() => void>(() => {});
+    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const offline = offlineThreadId === thread.id;
     const errorMessage = error?.threadId === thread.id ? error.message : undefined;
@@ -1037,30 +1045,33 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
     useEffect(() => {
-        let stopped = false;
+        let latest = 0, stopped = false, failed = false;
         async function load() {
             if (!ForumApi || !session) return;
+            const generation = ++latest;
+            failed = false;
             setOfflineThreadId(undefined);
             try {
                 const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
-                if (stopped) return;
+                if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 const parsed = parseForumThreadDetail(result);
                 setLoaded({ threadId: thread.id, detail: parsed });
                 setOfflineThreadId(undefined);
                 onUpdated(parsed.thread);
             } catch (err) {
-                if (stopped) return;
+                if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+                failed = true;
                 setOfflineThreadId(thread.id);
             }
         }
-        reload.current = () => { void load(); };
+        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
         void load();
         return () => { stopped = true; reload.current = () => {}; };
     }, [address, origin, id, channel.id, thread.id, session, revoked]);
     useEffect(() => {
-        threadReload.current = () => reload.current();
+        threadReload.current = failedOnly => reload.current(failedOnly);
         return () => { threadReload.current = () => {}; };
     }, [threadReload]);
     async function sendReply(event: React.FormEvent) {
@@ -1085,8 +1096,10 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
             setReply("");
             reload.current();
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof UnauthorizedResponse) return revoked();
+            session?.check();
             setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Reply failed" });
+            reload.current();
         } finally {
             setBusy(false);
         }
@@ -1107,8 +1120,10 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
             onUpdated(result.thread);
             reload.current();
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof UnauthorizedResponse) return revoked();
+            session?.check();
             setError({ threadId: thread.id, message: err instanceof Error ? err.message : "Update failed" });
+            reload.current();
         } finally {
             setBusy(false);
         }
@@ -1175,7 +1190,7 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string>();
     const postAttempt = useRef<{ key: string; nonce: string }>();
-    const threadReload = useRef<() => void>(() => {});
+    const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
     const config = channel.forum;
     const available = !!session && !!ForumApi;
     const canPost = available && server.canSend === true && channel.canPost === true;
@@ -1190,10 +1205,19 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
         if (!canModerate) setArchived(false);
     }, [canModerate]);
     useEffect(() => {
+        // The server rejects these tags and the form no longer lets the user clear them.
+        const current = config?.tags ?? [];
+        setTag(old => current.some(item => item.id === old) ? old : "");
+        setTags(old => {
+            const usable = old.filter(id => current.some(item => item.id === id && (!item.restricted || canModerate)));
+            return usable.length === old.length ? old : usable;
+        });
+    }, [config, canModerate]);
+    useEffect(() => {
         if (!room.forumRefresh) return;
-        room.forumRefresh.current = () => {
-            reloadRef.current.current();
-            threadReload.current();
+        room.forumRefresh.current = failedOnly => {
+            reloadRef.current.current(failedOnly);
+            threadReload.current(failedOnly);
         };
         return () => { if (room.forumRefresh) room.forumRefresh.current = () => {}; };
     }, [room.forumRefresh]);
@@ -1224,8 +1248,10 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
             else reloadRef.current.current();
             setOpenThread(result.thread);
         } catch (err) {
-            if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return room.revoked();
+            if (err instanceof UnauthorizedResponse) return room.revoked();
+            session?.check();
             setError(err instanceof Error ? err.message : "Post failed");
+            reloadRef.current.current();
         } finally {
             setBusy(false);
         }
@@ -1269,7 +1295,7 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
             onBack={() => { setOpenThread(undefined); reloadRef.current.current(); }}
-            onUpdated={updated => setOpenThread(updated)} />} />;
+            onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<main className={chat.chatContent}>
@@ -1299,7 +1325,7 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
                 </form>}
                 {error && <div className="ic-status" role="alert">{error}</div>}
                 {available && forum.offline && <div className="ic-status" role="alert">Can’t refresh forum threads. <Button size="small" onClick={() => reloadRef.current.current()}>Retry</Button></div>}
-                {available && forum.loading && <div className="ic-loading" role="status">Loading threads…</div>}
+                {available && forum.loading && !forum.page && <div className="ic-loading" role="status">Loading threads…</div>}
                 {forum.page ? <>
                     <ol className="ic-forum-threads">
                         {forum.page.threads.map(({ thread, starter }) => <li key={thread.id}>
@@ -1323,7 +1349,7 @@ function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
                             ? visibility === "private" ? "No archived private threads." : "No archived threads."
                             : visibility === "private" ? "No private threads." : "No threads yet."
                     }</div>}
-                    {forum.page.nextCursor && <Button size="small" variant="secondary" disabled={forum.loadingMore}
+                    {forum.page.nextCursor && <Button size="small" variant="secondary" disabled={forum.loading || forum.loadingMore}
                         onClick={() => void forum.loadMore()}>{forum.loadingMore ? "Loading…" : "Load more threads"}</Button>}
                 </> : null}
             </div>
@@ -1353,7 +1379,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
-    const forumRefresh = useRef<() => void>(() => {});
+    const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
@@ -1397,8 +1423,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             try {
                 let notice = await directoryLive.watchDirectory(key, session.visit, source.origin, source.id);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
-                    refreshDirectory.current();
-                    forumRefresh.current();
+                    if (notice !== "idle") {
+                        // The directory does not say who owns the community.
+                        readOwnership(true);
+                        refreshDirectory.current();
+                    }
+                    // Idle notices only retry a failed read. Others keep their pages.
+                    forumRefresh.current(notice === "idle");
                     notice = await directoryLive.nextDirectoryUpdate(key);
                 }
                 if (!stopped && notice === "revoked") session.disconnect();
@@ -1459,10 +1490,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [sessionOwnership, sessionMember, server]);
 
     function refreshOwnership() {
-        const generation = ++ownershipGeneration.current;
         setOwnership(undefined);
-        if (!sessionOwnership || !server) return;
-        sessionOwnership().then(state => {
+        if (server) readOwnership();
+    }
+
+    // Keeps the current view, so a live notice does not close an open panel.
+    function readOwnership(background = false) {
+        const generation = ++ownershipGeneration.current;
+        if (!sessionOwnership) return;
+        sessionOwnership(background).then(state => {
             const view = ownershipView(state, sessionMember);
             if (generation === ownershipGeneration.current && view) setOwnership(view);
         }).catch(() => {});

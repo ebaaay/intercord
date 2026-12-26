@@ -97,7 +97,7 @@ function requestJson(options: https.RequestOptions, signal: AbortSignal, maxByte
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
-                (member && options.path?.match(/\/membership(?:\/session)?$/)))) {
+                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease)$/)))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;

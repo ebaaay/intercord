@@ -999,3 +999,15 @@ test("timeout HTTP failures are terminal and retire only revoked sessions", asyn
     assert.equal(observation.state.requests.length, beforeObservation + 1);
     assert.deepEqual(await native.status(observation.a, aliceVisit), { state: "disconnected" });
 });
+
+test("releasing a voice lease accepts the empty success response", async t => {
+    const { requests } = fixture(t);
+    const event = { sender: new EventEmitter() };
+    await signIn(event, aliceVisit, alice);
+    await join(event, aliceVisit, alice);
+    const lease = { lease: "a".repeat(43), channelId: "voice", seat: "listen", expiresAt: Date.now() + 60_000 };
+    assert.equal(await native.voiceLeave(event, aliceVisit, lease), true);
+    const { method, path, body } = requests.at(-1);
+    assert.deepEqual({ method, path, body }, { method: "DELETE", path: base + "/voice/lease", body: { lease: lease.lease } });
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});

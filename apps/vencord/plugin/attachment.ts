@@ -66,6 +66,12 @@ export function attachmentSize(data: unknown) {
     return size;
 }
 
+// A retry reuses its nonce, so the same file must always produce the same name.
+export function uploadName(name: string) {
+    const clean = name.replace(/[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, "").trim();
+    return Array.from(clean).slice(0, 255).join("").trim() || "attachment";
+}
+
 export function parseAttachmentUpload(input: unknown) {
     if (!record(input) || Object.keys(input).length !== 4 || typeof input.data !== "string") {
         throw new Error("Invalid attachment upload");
