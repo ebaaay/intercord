@@ -273,6 +273,10 @@ fn moderators_delete_but_never_edit() {
     port.reject(delete("bob", "general", "msg-1", "d1"), "denied");
     let granted = moderators("owner", 1, &[BOB], manage, json!([]));
     assert_eq!(port.send(granted)["ok"], true);
+    let may_manage = |port: &mut Port| {
+        ["owner", "ann", "bob"].map(|seed| port.send(page(seed, "general"))["canManage"] == true)
+    };
+    assert_eq!(may_manage(&mut port), [true, false, true]);
     let request = delete("bob", "general", "msg-1", "d1");
     assert_eq!(port.send(request.clone())["replay"], false);
     repeated(&mut port, request.clone());
@@ -309,6 +313,7 @@ fn moderators_delete_but_never_edit() {
     let denied = moderators("owner", 2, &[BOB], manage, overwrite);
     assert_eq!(port.send(denied)["ok"], true);
     port.reject(delete("bob", "general", "msg-5", "d5"), "denied");
+    assert_eq!(may_manage(&mut port), [true, false, false]);
     sent(&mut port, say("ann", "other", "o1", "text"));
     assert_eq!(port.send(delete("bob", "other", "msg-1", "d1"))["ok"], true);
 
