@@ -233,15 +233,27 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     assert!(shorter["until"].as_i64() < applied["until"].as_i64());
     assert_eq!(port.send(history("target-3"))["ok"], true);
 
-    // Ownership does not go to someone with a running timeout.
-    let consent =
-        port.send(json!({"op":"consent_ownership","session":hash("target-3"),"revision":0}));
-    assert_eq!(consent["ok"], true, "{consent}");
-    port.reject(
-        json!({"op":"transfer_ownership","session":hash("owner"),
-            "target":&target,"target_generation":1,"revision":0}),
-        "denied",
-    );
+    // Ownership does not go to someone with a running timeout. They cannot
+    // consent to it either, or that consent would count after the timeout.
+    let consent = json!({"op":"consent_ownership","session":hash("target-3"),"revision":0});
+    let transfer = json!({"op":"transfer_ownership","session":hash("owner"),
+        "target":&target,"target_generation":1,"revision":0});
+    let consents = fixture
+        .database()
+        .collection::<Document>("ownership_consents");
+    let stored = || consents.count_documents(doc! {}).run().checked();
+    port.reject(consent.clone(), "denied");
+    assert_eq!(stored(), 0);
+    // Not even by repeating a stored one. No command leaves this row behind.
+    consents
+        .insert_one(doc! {"_id": member_key(&target), "generation": 1_i64, "revision": 0_i64})
+        .run()
+        .checked();
+    port.reject(consent.clone(), "denied");
+    port.reject(transfer.clone(), "denied");
+    assert_eq!(stored(), 1);
+    consents.delete_many(doc! {}).run().checked();
+    assert_eq!(port.send(history("target-3"))["ok"], true);
 
     // Without the role it applies again until it expires or is ended.
     assign(&mut port, "owner", &[staff, ("target", 1, &["senior"])]);
@@ -265,6 +277,13 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     }
     assign(&mut port, "owner", &[staff]);
     assert_eq!(port.send(proof(&target, "target-4", None))["active"], true);
+
+    // Nothing from before the end of the timeout counts as consent.
+    port.reject(transfer.clone(), "denied");
+    let mut consent = consent;
+    consent["session"] = json!(hash("target-4"));
+    assert_eq!(port.send(consent)["ok"], true);
+    assert_eq!(port.send(transfer)["revision"], 1);
 }
 
 #[test]

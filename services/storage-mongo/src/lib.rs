@@ -380,9 +380,39 @@ impl<'a> Store<'a> {
         Ok((owner.member.id.to_owned(), owner.generation))
     }
 
+    /// Whether a timeout is running for this member, also while they are exempt
+    /// from it as an administrator. Ownership does not move to such a member.
+    fn timeout_is_running(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        membership: Membership<'_>,
+    ) -> MongoResult<bool> {
+        let row = self.read(
+            session,
+            "member_timeouts",
+            rows::timeout_key(self.scope, member.id),
+        )?;
+        let timeout = row
+            .as_ref()
+            .map(|row| rows::timeout(self.scope, member.id, row))
+            .transpose()
+            .map_err(Error::custom)?;
+        let (Membership::Active { generation, .. } | Membership::Inactive { generation, .. }) =
+            membership;
+        if timeout
+            .as_ref()
+            .is_some_and(|entry| entry.generation > generation)
+        {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        Ok(active_timeout(&timeout, DateTime::now().timestamp_millis()))
+    }
+
     /// Persist the authenticated target's consent only while it matches the
-    /// current ownership revision and active target generation. A later
-    /// consent for the same target replaces the old one.
+    /// current ownership revision and active target generation, and no timeout
+    /// is running for them. A later consent for the same target replaces the
+    /// old one.
     pub(crate) fn consent_in_transaction(
         &self,
         session: &mut ClientSession,
@@ -405,6 +435,12 @@ impl<'a> Store<'a> {
             target_membership,
         )
         .ok_or_else(|| Error::custom(StoreError::Denied))?;
+        // An administrator is exempt from a running timeout, but a consent
+        // given now would still count after they lose the role and the timeout
+        // ends. Refuse it, also when it repeats a stored one.
+        if self.timeout_is_running(session, target, target_membership)? {
+            return Err(Error::custom(StoreError::Denied));
+        }
         // Only one consent is valid for a member at a time, so a repeat of the
         // stored one writes nothing. Otherwise a member could repeat it to
         // hold up every post and role change that needs the fence below. This
@@ -464,27 +500,7 @@ impl<'a> Store<'a> {
         let target_row = self.read(session, "members", rows::member_key(target))?;
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
-        let target_timeout_row = self.read(
-            session,
-            "member_timeouts",
-            rows::timeout_key(self.scope, target.id),
-        )?;
-        let target_timeout = target_timeout_row
-            .as_ref()
-            .map(|row| rows::timeout(self.scope, target.id, row))
-            .transpose()
-            .map_err(Error::custom)?;
-        let target_current_generation = match target_membership {
-            Membership::Active { generation, .. } | Membership::Inactive { generation, .. } => {
-                generation
-            }
-        };
-        if target_timeout
-            .as_ref()
-            .is_some_and(|entry| entry.generation > target_current_generation)
-        {
-            return Err(Error::custom(StoreError::Corrupt));
-        }
+        let target_timed_out = self.timeout_is_running(session, target, target_membership)?;
         let actor_membership = state.membership;
         let request = OwnershipRequest {
             actor,
@@ -525,10 +541,9 @@ impl<'a> Store<'a> {
         }
 
         // An active timeout for the target prevents a new transfer, even while
-        // the target is exempt from it as an administrator. Parse and
-        // check the authoritative row before consuming consent, so that a
-        // denied attempt cannot spend it.
-        if active_timeout(&target_timeout, DateTime::now().timestamp_millis()) {
+        // the target is exempt from it as an administrator. Check it before
+        // consuming consent, so that a denied attempt cannot spend it.
+        if target_timed_out {
             return Ok(TransferOutcome::Denied);
         }
 
