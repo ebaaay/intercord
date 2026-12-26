@@ -20,6 +20,14 @@ pub(super) struct CommunitySettings {
     pub icon: Option<String>,
 }
 
+/// While a community has one, it admits nobody else and names the owner.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct OwnerInvite {
+    pub digest: InviteDigest,
+    /// Unix milliseconds.
+    pub expires: i64,
+}
+
 pub(super) const MAX_MEMBER_VALUE: i64 = (1_i64 << 53) - 1;
 pub(super) const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
 const TIMEOUT_EVENT: &str = "timeout_applied";
@@ -757,16 +765,38 @@ pub(super) fn policy<'a>(
         Some(Bson::Int64(n)) => *n,
         _ => return Err(Corrupt),
     };
-    if row.len() != 3 || joins < 0 {
+    let claimed = owner_invite(row)?.is_none();
+    if row.len() != 3 + usize::from(!claimed) || joins < 0 || (!claimed && joins != 0) {
         return Err(Corrupt);
     }
+    let direct = row.get_bool("direct").map_err(|_| Corrupt)?;
     Ok((
         Policy {
             scope,
-            allow_direct: row.get_bool("direct").map_err(|_| Corrupt)?,
+            allow_direct: direct && claimed,
         },
         joins,
     ))
+}
+
+pub(super) fn owner_invite(row: &Document) -> Result<Option<OwnerInvite>, StoreError> {
+    let Some(value) = row.get("owner_invite") else {
+        return Ok(None);
+    };
+    let value = value.as_document().ok_or(Corrupt)?;
+    let digest = value.get_binary_generic("digest").map_err(|_| Corrupt)?;
+    let expires = value.get_i64("expires").map_err(|_| Corrupt)?;
+    if value.len() != 2 || expires < 0 {
+        return Err(Corrupt);
+    }
+    Ok(Some(OwnerInvite {
+        digest: InviteDigest(digest.as_slice().try_into().map_err(|_| Corrupt)?),
+        expires,
+    }))
+}
+
+pub(super) fn owner_invite_row(invite: OwnerInvite) -> Document {
+    doc! { "digest": binary(invite.digest), "expires": invite.expires }
 }
 
 pub(super) fn discord_id(row: &Document) -> Result<Option<String>, StoreError> {

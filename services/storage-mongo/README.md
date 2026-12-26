@@ -59,9 +59,134 @@ the kernel can schedule and terminate the processes. To check separate-session
 cleanup without Mongo or Phoenix, use the same Cargo command with
 `--exact desktop::forced_cleanup` (requires `sh`, `setsid` and `sleep`).
 
+## Create a community
+
+`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. It needs a running MongoDB, the `intercord_app` user and a private file with its address. If you have none of these yet, set them up first.
+
+### Prepare MongoDB
+
+**Run MongoDB and the gateway as the same system user.** The worker accepts only a socket that nobody else can open, so a packaged MongoDB that runs as `mongodb` does not work with a gateway that runs as `intercord`. Run all of this as the gateway's user, with your own directory:
+
+```sh
+umask 077
+cd /srv/intercord
+mkdir db run objects
+openssl rand -hex 32 > keyfile
+mongod --replSet intercord --auth --keyFile keyfile --dbpath db --port 27017 \
+  --bind_ip 127.0.0.1 --unixSocketPrefix "$PWD/run" --filePermissions 0700
+```
+
+Leave it running and open a second shell as the same user. `%2F` stands for each `/` in the path of the socket.
+
+```sh
+cd /srv/intercord
+SOCKET=%2Fsrv%2Fintercord%2Frun%2Fmongodb-27017.sock
+mongosh "mongodb://$SOCKET/admin?directConnection=true"
+```
+
+Start the replica set, wait until the prompt says `primary`, and create an administrator for the users of this server:
+
+```js
+rs.initiate({ _id: "intercord", members: [{ _id: 0, host: "localhost:27017" }] })
+db.createUser({ user: "admin", pwd: passwordPrompt(), roles: ["userAdminAnyDatabase"] })
+exit
+```
+
+Now make the worker's password, its address file and its user. `mongosh` asks for the administrator's password.
+
+```sh
+export PASSWORD=$(openssl rand -hex 32)
+(umask 277; printf %s "mongodb://intercord_app:$PASSWORD@$SOCKET/intercord?authSource=intercord&replicaSet=intercord&directConnection=true" > mongo-uri)
+mongosh "mongodb://admin@$SOCKET/admin?directConnection=true" --eval '
+  db.getSiblingDB("intercord").createUser({
+    user: "intercord_app", pwd: process.env.PASSWORD, roles: ["readWrite"]
+  })'
+unset PASSWORD
+```
+
+The address must look exactly like this, with 64 lower-case hexadecimal characters as the password. `printf %s` matters, because a line break at the end of the file is refused.
+
+### Run `--init`
+
+Set the same variables as for [the worker](#running-the-private-port):
+
+```sh
+export INTERCORD_ORIGIN=https://community.example
+export INTERCORD_COMMUNITY_ID=$(uuidgen)
+export INTERCORD_MONGO_URI_FILE=/srv/intercord/mongo-uri
+export INTERCORD_ATTACHMENT_OBJECT_DIR=/srv/intercord/objects
+```
+
+`INTERCORD_COMMUNITY_ID` must be a new lower-case UUID for each community. It never changes: every stored row, member ID and session depends on it, and there is no way to rename it. `uuidgen` makes one on Linux. Save it in the gateway's configuration, then run `--init`:
+
+```sh
+echo "$INTERCORD_COMMUNITY_ID"
+intercord-mongo --init --name "Retro Games" --join open --description "Classic games and high scores."
+intercord-mongo --check
+```
+
+| Argument | Value |
+| --- | --- |
+| `--name` | 1 to 100 characters. Most emoji count as two or more. |
+| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
+| `--description` | Optional, 1 to 160 characters, counted in the same way |
+
+The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
+
+The command creates every collection and index that is missing, then writes the community's `policies`, `community_settings`, `chat_counters` and `role_config` rows in one transaction. The community starts with the channel `general`, which every member can read and post in. Nothing else needs to be done by hand. Then the [owner joins](#the-owner-invite).
+
+It refuses, with a reason on stderr and exit code 1, when:
+
+- a setting or argument is missing or not valid, MongoDB is not running, or stdout is not a terminal,
+- any collection holds a row of this community, or the attachment directory holds one of its files,
+- a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index. `--init` is stricter than `--check` here, which does not look at options.
+
+Those refusals come before the first write. Rows of other communities are never read into the new one or changed. If the command is interrupted, run it again. What remains is at most empty collections, and `--check` fails until the community is complete. An interrupted run can leave a transaction open, which MongoDB ends after 60 seconds, so the next run may wait that long. When two runs create the same community at once, one succeeds and the other refuses. If a run was interrupted after it created the community but before it showed the owner invite, `--check` passes and `--owner-invite` makes a new one.
+
+### The owner invite
+
+The new community is closed, whatever `--join` says, so that a stranger cannot become the owner by joining first. `--init` shows one owner invite, a 43-character code. Start the worker and gateway, sign in from Discord as the future owner and enter the code. That person becomes the owner, the code stops working and the `--join` setting takes effect.
+
+- The code is shown only on a terminal, once. Over SSH use `ssh -t`. The command refuses to write it to a pipe, a file or the service journal, before it changes anything.
+- A terminal can be recorded too, and the command cannot detect that. Do not run it inside `script`, a tmux session that is logged or shared, `ssh -tt` with its output sent to a pipe, or `systemd-run --pty`. `docker run -t` keeps the code in `docker logs`. If the code may have been recorded, make a new one before anyone uses it.
+- The database holds only its SHA-256 digest, in the `policies` row.
+- It expires after 23 hours and 55 minutes. The community stays closed until someone uses a valid one.
+- If it is lost or expired, run `intercord-mongo --owner-invite` on a terminal with the same settings. It shows a new code, and the old one stops working. It refuses once anyone has joined.
+- If somebody else used the code first, they are the owner, and both `--owner-invite` and `--init` refuse this community. Before anyone relies on it, run `--init` with a new community ID, or delete all data of this community and run it again.
+
+Communities made before this command keep their owner. In one that nobody has joined yet, the first person to join still becomes the owner. Run `intercord-mongo --owner-invite` to close it and choose the owner instead. Upgrade the worker first: an older worker refuses a community that has an owner invite.
+
+### Database rights
+
+`--init` and the worker use the same `intercord_app` user, and the built-in `readWrite` role on the `intercord` database covers both. The worker needs less than that. To give it only what it needs, run `--init` first and then replace the role:
+
+| Action on database `intercord` | `--init` | Worker |
+| --- | --- | --- |
+| `find`, `insert`, `listCollections`, `listIndexes` | yes | yes |
+| `update`, `remove` | no | yes |
+| `createIndex` | yes | no |
+
+In MongoDB, `insert` is enough to create a collection.
+
+```js
+// In mongosh, signed in as the administrator. createRole works only once.
+const intercord = db.getSiblingDB("intercord")
+intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
+  resource: { db: "intercord", collection: "" },
+  actions: ["find", "insert", "update", "remove", "listCollections", "listIndexes"]
+}] })
+intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
+```
+
+`--owner-invite` needs no more than the worker. Before the next `--init`, or before you create an index for an upgrade, give the user `readWrite` again. Afterwards repeat only the last line above.
+
+```js
+db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
+```
+
 ## Running the private port
 
-Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index and the forum write-limit index on `audit` were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. It never provisions or repairs a database.
+Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index and the forum write-limit index on `audit` were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
 
 Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700) when uploads should be stored as private immutable files instead of inline base64 fields. The worker writes and fsyncs a temporary 0600 file, hard-links it into the directory under a scope-bound digest name, verifies the digest on every read, and only then commits the MongoDB metadata and nonce receipt. A configured directory is required to be present and private at startup and at `--check`. Existing inline rows remain readable. Object files are content-addressed within one community scope, so identical bytes are shared while attachment IDs and authorization remain separate. Include the object directory with the MongoDB database and keys in backups. The worker does not garbage-collect orphaned objects or restore missing files.
 
@@ -86,7 +211,7 @@ The gateway verifies a versioned Intercord ID proof and the matching host-signed
 
 For a canonical proof the gateway submits the verified `discord_id`, the pairwise member pseudonym, the version-separated replay digest `SHA256([op, 0, "icp2", 0, jti])`, the verified expiry (at most 120 seconds remaining) and a fresh bearer digest. For a legacy proof it omits `discord_id` and sends the original digest `SHA256([op, 0, jti])`. The selected version and digest stay fixed across retries. An absent `discord_id` selects the legacy `recover`/`admit` paths, while a present value selects `recover_bound`/`admit_bound`; explicit `null`, malformed values and duplicate fields are rejected before dispatch. Legacy commands never invent or clear a canonical mapping, and legacy grants do not require one. Canonical commands bind a legacy row atomically on first verified use or verify the existing mapping, failing closed on conflict, cross-scope ownership or corruption. A proof is spent even when admission later fails. Resume never joins and, for a confirmed-absent member, does not insert a row. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, retains the canonical mapping, records the event and fences concurrent posts. Every authorized operation rechecks the current revision; a canonical grant also rechecks the persisted one-to-one canonical binding in its transaction.
 
-The first admitted member creates the scoped ownership record. Before an owner
+The first admitted member creates the scoped ownership record. While the community has an [owner invite](#the-owner-invite), only its holder can be that member. Before an owner
 can call `POST /v1/communities/{id}/ownership/transfer`, the authenticated
 recipient must call `POST /v1/communities/{id}/ownership/consent` with the
 current ownership `revision`. The worker binds that consent to the recipient's
@@ -103,13 +228,20 @@ session of the same membership generation, and gets the same revision with
 `retry: true`. Reusing the ID for another transfer answers `conflict` to the
 owner and `denied` to anyone else. Without a `request_id`, only the session that
 made the transfer can repeat it, and only until the worker restarts. A recipient departure
-removes any pending consent, so a rejoin requires a fresh decision. The former
-owner remains a member but has no owner-only authority until ownership is
-transferred back.
+removes any pending consent, so a rejoin requires a fresh decision. A timeout
+removes it too. Consent takes the same write fence as timeouts, departures and
+transfers. One that races a timeout or departure of the same member either
+commits first and is removed, or is refused. After a transfer to someone else,
+an older consent stays stored but is unusable, because it names the previous
+ownership revision. Repeating a stored consent succeeds without writing
+anything. The former owner remains a member but has no owner-only authority until
+ownership is transferred back.
 
 Existing databases need an explicit ownership backfill before this route can
-be used. The worker keeps serving membership when the `ownership` collection is
-absent, but it rejects transfer until an operator creates the collection and
+be used. When the `ownership` collection or its row is missing, members can still sign
+in, but the worker refuses everything that depends on the owner: channels,
+messages, forums, roles, moderation, voice, transfers and leaving. `--check`
+does not notice this. It stays so until an operator creates the collection and
 records the chosen current owner and that member's active generation. Verify
 the member row in the same scoped database before inserting a row such as
 `{_id: {origin, community}, member, generation, revision: 0}`. Take a backup
@@ -139,13 +271,15 @@ fields and malformed parity fields fail closed.
 
 This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text channels, while announcement channels are read-only and the legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
 
-Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. A member cannot time out themselves or the current owner. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
+Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. Applying a timeout, and changing or ending one that is running, also follows the rank rule shared with `kick`: nobody can act on themselves or on the current owner, the owner can act on anyone else, and every other actor needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. As in Discord, nobody can time out a member who has `ADMINISTRATOR`, not even the owner: take the role away first, or kick them. If `@everyone` has `ADMINISTRATOR`, nobody can be timed out. The rule is checked inside the transaction from the current roles. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
 
-The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Each timeout is reported under the member's current generation, which is the one to use when changing it.
+The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one nine-field `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation and duration returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The exact repeat still returns its receipt after a role change, as long as the actor keeps the permission to moderate. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Every moderator gets the same list, including members they cannot act on. The list does not say which members those are, and every refusal is a plain `denied`. A moderation screen needs the target's rank, owner and administrator state from the worker to explain why a member cannot be changed. Each timeout is reported under the member's current generation, which is the one to use when changing it.
 
-An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. An unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. There is no separate lift command: a moderator ends a timeout early by replacing it with a one-second one. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. This version applies that timeout to the owner too, and nobody can end it early. Before upgrading, check that the current owner has no unexpired `member_timeouts` row.
+An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. As in Discord, it has no effect while the member is the current owner or has `ADMINISTRATOR`. It keeps running and stays listed, and it applies again if the member loses the role before `until`. Meanwhile nobody can extend it, but anyone who may act on the member by rank can shorten or end it. Discord refuses that too. A member with a running timeout can neither consent to receive ownership nor receive it, administrator or not. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. For everyone else, an unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. There is no separate lift command: a moderator who outranks the member ends a timeout early by replacing it with a one-second one. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. An owner with such a row is exempt from it.
 
-The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. A non-owner also needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. Nobody can kick themselves or the current owner. An absent target is denied. An inactive target or another generation conflicts.
+When upgrading from a version without the rank rule, update every worker of a community, because older workers do not check it. Moderators whose permission comes only from `@everyone` can no longer time anyone out, and a moderator can no longer change or end a timeout on someone of equal or higher rank.
+
+The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. The rank rule described for timeouts applies too, without the exemption for administrators. An absent target is denied. An inactive target or another generation conflicts.
 
 A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a ban, so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
 
@@ -157,7 +291,7 @@ Threads carry a required `visibility` of `public` or `private`, and posting or l
 
 New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner and administrators skip slowmode, as in text channels, but not the burst limit. The worker answers `rate_limited` and stores nothing. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
 
-Existing deployments must create the empty `forum_threads`, `forum_messages`, `forum_nonces`, `outbox`, `attachments` and `attachment_nonces` collections before readiness succeeds and before upgrading to a worker that serves forum or attachment commands. `intercord-mongo --check` fails closed when any required collection is absent; it never provisions, migrates or repairs collections. Create them in the scoped database with the schema below, leave them empty, and verify with `--check`. There is no automatic forum or attachment backfill or repair.
+Deployments made before `--init` must create the empty `forum_threads`, `forum_messages`, `forum_nonces`, `outbox`, `attachments` and `attachment_nonces` collections before readiness succeeds and before upgrading to a worker that serves forum or attachment commands. `intercord-mongo --check` fails closed when any required collection is absent; it never provisions, migrates or repairs collections. Create them in the scoped database with the schema below, leave them empty, and verify with `--check`. There is no automatic forum or attachment backfill or repair.
 
 Existing deployments must also create the forum write-limit index before upgrading, because a worker that needs it will not start without it. In `mongosh`, connected to the `intercord` database, run:
 
@@ -192,19 +326,20 @@ Each feature has its own file in [`src/worker`](src/worker). The commands of the
 - **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
 - **Access.** `MemberCommand` does not compile without a policy. [Dispatch](src/worker/dispatch.rs) checks the session and then the policy inside the command's transaction, and only then calls the handler. The handler reaches the database through the context that it receives and gets what the policy read as its last argument. Use a policy from [`access.rs`](src/worker/access.rs) or write one next to the feature. `AnyMember` checks no permission, so a test names the commands that use it.
 - **Effects outside the database.** The driver may run a handler again. Set `ctx.after` to end sessions once the transaction has committed.
-- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and the test fixture read all of these lists. Existing databases need a new required entry before the upgrade, so document the command that creates it.
+- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.
 
 ## Private data contract
 
-Use a complete, validated database on a replica set. The adapter does not initialize policies, issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
+Use a complete, validated database on a replica set. `--init` creates one. The adapter does not issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
 
 | Collection | Key, in order | Other fields |
 | --- | --- | --- |
-| policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
+| policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
+| role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
@@ -225,4 +360,4 @@ An active receipt contains the previous int64 generation and either `direct: tru
 
 The `audit` collection must have a plain index with keys `{ "_id.origin": 1, "_id.community": 1, "channel": 1, "actor": 1, "event": 1, "createdAt": -1 }`. It bounds the forum write limits to at most ten entries for the burst check and the newest entry of each event for slowmode. Without it both queries scan the whole `audit` collection, including rows of other communities in the same database, inside the write transaction. That can outlast the gateway's five-second limit and hold up the worker's other requests. Readiness therefore fails closed if the index is missing, or exists only with its keys in another order or as a partial, sparse, hidden, unique, collated or TTL index.
 
-The `members` collection must have a unique partial index with keys `{ "_id.origin": 1, "_id.community": 1, "discord_id": 1 }`, `unique: true`, and `partialFilterExpression: { "discord_id": { "$type": "string" } }`. The partial filter permits legacy rows without the field while enforcing one canonical Discord ID per scope across active and inactive rows. Readiness fails closed if this index is missing, has its keys in another order or has extra options. Existing databases must create the index only after verifying there are no conflicting canonical mappings; do not invent mappings during backfill. Legacy rows without `discord_id` remain readable and are bound transactionally on their first verified resume or admission. A malformed stored value, more than one scoped owner, a member with a different stored ID, or an ID already owned by another scoped member returns a fail-closed error and never authorizes access. Every canonical grant rechecks the mapping and scoped ownership in the same transaction as each authorized operation, so direct database removal or reassignment invalidates existing canonical sessions; legacy grants retain the pre-canonical semantics and do not require a mapping.
+The `members` collection must have a unique partial index with keys `{ "_id.origin": 1, "_id.community": 1, "discord_id": 1 }`, `unique: true`, and `partialFilterExpression: { "discord_id": { "$type": "string" } }`. The partial filter permits legacy rows without the field while enforcing one canonical Discord ID per scope across active and inactive rows. Readiness fails closed if this index is missing, has its keys in another order or has extra options. Existing databases must create the index only after verifying there are no conflicting canonical mappings; do not invent mappings during backfill. An index over the same three fields that has another key order or other options must also be dropped, because the check fails for as long as it exists: find its name with `db.members.getIndexes()`, run `db.members.dropIndex("<name>")` and then create the right one. Legacy rows without `discord_id` remain readable and are bound transactionally on their first verified resume or admission. A malformed stored value, more than one scoped owner, a member with a different stored ID, or an ID already owned by another scoped member returns a fail-closed error and never authorizes access. Every canonical grant rechecks the mapping and scoped ownership in the same transaction as each authorized operation, so direct database removal or reassignment invalidates existing canonical sessions; legacy grants retain the pre-canonical semantics and do not require a mapping.

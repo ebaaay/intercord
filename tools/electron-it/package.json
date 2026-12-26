@@ -1,0 +1,18 @@
+{
+  "name": "intercord-electron-it",
+  "license": "AGPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "electron": "node install.mjs",
+    "test": "node --test verdict.test.mjs && node run.mjs",
+    "test:faults": "node run.mjs --faults"
+  },
+  "devDependencies": {
+    "electron": "44.13.2",
+    "electron-45": "npm:electron@45.8.2"
+  }
+}

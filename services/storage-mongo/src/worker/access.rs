@@ -5,7 +5,7 @@
 //! transaction. What the policy read and proved reaches the handler as
 //! `Granted`, a value that nothing else creates.
 use super::{dispatch::Context, Failure};
-use intercord_storage::roles::{self, Config};
+use intercord_storage::roles::{self, Config, MemberAction, MemberDecision};
 use mongodb::error::Result as MongoResult;
 
 /// The kinds of access, for the tests that walk over every command.
@@ -67,41 +67,65 @@ impl Policy for OwnerOnly {
     }
 }
 
-/// General authority over other members. The rank of the target is a rule of
-/// the action itself, because an exact retry must not depend on it.
-pub(super) enum Moderation {
-    TimeOut,
-    Kick,
+/// Sees the running timeouts.
+pub(super) struct Moderators;
+
+impl Policy for Moderators {
+    const ACCESS: Access = Access::Permission;
+    type Granted = ();
+
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
+        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+        let config = ctx.store.roles(ctx.session)?;
+        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
+        let owner = Some((owner.as_str(), owner_generation));
+        Ok(if roles::can_moderate(&config, actor, owner) {
+            Ok(())
+        } else {
+            Err(Failure::Denied)
+        })
+    }
 }
 
-/// The roles and owner that `Moderation` read.
+/// Acts on one other member. This refuses an actor who may never do so. A
+/// target who is protected at the moment is left to the action, because an
+/// exact retry must still return its first result.
+pub(super) struct ActOnMember {
+    pub(super) action: MemberAction,
+    pub(super) target: String,
+    pub(super) target_generation: i64,
+}
+
+/// The decision, with the roles and owner that it was made from.
 pub(super) struct Moderator {
     pub(super) config: Config,
     pub(super) owner: String,
     pub(super) owner_generation: i64,
+    pub(super) decision: MemberDecision,
 }
 
-impl Policy for Moderation {
+impl Policy for ActOnMember {
     const ACCESS: Access = Access::Permission;
     type Granted = Moderator;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<Moderator, Failure>> {
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let config = ctx.store.roles(ctx.session)?;
-        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let current = Some((owner.as_str(), owner_generation));
-        let allowed = match self {
-            Self::TimeOut => roles::can_moderate(&config, actor, current),
-            Self::Kick => roles::can_kick_members(&config, actor, current),
-        };
-        Ok(if allowed {
-            Ok(Moderator {
-                config,
-                owner,
-                owner_generation,
-            })
-        } else {
-            Err(Failure::Denied)
-        })
+        let decision = roles::decide_member_action(
+            &config,
+            self.action,
+            (&ctx.actor.member, ctx.actor.revision),
+            (&self.target, self.target_generation),
+            (&owner, owner_generation),
+        );
+        if decision == MemberDecision::Denied {
+            return Ok(Err(Failure::Denied));
+        }
+        Ok(Ok(Moderator {
+            config,
+            owner,
+            owner_generation,
+            decision,
+        }))
     }
 }
