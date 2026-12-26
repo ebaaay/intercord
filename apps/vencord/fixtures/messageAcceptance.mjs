@@ -79,6 +79,8 @@ function openChannel(member) {
     const view = () => runtime.view;
     const find = message => view().messages?.find(item => item.id === message);
     return {
+        // Each view has its own arrays, so copy the rows to compare two views.
+        history: () => Array.from(view().messages, ({ id: message, content }) => [message, content]),
         view, find, reads,
         // The host announces changes, and no timer is left to read without them.
         live: () => until("live messages", () => view().messages && announced && timers.size === 0),
@@ -235,7 +237,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             // Alice is the owner and removes what Bob left.
             await a.view().remove(a.find(answer.id));
             await a.sees("the last deletion", () => !a.find(answer.id));
-            kept = a.view().messages.map(({ id: message, content }) => [message, content]);
+            kept = a.history();
             assert.equal(kept.length, 70);
             members[0].id = alice.memberId;
         },
@@ -247,7 +249,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             await a.live();
             a.view().loadOlder(() => {});
             await until("older messages", () => a.view().messages.length === kept.length);
-            assert.deepEqual(a.view().messages.map(({ id: message, content }) => [message, content]), kept);
+            assert.deepEqual(a.history(), kept);
             // A number is never used again, also after everything restarted.
             await a.say("after the restart");
             await a.sees("the new message", () => a.text("after the restart"));
