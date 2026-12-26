@@ -95,6 +95,22 @@ fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> boo
     })
 }
 
+/// Whether the directory lists a channel. Voice has no history to read, so
+/// seeing the channel is enough.
+fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    if channel.kind != "voice" {
+        return visible_id(config, grant, owner, &channel.id);
+    }
+    roles::voice_permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        &channel.id,
+        roles::VoiceSeat::Listen,
+    )
+    .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
+}
+
 fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
@@ -742,14 +758,12 @@ impl Worker<'_> {
         let visible = config
             .channels
             .iter()
-            .filter(|channel| {
-                channel.kind == "category" || visible_id(&config, grant, owner, &channel.id)
-            })
+            .filter(|channel| channel.kind == "category" || listed(&config, grant, owner, channel))
             .filter(|channel| {
                 channel.kind != "category"
                     || config.channels.iter().any(|child| {
                         child.parent_id.as_deref() == Some(channel.id.as_str())
-                            && visible_id(&config, grant, owner, &child.id)
+                            && listed(&config, grant, owner, child)
                     })
             })
             .collect::<Vec<_>>();
@@ -1608,9 +1622,13 @@ impl Worker<'_> {
             scope: self.store.scope,
             id: &grant.member,
         };
+        // Set when the operation itself refused a live session. The error must
+        // still abort the transaction, but it does not end the session.
+        let refused = Cell::new(false);
         // A token alone is not authority. Reads and writes both check the
         // still-active revision in the same snapshot as the operation.
         self.store.transaction(member, |s, state| {
+            refused.set(false);
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
                 || grant.discord_id.as_deref().is_some_and(|discord_id| {
@@ -1629,13 +1647,20 @@ impl Worker<'_> {
                 }
                 self.store.verify_discord_binding(s, member, discord_id)?;
             }
-            let result = operation(s, grant)?;
+            let result = operation(s, grant).inspect_err(|error| {
+                refused.set(
+                    matches!(
+                        error.get_custom::<StoreError>(),
+                        Some(StoreError::Denied)
+                    ) && grant.deadline.live(),
+                );
+            })?;
             if !grant.deadline.live() {
                 return Err(denied());
             }
             Ok(result)
         }).map_err(|error| match error {
-            StoreError::Denied => Failure::Unauthorized,
+            StoreError::Denied if !refused.get() => Failure::Unauthorized,
             _ => error.into(),
         })?
     }
