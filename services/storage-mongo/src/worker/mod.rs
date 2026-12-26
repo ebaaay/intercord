@@ -13,14 +13,19 @@ mod config;
 mod departure;
 mod forum;
 mod forum_commands;
+mod init;
 mod moderation;
 mod moderation_commands;
+mod owner_invite;
 mod ownership;
 mod roles_ops;
 pub mod schema;
 mod session;
 mod voice;
 mod wire;
+
+pub use init::run_init;
+pub use owner_invite::run_owner_invite;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -110,41 +115,42 @@ struct Worker<'a> {
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
-    let (Ok(origin), Ok(community)) = (
-        env::var("INTERCORD_ORIGIN"),
-        env::var("INTERCORD_COMMUNITY_ID"),
-    ) else {
-        return false;
-    };
+    configured(|mut worker| {
+        worker.store.ready().is_ok()
+            && (check || wire::serve(input, output, |cmd| worker.dispatch(cmd)).is_ok())
+    })
+    .unwrap_or(false)
+}
+
+/// Run with the operator's configuration, or say what is wrong with it. Nothing
+/// is sent to the database before every setting is valid.
+fn configured<T>(run: impl FnOnce(Worker<'_>) -> T) -> Result<T, config::Problem> {
+    use config::Problem::Setting;
+    let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
+    let community =
+        env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
     let scope = Scope {
         origin: &origin,
         community_id: &community,
     };
     if !valid_member(Member { scope, id: "check" }) {
-        return false;
+        return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));
     }
-    let Some(attachment_limits) = config::AttachmentLimits::load() else {
-        return false;
-    };
-    let attachment_objects = match env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR") {
-        Some(root) => match attachment_objects::AttachmentObjects::open(root.into(), scope) {
-            Ok(store) => Some(store),
-            Err(_) => return false,
-        },
-        None => None,
-    };
-    let Some(client) = config::connect() else {
-        return false;
-    };
-    let mut worker = Worker {
+    let attachment_limits = config::AttachmentLimits::load().ok_or(Setting(
+        "INTERCORD_ATTACHMENT_MAX_BYTES or INTERCORD_ATTACHMENT_MAX_FILES",
+    ))?;
+    let attachment_objects = env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR")
+        .map(|root| attachment_objects::AttachmentObjects::open(root.into(), scope))
+        .transpose()
+        .map_err(|_| Setting("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
+    let client = config::connect()?;
+    Ok(run(Worker {
         store: Store::new(&client, "intercord", scope),
         attachment_limits,
         attachment_objects,
         grants: HashMap::new(),
         completed_transfers: HashMap::new(),
-    };
-    worker.store.ready().is_ok()
-        && (check || wire::serve(input, output, |cmd| worker.dispatch(cmd)).is_ok())
+    }))
 }
 
 impl Worker<'_> {
