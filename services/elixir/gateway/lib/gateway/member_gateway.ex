@@ -23,6 +23,14 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @community "/v1/communities/" <> Retro.id()
   @messages "/v1/channels/general/messages"
+  @authority_changes [
+    {"DELETE", @community <> "/membership"},
+    {"POST", @community <> "/ownership/transfer"},
+    {"POST", @community <> "/moderation/timeouts"},
+    {"POST", @community <> "/moderation/kicks"},
+    {"PUT", @community <> "/roles"},
+    {"PUT", @community <> "/channels"}
+  ]
   @max_revision 9_007_199_254_740_991
   @max_sequence 9_223_372_036_854_775_807
   @max_body 262_144
@@ -102,10 +110,22 @@ defmodule Intercord.Gateway.MemberGateway do
   defp route(conn, config, method, path, query_mode) do
     if "https://" <> conn.host == config.origin and
          get_req_header(conn, "x-forwarded-proto") == ["https"] do
-      dispatch(conn, config, method, path, query_mode)
+      result = dispatch(conn, config, method, path, query_mode)
+      if result == {:error, 503} and {method, path} in @authority_changes, do: end_voice(config)
+      result
     else
       {:error, 404}
     end
+  end
+
+  # The worker may have committed a change whose answer was lost, so nothing
+  # is published. Voice seats must still not outlive a kick or timeout. A
+  # command that was never sent is `:not_sent` and ends nothing: the caller of
+  # such a request may be anyone.
+  defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
+
+  defp authority_changed(config, data) do
+    with :ok <- LiveFeed.publish_catalog(config.origin, config.community), do: {:ok, data}
   end
 
   defp dispatch(conn, config, "GET", @community <> "/channels/live", :cursor) do
@@ -192,18 +212,19 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, config, "POST", @community <> "/voice/admit") do
+    scope = {config.origin, config.community}
+
+    # Reserve before asking. A kick, timeout or logout that finishes while the
+    # worker's answer is on its way removes the reservation.
     with {:ok, session} <- bearer(conn),
          {:ok, %{"channel_id" => channel, "seat" => seat} = fields} when map_size(fields) == 2 <- body(conn),
          true <- valid_voice_id?(channel) and seat in ["listen", "publish"],
-         {:ok, %{"active" => true, "member" => member}} <-
-           MemberStore.request(%{op: "auth", session: session}),
-         {:ok, %{"revision" => revision, "channels" => channels}} <-
-           MemberStore.request(%{op: "channels", session: session}),
-         true <- valid_channels_response?(revision, channels),
-         true <- voice_allowed?(channels, channel, seat),
-         {:ok, lease} <- VoiceLeases.admit({config.origin, config.community}, session, member, channel, seat) do
+         {:ok, reservation} <- VoiceLeases.reserve(scope, session),
+         {:ok, lease} <- admit_voice(reservation, authorize_voice(session, channel, seat)) do
       {:ok, voice_lease_response(lease)}
     else
+      {:error, :revoked} -> {:error, 409}
+      {:error, :busy} -> {:error, 429}
       {:error, _} = error -> error
       _ -> {:error, 403}
     end
@@ -212,10 +233,13 @@ defmodule Intercord.Gateway.MemberGateway do
   defp dispatch(conn, config, "POST", @community <> "/voice/grant") do
     scope = {config.origin, config.community}
 
+    # `now` is read before the lookup, so a grant is never dated after the
+    # moment its lease was known to be live.
     with {:ok, session} <- bearer(conn),
          {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
-         {:ok, lease} <- VoiceLeases.lookup(scope, token, session),
-         {:ok, grant} <- VoiceGrant.issue(config, lease) do
+         now = System.system_time(:millisecond),
+         {:ok, lease} <- VoiceLeases.lookup(scope, token, session, now),
+         {:ok, grant} <- VoiceGrant.issue(config, lease, now) do
       {:ok, grant}
     else
       {:error, :expired} -> {:error, 403}
@@ -274,15 +298,27 @@ defmodule Intercord.Gateway.MemberGateway do
        when path in [@community <> "/membership/session", @community <> "/membership"] do
     op = if path == @community <> "/membership", do: "leave", else: "revoke"
 
-    with {:ok, session} <- bearer(conn),
-         {:ok, response} when map_size(response) == 0 <-
-           MemberStore.request(%{op: op, session: session}) do
-      :ok = VoiceLeases.revoke_session({config.origin, config.community}, session)
-      if op == "leave", do: LiveFeed.publish_catalog(config.origin, config.community)
-      {:ok, :empty}
-    else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
+    with {:ok, session} <- bearer(conn) do
+      result = MemberStore.request(%{op: op, session: session})
+
+      # A refusal keeps the session and its seats. Anything else ends the
+      # seats of this bearer, even if the worker did not get to answer.
+      revoked =
+        if result == {:error, 403},
+          do: :ok,
+          else: VoiceLeases.revoke_session({config.origin, config.community}, session)
+
+      case result do
+        {:ok, response} when map_size(response) == 0 ->
+          published = if op == "leave", do: authority_changed(config, :empty), else: {:ok, :empty}
+          with :ok <- revoked, do: published
+
+        {:error, _} = error ->
+          error
+
+        _ ->
+          {:error, 503}
+      end
     end
   end
 
@@ -293,8 +329,7 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, %{"member" => member, "revision" => revision, "retry" => retry}}
          when is_binary(member) and is_integer(revision) and is_boolean(retry) <-
            MemberStore.request(command) do
-      LiveFeed.publish_catalog(config.origin, config.community)
-      {:ok, %{member_id: member, revision: revision, retry: retry}}
+      authority_changed(config, %{member_id: member, revision: revision, retry: retry})
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -339,16 +374,13 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, command} <- timeout_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_timeout_result?(response, command) do
-      LiveFeed.publish_catalog(config.origin, config.community)
-
-      {:ok,
-       %{
-         member_id: response["member"],
-         target_generation: response["generation"],
-         until: response["until"],
-         revision: response["revision"],
-         retry: response["retry"]
-       }}
+      authority_changed(config, %{
+        member_id: response["member"],
+        target_generation: response["generation"],
+        until: response["until"],
+        revision: response["revision"],
+        retry: response["retry"]
+      })
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -361,15 +393,12 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, command} <- kick_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_kick_result?(response, command) do
-      LiveFeed.publish_catalog(config.origin, config.community)
-
-      {:ok,
-       %{
-         member_id: response["member"],
-         target_generation: response["generation"],
-         revision: response["revision"],
-         retry: response["retry"]
-       }}
+      authority_changed(config, %{
+        member_id: response["member"],
+        target_generation: response["generation"],
+        revision: response["revision"],
+        retry: response["retry"]
+      })
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -405,8 +434,7 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
-      LiveFeed.publish_catalog(config.origin, config.community)
-      {:ok, %{revision: revision}}
+      authority_changed(config, %{revision: revision})
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -433,8 +461,7 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, %{"revision" => revision}}
          when is_integer(revision) and revision in 1..@max_revision <-
            MemberStore.request(command) do
-      LiveFeed.publish_catalog(config.origin, config.community)
-      {:ok, %{revision: revision}}
+      authority_changed(config, %{revision: revision})
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
@@ -1653,52 +1680,64 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp valid_voice_id?(_), do: false
 
-  defp voice_allowed?(channels, channel, seat) when is_list(channels) do
-    case Enum.find(channels, &(&1["id"] == channel and &1["type"] == "voice")) do
-      %{} = entry ->
-        case seat do
-          "listen" -> entry["canConnect"] == true
-          "publish" -> entry["canSpeak"] == true
-          _ -> false
-        end
+  defp admit_voice(reservation, {:ok, admitted}), do: VoiceLeases.admit(reservation, admitted)
 
-      _ ->
-        false
-    end
+  defp admit_voice(reservation, refused) do
+    VoiceLeases.release(reservation)
+    refused
   end
 
-  defp voice_allowed?(_, _, _), do: false
+  # One worker transaction decides generation, timeout, channel kind and
+  # permission. The reply must be for the seat that was asked about.
+  defp authorize_voice(session, channel, seat) do
+    with {:ok, response} <-
+           MemberStore.request(%{op: "voice_admit", session: session, channel: channel, seat: seat}) do
+      case response do
+        %{
+          "member" => member,
+          "generation" => generation,
+          "channel" => ^channel,
+          "seat" => ^seat,
+          "expires" => expires
+        }
+        when map_size(response) == 5 and is_integer(generation) and
+               generation in 1..@max_revision and is_integer(expires) ->
+          remaining = expires - System.system_time(:millisecond)
+
+          if MemberProof.member?(member) and remaining in 1..900_000,
+            do:
+              {:ok,
+               %{
+                 member: member,
+                 generation: generation,
+                 channel: channel,
+                 seat: seat,
+                 session_expires: expires
+               }},
+            else: {:error, 503}
+
+        _ ->
+          {:error, 503}
+      end
+    end
+  end
 
   defp renew_voice_lease(scope, session, token) do
     with {:ok, lease} <- VoiceLeases.lookup(scope, token, session),
-         {:ok, %{"active" => active, "member" => member}} when is_boolean(active) <-
-           MemberStore.request(%{op: "auth", session: session}),
-         true <- (active or revoke_voice_lease(scope, token, session)),
-         true <- (member == lease.member or revoke_voice_lease(scope, token, session)),
-         {:ok, %{"revision" => revision, "channels" => channels}} <-
-           MemberStore.request(%{op: "channels", session: session}),
-         true <- valid_channels_response?(revision, channels),
-         true <-
-                   (voice_allowed?(channels, lease.channel, lease.seat) or
-                      revoke_voice_lease(scope, token, session)),
-         {:ok, renewed} <- VoiceLeases.renew(scope, token, session) do
+         {:ok, admitted} <- authorize_voice(session, lease.channel, lease.seat),
+         true <- admitted.member == lease.member and admitted.generation == lease.generation,
+         {:ok, renewed} <- VoiceLeases.renew(scope, token, session, admitted.session_expires) do
       {:ok, voice_lease_response(renewed)}
     else
       {:error, :expired} -> {:error, 403}
-      {:error, code} when code in [401, 403] -> revoke_voice_lease_error(scope, token, session, code)
+      {:error, code} when code in [401, 403] -> deny_voice_lease(scope, token, session, code)
       {:error, _} = error -> error
-      _ -> {:error, 403}
+      _ -> deny_voice_lease(scope, token, session, 403)
     end
   end
 
-  defp revoke_voice_lease(scope, token, session) do
-    :ok = VoiceLeases.revoke(scope, token, session)
-    false
-  end
-
-  defp revoke_voice_lease_error(scope, token, session, code) do
-    :ok = VoiceLeases.revoke(scope, token, session)
-    {:error, code}
+  defp deny_voice_lease(scope, token, session, code) do
+    with :ok <- VoiceLeases.revoke(scope, token, session, :denied), do: {:error, code}
   end
 
   defp voice_lease_response(%{token: token, channel: channel, seat: seat, expires_at: expires_at}),
