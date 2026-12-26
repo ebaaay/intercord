@@ -64,6 +64,7 @@ defmodule Intercord.Gateway.Member.Settings do
   defp command(
          %{
            "revision" => revision,
+           "from" => from,
            "name" => name,
            "description" => description,
            "direct" => direct,
@@ -71,18 +72,19 @@ defmodule Intercord.Gateway.Member.Settings do
          } = fields,
          session
        )
-       when map_size(fields) == 5 and is_integer(revision) and revision in 0..(@max_revision - 1)//1 and
+       when map_size(fields) == 6 and is_integer(revision) and revision in 0..(@max_revision - 1)//1 and
               is_boolean(direct) do
     if CommunityText.displayable?(name, CommunityText.max_name()) and
          (is_nil(description) or
             CommunityText.displayable?(description, CommunityText.max_description())) and
-         Fields.valid_id?(request_id),
+         valid_from?(from) and Fields.valid_id?(request_id),
        do:
          {:ok,
           %{
             op: "update_settings",
             session: session,
             revision: revision,
+            from: from,
             name: name,
             description: description,
             direct: direct,
@@ -92,6 +94,13 @@ defmodule Intercord.Gateway.Member.Settings do
   end
 
   defp command(_, _), do: {:error, 422}
+
+  # What the host sent before, perhaps from before a rule changed, so only the
+  # types matter. The worker compares it with what is stored.
+  defp valid_from?(%{"name" => name, "description" => description, "direct" => direct} = from),
+    do: map_size(from) == 3 and is_binary(name) and (is_nil(description) or is_binary(description)) and is_boolean(direct)
+
+  defp valid_from?(_), do: false
 
   # A stored description that clients cannot show still reaches the editor, so
   # that it can be replaced there.
