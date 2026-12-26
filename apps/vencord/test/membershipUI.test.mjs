@@ -1,30 +1,18 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
 
 import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/draft.ts";
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
+import { createLoader } from "./pluginLoader.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
 const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
-
-function compile(name, extra) {
-    const source = readFileSync(new URL("../plugin/" + name, import.meta.url), "utf8");
-    return ts.transpileModule(source + "\nexport { " + extra + " };", {
-        fileName: name,
-        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
-    }).outputText;
-}
-const admission = compile("Membership.tsx", "openVisit, MembershipPrompt");
-const community = compile("Community.tsx", "loadDirectory, Conversation, ownershipSummary, ownershipView");
 
 // Run the real click, status, history and editor callbacks with synthetic IPC.
 // No network, host credentials, Discord runtime or real timers are involved.
@@ -68,23 +56,19 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft
     };
-    function load(code) {
-        const exports = {};
-        const document = { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } };
-        runInNewContext(code, {
-            exports, document, crypto, require: () => host,
-            React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
-            setTimeout(fn, ms) {
-                const timer = { fn, ms };
-                timers.add(timer);
-                return timer;
-            },
-            clearTimeout(timer) { timers.delete(timer); }
-        });
-        return exports;
-    }
-    const { openVisit, MembershipPrompt } = load(admission);
-    const { loadDirectory, Conversation, ownershipSummary, ownershipView } = load(community);
+    const load = createLoader({ host, globals: {
+        document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto,
+        React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
+        setTimeout(fn, ms) {
+            const timer = { fn, ms };
+            timers.add(timer);
+            return timer;
+        },
+        clearTimeout(timer) { timers.delete(timer); }
+    } });
+    const { openVisit, MembershipPrompt } = load("Membership.tsx", "openVisit, MembershipPrompt");
+    const { loadDirectory, ownershipSummary, ownershipView } = load("Community.tsx", "loadDirectory");
+    const { Conversation } = load("Conversation.tsx");
     let screen, close, unmountConversation, draftState;
     function display(next) {
         // Membership renders its child only while active. Model that unmount
@@ -830,7 +814,6 @@ test("member history UI renders departed page authors without adding them to the
 });
 
 function memberHistoryHarness() {
-    const code = compile("Community.tsx", "useHistory");
     const calls = [], slots = [], stub = () => {};
     let position = 0, history, sent, upload;
     const sameDeps = (left, right) => left && right && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
@@ -865,12 +848,10 @@ function memberHistoryHarness() {
         },
         useRef, useMemo, useEffect, useLayoutEffect: useEffect
     };
-    const exports = {};
-    const document = { hidden: false, addEventListener: stub, removeEventListener: stub };
-    runInNewContext(code, {
-        exports, document, crypto, require: () => host, React: { createElement: stub },
-        setTimeout: () => 0, clearTimeout: stub
-    });
+    const { useHistory } = createLoader({ host, globals: {
+        document: { hidden: false, addEventListener: stub, removeEventListener: stub }, crypto,
+        React: { createElement: stub }, setTimeout: () => 0, clearTimeout: stub
+    } })("history.ts", "useHistory");
     const room = {
         address, session: { visit: "visit", memberId: alice, check: stub, disconnect: stub },
         server: { origin, id, members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }] },
@@ -880,7 +861,7 @@ function memberHistoryHarness() {
     };
     function render() {
         position = 0;
-        return exports.useHistory(room);
+        return useHistory(room);
     }
     return {
         calls, room,

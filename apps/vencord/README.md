@@ -37,3 +37,22 @@ Vencord Web has no host configured by default. To enable read-only access, set `
 The browser must trust the host’s certificate and allow cross-origin reads. The [sample gateway](../../services/elixir/gateway/lib/gateway/endpoint.ex) already sends `Access-Control-Allow-Origin: *` on GET requests for discovery, `/v1` routes, v10 guild snapshots and v10 channel history. The [sample Caddyfile](../../deploy/Caddyfile) proxies those responses without adding CORS headers. The desktop lab's IP and CA overrides do not apply.
 
 Discord updates can break the plugin's component bindings. Run `npm run check:sidebar -- path/to/web.js path/to/sidebar-chunk.js` from the repository root to check the server list and the community sidebar without executing the supplied files. Discord loads the community sidebar from a separate script when a server opens. In the browser's network panel, it is the script that contains `renderGuildHeader`. Exit code 0 means both patches have one target and the sidebar can load from Friends. Exit code 1 means a target is missing or duplicated, the community sidebar's marker points at another module, or Discord's loader for that sidebar was not found. Exit code 2 means the result is inconclusive, for example because the second script was not supplied. The check only recognizes numbered webpack modules. It does not exercise the community view or its actions.
+
+## Where client code lives
+
+[Community.tsx](plugin/Community.tsx) keeps the session, directory polling, sidebar and the choice of view for each channel type. Each view has its own file. Put a new feature in its own file and add only the line that uses it here.
+
+| File | Contents |
+| --- | --- |
+| [room.ts](plugin/room.ts) | Types shared by the channel views |
+| [discordParts.ts](plugin/discordParts.ts) | Discord header, icons and class names used by more than one view |
+| [Conversation.tsx](plugin/Conversation.tsx) | Text and announcement channels: header, search, message actions |
+| [history.ts](plugin/history.ts) | Loading, live updates, sending, editing and deleting messages |
+| [Transcript.tsx](plugin/Transcript.tsx) | Message list, scrolling and read tracking |
+| [Composer.tsx](plugin/Composer.tsx) | Editor, replies, attachments and ownership prompts |
+| [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
+| [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
+| [forumList.ts](plugin/forumList.ts) | Loading the thread list |
+| [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
+
+Keep plugin files flat in `plugin/`. A `.ts` file that imports Vencord modules must be excluded in [tsconfig.json](../../tsconfig.json). UI tests load any plugin file with [pluginLoader.mjs](test/pluginLoader.mjs): it uses the test's stubs first and the real plugin files for everything else, except `./api`, which always comes from the test. Importing a name that a plugin file does not export fails the test.
