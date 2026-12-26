@@ -45,6 +45,33 @@ test("ignore unrelated sections, placeholders and incomplete evidence rows", asy
   }
 });
 
+test("fenced text neither ends a section nor counts as evidence or a statement", async () => {
+  const owner = {...pr, author_association: "OWNER"};
+  const table = "| Check or manual step | Observed result |\n| --- | --- |\n| npm test | 25 passed |";
+  assert.ok(body.includes(table));
+  for (const [open, close] of [["```sh", "```"], ["~~~", "~~~~"], ["````md\n```\n~~~", "````"], ["    ```sh", "    ```"]]) {
+    const fenced = text => open + "\n" + text + "\n" + close;
+    const before = body.replace(table, fenced("# client suite\n## AI assistance\nnpm test") + "\n\n" + table);
+    assert.deepEqual(await checkPolicy({...owner, body: before}, api()), []);
+    const after = body.replace("\nNone", "\nNone\n" + fenced("# output"));
+    assert.deepEqual(await checkPolicy({...owner, body: after}, api()), []);
+
+    const evidence = await checkPolicy({...owner, body: body.replace(table, fenced(table))}, api());
+    assert.match(evidence.join(), /^Fill in the check/);
+    const statement = await checkPolicy({...owner, body: body.replace("\nNone", "\n" + fenced("Codex proposed tests."))}, api());
+    assert.match(statement.join(), /^Under "AI assistance"/);
+    const link = await checkPolicy({...pr, body: body.replace("Closes #17", fenced("Closes #17"))}, api());
+    assert.match(link.join(), /^Under "Agreed change"/);
+  }
+});
+
+test("fence marks indented as code do not hide the rest of the description", async () => {
+  const owner = {...pr, author_association: "OWNER"};
+  const indented = body.replace("\n## Verification", "\n    ```\n\n## Verification");
+  assert.notEqual(indented, body);
+  assert.deepEqual(await checkPolicy({...owner, body: indented}, api()), []);
+});
+
 test("require an open ready issue, never another PR, a foreign link or a hidden reference", async () => {
   for (const issue of [{...ready, state: "closed"}, {...ready, pull_request: {}}, {...ready, labels: []}]) {
     const errors = await checkPolicy(pr, api({"issues/17": issue}));
