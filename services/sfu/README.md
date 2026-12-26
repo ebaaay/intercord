@@ -31,7 +31,7 @@ target/release/intercord-sfu /etc/intercord/sfu.json
 }
 ```
 
-- **Run it as its own user**, not as the gateway's. It handles packets from strangers, and as the gateway's user it could read the gateway's secrets. For example, create the user `intercord-sfu` with the main group `intercord-voice`, and add the gateway's user to that group. Use the group for nothing else.
+- **Run it as its own user**. It refuses to start as the gateway's user. It handles packets from strangers, and as the gateway's user it could read the gateway's secrets. For example, create the user `intercord-sfu` with the main group `intercord-voice`, and add the gateway's user to that group. Use the group for nothing else.
 - `socket` must be in a directory that belongs to `intercord-sfu:intercord-voice` with mode `0750`. With systemd, `User=intercord-sfu`, `Group=intercord-voice`, `RuntimeDirectory=intercord-sfu` and `RuntimeDirectoryMode=0750` do this.
 - `gateway_uid` is the number that `id -u` prints for the gateway's user. Nobody else may connect. The gateway must run on the same host.
 - `media` is the only address used for audio. `relay` is the TURN server's relay address, the only one audio may come from. Both must be private or loopback. Make sure with your network setup that nothing else reaches `media`, and that nothing else listens on that address on any port.
@@ -68,7 +68,11 @@ These are its results from 2026-12-26. Each room had 64 people. Each speaker sen
 
 The SFU uses one thread for all rooms, so one core is the end, and beyond it every call loses audio. So the default is 64 seats, one full room, which took between 24% and 56% of a core on these machines.
 
-This is the worst case. Most people in a call are silent and then send almost nothing, and small rooms cost far less, because the work grows with speakers times listeners. Sixteen rooms of 8 people need fewer packets than one full room even if all of them talk. If your rooms look like that, raise `seats` and watch the CPU time.
+The table assumes the 50 packets a second that Opus normally sends. The SFU lets each speaker send 100. A full room of 16 modified clients at that limit makes as many packets as two full rooms in the table, about 100,000 a second. On the slowest machine that is a whole core, and every call on the host then loses a little audio.
+
+A shorter abuse concerns the TURN server. A speaker may send half a second of audio at once. If about 12 or more people in one room do that in the same second while the others talk at the best quality, a listener's share goes over `max-bps` for a moment, and the TURN server drops some audio for that listener. The limits hold again right after.
+
+Normal use is far from both. Most people in a call are silent and then send almost nothing, and small rooms cost far less, because the work grows with speakers times listeners. Sixteen rooms of 8 people need fewer packets than one full room even if all of them talk. If your rooms look like that, raise `seats` and watch the CPU time.
 
 ## Where things are
 
