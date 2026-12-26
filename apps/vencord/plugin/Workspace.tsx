@@ -4,6 +4,7 @@ import type { HTMLAttributes, MouseEvent } from "react";
 import { Community } from "./Community";
 import { Membership } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
+import { SidebarLoader } from "./SidebarLoader";
 import type { useReadState } from "./readState";
 import type { Pin } from "./rail";
 import type { MembershipObservation } from "./desktopMembership";
@@ -115,10 +116,10 @@ export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, on
 
     if (!slots) return null;
     return <>
-        {ReactDOM.createPortal(<Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
+        {ReactDOM.createPortal(<SidebarLoader page={slots.page}><Membership key={accountId + ":" + pin.address} accountId={accountId} address={pin.address} onClose={onClose} onJoined={onJoined} onLeft={onLeft}>
             {session => <Community reads={reads} address={pin.address} accountId={accountId} sidebar={slots.sidebar}
                 session={session} onMenu={onMenu} onInvite={onInvite} />}
-        </Membership>, slots.page)}
+        </Membership></SidebarLoader>, slots.page)}
         {slots.title && ReactDOM.createPortal(<span className="ic-window-title">{pin.name} · Intercord</span>, slots.title)}
     </>;
 }

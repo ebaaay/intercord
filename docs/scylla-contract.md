@@ -52,6 +52,19 @@ CREATE TABLE message_nonces (
 );
 ```
 
+## Forum write limits
+
+The limit on forum posts and replies needs its own table, partitioned by
+origin, community, channel and actor and ordered by time, newest first. The
+burst check reads at most ten rows and slowmode reads the newest one. Both
+kinds of write go into the same partition.
+
+MongoDB checks the limit and stores the write in one transaction, and
+concurrent writes conflict on the scope counter. ScyllaDB has no such
+transaction. The adapter needs a replacement, such as a conditional update on
+one row per partition, so that two concurrent writes cannot both pass. An exact
+retry must still return its receipt without counting.
+
 ## Durable events
 
 Every committed message, channel, role, membership and moderation change gets

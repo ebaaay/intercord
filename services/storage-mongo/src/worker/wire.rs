@@ -1,5 +1,6 @@
 use super::{digest, valid_discord_id, Failure};
 use intercord_storage::admission::{InviteDigest, Method};
+use intercord_storage::roles::VoiceSeat;
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
@@ -65,6 +66,14 @@ fn optional_canonical_discord_id<'de, D: Deserializer<'de>>(
         Ok(Some(raw))
     } else {
         Err(D::Error::custom("invalid canonical discord id"))
+    }
+}
+
+fn voice_seat<'de, D: Deserializer<'de>>(input: D) -> Result<VoiceSeat, D::Error> {
+    match String::deserialize(input)?.as_str() {
+        "listen" => Ok(VoiceSeat::Listen),
+        "publish" => Ok(VoiceSeat::Publish),
+        _ => Err(D::Error::custom("invalid voice seat")),
     }
 }
 
@@ -197,6 +206,13 @@ pub(super) enum Command {
     },
     Auth {
         session: Digest,
+    },
+    #[serde(rename = "voice_admit")]
+    VoiceAdmit {
+        session: Digest,
+        channel: String,
+        #[serde(deserialize_with = "voice_seat")]
+        seat: VoiceSeat,
     },
     Ownership {
         session: Digest,
@@ -631,6 +647,47 @@ mod tests {
         let duplicate = kick
             .to_string()
             .replacen('{', r#"{"request_id":"req-2","#, 1);
+        assert!(serde_json::from_str::<Command>(&duplicate).is_err());
+    }
+
+    #[test]
+    fn voice_admission_commands_are_strict() {
+        let admit = json!({
+            "op":"voice_admit","session":"b".repeat(64),"channel":"voice","seat":"publish"
+        });
+        assert!(matches!(
+            serde_json::from_value::<Command>(admit.clone()),
+            Ok(Command::VoiceAdmit {
+                seat: VoiceSeat::Publish,
+                ..
+            })
+        ));
+        for (key, bad) in [
+            ("session", json!("A".repeat(64))),
+            ("channel", json!(null)),
+            ("channel", json!(1)),
+            ("seat", json!(null)),
+            ("seat", json!("Publish")),
+            ("seat", json!("speak")),
+            ("seat", json!({"publish":null})),
+            ("generation", json!(1)),
+        ] {
+            let mut cmd = admit.clone();
+            cmd[key] = bad;
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted invalid voice field {key}"
+            );
+        }
+        for missing in ["session", "channel", "seat"] {
+            let mut cmd = admit.clone();
+            cmd.as_object_mut().unwrap().remove(missing);
+            assert!(
+                serde_json::from_value::<Command>(cmd).is_err(),
+                "accepted missing voice field {missing}"
+            );
+        }
+        let duplicate = admit.to_string().replacen('{', r#"{"seat":"listen","#, 1);
         assert!(serde_json::from_str::<Command>(&duplicate).is_err());
     }
 

@@ -1,27 +1,34 @@
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
-import { type FeatureSession, type RequestRule, route } from "./membershipFeature";
+import { type FeatureSession, requestTable, route } from "./membershipFeature";
 import { record } from "./validation";
 
 export type VoiceLease = { lease: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 export type VoiceGrant = { grant: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 
+function validChannel(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+}
+
+function validLease(value: unknown): value is string {
+    return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
+}
+
 function admitBody(body: unknown) {
     return record(body) && Object.keys(body).length === 2 &&
-        typeof body.channel_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.channel_id) &&
+        validChannel(body.channel_id) &&
         (body.seat === "listen" || body.seat === "publish");
 }
 
 function leaseBody(body: unknown) {
-    return record(body) && Object.keys(body).length === 1 &&
-        typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
+    return record(body) && Object.keys(body).length === 1 && validLease(body.lease);
 }
 
-export const voiceRequests: RequestRule[] = [
+export const voiceRequests = requestTable(
     route("POST", "/voice/admit", admitBody),
     route("POST", "/voice/grant", leaseBody),
     route("POST", "/voice/renew", leaseBody),
     route("DELETE", "/voice/lease", leaseBody)
-];
+);
 
 function voiceLease(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceLease {
     if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
@@ -36,7 +43,7 @@ function voiceLease(doc: unknown, channelId: string, seat: "listen" | "publish")
 
 function voiceGrantResponse(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceGrant {
     if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
-        typeof doc.grant !== "string" || !/^icvg1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
+        typeof doc.grant !== "string" || !/^icvg2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
         doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
         !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
         doc.expires_at > Date.now() + 120_000) {
@@ -50,7 +57,7 @@ export function createVoice({ base, status, stop, currentMember, send }: Feature
 
     function voiceAdmit(memberId: string, channelId: string, seat: "listen" | "publish"): Promise<VoiceLease> {
         if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!/^[A-Za-z0-9_-]{1,128}$/.test(channelId) || (seat !== "listen" && seat !== "publish")) {
+        if (!validChannel(channelId) || (seat !== "listen" && seat !== "publish")) {
             return Promise.reject(new Error("Invalid voice admission request"));
         }
         if (voiceRequest) return Promise.reject(new Error("Voice admission already in progress"));
@@ -85,8 +92,7 @@ export function createVoice({ base, status, stop, currentMember, send }: Feature
 
     function voiceRenew(memberId: string, lease: VoiceLease): Promise<VoiceLease> {
         if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
+        if (!lease || !validLease(lease.lease) || !validChannel(lease.channelId) ||
             (lease.seat !== "listen" && lease.seat !== "publish")) {
             return Promise.reject(new Error("Invalid voice lease"));
         }
@@ -117,8 +123,7 @@ export function createVoice({ base, status, stop, currentMember, send }: Feature
 
     async function voiceGrant(memberId: string, lease: VoiceLease): Promise<VoiceGrant> {
         if (!currentMember(memberId)) throw new Error("No member session");
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
+        if (!lease || !validLease(lease.lease) || !validChannel(lease.channelId) ||
             (lease.seat !== "listen" && lease.seat !== "publish")) {
             throw new Error("Invalid voice lease");
         }
@@ -146,7 +151,7 @@ export function createVoice({ base, status, stop, currentMember, send }: Feature
 
     async function voiceLeave(memberId: string, lease: VoiceLease): Promise<boolean> {
         if (!currentMember(memberId)) throw new Error("No member session");
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) throw new Error("Invalid voice lease");
+        if (!lease || !validLease(lease.lease)) throw new Error("Invalid voice lease");
         const response = send({
             path: base + "/voice/lease", method: "DELETE", limit: 16 * 1024,
             body: { lease: lease.lease }
