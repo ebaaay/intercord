@@ -52,8 +52,8 @@ function openChannel(member) {
                 timers.delete(timer);
                 run();
             }, ms);
-            // A shorter one only repeats a read that a notice asked for.
-            if (ms >= POLL_MS) timers.add(timer);
+            // Others repeat a read for a notice, or look once a minute.
+            if (ms === POLL_MS) timers.add(timer);
             return timer;
         },
         clearTimeout(timer) {
@@ -83,7 +83,7 @@ function openChannel(member) {
         // Each view has its own arrays, so copy the rows to compare two views.
         history: () => Array.from(view().messages, ({ id: message, content }) => [message, content]),
         view, find, reads,
-        // The host announces changes, and no timer is left to read without them.
+        // The host announces changes, and nothing polls without them.
         live: () => until("live messages", () => view().messages && announced && timers.size === 0),
         polling: () => timers.size > 0,
         revoked: () => revoked,
