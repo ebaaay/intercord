@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "intercord-unfurl"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+html5gum = { version = "0.9.2", default-features = false }
+httparse = "1.10"
+icu_properties = "2"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+webpki-roots = "1"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
+
+[profile.release]
+strip = "symbols"
+overflow-checks = true
