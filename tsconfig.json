@@ -11,8 +11,10 @@
   // The UI (.tsx) and these modules need Vencord's aliases and host types.
   "exclude": [
     "apps/vencord/plugin/api.ts",
+    "apps/vencord/plugin/discordParts.ts",
     "apps/vencord/plugin/nativeMessage.ts",
     "apps/vencord/plugin/readState.ts",
-    "apps/vencord/plugin/replyBar.ts"
+    "apps/vencord/plugin/replyBar.ts",
+    "apps/vencord/plugin/room.ts"
   ]
 }

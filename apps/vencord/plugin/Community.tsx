@@ -7,6 +7,8 @@ import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy, findExport
 import type { ScrollerBaseRef } from "@vencord/discord-types";
 import { getIntlMessageFromHash as label } from "@utils/discord";
 import { AccessibilityStore, Clickable, i18n, LocaleStore, openModal, ReactDOM, ScrollerAuto, useStateFromStores, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
+
 import { createViewIds, type ViewIds } from "./viewIds";
 import { ChannelView, useChannelRecord, type ChannelRecord } from "./ChannelView";
 import { observeReadTail, trackLastChannel, useReadState } from "./readState";
@@ -15,13 +17,10 @@ import type { FindMessages, MessageQuery } from "./MemberRoles";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
-import type { ComponentProps, KeyboardEvent, MouseEvent } from "react";
-
 import { api as Native, attachmentApi, directoryLive, forum as ForumApi, live, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
-import { canPost, type Channel, type Member, type Message } from "./chat";
+import { canPost, ForbiddenResponse, UnauthorizedResponse, type Channel, type Member, type Message } from "./chat";
 import { parseForumList, parseForumThreadDetail, type ForumPage, type ForumTag, type ForumThread, type ForumThreadDetail, type ForumVisibility } from "./forum";
-import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
 import { DEFAULT_ATTACHMENT_LIMITS, readAttachmentFile, uploadName } from "./attachment";
@@ -35,19 +34,15 @@ import {
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
+import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import type { Directory, OwnershipSummary, OwnershipView, Room } from "./room";
 
-const Header = findByCodeLazy("toolbarClassName:", "disableFocusRingScope:", "keepToastsBelow:");
-const TextIcon = findExportedComponentLazy("TextIcon");
 const AnnouncementsIcon = findExportedComponentLazy("AnnouncementsIcon");
-const MembersIcon = findExportedComponentLazy("GroupIcon");
 const SearchIcon = findExportedComponentLazy("MagnifyingGlassIcon");
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
 const TextArea = findComponentByCodeLazy("editorClassName", "CHANNEL_TEXT_AREA");
 const inputTypes = findByPropsLazy("GENERIC_RICH_TEXTAREA", "USER_PROFILE_REPLY");
 const makeChannel = findByCodeLazy(".GUILD_TEXT]", "fromServer)");
-
-const chat = findCssClassesLazy("chat", "chatContent", "content", "title");
-const search = findCssClassesLazy("search", "searchBar", "focused", "open");
 const DateDivider = findComponentByCodeLazy("isBeforeGroup:", "itemId:", 'role:"separator"');
 const list = findCssClassesLazy("messagesWrapper", "scrollerContent", "scrollerInner", "scroller", "scrollerSpacer");
 const replyBar = findCssClassesLazy("clipContainer", "container", "replyBar", "text", "replyLabel", "actions");
@@ -64,18 +59,6 @@ interface Props {
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
 }
-
-type Directory = Awaited<ReturnType<typeof Native.community>>;
-type OwnershipSummary = Pick<OwnershipState, "owner" | "revision">;
-type OwnershipView = OwnershipSummary & { targets?: OwnershipState["targets"]; };
-type Room = {
-    ids: ViewIds; address: string; server: Directory; channel: Channel; session?: MemberVisit; ownership?: OwnershipView;
-    ownershipChanged?: () => void;
-    revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
-    forumRefresh?: React.MutableRefObject<(failedOnly?: boolean) => void>;
-    attachmentReceipts?: WeakMap<DraftAttachment, string>;
-    beginDelete: ReturnType<typeof useReadState>["beginDelete"];
-};
 
 // The recipient-facing view never carries candidate targets. The native bridge
 // already removes them for non-owners; keep them out of this UI state as well.
