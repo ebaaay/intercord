@@ -16,9 +16,11 @@ RuntimeDirectoryMode=0700
 ExecStart=/opt/intercord-turn/intercord-turn.sh serve
 # Reads a renewed certificate. Calls stay up.
 ExecReload=/bin/kill -USR2 $MAINPID
-# Coturn writes a client's address when its connection breaks, at a level that
-# its own configuration cannot hide.
+# Coturn writes a client's address when its connection breaks or sends nonsense,
+# at a level that its own configuration cannot hide.
 LogFilterPatterns=~socket error:
+LogFilterPatterns=~socket event:
+LogFilterPatterns=~network error:
 LogFilterPatterns=~to remote addr
 Restart=on-failure
 RestartSec=5

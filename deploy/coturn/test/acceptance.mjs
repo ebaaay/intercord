@@ -173,9 +173,9 @@ test("all members together open at most 800 relays", async () => {
 });
 
 test("a full room at 96 kbit/s fits while one member floods 24 relays", async () => {
-    // The most that the SFU lets 16 speakers send, with 50 bytes of headers.
+    // The most that the SFU lets 16 speakers send, with 52 bytes of headers.
     const limit = Number(/^max-bps=(\d+)$/m.exec(readFileSync(`${dir}/bin/turnserver.conf`, "utf8"))[1]);
-    assert.ok(limit >= 16 * (12000 + 200 * 50));
+    assert.ok(limit >= 16 * (12000 + 100 * 52));
 
     const listener = await client();
     assert.equal((await listener.allocate(credentials.valid)).code, 0);
@@ -229,7 +229,9 @@ test("idle connections from one address do not keep members out", async () => {
     const idle = await flood(HOST, ["10.99.1.212"]);
     // Two addresses in one /64 are one host.
     const idle6 = await flood(IPV6.host, ["2001:db8:1::3", "2001:db8:1::4"]);
-    assert.deepEqual([idle.length, idle6.length], [64, 64]);
+    // Six networks of one home line, which could open 64 connections each.
+    const home6 = await flood(IPV6.host, [0, 1, 2, 3, 4, 5].map(i => `2001:db8:2:${i}::1`));
+    assert.deepEqual([idle.length, idle6.length, home6.length], [64, 64, 256]);
     for (const url of [UDP, TCP, TLS, IPV6])
         assert.equal((await (await client(url)).allocate(credentials.valid)).code, 0, JSON.stringify(url));
     call.send(SFU, PORT, "during the flood");
@@ -237,18 +239,22 @@ test("idle connections from one address do not keep members out", async () => {
     // Room again as soon as the connections are gone.
     idle.forEach(socket => socket.destroy());
     idle6.forEach(socket => socket.destroy());
+    home6.forEach(socket => socket.destroy());
     await sleep(200);
     const again = await flood(HOST, ["10.99.1.212"]);
     assert.ok(again.length > 0);
     again.forEach(socket => socket.destroy());
 });
 
-test("a client that breaks its connection leaves the relay working", async () => {
+test("a client that breaks its connection or sends nonsense leaves the relay working", async () => {
     // run.sh looks for this client in the log.
     for (const url of [TCP, TLS]) {
         const turn = await client(url);
         assert.equal((await turn.allocate(credentials.valid)).code, 0);
         turn.reset();
+        const confused = await client(url);
+        assert.equal((await confused.allocate(credentials.valid)).code, 0);
+        confused.sendNonsense();
     }
     await sleep(200);
     assert.equal((await (await client()).allocate(credentials.valid)).code, 0);

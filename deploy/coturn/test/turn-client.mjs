@@ -139,6 +139,14 @@ export class TurnClient {
     /** Breaks a TCP or TLS connection, as a lost network does. */
     reset() { this.#link.reset(); }
 
+    /** Sends the start of a frame that is larger than any frame may be. */
+    sendNonsense() {
+        const frame = Buffer.alloc(64);
+        frame.writeUInt16BE(0x4001, 0);
+        frame.writeUInt16BE(0xfff0, 2);
+        this.#link.send(frame);
+    }
+
     #receive(data) {
         const reply = parse(data);
         if (reply.type === DATA) {

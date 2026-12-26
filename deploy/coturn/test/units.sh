@@ -121,9 +121,13 @@ for (const url of [{ port: 3478, transport: "tcp" }, { port: 5349, transport: "t
     const turn = await TurnClient.open({ host: "10.99.1.1", ...url }, readFileSync("$work/cert.pem"));
     await turn.allocate(valid);
     turn.reset();
+    const confused = await TurnClient.open({ host: "10.99.1.1", ...url }, readFileSync("$work/cert.pem"));
+    await confused.allocate(valid);
+    confused.sendNonsense();
 }
+setTimeout(() => process.exit(), 300);
 JS
-broken_clients() { journalctl --sync; journalctl -u intercord-turn --since "@$1" -o cat | grep -c 'socket error' || true; }
+broken_clients() { journalctl --sync; journalctl -u intercord-turn --since "@$1" -o cat | grep -cE 'socket (error|event):' || true; }
 since=$(date +%s)
 node "$work/reset.mjs"
 sleep 1

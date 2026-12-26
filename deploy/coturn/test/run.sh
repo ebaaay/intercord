@@ -56,6 +56,8 @@ network public 203.0.113.1 203.0.113.10
 # Members on IPv6, and enough addresses to stand for many members.
 ip address add 2001:db8:1::1/64 dev v-client nodad
 for host in 2 3 4; do ip -n client address add "2001:db8:1::$host/64" dev eth0 nodad; done
+for network in {0..5}; do ip -n client address add "2001:db8:2:$network::1/128" dev lo nodad; done
+ip route add 2001:db8:2::/56 via 2001:db8:1::2
 for host in {100..199} {210..212}; do ip -n client address add "10.99.1.$host/24" dev eth0; done
 
 export INTERCORD_TURN_LISTEN='10.99.1.1 2001:db8:1::1' INTERCORD_TURN_REALM=turn.intercord.test INTERCORD_TURN_LINK=10.213.77.0
@@ -226,14 +228,15 @@ grep -Eq '^ℹ pass 26$' "$work/result.txt" || fail 'expected 26 passing tests'
 
 # The unit's own filters decide what reaches the journal. Here grep applies them.
 sed -n 's/^LogFilterPatterns=~//p' "$root/deploy/intercord-turn.service" >"$work/filters"
-[[ $(wc -l <"$work/filters") == 2 ]] || fail 'expected two log filters in the unit'
+[[ $(wc -l <"$work/filters") == 4 ]] || fail 'expected four log filters in the unit'
 for kind in TCP TLS/TCP; do
     grep -q "socket error: .* 10\.99\.1\.2:[0-9]* ($kind socket" "$work/turn.log" || fail "no log line of a broken $kind client to filter"
 done
+grep -q 'socket event: .* remote 10\.99\.1\.2:' "$work/turn.log" || fail 'no log line of a client that sent nonsense to filter'
 grep -vEf "$work/filters" "$work/turn.log" >"$work/journal.log" || true
 # What the operator can later read about a call.
 # A refused peer is an address the client asked for, here once its own.
-if grep -v 'A peer IP .* denied' "$work/journal.log" | grep -Eq '10\.99\.1\.[12][0-9]*|2001:db8:1::[2-4]|m_member'; then fail 'the log names a client or member'; fi
+if grep -v 'A peer IP .* denied' "$work/journal.log" | grep -Eq '10\.99\.1\.[12][0-9]*|2001:db8:1::[2-4]|2001:db8:2:|m_member'; then fail 'the log names a client or member'; fi
 if grep -q -f "$work/secret" "$work/turn.log"; then fail 'the log contains the secret'; fi
 if grep -q 'Bad configuration format\|CONFIG ERROR\|deprecated' "$work/turn.log"; then fail 'coturn rejected an option'; fi
 echo 'ok: the log holds no client address, member or secret'
@@ -273,6 +276,24 @@ one_rule open
 arrived open-tcp sfu && arrived open-source sfu && arrived open-port host || fail 'the three checks of single firewall rules cannot fail'
 echo 'ok: the table limits the SFU link to UDP, the relay address and the relay ports'
 echo 'ok: without the firewall table there is still no route to the SFU'
+
+# Another program removed the routing rules, and another machine on the way out
+# has the SFU's address. Calls stop, but no sound may go there.
+"$turn" guard
+ip -n public address add 10.213.77.2/32 dev eth0
+log=elsewhere echo_in public 10.213.77.2
+wait_for grep -q ready "$work/elsewhere.log"
+ip route add default via 203.0.113.10
+for pref in 7701 7702 7703 7704; do ip rule delete pref "$pref"; done
+knock lost-guarded "${as_relay[@]}"
+sleep 0.3
+if arrived lost-guarded elsewhere; then fail 'packets for the SFU left this host'; fi
+nft flush ruleset
+knock lost-unguarded "${as_relay[@]}"
+sleep 0.3
+arrived lost-unguarded elsewhere || fail 'the check of the way out cannot fail'
+ip route delete default via 203.0.113.10
+echo 'ok: without the routing rules nothing for the SFU leaves this host'
 
 "$turn" guard
 # Both rules that stop packets. A strict reverse path check applies the second

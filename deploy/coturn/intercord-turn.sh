@@ -69,10 +69,13 @@ delete table inet intercord_turn
 table inet intercord_turn {
     set sources4 { type ipv4_addr; size 65535; flags dynamic; }
     set sources6 { type ipv6_addr; size 65535; flags dynamic; }
+    set homes6 { type ipv6_addr; size 65535; flags dynamic; }
     chain output {
         type filter hook output priority filter; policy accept;
         oifname "icturn0" meta skuid $uid ip saddr $relay ip daddr $sfu meta l4proto udp accept
         oifname "icturn0" drop
+        # Without the routing rules, packets for the SFU follow the default route.
+        ip daddr $sfu drop
     }
     chain input {
         type filter hook input priority filter; policy accept;
@@ -80,9 +83,11 @@ table inet intercord_turn {
         iifname "icturn0" drop
         ip daddr $relay drop
         # Idle connections need no password and use up coturn's files and memory.
-        # Many members can share one IPv4 address, and one host has a whole /64.
+        # Many members can share one IPv4 address. One host has a whole /64, and one
+        # home line often a /56 with 256 of them.
         tcp dport { 3478, 5349 } ct state new add @sources4 { ip saddr ct count over 64 } reject with tcp reset
         tcp dport { 3478, 5349 } ct state new add @sources6 { ip6 saddr & ffff:ffff:ffff:ffff:: ct count over 64 } reject with tcp reset
+        tcp dport { 3478, 5349 } ct state new add @homes6 { ip6 saddr & ffff:ffff:ffff:ff00:: ct count over 256 } reject with tcp reset
     }
     chain forward {
         type filter hook forward priority filter; policy accept;
