@@ -22,13 +22,13 @@ fn channels(slowmode: u32) -> Value {
     ])
 }
 
-/// Everyone may send and read. `editor` adds MANAGE_MESSAGES and `admin` adds
+/// Everyone may send, read and attach files. `editor` adds MANAGE_MESSAGES and `admin` adds
 /// ADMINISTRATOR.
 fn roles(revision: i64, assigned: &[(&str, &str)], overwrites: Value) -> Value {
     json!({
         "op":"replace_roles","session":hash("owner"),"revision":revision,
         "roles":[
-            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"68608"},
+            {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"101376"},
             {"id":"editor","name":"Editor","position":1,"color":null,"hoist":false,
              "permissions":MANAGE_MESSAGES.to_string()},
             {"id":"admin","name":"Admin","position":2,"color":null,"hoist":false,"permissions":"8"}],

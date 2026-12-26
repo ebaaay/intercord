@@ -134,6 +134,8 @@ pub const COLLECTIONS: &[Collection] = &[
         }],
     ),
     collection("role_config"),
+    // One row for each finished step of `--upgrade`.
+    collection("upgrades"),
 ];
 
 const PROOFS: &str = "proofs";
@@ -226,13 +228,18 @@ fn unique_string(index: &IndexModel, field: &str) -> bool {
 }
 
 impl Store<'_> {
-    pub(super) fn ready(&self) -> MongoResult<bool> {
+    pub(super) fn check_primary(&self) -> MongoResult<()> {
         let hello = self.db.run_command(doc! {"hello": 1}).run()?;
         if hello.get_bool("isWritablePrimary") != Ok(true)
             || hello.get_str("setName") != Ok("intercord")
         {
             return Err(corrupt());
         }
+        Ok(())
+    }
+
+    pub(super) fn ready(&self) -> MongoResult<bool> {
+        self.check_primary()?;
         let names = self.db.list_collection_names().run()?;
         for collection in COLLECTIONS.iter().filter(|entry| entry.required) {
             if !names.iter().any(|name| name == collection.name) {
@@ -250,6 +257,7 @@ impl Store<'_> {
             .ok_or_else(corrupt)?;
         rows::settings(self.scope, &settings).map_err(Error::custom)?;
         self.counter(&mut session)?;
+        self.check_upgraded(&mut session)?;
         Ok(policy.allow_direct)
     }
 

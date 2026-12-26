@@ -9,7 +9,7 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { canPost, canRead, createChat, parseChannels } = await import("../plugin/chat.ts");
+const { canAttach, canPost, canRead, createChat, parseChannels } = await import("../plugin/chat.ts");
 hooks.deregister();
 
 const read = "66560";
@@ -102,6 +102,22 @@ test("uses public visibility and guest posting rights separately", () => {
     for (const guestPermissions of [read, "3072", "67584"]) {
         assert.equal(canPost({ ...general, guestPermissions }), false);
     }
+});
+
+test("files need the host's permission as well as posting", () => {
+    const channel = { id: "general", name: "general", category: "Community", topic: "", type: "text", canSend: true };
+    const parse = patch => parseChannels({ members: [], channels: [{ ...channel, ...patch }] }).channels[0];
+    for (const [patch, expected] of [
+        [{ canAttach: true }, true], [{ canAttach: false }, false],
+        [{}, true], // A host from before the permission.
+        [{ canAttach: true, canSend: false }, false], [{ canAttach: true, canSend: undefined }, false],
+        [{ canAttach: true, type: "announcement" }, true], [{ canAttach: true, type: "voice" }, false]
+    ]) {
+        const { canSend, ...rest } = { ...channel, ...patch };
+        const parsed = parseChannels({ members: [], channels: [{ ...rest, ...canSend !== undefined && { canSend } }] }).channels[0];
+        assert.equal(canAttach(parsed), expected, JSON.stringify(patch));
+    }
+    for (const canAttach of [null, "true", 1]) assert.throws(() => parse({ canAttach }), /Invalid channel/);
 });
 
 test("enforces directory permissions on history and all lab writes before sending requests", async () => {

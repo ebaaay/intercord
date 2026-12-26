@@ -70,7 +70,7 @@ impl Port {
         let mut header = [0; 4];
         output.read_exact(&mut header).unwrap();
         let n = u32::from_be_bytes(header);
-        assert!((1..=1024 * 1024).contains(&n));
+        assert!((1..=12 * 1024 * 1024).contains(&n));
         let mut bytes = vec![0; n as usize];
         output.read_exact(&mut bytes).unwrap();
         serde_json::from_slice(&bytes).unwrap()
@@ -428,7 +428,7 @@ pub fn role_replace(session: &str, revision: i64, assignments: Value, overwrites
     json!({"op":"replace_roles","session":hash(session),"revision":revision,
         "roles":[
             {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
-            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"34816"}],
         "assignments":assignments,
         "channels":[{"id":"general","overwrites":overwrites}]})
 }

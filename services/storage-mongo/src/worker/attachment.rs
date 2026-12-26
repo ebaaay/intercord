@@ -3,7 +3,7 @@ use super::{
     Reply, Store, Worker,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use mongodb::bson::{doc, DateTime, Document};
+use mongodb::bson::{doc, Bson, DateTime, Document};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -14,6 +14,10 @@ const MAX_FILENAME: usize = 255;
 const MAX_CONTENT_TYPE: usize = 128;
 pub(super) const MAX_REFERENCES: usize = 4;
 const OBJECT_STORAGE: &str = "object-v1";
+/// Uploaded, but in no message yet. Only the uploader may read it.
+const PENDING: &str = "pending";
+/// Used by a message. Everyone who can read the channel may read it.
+const ATTACHED: &str = "attached";
 
 pub(super) struct UploadRequest {
     pub(super) channel: String,
@@ -134,6 +138,93 @@ impl Store<'_> {
             "sha256": row.get_str("sha256").map_err(|_| corrupt())?,
         }))
     }
+
+    /// Open these files to the readers of their channel. The caller has checked
+    /// each one with `attachment_reference` in the same transaction.
+    pub(super) fn mark_attached(
+        &self,
+        session: &mut ClientSession,
+        ids: &[String],
+    ) -> MongoResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<_> = ids.iter().map(|id| key(self, id)).collect();
+        self.db
+            .collection::<Document>("attachments")
+            .update_many(
+                doc! {"_id": {"$in": keys}, "state": {"$ne": ATTACHED}},
+                doc! {"$set": {"state": ATTACHED}},
+            )
+            .session(session)
+            .run()?;
+        Ok(())
+    }
+
+    /// Give a state to every file that was stored before states existed, from
+    /// the messages that use them. Safe to interrupt and to repeat.
+    pub(super) fn backfill_attachment_states(&self) -> MongoResult<()> {
+        let attachments = self.db.collection::<Document>("attachments");
+        let messages = self
+            .db
+            .collection::<Document>("messages")
+            .find(doc! {"_id": scope_range(self), "attachments": {"$exists": true}})
+            .projection(doc! {"author": 1, "attachments.id": 1})
+            .run()?;
+        for message in messages {
+            let message = message?;
+            let channel = message
+                .get_document("_id")
+                .and_then(|id| id.get_str("channel"))
+                .map_err(|_| corrupt())?;
+            let author = message.get_str("author").map_err(|_| corrupt())?;
+            let keys = message
+                .get_array("attachments")
+                .map_err(|_| corrupt())?
+                .iter()
+                .map(|value| {
+                    let id = value
+                        .as_document()
+                        .and_then(|entry| entry.get_str("id").ok());
+                    Ok(key(self, id.ok_or_else(corrupt)?))
+                })
+                .collect::<MongoResult<Vec<_>>>()?;
+            attachments
+                .update_many(
+                    doc! {"_id": {"$in": keys}, "author": author, "channel": channel,
+                    "state": {"$ne": ATTACHED}},
+                    doc! {"$set": {"state": ATTACHED}},
+                )
+                .run()?;
+        }
+        attachments
+            .update_many(
+                doc! {"_id": scope_range(self), "state": {"$exists": false}},
+                doc! {"$set": {"state": PENDING}},
+            )
+            .run()?;
+        Ok(())
+    }
+}
+
+/// Every key of this community, as a range over the index on `_id`. MaxKey
+/// sorts after every other value.
+fn scope_range(store: &Store<'_>) -> Document {
+    let first = super::rows::key(store.scope);
+    let mut last = first.clone();
+    last.insert("", Bson::MaxKey);
+    doc! {"$gte": first, "$lt": last}
+}
+
+/// A file without a state was stored by an older worker. Treat it as unused, so
+/// that a skipped upgrade hides a file instead of showing it.
+fn attached(row: &Document) -> MongoResult<bool> {
+    match row.get("state") {
+        None => Ok(false),
+        Some(Bson::String(state)) if state == PENDING => Ok(false),
+        Some(Bson::String(state)) if state == ATTACHED => Ok(true),
+        _ => Err(corrupt()),
+    }
 }
 
 fn nonce_key(worker: &Worker<'_>, member: &str, nonce: &str) -> Document {
@@ -179,7 +270,6 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
     Ok((attachment.to_owned(), hash.to_owned()))
 }
 
-/// Uploading needs the same right as posting in the channel.
 fn can_upload(
     worker: &Worker<'_>,
     session: &mut super::ClientSession,
@@ -191,7 +281,7 @@ fn can_upload(
     if !config.channels.iter().any(|entry| entry.id == channel) {
         return Ok(false);
     }
-    intercord_storage::roles::can_post(
+    intercord_storage::roles::can_attach(
         &config,
         Some((&grant.member, grant.revision)),
         Some(&owner),
@@ -275,7 +365,11 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
         };
         let nonces = worker.store.db.collection::<Document>("attachment_nonces");
         let nonce_id = nonce_key(worker, &grant.member, &nonce);
+        // Every path that writes ends here. The shared fence makes a kick or a
+        // role change that commits during a long upload conflict with it, and
+        // the retry then checks the member and the permission again.
         let write_receipt = |session: &mut super::ClientSession| {
+            worker.store.departure_fence(session)?;
             nonces
                 .insert_one(doc! {"_id": &nonce_id, "attachment": &id, "hash": &hash})
                 .session(session)
@@ -347,7 +441,8 @@ pub(super) fn upload(worker: &Worker<'_>, session: super::Digest, request: Uploa
             "size": i64::try_from(bytes.len()).map_err(|_| super::corrupt())?,
             "sha256": &digest,
             "createdAt": now,
-            "revoked": false
+            "revoked": false,
+            "state": PENDING
         };
         if let Some(objects) = &worker.attachment_objects {
             objects.put(&digest, &bytes).map_err(object_unavailable)?;
@@ -378,7 +473,8 @@ pub(super) fn get(worker: &mut Worker<'_>, session: super::Digest, id: String) -
             return Ok(Err(Failure::Denied));
         }
         let channel = row.get_str("channel").map_err(|_| super::corrupt())?;
-        if !can_read(worker, s, grant, channel)? {
+        let author = row.get_str("author").map_err(|_| super::corrupt())?;
+        if !can_read(worker, s, grant, channel)? || !attached(&row)? && author != grant.member {
             return Ok(Err(Failure::Denied));
         }
         let data = stored_data(&row, worker.attachment_objects.as_ref())?;
@@ -446,6 +542,21 @@ mod tests {
             format!("att-{}", "é".repeat(64)),
         ] {
             assert!(!attachment_id(&bad), "accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn only_a_known_state_opens_a_file() {
+        assert!(!attached(&doc! {}).unwrap());
+        assert!(!attached(&doc! {"state": "pending"}).unwrap());
+        assert!(attached(&doc! {"state": "attached"}).unwrap());
+        for bad in [
+            Bson::Null,
+            Bson::Boolean(true),
+            "Attached".into(),
+            "".into(),
+        ] {
+            assert!(attached(&doc! {"state": bad}).is_err());
         }
     }
 

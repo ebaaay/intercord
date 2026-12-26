@@ -306,6 +306,15 @@ impl Worker<'_> {
                             == (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
                     );
                 } else if channel.kind != "forum" {
+                    if channel.kind != "category" {
+                        value["canAttach"] = json!(roles::can_attach(
+                            &config,
+                            Some((&grant.member, grant.revision)),
+                            Some(owner),
+                            &channel.id,
+                        )
+                        .map_err(|_| corrupt())?);
+                    }
                     value["latestMessageId"] =
                         json!(self.store.latest_message_id(session, &channel.id)?);
                 } else {

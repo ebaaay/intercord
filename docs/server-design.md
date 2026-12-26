@@ -92,6 +92,7 @@ Following [Discord threads](https://docs.discord.com/developers/topics/threads) 
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
 - Voice uses a separate authenticated control plane and an isolated SFU/TURN media service. The first slice uses transport encryption through the SFU and does not claim operator-resistant E2EE. See [the voice contract](voice-chat.md).
 
+Uploads need `ATTACH_FILES`, and only the uploader can read a file before a message uses it.
 Private attachments use the same host session and channel permission checks as
 messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
 content-addressed `att-` identifier, and returned only through an authenticated

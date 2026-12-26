@@ -7,7 +7,7 @@ import { Clickable, i18n, Tooltip, useEffect, useLayoutEffect, useMemo, useRef, 
 import type { MouseEvent } from "react";
 
 import { attachmentApi } from "./api";
-import { canPost, type Member } from "./chat";
+import { canAttach, canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
@@ -89,7 +89,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         else if (restore) footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
     }, [sending, sentCount]);
     const canSend = server.canSend && canPost(channel);
-    const attachmentLimits = canSend && session && server.messageAttachments && attachmentApi && channel.canSend === true
+    const attachmentLimits = canSend && session && server.messageAttachments && attachmentApi && canAttach(channel)
         ? server.attachmentLimits ?? DEFAULT_ATTACHMENT_LIMITS : undefined;
     const files = draft.attachments ?? [];
     const fileSizeLimit = attachmentLimits?.maxFileBytes;
@@ -248,8 +248,8 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         {canSend && failedNonce && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
-        {attachmentLimits && <div className="ic-attachment-controls">
-            <input hidden type="file" multiple ref={picker} onChange={event => {
+        {canSend && (attachmentLimits || files.length > 0) && <div className="ic-attachment-controls">
+            {attachmentLimits && <input hidden type="file" multiple ref={picker} onChange={event => {
                 const selected = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = "";
                 if (busy.current || !selected.length) return;
@@ -261,11 +261,12 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                 setFileError(false);
                 const additions = selected.map(file => ({ file, nonce: crypto.randomUUID() }));
                 update(current => changeDraftAttachments(current, [...(current.attachments ?? []), ...additions]));
-            }} />
-            <Button size="small" variant="secondary" disabled={sending || files.length >= attachmentLimits.maxFilesPerMessage}
-                onClick={() => picker.current?.click()}>Attach files</Button>
-            {files.length > 0 && <Button size="small" disabled={!ready} onClick={submit}>Send with attachments</Button>}
-            {(fileError || draftExceedsLimits) && <span role="alert">
+            }} />}
+            {attachmentLimits && <Button size="small" variant="secondary" disabled={sending || files.length >= attachmentLimits.maxFilesPerMessage}
+                onClick={() => picker.current?.click()}>Attach files</Button>}
+            {!attachmentLimits && <span role="alert">You can’t attach files in this channel. Remove them to send your message.</span>}
+            {attachmentLimits && files.length > 0 && <Button size="small" disabled={!ready} onClick={submit}>Send with attachments</Button>}
+            {attachmentLimits && (fileError || draftExceedsLimits) && <span role="alert">
                 Choose up to {attachmentLimits.maxFilesPerMessage} nonempty {attachmentLimits.maxFilesPerMessage === 1 ? "file" : "files"},
                 each no larger than {fileSizeLabel}.
             </span>}

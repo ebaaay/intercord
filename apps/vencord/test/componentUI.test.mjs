@@ -297,6 +297,38 @@ test("a refused post reads the permissions again, but other failures do not", as
     }
 });
 
+test("the upload button follows the permission, and chosen files can still be removed without it", () => {
+    const { ui, room } = setup();
+    const { Composer } = ui.load("Composer.tsx", "Composer", { attachmentApi: {} });
+    const file = { file: new File(["hi"], "a.txt"), nonce: "f" };
+    let draft = { text: "", plain: true };
+    const show = canAttach => {
+        const view = room({ id: "general", name: "general", type: "text", canSend: true, canAttach });
+        view.server.messageAttachments = { version: 1 };
+        ui.render(Composer, { room: view, people: [], draft, update(change) { draft = change(draft); }, send() {}, sent() {} });
+    };
+    for (const canAttach of [true, undefined]) {
+        show(canAttach);
+        assert.ok(ui.button("Attach files"));
+    }
+    show(false);
+    assert.equal(ui.button("Attach files"), undefined);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+
+    draft = { text: "With a file", plain: true, attachments: [file] };
+    show(true);
+    assert.equal(ui.button("Send with attachments").props.disabled, false);
+    show(false);
+    assert.match(ui.text(), /You can’t attach files in this channel/);
+    assert.equal(ui.button("Attach files"), undefined);
+    assert.equal(ui.button("Send with attachments"), undefined);
+    assert.equal(ui.find("Send message").props.disabled, true);
+    ui.find("Remove a.txt").props.onClick();
+    show(false);
+    assert.equal(ui.find("Send message").props.disabled, false);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+});
+
 test("a live notice offers consent again after someone else becomes the owner", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));

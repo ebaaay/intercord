@@ -17,6 +17,7 @@ pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
+pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
@@ -29,7 +30,6 @@ pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
-pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
@@ -385,6 +385,26 @@ pub fn can_post(
     owner: Option<&str>,
     channel: &str,
 ) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, 0)
+}
+
+/// Whether a member may also upload files to one channel and post them there.
+pub fn can_attach(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, ATTACH_FILES)
+}
+
+fn may_write(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    extra: u64,
+) -> Result<bool, &'static str> {
     let entry = config
         .channels
         .iter()
@@ -394,8 +414,31 @@ pub fn can_post(
         "text" => POST,
         "announcement" => POST | MANAGE_MESSAGES,
         _ => return Ok(false),
-    };
+    } | extra;
     Ok(channel_bits(config, member, owner, channel)? & required == required)
+}
+
+/// Add `ATTACH_FILES` wherever `SEND_MESSAGES` is granted, so that everyone who
+/// could upload before that permission existed still can. An overwrite that
+/// already denies it stays as it is. Returns whether anything changed.
+///
+/// Run this once per community. A second run would undo later decisions.
+pub fn grant_attach_files(config: &mut Config) -> bool {
+    let grants = |bits: u64| bits & SEND_MESSAGES != 0 && bits & ATTACH_FILES == 0;
+    let mut changed = false;
+    for role in &mut config.roles {
+        if grants(role.permissions) {
+            role.permissions |= ATTACH_FILES;
+            changed = true;
+        }
+    }
+    for overwrite in config.channels.iter_mut().flat_map(|c| &mut c.overwrites) {
+        if grants(overwrite.allow) && overwrite.deny & ATTACH_FILES == 0 {
+            overwrite.allow |= ATTACH_FILES;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Resolve admission bits for an audio-only voice seat.
@@ -630,6 +673,7 @@ mod tests {
             | VIEW_CHANNEL
             | SEND_MESSAGES
             | MANAGE_MESSAGES
+            | ATTACH_FILES
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
@@ -714,6 +758,99 @@ mod tests {
         config.assignments.clear();
         assert_eq!(can_post(&config, member, None, "news"), Ok(false));
         assert_eq!(can_post(&config, member, Some(MEMBER), "news"), Ok(true));
+    }
+
+    #[test]
+    fn files_need_attach_files_as_well_as_posting() {
+        let mut config = config();
+        let member = Some((MEMBER, 1));
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, false),
+            (ATTACH_FILES, None, false),
+            (SEND_MESSAGES | ATTACH_FILES, None, true),
+            (ADMINISTRATOR, Some((0, ATTACH_FILES)), true),
+            (SEND_MESSAGES, Some((ATTACH_FILES, 0)), true),
+            (SEND_MESSAGES | ATTACH_FILES, Some((0, ATTACH_FILES)), false),
+            (
+                SEND_MESSAGES | ATTACH_FILES,
+                Some((0, SEND_MESSAGES)),
+                false,
+            ),
+        ] {
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                can_attach(&config, member, None, "general"),
+                Ok(expected),
+                "{role} {overwrite:?}"
+            );
+        }
+        assert_eq!(
+            can_attach(&config, member, Some(MEMBER), "general"),
+            Ok(true)
+        );
+        config.channels[0].kind = "announcement".into();
+        config.channels[0].overwrites.clear();
+        config.roles[1].permissions = SEND_MESSAGES | ATTACH_FILES;
+        assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
+        config.roles[1].permissions |= MANAGE_MESSAGES;
+        assert_eq!(can_attach(&config, member, None, "general"), Ok(true));
+        config.channels[0].kind = "forum".into();
+        assert_eq!(
+            can_attach(&config, member, Some(MEMBER), "general"),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn granting_attach_files_keeps_exactly_the_old_uploaders() {
+        let member = Some((MEMBER, 1));
+        let choices = [(0, 0), (SEND_MESSAGES, 0), (0, SEND_MESSAGES)];
+        // Every mix of sending at the two roles and the three overwrite tiers.
+        for mix in 0..4 * 27_usize {
+            let mut config = config();
+            for (index, role) in config.roles.iter_mut().enumerate() {
+                role.permissions = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+                if mix >> index & 1 == 1 {
+                    role.permissions |= SEND_MESSAGES;
+                }
+            }
+            let tier = |place: usize| choices[mix / 4 / place % 3];
+            let mut own = role_overwrite(MEMBER, tier(9).0, tier(9).1);
+            own.kind = "member".into();
+            own.generation = Some(1);
+            config.channels[0].overwrites = vec![
+                role_overwrite("everyone", tier(1).0, tier(1).1),
+                role_overwrite("member", tier(3).0, tier(3).1),
+                own,
+            ];
+            let before = can_post(&config, member, None, "general").unwrap();
+            assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
+            grant_attach_files(&mut config);
+            assert_eq!(validate(&config, |_| Some(1)), Ok(()));
+            assert_eq!(
+                can_post(&config, member, None, "general"),
+                Ok(before),
+                "{mix}"
+            );
+            assert_eq!(
+                can_attach(&config, member, None, "general"),
+                Ok(before),
+                "{mix}"
+            );
+            assert!(!grant_attach_files(&mut config));
+        }
+
+        // An explicit denial stays, and roles that cannot send get nothing.
+        let mut config = config();
+        config.channels[0].overwrites = vec![role_overwrite("member", SEND_MESSAGES, ATTACH_FILES)];
+        assert!(grant_attach_files(&mut config));
+        assert_eq!(config.channels[0].overwrites[0].allow, SEND_MESSAGES);
+        assert_eq!(config.roles[0].permissions & ATTACH_FILES, 0);
+        assert_eq!(config.roles[1].permissions, SEND_MESSAGES | ATTACH_FILES);
     }
 
     #[test]

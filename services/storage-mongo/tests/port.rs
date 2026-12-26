@@ -3,6 +3,8 @@
 #![cfg(target_os = "linux")]
 #[path = "port/announcements.rs"]
 mod announcements;
+#[path = "port/attachment_permission.rs"]
+mod attachment_permission;
 #[path = "port/attachments.rs"]
 mod attachments;
 #[path = "port/catalog.rs"]
@@ -33,6 +35,8 @@ mod sessions;
 mod support;
 #[path = "port/two_communities.rs"]
 mod two_communities;
+#[path = "port/upgrade.rs"]
+mod upgrade;
 #[path = "port/voice.rs"]
 mod voice;
 

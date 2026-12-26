@@ -548,6 +548,7 @@ impl Store<'_> {
             .insert_one(row)
             .session(&mut *session)
             .run()?;
+        self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")
             .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(now)})

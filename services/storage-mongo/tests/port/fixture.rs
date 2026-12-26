@@ -2,7 +2,7 @@
 //! pinned mongod executable, never a URI, existing data directory, or account.
 use intercord_storage_mongo::schema::COLLECTIONS;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, DateTime, Document},
     options::ClientOptions,
     sync::{Client, Database},
 };
@@ -212,9 +212,15 @@ impl Fixture {
             .insert_one(doc! {"_id":key(),"next":0_i64})
             .run()
             .checked();
+        let mut upgrade = key();
+        upgrade.insert("upgrade", "attach-files");
+        db.collection::<Document>("upgrades")
+            .insert_one(doc! {"_id":upgrade,"appliedAt":DateTime::now()})
+            .run()
+            .checked();
         db.collection::<Document>("role_config")
             .insert_one(doc! {"_id":key(),"revision":0_i64,
-                "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"68608"}],
+                "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"101376"}],
                 "assignments":[],"channels":[{"id":"general","name":"general","type":"text",
                     "parentId":null,"position":0_i32,"topic":null,"slowmode":0_i64,
                     "permissionsMode":"custom","overwrites":[]}]})

@@ -301,6 +301,7 @@ function fixture(t, options = {}) {
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
             if (options.attachment) channels[0].canSend = true;
+            if ("canAttach" in options) channels[0].canAttach = options.canAttach;
             if (forumEnabled) channels.push({
                 id: "help", name: "Help", category: "Text channels", topic: "Questions", type: "forum",
                 forum: {

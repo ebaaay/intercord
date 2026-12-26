@@ -112,6 +112,21 @@ test("attachment route validation runs before the desktop sends a credential", a
     assert.equal(state.requests.length, start);
 });
 
+test("files are not sent to a channel that refuses them", async t => {
+    const { state, event } = await signedIn(t, {
+        attachment: () => assert.fail("Unexpected upload"), messageAttachments: () => assert.fail("Unexpected post"),
+        historyPagination: true, canAttach: false
+    });
+    await native.community(event, address, aliceVisit);
+    const start = state.requests.length;
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    await assert.rejects(native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit), /Attachment upload is not permitted/);
+    await assert.rejects(native.send(event, address, origin, id, "general", "", "message-1", undefined, undefined, aliceVisit,
+        ["att-" + "a".repeat(64)]), /Attachments are not permitted/);
+    assert.equal(state.requests.length, start);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});
+
 test("member messages opt in to attachment history and bind acknowledgements to requested IDs", async t => {
     const file = { id: "att-" + "a".repeat(64), filename: "memo.txt", contentType: "text/plain", size: 5,
         sha256: createHash("sha256").update("hello").digest("hex") };

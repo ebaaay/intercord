@@ -19,8 +19,11 @@ mod ownership;
 mod roles_ops;
 pub mod schema;
 mod session;
+mod upgrade;
 mod voice;
 mod wire;
+
+pub use upgrade::run_upgrade;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -107,22 +110,26 @@ struct Worker<'a> {
     completed_transfers: HashMap<[u8; 32], TransferReceipt>,
 }
 
+fn scope_from_env() -> Option<(String, String)> {
+    let origin = env::var("INTERCORD_ORIGIN").ok()?;
+    let community = env::var("INTERCORD_COMMUNITY_ID").ok()?;
+    let scope = Scope {
+        origin: &origin,
+        community_id: &community,
+    };
+    valid_member(Member { scope, id: "check" }).then_some((origin, community))
+}
+
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
-    let (Ok(origin), Ok(community)) = (
-        env::var("INTERCORD_ORIGIN"),
-        env::var("INTERCORD_COMMUNITY_ID"),
-    ) else {
+    let Some((origin, community)) = scope_from_env() else {
         return false;
     };
     let scope = Scope {
         origin: &origin,
         community_id: &community,
     };
-    if !valid_member(Member { scope, id: "check" }) {
-        return false;
-    }
     let Some(attachment_limits) = config::AttachmentLimits::load() else {
         return false;
     };

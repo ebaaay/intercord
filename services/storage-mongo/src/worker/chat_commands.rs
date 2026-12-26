@@ -63,7 +63,12 @@ impl Worker<'_> {
             let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
                 return Ok(Err(Failure::Denied));
             };
-            if !roles::can_post(
+            let allowed = if attachments.is_empty() {
+                roles::can_post
+            } else {
+                roles::can_attach
+            };
+            if !allowed(
                 &config,
                 Some((&grant.member, grant.revision)),
                 Some(&owner),

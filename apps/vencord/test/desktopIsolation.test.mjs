@@ -13,7 +13,7 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { createChat, canPost } = await import("../plugin/chat.ts");
+const { createChat, canAttach, canPost } = await import("../plugin/chat.ts");
 hooks.deregister();
 
 const channel = { id: "general", discordId: "9007199254740993", name: "general", type: "text", category: "Games", topic: "" };
@@ -72,7 +72,7 @@ function fixture() {
         });
     }
     const host = {
-        ...directory, ...drafts, ...history, canPost, createViewIds, api, live,
+        ...directory, ...drafts, ...history, canAttach, canPost, createViewIds, api, live,
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
