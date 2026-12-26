@@ -178,7 +178,7 @@ function liveFixture(t) {
     return { bridge, sockets, tick: ms => t.mock.timers.tick(ms) };
 }
 
-test("one socket carries the channel's notices, and asks again after a reconnect", async t => {
+test("one socket carries the channel's notices, and asks again after a reconnect", { timeout: 5000 }, async t => {
     const { bridge, sockets, tick } = liveFixture(t);
     let notice = bridge.watchMessages("general");
     sockets[0].ready();
@@ -214,7 +214,7 @@ test("one socket carries the channel's notices, and asks again after a reconnect
     assert.deepEqual(sockets[1].sent.slice(1), [{ op: "watch", channel: null }, { op: "watch", channel: "news" }]);
 });
 
-test("a refused channel falls back to polling and rereads the directory; odd frames reconnect", async t => {
+test("a refused channel falls back to polling and rereads the directory; odd frames reconnect", { timeout: 5000 }, async t => {
     const { bridge, sockets } = liveFixture(t);
     const notice = bridge.watchMessages("general");
     sockets[0].ready();
