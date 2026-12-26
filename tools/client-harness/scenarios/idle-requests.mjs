@@ -43,6 +43,20 @@ export async function run({client, operators: [operator], openSecond}) {
     await client.setHidden(false);
   });
 
+  // One check at once, then at most one every five seconds and one after the last switch. A check takes one
+  // history read and three directory requests.
+  const switched = Date.now(), limit = {};
+  await quiet("after its tab was hidden and shown 40 times in a row", limit, ["desktop"], async () => {
+    for (let turn = 0; turn < 40; turn++) {
+      await client.setHidden(true);
+      await sleep(50);
+      await client.setHidden(false);
+      await sleep(50);
+    }
+    limit.history = 2 + Math.floor((Date.now() - switched) / 5000);
+    limit.total = 4 * limit.history + idle.total;
+  });
+
   const sent = () => operator.received.filter(({via}) => via === "desktop").length;
   const before = sent();
   await client.setHidden(true);
