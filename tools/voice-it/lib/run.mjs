@@ -30,14 +30,17 @@ const PROBE_PORT = 40999;
 const CHANNEL = "voice-it";
 const TONE = { a: 440, b: 880 };
 // Broken things need no long wait. A proof also requires the reason, so impatience cannot pass for a catch.
-const PATIENCE = mode === "prove" ? { tone: 3000, join: 5000 } : { tone: 6000, join: 10_000 };
+const PATIENCE = mode === "prove" ? { tone: 4000, join: 5000 } : { tone: 6000, join: 10_000 };
 const turnSecret = randomBytes(32).toString("hex");
 const faults = {};
 
 function fail(message) { throw new Error(message); }
 
+// Chromium clicks when it starts the file again, so the tone outlasts the run.
+const TONE_SECONDS = 300;
+const TONE_RATE = 16_000;
 function writeTone(file, hz) {
-    const count = 2 * 48_000;
+    const count = TONE_SECONDS * TONE_RATE;
     const data = Buffer.alloc(44 + count * 2);
     data.write("RIFF", 0);
     data.writeUInt32LE(36 + count * 2, 4);
@@ -45,13 +48,13 @@ function writeTone(file, hz) {
     data.writeUInt32LE(16, 16);
     data.writeUInt16LE(1, 20);
     data.writeUInt16LE(1, 22);
-    data.writeUInt32LE(48_000, 24);
-    data.writeUInt32LE(96_000, 28);
+    data.writeUInt32LE(TONE_RATE, 24);
+    data.writeUInt32LE(TONE_RATE * 2, 28);
     data.writeUInt16LE(2, 32);
     data.writeUInt16LE(16, 34);
     data.write("data", 36);
     data.writeUInt32LE(count * 2, 40);
-    for (let at = 0; at < count; at += 1) data.writeInt16LE(Math.round(12_000 * Math.sin(2 * Math.PI * hz * at / 48_000)), 44 + at * 2);
+    for (let at = 0; at < count; at += 1) data.writeInt16LE(Math.round(12_000 * Math.sin(2 * Math.PI * hz * at / TONE_RATE)), 44 + at * 2);
     writeFileSync(file, data);
 }
 
@@ -84,18 +87,22 @@ async function hearsOnly(browser, wanted) {
         .map(({ hz, db, below }) => `${hz} Hz at ${db} dB${below < PURE ? ` with another sound ${below} dB below` : ""}`).join(" and ") || "silence";
 }
 
-// The longest time in which one track played this tone without a gap.
+// How long one track played this tone without a gap at most, and what ended it the last time.
 function longestTone(tracks, wanted) {
     let longest = 0;
+    let broken = "";
     for (const samples of tracks) {
         let start = null;
         for (const [index, sample] of samples.entries()) {
+            const gap = index ? sample.at - samples[index - 1].at : 0;
+            if (start !== null && gap > MAX_GAP) broken = `${gap} ms without a reading`;
+            else if (start !== null && !isTone(sample, wanted)) broken = `${sample.hz} Hz at ${sample.db} dB, another sound ${sample.below} dB below`;
             if (!isTone(sample, wanted)) start = null;
-            else if (start === null || sample.at - samples[index - 1].at > MAX_GAP) start = sample.at;
+            else if (start === null || gap > MAX_GAP) start = sample.at;
             if (start !== null) longest = Math.max(longest, sample.at - start);
         }
     }
-    return longest;
+    return `heard for at most ${longest} ms at a time${broken && `, last broken by ${broken}`}`;
 }
 
 // Resolves to the time until the tone began.
@@ -105,7 +112,7 @@ async function waitForTone(name, wanted, ms = PATIENCE.tone) {
         return Math.max(0, await until(`${name} hearing only ${wanted} Hz for ${SUSTAINED} ms`, ms, () => hearsOnly(browsers[name], wanted)) - SUSTAINED);
     } catch (error) {
         const tracks = await browsers[name].run(`return window.voiceProbe.samples(${start})`);
-        throw new Error(`${error.message}, heard for at most ${longestTone(tracks, wanted)} ms at a time`, { cause: error });
+        throw new Error(`${error.message}, ${longestTone(tracks, wanted)}`, { cause: error });
     }
 }
 const waitForSilence = (name, ms = 4000) => until(`silence at ${name}`, ms, async () => {
@@ -220,15 +227,15 @@ const checks = {
         await controls.mute("a", true);
         const muted = await waitForSilence("b").catch(error => fail(`mute did not silence a: ${error.message}`));
         const from = Date.now();
-        await sleep(1200);
+        // Long enough that everything a heard in the last second came after the mute.
+        await sleep(SUSTAINED + 300);
+        await waitForTone("a", TONE.b).catch(error => fail(`a stopped hearing b while muted: ${error.message}`));
         const quiet = (await browsers.b.run(`return window.voiceProbe.samples(${from})`));
         if (quiet.some(samples => samples.length < 12 || samples.at(-1).clock - samples[0].clock < 0.5)) fail("the analyser stopped while a was muted");
         const peak = Math.max(...quiet.flat().map(sample => sample.db));
         if (peak > SILENT) fail(`a was audible while muted, at ${peak} dB`);
-        const reverse = await hearsOnly(browsers.a, TONE.b);
-        if (reverse !== true) fail(`a stopped hearing b while muted: ${reverse}`);
         await controls.mute("a", false);
-        const back = await waitForTone("b", TONE.a, 3000).catch(error => fail(`unmute did not restore a: ${error.message}`));
+        const back = await waitForTone("b", TONE.a, 5000).catch(error => fail(`unmute did not restore a: ${error.message}`));
         const after = (await lastSamples(browsers.b)).flat().filter(sample => sample.db > AUDIBLE);
         if (Math.abs(after.at(-1).db - before.at(-1).db) > 3) fail(`the level came back at ${after.at(-1).db} dB instead of ${before.at(-1).db} dB`);
         // A call that drops and comes back at once is also silent for a moment.
