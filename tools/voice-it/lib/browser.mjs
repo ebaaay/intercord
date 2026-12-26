@@ -9,6 +9,7 @@ export class Browser {
     #pending = new Map();
     #session;
     #wire = null;
+    #voiceWire;
 
     constructor({ network, chrome, work, sound }) {
         this.network = network;
@@ -69,6 +70,7 @@ export class Browser {
         await this.#send("Runtime.enable");
         await this.#send("Runtime.addBinding", { name: "voiceWireSend" });
         await this.run(`(${installProbe})(); window.voiceWire = { send: text => window.voiceWireSend(text), onmessage: null };`);
+        this.#voiceWire = (await this.#send("Runtime.evaluate", { expression: "window.voiceWire" })).result.objectId;
         await this.run(voiceCode);
         if (await this.run("return ['join', 'setMuted', 'leave'].some(name => typeof window.voiceClient?.[name] !== 'function')")) {
             throw new Error("the page part did not define voiceClient.join, setMuted and leave");
@@ -89,7 +91,10 @@ export class Browser {
         this.held = false;
         const wire = this.#wire = open(text => {
             if (this.held || this.#wire !== wire) return;
-            this.run(`window.voiceWire.onmessage?.(${JSON.stringify(text)})`).catch(() => {});
+            // The frame travels as data. It never becomes part of the code that runs in the page.
+            this.#send("Runtime.callFunctionOn", {
+                functionDeclaration: "function (text) { this.onmessage?.(text); }", objectId: this.#voiceWire, arguments: [{ value: text }]
+            }).catch(() => {});
         });
     }
 
