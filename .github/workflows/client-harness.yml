@@ -2,6 +2,8 @@ name: Client harness
 
 # Depends on Discord's live build, so it can fail without a change here. Never make it a required check.
 on:
+  push:
+    branches: [scratch/harness-review-ci]
   workflow_dispatch:
   schedule:
     - cron: '23 6 * * *'
