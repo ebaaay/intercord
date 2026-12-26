@@ -40,8 +40,8 @@ export async function startDiscordIssuer() {
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
     const port = server.address().port;
-    // Everything a browser or Discord held during sign-in. None of it may
-    // reach the community host.
+    // The cookies a browser held and the states, codes, verifiers and tokens
+    // that Discord saw. None of them may reach the community host.
     const secrets = peer.secrets;
 
     // One browser with its own cookies, like a member's own computer.

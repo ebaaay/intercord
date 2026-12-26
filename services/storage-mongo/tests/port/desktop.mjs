@@ -28,25 +28,38 @@ let ended;
 
 function record(incoming) {
     received.push(incoming.url, ...incoming.rawHeaders);
-    const chunks = [];
-    incoming.on("data", chunk => chunks.push(chunk));
-    incoming.on("end", () => received.push(Buffer.concat(chunks).toString()));
+    const chunks = [], body = received.push("") - 1;
+    // Phoenix gets each chunk at once, so keep a body that never finishes too.
+    incoming.on("data", chunk => {
+        chunks.push(chunk);
+        received[body] = Buffer.concat(chunks).toString();
+    });
     const { authorization } = incoming.headers;
     if (authorization) credentials.add(authorization);
     if (incoming.method === "DELETE" && incoming.url === community + "/membership/session") ended = authorization;
 }
 
-// Proofs and offers carry base64url JSON, so search their decoded parts too.
+const encode = (text, encoding) => Buffer.from(text).toString(encoding);
+
+// Proofs and offers carry base64url JSON, so search two decoded layers too,
+// and look for each secret as plain text and as hex.
 function leaks(messages, secrets) {
-    const parts = messages.join("\n").match(/[\w-]{16,}/g).map(part => Buffer.from(part, "base64url").toString("latin1"));
-    const all = [...messages, ...parts].join("\n");
-    return [...secrets].some(secret => all.includes(secret));
+    let all = messages.join("\n"), layer = all;
+    for (let depth = 0; depth < 2; depth++) {
+        layer = (layer.match(/[\w-]{16,}/g) ?? []).map(part => Buffer.from(part, "base64url").toString("latin1")).join("\n");
+        all += "\n" + layer;
+    }
+    const lower = all.toLowerCase();
+    return [...secrets].some(secret => all.includes(secret) || lower.includes(encode(secret, "hex")));
 }
 
 function checkTraffic(secrets) {
     assert.ok(secrets.size > 0);
     for (const secret of secrets) {
-        assert.ok(leaks(["x." + Buffer.from(JSON.stringify({ secret })).toString("base64url") + ".x"], [secret]));
+        const inner = encode(JSON.stringify({ secret }), "base64url");
+        for (const text of [secret, encode(secret, "hex"), inner, encode(inner, "base64url")]) {
+            assert.ok(leaks(["x." + text + ".x"], [secret]));
+        }
     }
     assert.ok(!leaks(received, secrets));
     assert.ok(!received.some(text => /^(?:cookie|x-fixture-.*)$/i.test(text)));

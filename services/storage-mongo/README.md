@@ -36,8 +36,11 @@ in a fresh browser: `/sign-in`, the S256 authorization redirect, the callback,
 [double](../identity/test/productPeer.mjs). Every sign-in first cancels at Discord,
 then checks that another browser cannot use the callback and that a used state
 or code is refused. The proxy records everything the clients send to Phoenix.
-The test fails if a Discord token, code, state, PKCE verifier or browser cookie
-appears there, including inside a signed proof. The
+The test fails if a Discord token, code, state, browser cookie or a PKCE
+verifier that was sent to Discord appears there as plain text, hex, or inside up
+to two layers of base64url, such as a signed proof. It does not find other
+encodings or partial values, and it does not check what the native client
+receives. The
 [fixture](../identity/fixtures/issuer/discordAcceptance.mjs) mounts the request
 handler itself because `startIdentity` refuses `.test` names. The
 [identity suite](../identity/test/discordIdentity.test.mjs) covers that entry point.
