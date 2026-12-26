@@ -67,8 +67,12 @@ export function allowedMemberRequest(communityId: string, method: MemberRequest[
             typeof body.channel_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.channel_id) &&
             (body.seat === "listen" || body.seat === "publish");
     }
-    if (path === voice + "/renew" || path === voice + "/lease") {
-        return (method === "POST" || method === "DELETE") && record(body) && Object.keys(body).length === 1 &&
+    if (path === voice + "/renew") {
+        return method === "POST" && record(body) && Object.keys(body).length === 1 &&
+            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
+    }
+    if (path === voice + "/lease") {
+        return method === "DELETE" && record(body) && Object.keys(body).length === 1 &&
             typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
     }
     if (path === attachments) return method === "POST" && allowedAttachmentUpload(body);
