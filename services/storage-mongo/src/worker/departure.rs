@@ -1,5 +1,12 @@
 //! Leaving a community, by choice or by a kick.
-use super::{corrupt, rows, wire::Digest, Reply, Worker, MAX_GENERATION};
+use super::{
+    access::AnyMember,
+    corrupt,
+    dispatch::{member, After, Context, Feature, MemberCommand},
+    rows,
+    wire::{request, Digest},
+    Failure, Reply, MAX_GENERATION,
+};
 use crate::{changed, Store, StoreError};
 use intercord_storage::{admission::Member, roles};
 use mongodb::{
@@ -15,6 +22,13 @@ use serde_json::json;
 pub(super) struct Leave {
     pub session: Digest,
 }
+
+request!(
+    Leave,
+    "leave",
+    optional: [],
+    example: { "session": "b".repeat(64) }
+);
 
 impl Store<'_> {
     fn leave(
@@ -114,22 +128,34 @@ impl Store<'_> {
     }
 }
 
-impl Worker<'_> {
-    pub(super) fn leave(&mut self, Leave { session }: Leave) -> Reply {
-        let reply = self.authorized(session, |s, grant| {
-            self.store.leave(
-                s,
-                Member {
-                    scope: self.store.scope,
-                    id: &grant.member,
-                },
-                grant.revision,
-            )?;
-            Ok(Ok(json!({"ok":true})))
-        })?;
-        if let Some(grant) = self.grants.remove(&session.0) {
-            self.grants.retain(|_, other| other.member != grant.member);
-        }
-        Ok(reply)
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[member::<Leave>()],
+    collections: &[],
+};
+
+impl MemberCommand for Leave {
+    type Input = Self;
+    type Policy = AnyMember;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        Ok((self.session, self))
+    }
+
+    fn policy(_: &Self) -> AnyMember {
+        AnyMember
+    }
+
+    fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let grant = ctx.actor;
+        ctx.store.leave(
+            ctx.session,
+            Member {
+                scope: ctx.store.scope,
+                id: &grant.member,
+            },
+            grant.revision,
+        )?;
+        ctx.after = After::EndMember(grant.member.clone());
+        Ok(Ok(json!({"ok":true})))
     }
 }
