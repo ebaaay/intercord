@@ -244,17 +244,33 @@ fn nobody_is_admitted_who_would_not_be_heard() {
         "a 65th person"
     );
 
-    // The listener has no slot but the freed one, and that rests first.
-    let seat = speakers[5].0["seat_id"].clone();
-    let closed = gateway.ask(json!({"type": "close", "seat_id": seat}));
-    assert_eq!(closed["type"], "done");
-    let next = claims("one", "voice", "publish");
+    // The first listener has no slot but the freed one, and that rests first.
+    // The next publisher is admitted all the same.
+    let listener = &speakers[0].1["heard_by"][0]["seat_id"];
+    let close = |claims: &serde_json::Value| json!({"type": "close", "seat_id": claims["seat_id"]});
+    assert_eq!(gateway.ask(close(&speakers[5].0))["type"], "done");
     let freed = Instant::now();
-    assert_eq!(gateway.open(&next, &sending)["code"], "busy");
-    std::thread::sleep(Duration::from_millis(1_050).saturating_sub(freed.elapsed()));
-    // The same grant is still good.
-    let reply = gateway.open(&next, &sending);
-    assert_eq!(reply["heard_by"][0]["slot"], slots[5]);
+    let gone = claims("one", "voice", "publish");
+    let reply = gateway.open(&gone, &sending);
+    assert_eq!(
+        reply["heard_by"][0],
+        json!({"seat_id": listener, "slot": null})
+    );
+    // One that leaves while it waits is forgotten.
+    assert_eq!(gateway.ask(close(&gone))["type"], "done");
+    let next = claims("one", "voice", "publish");
+    assert!(gateway.open(&next, &sending)["heard_by"][0]["slot"].is_null());
+    until(&mut gateway, &mut [], "the slot", |gateway, _| {
+        gateway.saw("slot", listener.as_str().unwrap())
+    });
+    assert!(freed.elapsed() >= Duration::from_millis(1_900));
+    let expected = json!({
+        "version": 1, "type": "slot", "seat_id": listener,
+        "speaker_id": next["seat_id"], "slot": slots[5]
+    });
+    let of_listener = |event: &&serde_json::Value| event["seat_id"] == *listener;
+    let events: Vec<_> = gateway.events.iter().filter(of_listener).collect();
+    assert_eq!(events, [&expected]);
     slots.sort_unstable();
     assert_eq!(slots, (0..16).collect::<Vec<_>>());
 }

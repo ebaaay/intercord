@@ -10,7 +10,7 @@ use crate::grant::SeatId;
 
 /// How long a freed slot stays empty. The client may still play the last audio
 /// of the one who left, and that must not appear under the next one's name.
-pub const REST: Duration = Duration::from_secs(1);
+pub const REST: Duration = Duration::from_secs(2);
 
 /// SRTP receivers guess the upper sequence bits, and a jump of 32,768 defeats
 /// that for the rest of the stream. A speaker must not break the slot for the
@@ -128,6 +128,14 @@ impl Slot {
     }
 }
 
+/// When the next free slot has rested.
+pub fn next_rested(slots: &[Slot]) -> Option<Instant> {
+    let free = slots.iter().filter(|slot| slot.speaker.is_none());
+    free.filter_map(|slot| slot.freed_at)
+        .min()
+        .map(|at| at + REST)
+}
+
 /// The free slot that has been empty the longest, unless all are still resting.
 pub fn available(slots: &[Slot], now: Instant) -> Option<usize> {
     let rested = |at: Instant| now.saturating_duration_since(at) >= REST;
@@ -228,7 +236,11 @@ mod tests {
 
         slots[1].free(start);
         slots[0].free(start + Duration::from_millis(10));
-        assert_eq!(available(&slots, start + Duration::from_millis(999)), None);
+        assert_eq!(
+            available(&slots, start + REST - Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(next_rested(&slots), Some(start + REST));
         assert_eq!(available(&slots, start + REST), Some(1));
         assert_eq!(available(&slots, start + 2 * REST), Some(1));
         assert!(slots[2].holds(seat(2)) && !slots[1].holds(seat(1)));

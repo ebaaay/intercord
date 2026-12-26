@@ -56,6 +56,8 @@ struct Seat {
     bytes: Bucket,
     peer: Peer,
     slots: [Slot; SLOTS],
+    /// Speakers without a slot, because the free ones are resting.
+    waiting: Vec<SeatId>,
 }
 
 impl Seat {
@@ -68,6 +70,10 @@ impl Seat {
         if !self.peer.is_ready() {
             wake = wake.min(self.connect_by);
         }
+        if !self.waiting.is_empty() {
+            let rested = slots::next_rested(&self.slots);
+            wake = rested.map_or(wake, |at| wake.min(at));
+        }
         self.voice.wake().map_or(wake, |end| wake.min(end))
     }
 
@@ -78,6 +84,16 @@ impl Seat {
 
     fn slot_of(&self, speaker: SeatId) -> Option<usize> {
         self.slots.iter().position(|slot| slot.holds(speaker))
+    }
+
+    /// Give `speaker` a slot now, or as soon as one has rested.
+    fn place(&mut self, speaker: SeatId, now: Instant) -> Option<usize> {
+        let slot = slots::available(&self.slots, now);
+        match slot {
+            Some(slot) => self.slots[slot].give(speaker),
+            None => self.waiting.push(speaker),
+        }
+        slot
     }
 }
 
@@ -170,7 +186,7 @@ impl Engine {
             return Err(Refusal::Limit);
         }
 
-        // Nobody is admitted unheard.
+        // Every listener has a slot for every speaker, even if not at once.
         let publishes = binding.role == Role::Publish;
         let speakers: Vec<SeatId> = self
             .seats
@@ -180,10 +196,6 @@ impl Engine {
             .collect();
         if publishes && speakers.len() >= MAX_PUBLISHERS {
             return Err(Refusal::Limit);
-        }
-        let can_hear = |s: &Seat| slots::available(&s.slots, now.mono).is_some();
-        if publishes && !self.seats.iter().filter(in_room).all(can_hear) {
-            return Err(Refusal::Busy);
         }
 
         let plan = offer::check(&open.sdp, binding.role).ok_or(Refusal::Offer)?;
@@ -196,19 +208,15 @@ impl Engine {
             slots[slot].give(speaker);
             hears.push(Place {
                 seat_id: speaker.to_string(),
-                slot,
+                slot: Some(slot),
             });
         }
         let mut heard_by = Vec::new();
         for listener in &mut self.seats {
-            if publishes
-                && listener.is_in(community, &open.channel)
-                && let Some(slot) = slots::available(&listener.slots, now.mono)
-            {
-                listener.slots[slot].give(binding.seat_id);
+            if publishes && listener.is_in(community, &open.channel) {
                 heard_by.push(Place {
                     seat_id: listener.binding.seat_id.to_string(),
-                    slot,
+                    slot: listener.place(binding.seat_id, now.mono),
                 });
             }
         }
@@ -235,6 +243,7 @@ impl Engine {
             bytes: Bucket::new(BYTES_PER_SECOND, BYTES_PER_SECOND / 4, now.mono),
             peer,
             slots,
+            waiting: Vec::new(),
         });
         Ok(reply)
     }
@@ -397,6 +406,17 @@ impl Engine {
                     seat_id: seat_id.to_string(),
                 });
             }
+            while !seat.waiting.is_empty()
+                && let Some(slot) = slots::available(&seat.slots, now.mono)
+            {
+                let speaker = seat.waiting.remove(0);
+                seat.slots[slot].give(speaker);
+                self.events.push(Event::Slot {
+                    seat_id: seat_id.to_string(),
+                    speaker_id: speaker.to_string(),
+                    slot,
+                });
+            }
             if let Some(speaking) = seat.voice.change(now.mono) {
                 let seat_id = seat_id.to_string();
                 self.events.push(Event::Speaking { seat_id, speaking });
@@ -415,7 +435,11 @@ impl Engine {
         let seat = self.seats.remove(index);
         self.ended.end_seat(seat.binding.seat_id, now);
         seat.peer.close(&self.net, now.mono);
-        self.at_listeners(seat.binding.seat_id, |slot| slot.free(now.mono));
+        let gone = seat.binding.seat_id;
+        self.at_listeners(gone, |slot| slot.free(now.mono));
+        for listener in &mut self.seats {
+            listener.waiting.retain(|speaker| *speaker != gone);
+        }
     }
 
     /// Change the slot that `speaker` holds at every listener.
