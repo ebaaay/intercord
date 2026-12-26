@@ -66,5 +66,5 @@ The harness wraps `RTCPeerConnection` and `getUserMedia` before the page code lo
 - Levels are read from the received track, before the page's own playback. Checks for deafen and slots must also look at what is played.
 - After a restart the harness calls `join` again. It does not show that a client reconnects by itself.
 - The stubs speak the real signaling format through its decoder, but admit every member and offer. Nothing here tests grants, seats, expiry or limits. Room size, rate limits and message sizes belong to the tests of the gateway and the SFU.
-- coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check tries ten other addresses, not all of them.
+- coturn's peer rule covers an address, not a port. A client with a TURN password can reach any port of the SFU address, so the SFU must expose nothing else there. The relay check tries ten other addresses, not all of them. One of them, 169.254.169.254, is refused by coturn 4.19.2 itself, so no fault shows that this part of the check can fail.
 - There is no IPv6, no TURN over TLS, no packet loss, no public network and no real microphone.

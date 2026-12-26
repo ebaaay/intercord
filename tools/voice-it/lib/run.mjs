@@ -138,7 +138,7 @@ const checks = {
             const allowed = answers[turn.sfu.address];
             if (allowed.permission !== 0 || allowed.channel !== 0 || !allowed.echoed) fail(`relay to the SFU does not work: ${JSON.stringify(allowed)}`);
             const open = refused.filter(peer => answers[peer].permission !== 403 || answers[peer].channel !== 403 || answers[peer].echoed);
-            if (open.length) fail(`coturn did not refuse ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
+            if (open.length) fail(`coturn did not refuse client ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
         }));
         return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, a public address and 169.254.169.254. The SFU is relayed`;
     },
@@ -301,10 +301,11 @@ const proofs = () => [
         () => addCable(PLACES.b, turn.sfu), /b reached \S+ directly over udp and tcp/],
     [RELAY, "coturn also allows the clients", () => misconfigureRelay([
         "--denied-peer-ip=0.0.0.0-255.255.255.255", ...[turn.sfu, PLACES.a, PLACES.b].map(place => `--allowed-peer-ip=${place.address}`)
-    ]), /did not refuse . a relay to 10\.77\.1\.2, 10\.77\.2\.2:/],
+    ]), /did not refuse client . a relay to 10\.77\.1\.2, 10\.77\.2\.2:/],
     [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
         `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
-    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 1.1.1.1, 169.254.169.254:`)],
+        // coturn 4.19.2 always refuses 169.254.0.0/16, so no setting can open that one.
+    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 1.1.1.1:`)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
