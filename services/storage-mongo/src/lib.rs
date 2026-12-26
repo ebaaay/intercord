@@ -58,6 +58,8 @@ struct Snapshot<'a> {
     membership: Membership<'a>,
     persisted: bool,
     discord_id: Option<String>,
+    /// The timeout that applies to this member. A running one is left out while
+    /// the member is exempt as the owner or an administrator.
     timeout: Option<rows::TimeoutRecord>,
 }
 
@@ -504,7 +506,8 @@ impl<'a> Store<'a> {
             });
         }
 
-        // An active timeout for the target prevents a new transfer. Parse and
+        // An active timeout for the target prevents a new transfer, even while
+        // the target is exempt from it as an administrator. Parse and
         // check the authoritative row before consuming consent, so that a
         // denied attempt cannot spend it.
         if active_timeout(&target_timeout, DateTime::now().timestamp_millis()) {
@@ -694,6 +697,17 @@ impl<'a> Store<'a> {
                     {
                         return Err(Error::custom(StoreError::Corrupt));
                     }
+                    // As in Discord, a running timeout has no effect while the
+                    // member owns the community or is an administrator.
+                    let timeout = match membership {
+                        Membership::Active { generation, .. }
+                            if active_timeout(&timeout, DateTime::now().timestamp_millis())
+                                && self.exempt_from_timeouts(session, member.id, generation)? =>
+                        {
+                            None
+                        }
+                        _ => timeout,
+                    };
                     operation(
                         session,
                         Snapshot {

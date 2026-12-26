@@ -2709,7 +2709,8 @@ fn timeouts_survive_kick_and_rejoin() {
     allow_direct(true);
     assert_timed_out(&mut port, "invited", &thread, &attachment);
 
-    // Neither do new roles, even ADMINISTRATOR.
+    // An administrator is exempt while they hold the role, as in Discord. The
+    // timeout applies again as soon as they lose it.
     let config = port.send(json!({"op":"roles","session":hash("owner")}));
     let mut assignments = staff.to_vec();
     assignments.push(json!({"member":&target,"generation":5,"roleIds":["admin"]}));
@@ -2719,6 +2720,13 @@ fn timeouts_survive_kick_and_rejoin() {
         "channels":[{"id":"general","overwrites":[]}]
     }));
     assert_eq!(promoted["ok"], true, "promote: {promoted}");
+    assert_eq!(port.send(history("invited"))["ok"], true);
+    let demoted = port.send(json!({
+        "op":"replace_roles","session":hash("owner"),"revision":promoted["revision"],
+        "roles":&roles,"assignments":&staff,
+        "channels":[{"id":"general","overwrites":[]}]
+    }));
+    assert_eq!(demoted["ok"], true, "demote: {demoted}");
     assert_timed_out(&mut port, "invited", &thread, &attachment);
 
     // A new worker reads the same durable row, for old and new generations.

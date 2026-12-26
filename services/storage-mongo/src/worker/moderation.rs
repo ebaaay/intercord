@@ -11,7 +11,7 @@ use super::{
     Membership, MongoResult, Store, StoreError, WriteFailure, MAX_GENERATION, MAX_MEMBERS,
 };
 use crate::CompareMiss;
-use intercord_storage::roles;
+use intercord_storage::roles::{self, MemberAction, MemberDecision};
 use mongodb::bson::doc;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,9 +73,15 @@ impl Store<'_> {
 
         let (owner, owner_generation) = self.ownership_binding(session)?;
         let config = self.roles(session)?;
-        let owner = Some((owner.as_str(), owner_generation));
-        let moderator = Some((actor, actor_generation));
-        if target == actor || !roles::can_moderate(&config, moderator, owner) {
+        let owner = (owner.as_str(), owner_generation);
+        let decision = roles::decide_member_action(
+            &config,
+            MemberAction::TimeOut,
+            (actor, actor_generation),
+            (target, target_generation),
+            owner,
+        );
+        if decision == MemberDecision::Denied {
             return Ok(TimeoutOutcome::Denied);
         }
 
@@ -95,8 +101,8 @@ impl Store<'_> {
 
         // An exact committed request is idempotent and writes nothing. Any
         // reuse of the same scoped request ID with different intent conflicts.
-        // Check it before the hierarchy, as kicks do, so that a later role
-        // change cannot hide the result of a request that was accepted.
+        // This also answers for a target who is now protected, as kicks do,
+        // so a later role change cannot hide the result of an accepted request.
         let receipt_row = self.read(
             session,
             "audit",
@@ -116,6 +122,7 @@ impl Store<'_> {
             let active_generation = current.as_ref().is_some_and(|entry| {
                 entry.generation == target_generation
                     && DateTime::now().timestamp_millis() < entry.until
+                    && !roles::exempt_from_timeouts(&config, (target, target_generation), owner)
             });
             return Ok(TimeoutOutcome::Committed {
                 until: receipt.until,
@@ -125,10 +132,10 @@ impl Store<'_> {
             });
         }
 
-        // A new timeout and a change to a running one follow the same rank
-        // rule as a kick. The shared fence below serializes this check with
-        // role changes and ownership transfers.
-        if !roles::can_time_out(&config, moderator, (target, target_generation), owner) {
+        // A new timeout and a change to a running one follow the same rule.
+        // The shared fence below serializes this decision with role changes
+        // and ownership transfers.
+        if decision != MemberDecision::Allowed {
             return Ok(TimeoutOutcome::Denied);
         }
         let target_member = Member {
@@ -266,9 +273,14 @@ impl Store<'_> {
 
         let (owner, owner_generation) = self.ownership_binding(session)?;
         let config = self.roles(session)?;
-        let owner = Some((owner.as_str(), owner_generation));
-        let kicker = Some((actor, actor_generation));
-        if target == actor || !roles::can_kick_members(&config, kicker, owner) {
+        let decision = roles::decide_member_action(
+            &config,
+            MemberAction::Kick,
+            (actor, actor_generation),
+            (target, target_generation),
+            (&owner, owner_generation),
+        );
+        if decision == MemberDecision::Denied {
             return Ok(KickOutcome::Denied);
         }
 
@@ -295,7 +307,7 @@ impl Store<'_> {
             });
         }
 
-        if !roles::can_kick(&config, kicker, (target, target_generation), owner) {
+        if decision != MemberDecision::Allowed {
             return Ok(KickOutcome::Denied);
         }
         let member = Member {
@@ -343,13 +355,31 @@ impl Store<'_> {
         })
     }
 
+    /// Whether the owner's position or a current administrator role exempts
+    /// this active member from a timeout that is still running.
+    pub(crate) fn exempt_from_timeouts(
+        &self,
+        session: &mut ClientSession,
+        member: &str,
+        generation: i64,
+    ) -> MongoResult<bool> {
+        let (owner, owner_generation) = self.ownership_binding(session)?;
+        let config = self.roles(session)?;
+        Ok(roles::exempt_from_timeouts(
+            &config,
+            (member, generation),
+            (&owner, owner_generation),
+        ))
+    }
+
     /// Authoritative moderation observation for an exact-generation owner or
     /// moderator. Every scoped timeout row is parsed, including expired and
     /// older-generation rows. An unexpired timeout is returned under the
     /// member's current active generation, which is the one to change it for.
     /// The list is the same for every moderator. It includes members the actor
-    /// does not outrank, because hiding a running timeout would show that
-    /// member as free. The rank rule applies when the actor changes one.
+    /// cannot act on, because hiding a running timeout would show that member
+    /// as free. It also includes administrators, whose timeout applies again
+    /// if they lose the role before it expires.
     pub(super) fn observe_timeouts(
         &self,
         session: &mut ClientSession,

@@ -1,4 +1,4 @@
-//! Kicks and timeouts follow one rank rule, checked from current rows.
+//! Kicks and timeouts follow one rule, checked from current rows.
 use super::*;
 use mongodb::sync::Client;
 use std::time::Duration;
@@ -78,6 +78,7 @@ fn kicks_and_timeouts_require_a_higher_role() {
         &mut port,
         &[
             "owner", "staff", "peer", "mixed", "admin", "top", "badges", "helper", "plain",
+            "chief", "deputy",
         ],
     );
     assign(
@@ -92,6 +93,8 @@ fn kicks_and_timeouts_require_a_higher_role() {
             ("top", 1, &["top"]),
             ("badges", 1, &["helper", "top"]),
             ("helper", 1, &["helper"]),
+            ("chief", 1, &["staff", "top"]),
+            ("deputy", 1, &["helper", "admin"]),
         ],
     );
 
@@ -137,7 +140,6 @@ fn kicks_and_timeouts_require_a_higher_role() {
         ("mixed", "peer"),
         ("admin", "mixed"),
         ("owner", "top"),
-        ("owner", "admin"),
     ]
     .into_iter()
     .enumerate()
@@ -150,6 +152,92 @@ fn kicks_and_timeouts_require_a_higher_role() {
         let done = index as u64 + 1;
         assert_eq!(written(&db), (done, done, done));
     }
+
+    // Nobody can time out an administrator, whatever their rank. A kick
+    // follows the rank alone.
+    let before = written(&db);
+    for (index, (actor, target)) in [("chief", "admin"), ("owner", "deputy")]
+        .into_iter()
+        .enumerate()
+    {
+        let id = member(target);
+        for name in ["chief", "owner"] {
+            port.reject(apply_timeout(name, &id, 1, 60, &test_nonce()), "denied");
+        }
+        let kicked = port.send(kick(actor, &id, 1, &test_nonce()));
+        assert_eq!(kicked["ok"], true, "{actor} on {target}: {kicked}");
+        let kicks = before.2 + index as u64 + 1;
+        assert_eq!(written(&db), (before.0, before.1, kicks));
+    }
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_running_timeout_has_no_effect_on_an_administrator() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let mut second = Port::start(&fixture);
+    join(&mut port, &["owner", "staff", "target"]);
+    let target = member("target");
+    assert_eq!(
+        second.send(proof(&target, "target-2", None))["active"],
+        true
+    );
+    let staff: (&str, i64, &[&str]) = ("staff", 1, &["staff", "top"]);
+    assign(&mut port, "owner", &[staff]);
+    let request = test_nonce();
+    let applied = port.send(apply_timeout("staff", &target, 1, 600, &request));
+    assert_eq!(applied["ok"], true, "{applied}");
+    second.reject(history("target-2"), "unauthorized");
+    port.reject(proof(&target, "too-early", None), "denied");
+
+    // The role frees them at once, on an old session and on a new one.
+    assign(&mut port, "owner", &[staff, ("target", 1, &["admin"])]);
+    let mut message = post("target-2", "allowed as an administrator");
+    message["nonce"] = json!(test_nonce());
+    assert_eq!(second.send(message)["ok"], true);
+    assert_eq!(port.send(proof(&target, "target-3", None))["active"], true);
+
+    // The timeout keeps running and stays listed. Nobody can change or end it
+    // now. A retry of the original returns its receipt and ends no session.
+    let listed = json!([{"member": &target, "generation": 1,
+        "until": applied["until"], "revision": 0}]);
+    for actor in ["owner", "staff"] {
+        assert_eq!(port.send(observe_timeouts(actor))["timeouts"], listed);
+        for seconds in [1, 900] {
+            port.reject(
+                apply_timeout(actor, &target, 1, seconds, &test_nonce()),
+                "denied",
+            );
+        }
+    }
+    let mut retried = applied.clone();
+    retried["retry"] = json!(true);
+    assert_eq!(
+        port.send(apply_timeout("staff", &target, 1, 600, &request)),
+        retried
+    );
+    assert_eq!(port.send(history("target-3"))["ok"], true);
+
+    // Ownership does not go to someone with a running timeout.
+    let consent =
+        port.send(json!({"op":"consent_ownership","session":hash("target-3"),"revision":0}));
+    assert_eq!(consent["ok"], true, "{consent}");
+    port.reject(
+        json!({"op":"transfer_ownership","session":hash("owner"),
+            "target":&target,"target_generation":1,"revision":0}),
+        "denied",
+    );
+
+    // Without the role it applies again until it expires or is ended.
+    assign(&mut port, "owner", &[staff, ("target", 1, &["senior"])]);
+    port.reject(history("target-3"), "unauthorized");
+    second.reject(history("target-2"), "unauthorized");
+    port.reject(proof(&target, "too-late", None), "denied");
+    let ended = port.send(apply_timeout("staff", &target, 1, 1, &test_nonce()));
+    assert_eq!(ended["revision"], 1, "{ended}");
+    std::thread::sleep(Duration::from_millis(1_300));
+    assert_eq!(port.send(proof(&target, "target-4", None))["active"], true);
 }
 
 #[test]
@@ -261,11 +349,16 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
     let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
     let client = Client::with_uri_str(uri).checked();
     let raw = client.database("intercord");
-    for action in ["timeout", "kick"] {
+    for (action, staff_roles, promotion) in [
+        ("timeout", &["staff"][..], "top"),
+        ("kick", &["staff"][..], "top"),
+        // Rank still allows this one, but the target became an administrator.
+        ("timeout", &["staff", "top"][..], "admin"),
+    ] {
         assign(
             &mut port,
             "owner",
-            &[("staff", 1, &["staff"]), ("target", 1, &["helper"])],
+            &[("staff", 1, staff_roles), ("target", 1, &["helper"])],
         );
         let mut session = client.start_session().run().checked();
         session.start_transaction().run().checked();
@@ -278,7 +371,7 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
             .collection::<Document>("role_config")
             .update_one(
                 doc! {"_id": key(), "assignments.member": &target},
-                doc! {"$set": {"assignments.$.roleIds": ["top"]}, "$inc": {"revision": 1_i64}},
+                doc! {"$set": {"assignments.$.roleIds": [promotion]}, "$inc": {"revision": 1_i64}},
             )
             .session(&mut session)
             .run()
@@ -300,7 +393,7 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
         assert_eq!(
             reply,
             json!({"ok": false, "error": "denied"}),
-            "{action} used the roles from before the change"
+            "{action} used the roles from before {promotion}"
         );
     }
     assert_eq!(written(&db), (0, 0, 0));
