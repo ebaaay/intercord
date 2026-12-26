@@ -108,6 +108,8 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
         type, key: props?.key, props: { ...props, ...items.length && { children: items } }
     });
 
+    const cloneElement = (element, props) => ({ ...element, props: { ...element.props, ...props } });
+
     return {
         text, all,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
@@ -134,7 +136,10 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 classes: (...names) => names.filter(Boolean).join(" "), ReactDOM: { createPortal: node => node }, Tooltip: empty,
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
-                GuildSidebar: empty, MemberList: empty, React: { createElement, Fragment: children }, ...overrides
+                GuildSidebar: empty, MemberList: empty,
+                useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }),
+                RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, rows[0]),
+                RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }), React: { createElement, cloneElement, Fragment: children }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
