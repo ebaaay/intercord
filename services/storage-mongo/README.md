@@ -281,6 +281,39 @@ The command also makes the checks of `--verify` on what it saves, except that it
 
 On a virtual machine with three cores, 1 million messages took 18 seconds, 734 MB of disk space and 250 MB of memory. While a backup of 800,000 messages ran, reading and signing in took about 10 percent longer than before, and one request waited 1.6 seconds.
 
+## Restore a community
+
+`intercord-mongo --restore` puts a backup into a database that has nothing of this community. Use the same version of Intercord as the backup or a newer one.
+
+1. Turn off the old host for good. Two running copies would drift apart.
+2. Start MongoDB on the new host as a replica set named `intercord`, and create the `intercord_app` user with the `readWrite` role.
+3. Set the worker's variables. `INTERCORD_ORIGIN` and `INTERCORD_COMMUNITY_ID` must be those of the backup; `--check-backup` names them. The attachment directory must be empty and have mode 0700.
+4. Restore and check:
+
+```sh
+intercord-mongo --check-backup <backup>
+intercord-mongo --restore <backup>
+intercord-mongo --check
+```
+
+It first checks the whole backup, then writes, and at the end verifies the community as `--verify` does. The exit codes are 0 for a sound community, 1 for one that was restored with problems, and 2 when nothing usable was restored.
+
+It refuses a backup that is damaged, incomplete, from another community or from a newer version, and a database or directory that already has anything of this community. Other communities in the same database stay as they are. If the community already had problems when the backup was made, it restores only with `--accept-problems`.
+
+Until the last write, neither the worker nor any other command accepts the community. If a restore is interrupted, run it again. It removes what the first run left and starts over.
+
+**What does not come back:**
+
+- Everything after the time of the backup. That includes kicks, bans, timeouts and role changes, so repeat them before you let members in. Timeouts from before still end at their original time.
+- Sessions, which are never stored. Everyone signs in again. Nobody has to join again.
+- Unused invites and pending ownership consents, because they may have been used or taken away since. Invites come back as revoked.
+- The owner invite of a community that nobody has joined yet. The community stays closed until you run `--owner-invite`.
+
+**Keys, which are not in the backup:**
+
+- The ID service needs its old `member-key`. With another one every member gets a new host-local ID, and nobody can return.
+- The gateway may get a new admission key. The voice server then needs the public key that belongs to it.
+
 ## Running the private port
 
 Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index and the forum write-limit index on `audit` were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
@@ -445,7 +478,7 @@ Members create, list and revoke invites through the gateway:
 - **Roles.** An invite keeps working when its creator loses the permission. Revoke it if it should not.
 - **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked. `remaining` must be an `Int32` and `expires` a `Long`. `mongosh` writes other numbers by default, and such a row admits nobody and is not listed. The same goes for an invite that a member made, if someone raises its `remaining` above `maxUses`: the list and a join accept the same rows.
 - **Rollback.** An older worker does not end a member's invites when it kicks them, and cannot read the invites that members made.
-- **Backups.** A restored backup brings back invites that were revoked or used up since. Revoke all of them after a restore.
+- **Backups.** Some invites in a backup were revoked or used up since. So [`--restore`](#restore-a-community) brings all of them back as revoked, and members make new ones.
 
 Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
 

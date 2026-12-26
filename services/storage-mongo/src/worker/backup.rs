@@ -5,7 +5,7 @@
 //! follow: each was durable before its row, and none ever changes, so a later
 //! copy cannot miss one. A backup gets its name only once it is complete and on
 //! disk. Nothing is ever written over.
-mod files;
+pub(super) mod files;
 pub(super) mod manifest;
 
 use super::{
@@ -20,7 +20,7 @@ use crate::Store;
 use files::{Saved, Target};
 use intercord_storage::admission::Scope;
 use manifest::{Contents, Manifest, StoredFile, FORMAT};
-use mongodb::bson::{doc, DateTime};
+use mongodb::bson::{doc, DateTime, RawDocument};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
@@ -47,6 +47,14 @@ pub(super) enum Stop {
     NotABackup(&'static str),
     Newer,
     Read(io::ErrorKind),
+    /// The settings name another community than the backup.
+    OtherCommunity,
+    /// A file in the backup is not what the manifest says.
+    DamagedBackup,
+    /// The backup is intact, but the community in it had problems.
+    Problems,
+    /// A restore began and did not end.
+    Unfinished(Box<Stop>),
 }
 
 impl fmt::Display for Stop {
@@ -55,7 +63,7 @@ impl fmt::Display for Stop {
             Self::Refused(refusal) => refusal.fmt(out),
             Self::Usage(usage) => write!(out, "Usage: intercord-mongo {usage}"),
             Self::Target(problem) => write!(out, "The directory for backups {problem}."),
-            Self::Busy => write!(out, "Another backup of this community is running."),
+            Self::Busy => write!(out, "The same command is already running."),
             Self::Write(kind) => write!(out, "The backup could not be written: {kind}."),
             Self::NotABackup(problem) => write!(out, "This is not a complete backup: {problem}."),
             Self::Newer => write!(
@@ -63,6 +71,22 @@ impl fmt::Display for Stop {
                 "This backup was made by a newer version of Intercord. Use that version."
             ),
             Self::Read(kind) => write!(out, "The backup could not be read: {kind}."),
+            Self::OtherCommunity => write!(
+                out,
+                "This backup belongs to another community or origin. INTERCORD_ORIGIN and \
+                 INTERCORD_COMMUNITY_ID must be the ones that --check-backup names."
+            ),
+            Self::DamagedBackup => write!(out, "This backup is damaged. Use another one."),
+            Self::Problems => write!(
+                out,
+                "The community already had these problems when the backup was made. Use an older \
+                 backup, or restore this one with --accept-problems."
+            ),
+            Self::Unfinished(cause) => write!(
+                out,
+                "{cause}\nThe restore did not finish. Nobody can use what is there. Run the \
+                 command again: it removes that and starts over."
+            ),
         }
     }
 }
@@ -173,7 +197,7 @@ fn one_path(
     }
 }
 
-fn answer(result: Result<Verdict, Stop>, end: &str, mut errors: impl Write) -> Verdict {
+pub(super) fn answer(result: Result<Verdict, Stop>, end: &str, mut errors: impl Write) -> Verdict {
     result.unwrap_or_else(|stop| {
         let _ = writeln!(errors, "{stop}\n{end}");
         Verdict::Unchecked
@@ -221,7 +245,7 @@ pub fn run_check_backup(
 ) -> Verdict {
     let run = || {
         let backup = Saved::open(&one_path(args, "--check-backup <backup>")?)?;
-        let survey = backup.survey(|_, _| Ok(()))?;
+        let (survey, _) = backup.survey(|_, _| Ok(()))?;
         let manifest = &backup.manifest;
         writeln!(
             output,
@@ -255,11 +279,13 @@ impl Saved {
 
     /// Check every file against the manifest, and the community as `--verify`
     /// does. `keep` gets each row, also of a file that turns out to be damaged.
+    /// Also says whether the backup is intact, whatever the community was like.
     pub(super) fn survey(
         &self,
-        mut keep: impl FnMut(&'static Collection, &mongodb::bson::RawDocument) -> Result<(), Stop>,
-    ) -> Result<Survey<'_>, Stop> {
+        mut keep: impl FnMut(&'static Collection, &RawDocument) -> Result<(), Stop>,
+    ) -> Result<(Survey<'_>, bool), Stop> {
         const DAMAGED: &str = "the file in the backup is damaged";
+        let mut damaged = false;
         let mut survey = Survey::new(self.layout());
         for entry in &self.manifest.contents.collections {
             let collection = collections()
@@ -271,12 +297,18 @@ impl Saved {
                 keep(collection, row)
             })?;
             if !intact {
+                damaged = true;
                 survey.problem(collection.name, DAMAGED);
             }
         }
         survey.compare();
-        survey.read_files(|digest, size| Ok::<_, Stop>(self.file(digest, size)))?;
+        survey.read_files(|digest, size| {
+            let bytes = self.file(digest, size);
+            damaged |= bytes.is_err() && self.lists(digest);
+            Ok::<_, Stop>(bytes)
+        })?;
         for _ in 0..self.unlisted()? {
+            damaged = true;
             survey.problem("manifest", "files that it does not list, or lists in vain");
         }
         survey.compare_older(&self.manifest.older);
@@ -284,6 +316,11 @@ impl Saved {
         if survey.sound() && !self.manifest.sound {
             survey.problem("manifest", "problems that only an earlier backup shows");
         }
-        Ok(survey)
+        Ok((survey, !damaged))
+    }
+
+    fn lists(&self, digest: &str) -> bool {
+        let files = &self.manifest.contents.attachments;
+        files.iter().any(|file| file.sha256 == digest)
     }
 }

@@ -10,8 +10,9 @@ pub const CONTENT: &str = "a private message";
 /// The least that `--verify` needs.
 pub const RIGHTS: &[&str] = &["find", "listCollections", "listIndexes"];
 
-fn member(letter: char) -> String {
-    format!("m_{}", letter.to_string().repeat(43))
+/// The gateway takes only IDs that encode 32 bytes, so the last letter is fixed.
+pub fn member(letter: char) -> String {
+    format!("m_{}A", letter.to_string().repeat(42))
 }
 
 /// A community with a row in every collection, and with each way to change one.

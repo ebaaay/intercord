@@ -1,5 +1,6 @@
-// Run only under owner_invite.rs, in its private fixture directory. Signs its
-// own identity proofs and speaks to the real gateway as its TLS proxy would.
+// Run only under owner_invite.rs and restore.rs, in their private fixture
+// directory. Signs its own identity proofs and speaks to the real gateway as its
+// TLS proxy would.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { once } from "node:events";
@@ -78,6 +79,31 @@ const phases = {
         const page = await call("GET", messages, undefined, body.credential);
         assert.equal(page.body.at(-1).content, "First post");
         assert.equal((await call("GET", community + "/roles", undefined, body.credential)).status, 200);
+    },
+    // A community from a backup, on a host with new gateway keys.
+    async restored(...people) {
+        const [bob, cara, dan] = people.map(person => {
+            const [member, discord] = person.split(":");
+            return { member, discord };
+        });
+        const { status, body } = await signIn(cara, "resume");
+        assert.equal(status, 200);
+        const own = body.credential;
+        const page = await call("GET", messages + "?limit=50&attachments=1", undefined, own);
+        assert.equal(page.status, 200);
+        assert.equal(page.body.messages.length, 3);
+        assert.ok(page.body.messages.some(message => message.content === "a private message"));
+        const [file] = page.body.messages.flatMap(message => message.attachments ?? []);
+        const read = await call("GET", community + "/attachments/" + file.id, undefined, own);
+        assert.equal(read.status, 200);
+        assert.equal((await call("GET", community + "/ownership", undefined, own)).body.owner, bob.member);
+        const post = { content: "Back again", nonce: "back-again" };
+        assert.ok((await call("POST", messages, post, own)).status < 300);
+        assert.equal((await call("GET", messages, undefined, own)).body.at(-1).content, "Back again");
+        // Not without signing in, and not for someone who was kicked.
+        assert.equal((await call("GET", messages)).status, 401);
+        assert.equal((await signIn(dan, "resume")).status, 403);
+        assert.equal((await signIn(dan, "join")).body.revision, 2);
     }
 };
 
@@ -88,11 +114,11 @@ async function run() {
     process.stdout.write("keys\n");
     for await (const line of createInterface({ input: process.stdin })) {
         if (line === "stop") return;
-        const [phase, bound, invite] = line.split(" ");
+        const [phase, bound, ...rest] = line.split(" ");
         port = Number(bound);
         // The gateway answers 503 until its worker is connected.
         while ((await call("GET", "/health")).status === 503) await new Promise(done => setTimeout(done, 100));
-        await phases[phase](invite);
+        await phases[phase](...rest);
         process.stdout.write(phase + "\n");
     }
 }

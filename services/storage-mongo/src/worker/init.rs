@@ -36,6 +36,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
        intercord-mongo --verify
        intercord-mongo --backup <directory>
        intercord-mongo --check-backup <backup>
+       intercord-mongo --restore [--accept-problems] <backup>
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
@@ -89,6 +90,8 @@ pub(super) enum Refusal {
     TooSlow(u64),
     /// The result could not be printed.
     NoOutput,
+    /// The attachment directory could not be read or emptied.
+    Files,
 }
 
 impl fmt::Display for Refusal {
@@ -181,6 +184,10 @@ impl fmt::Display for Refusal {
                  lasts until it restarts. To keep it, add it to setParameter in mongod.conf."
             ),
             Self::NoOutput => write!(out, "The result could not be printed."),
+            Self::Files => write!(
+                out,
+                "The files in INTERCORD_ATTACHMENT_OBJECT_DIR could not be read or removed."
+            ),
         }
     }
 }
@@ -191,6 +198,13 @@ impl From<Problem> for Refusal {
             Problem::Setting(name) => Self::Config(name),
             Problem::NoSocket(path) => Self::NoSocket(path),
         }
+    }
+}
+
+/// Only the attachment directory is used without a database.
+impl From<std::io::Error> for Refusal {
+    fn from(_: std::io::Error) -> Self {
+        Self::Files
     }
 }
 
@@ -380,6 +394,15 @@ pub(super) fn owned_by(scope: Scope) -> Document {
 
 impl Store<'_> {
     fn create_community(&self, community: &Community, invite: OwnerInvite) -> Result<(), Refusal> {
+        self.prepare(true)?;
+        self.insert_first(&community.rows(self.scope, invite))?;
+        self.ready().map_err(|_| Refusal::Unchecked)?;
+        Ok(())
+    }
+
+    /// Create the collections and indexes that are missing, unless existing ones
+    /// cannot be used or, if it has to be `vacant`, this community has a row.
+    pub(super) fn prepare(&self, vacant: bool) -> Result<(), Refusal> {
         self.check_primary()?;
         // Look at everything first, so that a refusal changes nothing.
         let mut existing = HashMap::new();
@@ -411,7 +434,7 @@ impl Store<'_> {
             steps.push((collection, create, indexes));
         }
         let mut session = self.client.start_session().run()?;
-        for collection in collections() {
+        for collection in collections().into_iter().filter(|_| vacant) {
             self.check_vacant(&mut session, collection)?;
         }
 
@@ -427,7 +450,13 @@ impl Store<'_> {
         if let Some(name) = self.unfit()? {
             return Err(Refusal::Unfit(name, WRONG_INDEX));
         }
+        Ok(())
+    }
 
+    /// Insert the first rows of this community in one transaction, unless it
+    /// has a row by now.
+    pub(super) fn insert_first(&self, rows: &[(&'static str, Document)]) -> Result<(), Refusal> {
+        let mut session = self.client.start_session().run()?;
         session
             .start_transaction()
             .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
@@ -438,7 +467,7 @@ impl Store<'_> {
                 for collection in collections() {
                     self.check_vacant(session, collection)?;
                 }
-                for (name, row) in community.rows(self.scope, invite) {
+                for (name, row) in rows {
                     self.db
                         .collection::<Document>(name)
                         .insert_one(row)
@@ -451,7 +480,6 @@ impl Store<'_> {
                 }
                 Ok(())
             })?;
-        self.ready().map_err(|_| Refusal::Unchecked)?;
         Ok(())
     }
 

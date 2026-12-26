@@ -273,11 +273,11 @@ fn read_file(path: &Path, digest: &str, size: usize) -> io::Result<Vec<u8>> {
 /// A complete backup, to be read.
 pub(in crate::worker) struct Saved {
     root: PathBuf,
-    pub(super) manifest: Manifest,
+    pub(in crate::worker) manifest: Manifest,
 }
 
 impl Saved {
-    pub(super) fn open(root: &Path) -> Result<Self, Stop> {
+    pub(in crate::worker) fn open(root: &Path) -> Result<Self, Stop> {
         const ABSENT: Stop = Stop::NotABackup("it has no manifest");
         let read = |name| {
             let file = File::open(root.join(name)).map_err(|error| match error.kind() {
@@ -303,7 +303,7 @@ impl Saved {
 
     /// Hand over the rows of one collection. Returns whether the file is what
     /// the manifest says.
-    pub(super) fn rows(
+    pub(in crate::worker) fn rows(
         &self,
         entry: &Rows,
         mut row: impl FnMut(&RawDocument) -> Result<(), Stop>,
@@ -328,13 +328,13 @@ impl Saved {
         Ok((rows, bytes, &sha256) == (entry.rows, entry.bytes, &entry.sha256))
     }
 
-    pub(super) fn file(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
+    pub(in crate::worker) fn file(&self, digest: &str, size: usize) -> io::Result<Vec<u8>> {
         read_file(&self.root.join("files").join(digest), digest, size)
     }
 
     /// Files that the manifest does not name, and named ones that are missing
     /// or have another size. The content of the others is checked elsewhere.
-    pub(super) fn unlisted(&self) -> Result<u64, Stop> {
+    pub(in crate::worker) fn unlisted(&self) -> Result<u64, Stop> {
         let contents = &self.manifest.contents;
         let rows = contents.collections.iter();
         let rows = rows.map(|entry| (format!("rows/{}.bson", entry.name), entry.bytes));
@@ -363,7 +363,7 @@ impl Saved {
     }
 
     /// Whether other users of this machine can read the backup.
-    pub(super) fn exposed(&self) -> bool {
+    pub(in crate::worker) fn exposed(&self) -> bool {
         fs::symlink_metadata(&self.root).is_ok_and(|meta| !private_directory(&meta))
             || fs::symlink_metadata(self.root.join(MANIFEST)).is_ok_and(|meta| !private_file(&meta))
     }

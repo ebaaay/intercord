@@ -86,6 +86,7 @@ impl Port {
         self.send_bytes(&body)
     }
 
+    #[track_caller]
     pub fn reject(&mut self, request: Value, expected: &str) {
         if expected == "rate_limited" {
             self.limited(request);

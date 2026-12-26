@@ -111,6 +111,14 @@ pub(super) fn connect() -> Result<Client, Problem> {
     }
 }
 
+/// Hold off other commands that take this lock with the same settings, until
+/// the file is closed. `None` if one is running.
+pub(super) fn lock() -> Option<fs::File> {
+    let file = fs::File::open(env::var_os("INTERCORD_MONGO_URI_FILE")?).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 fn read_uri() -> Option<Zeroizing<String>> {
     let file = env::var_os("INTERCORD_MONGO_URI_FILE")?;
     if !Path::new(&file).is_absolute() {

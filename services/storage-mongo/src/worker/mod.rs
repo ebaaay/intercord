@@ -25,6 +25,7 @@ mod moderation;
 mod moderation_commands;
 mod owner_invite;
 mod ownership;
+mod restore;
 mod roles_ops;
 pub mod schema;
 mod session;
@@ -38,6 +39,7 @@ pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::{explain_usage, run_init};
 pub use owner_invite::run_owner_invite;
+pub use restore::run_restore;
 pub use verify::{run_verify, Verdict};
 
 use super::{changed, rows, Layout, Store, StoreError};

@@ -36,7 +36,10 @@ impl Store<'_> {
     /// Read the whole community at one moment and compare its rows. The files
     /// come last. They never change once a row names them, so they need no
     /// snapshot, and reading them does not use up its time.
-    fn verify(&self, objects: Option<&AttachmentObjects>) -> Result<Survey<'_>, Refusal> {
+    pub(super) fn verify(
+        &self,
+        objects: Option<&AttachmentObjects>,
+    ) -> Result<Survey<'_>, Refusal> {
         let mut survey = self.survey(&mut self.snapshot()?, |_, _| Ok(()))?;
         let Some(objects) = objects else {
             survey.skip_files();

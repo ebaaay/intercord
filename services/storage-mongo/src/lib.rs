@@ -8,7 +8,7 @@ mod worker;
 
 pub use worker::{
     commands, explain_usage, run_backup, run_check_backup, run_init, run_owner_invite, run_port,
-    run_verify, schema, Access, Command, Verdict,
+    run_restore, run_verify, schema, Access, Command, Verdict,
 };
 
 use attempt::Attempt;

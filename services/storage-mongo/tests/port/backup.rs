@@ -1,6 +1,6 @@
 //! `intercord-mongo --backup` and `--check-backup` against a real server.
 use super::{
-    verify::{populate, CONTENT, RIGHTS},
+    verify::{member, populate, CONTENT, RIGHTS},
     *,
 };
 use intercord_storage_mongo::schema::collections;
@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn target(fixture: &Fixture) -> PathBuf {
+pub fn target(fixture: &Fixture) -> PathBuf {
     let path = fixture.dir.join("backups");
     if !path.exists() {
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
@@ -24,25 +24,25 @@ fn target(fixture: &Fixture) -> PathBuf {
     path
 }
 
-fn back_up(fixture: &Fixture, target: &Path) -> Output {
+pub fn back_up(fixture: &Fixture, target: &Path) -> Output {
     let mut cmd = command(fixture);
     cmd.arg("--backup").arg(target).output().unwrap()
 }
 
 /// Without the worker's settings, as on another machine.
-fn check_backup(path: &Path) -> Output {
+pub fn check_backup(path: &Path) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
     cmd.env_clear().arg("--check-backup").arg(path);
     cmd.output().unwrap()
 }
 
-fn said(output: &Output) -> String {
+pub fn said(output: &Output) -> String {
     let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
     text(&output.stdout) + &text(&output.stderr)
 }
 
 /// The complete backups, oldest first.
-fn backups(target: &Path) -> Vec<PathBuf> {
+pub fn backups(target: &Path) -> Vec<PathBuf> {
     let mut found: Vec<_> = fs::read_dir(target)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -56,7 +56,7 @@ fn backups(target: &Path) -> Vec<PathBuf> {
 }
 
 #[track_caller]
-fn saved(fixture: &Fixture) -> PathBuf {
+pub fn saved(fixture: &Fixture) -> PathBuf {
     let target = target(fixture);
     // Names have seconds.
     thread::sleep(Duration::from_millis(1050));
@@ -90,7 +90,7 @@ fn none(target: &Path, output: Output, reason: &str) {
 }
 
 /// Every file below a directory.
-fn files(path: &Path) -> Vec<PathBuf> {
+pub fn files(path: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(path).unwrap() {
         let path = entry.unwrap().path();
@@ -104,7 +104,7 @@ fn files(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn copy(from: &Path, to: &Path) {
+pub fn copy(from: &Path, to: &Path) {
     let status = Command::new("cp").arg("-a").arg(from).arg(to).status();
     assert!(status.unwrap().success());
 }
@@ -229,7 +229,7 @@ fn a_community_in_use_can_be_saved() {
                 let seed = test_nonce();
                 let thread = forum_post("bob", "help", &seed, "New", &["bug"], CONTENT);
                 port.send(thread);
-                let eve = format!("m_{}", "e".repeat(43));
+                let eve = member('e');
                 assert_eq!(port.send(proof(&eve, &seed, Some(generation)))["ok"], true);
                 port.send(json!({"op":"leave","session":hash(&seed)}));
                 generation += 2;
@@ -305,7 +305,7 @@ fn stops_without_leaving_half_a_backup() {
     none(
         &target,
         back_up(&fixture, &target),
-        "Another backup of this community is running.",
+        "The same command is already running.",
     );
     drop(lock);
 

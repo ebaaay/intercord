@@ -1,4 +1,4 @@
-use intercord_storage_mongo::{run_backup, run_check_backup, run_verify, Verdict};
+use intercord_storage_mongo::{run_backup, run_check_backup, run_restore, run_verify, Verdict};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -23,6 +23,9 @@ fn main() -> ExitCode {
         }
         Some(flag) if flag == "--check-backup" => {
             return ExitCode::from(run_check_backup(args, out(), errors()) as u8)
+        }
+        Some(flag) if flag == "--restore" => {
+            return ExitCode::from(run_restore(args, out(), errors()) as u8)
         }
         flag => {
             let check = match (flag, args.next()) {

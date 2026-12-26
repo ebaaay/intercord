@@ -47,6 +47,17 @@ impl AttachmentObjects {
         Ok(false)
     }
 
+    /// Remove every file of this community.
+    pub(super) fn clear(&self) -> io::Result<()> {
+        for file in fs::read_dir(&self.root)? {
+            let file = file?;
+            if file.file_name().to_string_lossy().starts_with(&self.scope) {
+                fs::remove_file(file.path())?;
+            }
+        }
+        self.directory.sync_all()
+    }
+
     /// How many files of this community are not among `known` digests. An
     /// upload that failed after its file was written leaves one.
     pub(super) fn strays(&self, known: impl Fn(&str) -> bool) -> io::Result<u64> {
