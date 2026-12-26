@@ -57,6 +57,8 @@ jobs=${VOICE_IT_JOBS:-$(nproc)}
 (
     cd "$work/src/coturn"
     export TURN_NO_PROMETHEUS=1 TURN_NO_SYSTEMD=1 TURN_NO_SQLITE=1 TURN_NO_PQ=1 TURN_NO_MYSQL=1 TURN_NO_MONGO=1 TURN_NO_HIREDIS=1
+    # Without pkg-config, configure tests the libraries themselves. The host may not have it, and must not steer the build.
+    export PKGCONFIG=false
     export EVENT_CFLAGS="-I$work/libevent/include"
     export EVENT_LIBS="-L$work/libevent/lib -levent_openssl -levent_pthreads -levent_extra -levent_core -levent"
     CFLAGS=${ssl_cflags:-} LDFLAGS=${ssl_ldflags:-} ./configure --prefix="$work/coturn" >"$work/coturn.log" 2>&1 &&
