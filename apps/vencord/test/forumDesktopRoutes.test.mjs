@@ -433,3 +433,16 @@ test("a denied forum write keeps the session; only a 401 ends it", async t => {
     await assert.rejects(reply(), /Member access revoked/);
     assert.deepEqual(await native.status(event, aliceVisit), { state: "disconnected" });
 });
+
+test("a cursor the host no longer accepts comes back as expired and keeps the session", async t => {
+    let status = 400;
+    const { state, event } = await signedIn(t, { forum: true, forumPage: () => [status, { error: "Bad Request" }] });
+    const cursor = "ftc1.AAAAAAAAADM." + "A".repeat(43);
+    const read = token => native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit, token);
+    assert.equal(await read(cursor), "expired");
+    assert.equal(state.requests.at(-1).path, base + "/threads/thread-1?limit=50&cursor=" + cursor);
+    await assert.rejects(read(), /Forum request failed/);
+    status = 503;
+    await assert.rejects(read(cursor), /Forum request failed/);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});

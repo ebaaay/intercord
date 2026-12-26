@@ -3,7 +3,7 @@ use super::{
     moderation_commands, ownership, roles_ops, session, voice, Failure,
 };
 use serde::{de::Error as _, Deserialize, Deserializer};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::io::{self, Read, Write};
 
 const MAX_FRAME: usize = 12 * 1024 * 1024;
@@ -71,6 +71,8 @@ pub(super) enum Command {
     ForumList(forum_commands::ForumList),
     #[serde(rename = "forum_thread")]
     ForumThread(forum_commands::ForumThread),
+    #[serde(rename = "forum_thread_page")]
+    ForumThreadPage(forum_commands::ForumThreadPage),
     #[serde(rename = "forum_reply")]
     ForumReply(forum_commands::ForumReply),
     #[serde(rename = "forum_update")]
@@ -98,7 +100,7 @@ pub(super) fn serve(
         let result = serde_json::from_slice::<Command>(&body)
             .map_err(|_| Failure::Invalid)
             .and_then(&mut dispatch)
-            .unwrap_or_else(|error| json!({"ok":false, "error":error}));
+            .unwrap_or_else(Failure::reply);
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_FRAME {
             return Err(io::ErrorKind::InvalidData.into());
@@ -124,6 +126,7 @@ mod tests {
         session::{Join, Resume},
     };
     use intercord_storage::admission::Method;
+    use serde_json::json;
 
     #[test]
     fn rejects_malformed_or_ambiguous_commands() {

@@ -30,7 +30,7 @@ pub(super) struct HistoryPage {
     pub before: Option<i64>,
 }
 
-fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+pub(super) fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
     let before = i64::deserialize(input)?;
     if before > 0 {
         Ok(Some(before))

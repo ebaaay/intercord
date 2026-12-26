@@ -52,13 +52,27 @@ enum Failure {
     NotFound,
     Unauthorized,
     Conflict,
-    RateLimited,
+    /// Has more to say than its name. See `Failure::reply`.
+    #[serde(skip)]
+    RateLimited(chat::RateLimit),
     Invalid,
     Unavailable,
     Unknown,
 }
 
 type Reply = Result<Value, Failure>;
+
+impl Failure {
+    fn reply(self) -> Value {
+        match self {
+            Self::RateLimited(limit) => json!({
+                "ok": false, "error": "rate_limited",
+                "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
+            }),
+            error => json!({"ok": false, "error": error}),
+        }
+    }
+}
 
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
@@ -182,6 +196,7 @@ impl Worker<'_> {
             Command::ForumPost(cmd) => self.forum_post(cmd),
             Command::ForumList(cmd) => self.forum_list(cmd),
             Command::ForumThread(cmd) => self.forum_thread(cmd),
+            Command::ForumThreadPage(cmd) => self.forum_thread_page(cmd),
             Command::ForumReply(cmd) => self.forum_reply(cmd),
             Command::ForumUpdate(cmd) => self.forum_update(cmd),
         }
@@ -192,6 +207,7 @@ impl Worker<'_> {
         Ok(json!({"ok":true, "origin":self.store.scope.origin,
                     "communityId":self.store.scope.community_id, "direct":direct,
                     "historyPagination":1, "messageAttachments":1,
+                    "forumPagination":1,
                     "attachmentLimits":{"version":1,
                         "maxFileBytes": self.attachment_limits.max_file_bytes,
                         "maxFilesPerMessage": self.attachment_limits.max_files_per_message}}))

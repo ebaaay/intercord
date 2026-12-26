@@ -1,3 +1,4 @@
+import { parseSequenceCursor } from "./sequenceCursor";
 import { identifier, record } from "./validation";
 
 export interface ForumTag {
@@ -49,6 +50,14 @@ export interface ForumPage {
 export interface ForumThreadDetail {
     thread: ForumThread;
     messages: ForumMessage[];
+}
+
+// The starter comes with every page. `messages` are replies, oldest first.
+export interface ForumThreadPage {
+    thread: ForumThread;
+    starter: ForumMessage;
+    messages: ForumMessage[];
+    nextCursor: string | null;
 }
 
 export interface ForumListOptions {
@@ -258,6 +267,39 @@ export function parseForumThreadDetail(doc: unknown): ForumThreadDetail {
     return { thread, messages };
 }
 
+export function forumSequence(message: ForumMessage) {
+    return BigInt(message.id.slice("fmsg-".length));
+}
+
+export function parseForumThreadCursor(value: unknown) {
+    return parseSequenceCursor(value, "ftc1", "Invalid forum thread cursor");
+}
+
+export function parseForumThreadPage(doc: unknown, before?: bigint): ForumThreadPage {
+    if (!record(doc) || Object.keys(doc).length !== 4 || !("thread" in doc) || !("starter" in doc) ||
+        !("messages" in doc) || !("nextCursor" in doc) || !Array.isArray(doc.messages) || doc.messages.length > 50) {
+        throw new Error("Invalid forum thread page");
+    }
+    const thread = parseForumThread(doc.thread);
+    const starter = parseForumMessage(doc.starter);
+    if (starter.id !== thread.starterId || starter.authorId !== thread.authorId || starter.createdAt !== thread.createdAt) {
+        throw new Error("Invalid forum thread page");
+    }
+    const messages = doc.messages.map(parseForumMessage);
+    let previous = forumSequence(starter);
+    for (const message of messages) {
+        const sequence = forumSequence(message);
+        if (sequence <= previous || before !== undefined && sequence >= before) throw new Error("Invalid forum thread page");
+        previous = sequence;
+    }
+    if (doc.nextCursor === null) return { thread, starter, messages, nextCursor: null };
+    // The next page must continue exactly where this one starts.
+    if (messages.length !== 50 || parseForumThreadCursor(doc.nextCursor) !== forumSequence(messages[0])) {
+        throw new Error("Invalid forum thread cursor");
+    }
+    return { thread, starter, messages, nextCursor: doc.nextCursor as string };
+}
+
 export function parseForumPostBody(doc: unknown): ForumPostInput {
     if (!record(doc) || !("nonce" in doc) || !("title" in doc) || !("tags" in doc) || !("content" in doc)) {
         throw new Error("Invalid forum post");
@@ -456,8 +498,15 @@ export function parseMemberForumRequest(communityId: string, method: string, pat
                 return;
             }
         }
-        const thread = /^threads\/(thread-[1-9][0-9]{0,18})$/.exec(rest);
-        if (thread && validThreadId(thread[1])) return "forum-thread";
+        const thread = /^threads\/(thread-[1-9][0-9]{0,18})(?:\?limit=50(?:&cursor=([^&#]*))?)?$/.exec(rest);
+        if (thread && validThreadId(thread[1])) {
+            try {
+                if (thread[2] !== undefined) parseForumThreadCursor(thread[2]);
+                return "forum-thread";
+            } catch {
+                return;
+            }
+        }
         return;
     }
     if (method === "POST") {
