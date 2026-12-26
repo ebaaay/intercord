@@ -42,7 +42,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            // Two full rooms, about half of what one core carries.
+            // Two full rooms. The README has the measurements.
             seats: 128,
             rooms: 32,
             seats_per_room: MAX_ROOM,

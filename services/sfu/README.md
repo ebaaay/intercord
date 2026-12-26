@@ -50,20 +50,21 @@ The tests start the service and connect real WebRTC clients to it over loopback 
 
 ## Capacity
 
-`examples/load.rs` measures how many people one process carries. These are its results on a GitHub-hosted Ubuntu 24.04 machine (4 cores of an Intel Xeon 6975P-C, 16 GB) on 2026-12-26. Nothing else ran there, but the clients shared the other three cores. Each speaker sent 50 packets of 80 bytes a second without a pause, and there was no TURN server in between.
+`examples/load.rs` measures how many people one process carries. The result depends on the processor, so run it on your own machine before you raise the limits.
 
-| Rooms of 64 people | Packets sent a second | Lost | SFU, of one core | Memory |
-| --- | --- | --- | --- | --- |
-| 1, with 3 talking | 9,300 | 0.04% | 7% | 36 MB |
-| 1, with 16 talking | 49,700 | none | 24% | 40 MB |
-| 2, with 16 talking | 98,800 | none | 48% | 71 MB |
-| 3, with 16 talking | 146,800 | none | 71% | 101 MB |
+These are its results from 2026-12-26. Each room had 64 people. Each speaker sent 50 packets of 80 bytes a second without a pause. The clients ran on the same machine, on the other cores, and there was no TURN server in between.
 
-On a small Debian 13 virtual machine (3 cores), with another build running, one full room took 56% of a core, also without loss.
+| Machine | Rooms and speakers | Packets sent a second | Lost | SFU, of one core | Memory |
+| --- | --- | --- | --- | --- | --- |
+| Hosted Ubuntu 24.04, 4 cores, Intel Xeon 6975P-C | 1 room, 3 talking | 9,300 | 0.04% | 7% | 36 MB |
+| | 1 room, 16 talking | 49,700 | none | 24% | 40 MB |
+| | 2 rooms, 16 talking in each | 98,800 | none | 48% | 71 MB |
+| | 3 rooms, 16 talking in each | 146,800 | none | 71% | 101 MB |
+| Hosted Ubuntu 24.04, 4 cores, Intel Xeon Platinum 8573C | 1 room, 16 talking | 49,600 | 0.01% | 36% | 40 MB |
+| | 3 rooms, 16 talking in each | 140,000 | 4% | 100% | 95 MB |
+| Debian 13 virtual machine, 3 cores, other work running | 1 room, 16 talking | 48,500 | none | 56% | 37 MB |
 
-The default of 128 seats is two such rooms. The SFU uses one thread, so one core is the end. Measure on your own machine before you raise the limit.
-
-`tests/fixtures/elixir_grant.json` was signed by `Intercord.Gateway.VoiceGrant` with a test key of the bytes 0 to 31. `tests/fixtures/chromium_publish.sdp` and `chromium_listen.sdp` are offers from desktop Chrome 159 with one bundled transport.
+The SFU uses one thread for all rooms, so one core is the end, and beyond it every call loses audio. The default of 128 seats is two full rooms. With all 32 speakers talking at once, that was measured at 48% on the faster hosted machine and would be about 72% on the other. A small machine may not carry it. Set `seats` to 64 there.
 
 ## Where things are
 
