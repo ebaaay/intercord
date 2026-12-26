@@ -1,6 +1,8 @@
 //! The forum commands. `forum.rs` holds the rules, queries and writes.
 use super::{
-    chat, forum, valid_id,
+    chat,
+    chat_commands::history_before,
+    forum, valid_id,
     wire::{optional_non_null, Digest},
     Failure, Reply, Worker,
 };
@@ -43,6 +45,15 @@ pub(super) struct ForumList {
 pub(super) struct ForumThread {
     pub session: Digest,
     pub thread: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForumThreadPage {
+    pub session: Digest,
+    pub thread: String,
+    #[serde(default, deserialize_with = "history_before")]
+    pub before: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -195,6 +206,31 @@ impl Worker<'_> {
                 generation: grant.revision,
             };
             self.store.forum_thread(s, &access, &thread)
+        })
+    }
+
+    pub(super) fn forum_thread_page(
+        &self,
+        ForumThreadPage {
+            session,
+            thread,
+            before,
+        }: ForumThreadPage,
+    ) -> Reply {
+        if !forum::valid_thread_id(&thread) {
+            return Err(Failure::Invalid);
+        }
+        self.authorized(session, |s, grant| {
+            let config = self.store.roles(s)?;
+            let (owner, owner_generation) = self.store.ownership_binding(s)?;
+            let access = forum::Access {
+                config: &config,
+                owner: &owner,
+                owner_generation,
+                member: &grant.member,
+                generation: grant.revision,
+            };
+            self.store.forum_thread_page(s, &access, &thread, before)
         })
     }
 

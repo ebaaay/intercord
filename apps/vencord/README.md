@@ -52,6 +52,8 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [Composer.tsx](plugin/Composer.tsx) | Editor, replies, attachments and ownership prompts |
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
+| [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
+| [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 

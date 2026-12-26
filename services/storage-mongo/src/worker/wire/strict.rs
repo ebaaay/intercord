@@ -63,6 +63,11 @@ fn samples() -> Vec<(&'static str, Value, &'static [&'static str])> {
             &[],
         ),
         (
+            "forum_thread_page",
+            json!({"session":digest,"thread":"thread-1","before":50}),
+            &["before"],
+        ),
+        (
             "forum_update",
             json!({"session":digest,"thread":"thread-1","pinned":true,"locked":false,
                 "archived":true,"nonce":"n1"}),

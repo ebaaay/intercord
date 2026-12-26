@@ -5,6 +5,7 @@ import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
 import { uploadDraftAttachments, type Draft } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
+import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 
 export function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
@@ -237,10 +238,10 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");
-                    saved = await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
-                        undefined, undefined, session.visit, files);
+                    saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
+                        undefined, undefined, session.visit, files));
                 } else {
-                    saved = await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit);
+                    saved = unlessLimited(await Native.send(address, origin, id, channel.id, text, nonce, reply?.id, reply?.discordId, session?.visit));
                 }
                 if (session && saved.authorId !== session.memberId) {
                     session.disconnect();

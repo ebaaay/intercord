@@ -17,6 +17,8 @@ mod forum;
 mod forum_limits;
 #[path = "port/forum_listing.rs"]
 mod forum_listing;
+#[path = "port/forum_paging.rs"]
+mod forum_paging;
 #[path = "port/hierarchy.rs"]
 mod hierarchy;
 #[path = "port/init.rs"]
@@ -27,6 +29,8 @@ mod messages;
 mod moderation;
 #[path = "port/owner_invite.rs"]
 mod owner_invite;
+#[path = "port/rate_limit_wait.rs"]
+mod rate_limit_wait;
 #[path = "port/roles.rs"]
 mod roles;
 #[path = "port/schema.rs"]

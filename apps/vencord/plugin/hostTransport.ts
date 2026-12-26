@@ -7,6 +7,7 @@ import WebSocket from "ws";
 
 import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
+import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
 
 export const TIMEOUT_MS = 5000;
 
@@ -46,6 +47,25 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
+// A refused write says how long to wait. Read no more than that needs.
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    let doc: unknown;
+    try {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of response) {
+            size += chunk.length;
+            if (size > 1024) throw new Error();
+            chunks.push(chunk);
+        }
+        doc = JSON.parse(Buffer.concat(chunks).toString());
+    } catch {
+        // The header alone may still answer.
+    }
+    const limit = parseRateLimit(doc, response.headers["retry-after"]);
+    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
+}
+
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
@@ -55,6 +75,10 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                 (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease)$/)))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
+                return;
+            }
+            if (member && response.statusCode === 429) {
+                void limitedResponse(response).then(reject);
                 return;
             }
             if (response.statusCode !== 200) {

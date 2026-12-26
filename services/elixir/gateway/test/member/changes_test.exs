@@ -295,16 +295,18 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
     for {method, route, body, _} <- samples() do
-      for {error, status} <- [
-            {"unauthorized", 401},
-            {"denied", 403},
-            {"not_found", 404},
-            {"conflict", 409},
-            {"invalid", 422},
-            {"rate_limited", 429}
+      for {reply, status} <- [
+            {%{error: "unauthorized"}, 401},
+            {%{error: "denied"}, 403},
+            {%{error: "not_found"}, 404},
+            {%{error: "conflict"}, 409},
+            {%{error: "invalid"}, 422},
+            # With the wait, and as workers from before it answer.
+            {%{error: "rate_limited", retryAfterMs: 5_000, slowmode: true}, 429},
+            {%{error: "rate_limited"}, 429}
           ] do
-        assert outcome(method, route, body, %{ok: false, error: error}) == {status, 1, :not_told},
-               "#{method} #{inspect(route)} #{error}"
+        assert outcome(method, route, body, Map.put(reply, :ok, false)) == {status, 1, :not_told},
+               "#{method} #{inspect(route)} #{inspect(reply)}"
       end
 
       # The worker never received the command.
