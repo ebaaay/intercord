@@ -8,7 +8,7 @@ mod two_communities;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
-    bson::{doc, DateTime, Document},
+    bson::{doc, spec::BinarySubtype, Binary, DateTime, Document},
     sync::Database,
 };
 use serde_json::{json, Value};
@@ -1947,7 +1947,8 @@ fn durable_member_timeouts() {
     e_replay_post["nonce"] = json!("e-replay-valid");
     assert_eq!(port.send(e_replay_post)["replay"], false);
 
-    // Advancing generation by leave/rejoin ignores an older future-dated row.
+    // An unexpired row binds the next generation too, and an expired one does
+    // not. Leaving needs an expired timeout, so date the row forward by hand.
     let g_short = port.send(apply_timeout("a-restart", &g, 1, 1, "req-short-g"));
     assert_eq!(g_short["revision"], 0);
     std::thread::sleep(std::time::Duration::from_millis(1_300));
@@ -1968,18 +1969,29 @@ fn durable_member_timeouts() {
         apply_timeout("a-restart", &g, 2, 60, "deny-inactive"),
         "conflict",
     );
-    timeouts_col
-        .update_one(
-            doc! {"_id": member_key(&g)},
-            doc! {"$set": {"until": DateTime::now().timestamp_millis() + 60_000_i64}},
-        )
-        .run()
-        .checked();
+    let set_g_until = |until: i64| {
+        timeouts_col
+            .update_one(
+                doc! {"_id": member_key(&g)},
+                doc! {"$set": {"until": until}},
+            )
+            .run()
+            .checked();
+    };
+    let g_until = DateTime::now().timestamp_millis() + 60_000_i64;
+    set_g_until(g_until);
     let rejoined = port.send(proof(&g, "g-rejoined", Some(2)));
     assert_eq!(rejoined["revision"], 3);
     assert_eq!(rejoined["active"], true);
-    let mut g_post = post("g-rejoined", "stale generation timeout ignored");
+    let mut g_post = post("g-rejoined", "allowed once the older timeout expired");
     g_post["nonce"] = json!("g-rejoined");
+    port.reject(g_post.clone(), "unauthorized");
+    port.reject(proof(&g, "g-resume-refused", None), "denied");
+    assert!(port.send(observe_timeouts("a-restart"))["timeouts"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"member": &g, "generation": 3, "until": g_until, "revision": 0})));
+    set_g_until(g_short["until"].as_i64().unwrap());
     assert_eq!(port.send(g_post)["replay"], false);
     let stale = port.send(observe_timeouts("a-restart"));
     assert!(stale["members"]
@@ -1994,8 +2006,7 @@ fn durable_member_timeouts() {
         .all(|entry| entry["member"].as_str() != Some(g.as_str())));
 
     // An exact retry for a stale generation is idempotent but must not retire
-    // a newer-generation session, even when a backward clock move leaves the
-    // older row looking active.
+    // a newer-generation session, even when its receipt looks active.
     let stale_until = DateTime::now().timestamp_millis() + 60_000_i64;
     audit
         .update_one(
@@ -2011,10 +2022,14 @@ fn durable_member_timeouts() {
         )
         .run()
         .checked();
+    // The worker retires sessions only while the row is active, so replay it
+    // then. Expire the row again before checking the newer session.
+    set_g_until(stale_until);
     let stale_retry = port.send(apply_timeout("a-restart", &g, 1, 1, "req-short-g"));
     assert_eq!(stale_retry["ok"], true, "stale retry: {stale_retry}");
     assert_eq!(stale_retry["retry"], true);
     assert_eq!(stale_retry["until"], stale_until);
+    set_g_until(g_short["until"].as_i64().unwrap());
     assert_eq!(
         port.send(json!({"op":"auth","session":hash("g-rejoined")}))["active"],
         true
@@ -2383,12 +2398,10 @@ fn durable_member_kicks() {
     );
     assert_eq!(audited(), (1, 1, 0));
 
-    // A timed-out member can be kicked and may rejoin. The retained timeout
-    // row stays valid for its old generation.
-    assert_eq!(
-        port.send(apply_timeout("c", &h, 1, 60, "timeout-h"))["ok"],
-        true
-    );
+    // A timed-out member can be kicked and may rejoin, but the timeout stays
+    // and is listed for the new generation.
+    let applied = port.send(apply_timeout("c", &h, 1, 60, "timeout-h"));
+    assert_eq!(applied["ok"], true);
     assert_eq!(port.send(kick("b", &h, 1, "req-h")), kicked(&h, 2, false));
     let timeout = timeouts_col
         .find_one(doc! {"_id": member_key(&h)})
@@ -2404,8 +2417,12 @@ fn durable_member_kicks() {
         .iter()
         .all(|entry| entry["member"] != h));
     assert_eq!(port.send(proof(&h, "h-rejoined", Some(2)))["revision"], 3);
+    port.reject(post("h-rejoined", "still timed out"), "unauthorized");
     let observed = port.send(observe_timeouts("c"));
-    assert_eq!(observed["timeouts"], json!([]));
+    assert_eq!(
+        observed["timeouts"],
+        json!([{"member": &h, "generation": 3, "until": applied["until"], "revision": 0}])
+    );
     assert!(observed["members"]
         .as_array()
         .unwrap()
@@ -2452,6 +2469,340 @@ fn durable_member_kicks() {
         json!({"ok": true})
     );
     assert_eq!(audited(), (4, 4, 1));
+}
+
+/// Every way a timed-out member could act or read, on a session that belongs to
+/// their current generation. The gateway admits voice through `auth` and
+/// `channels`, so refusing both refuses the seat.
+fn assert_timed_out(port: &mut Port, seed: &str, thread: &str, attachment: &str) {
+    let mut message = post(seed, "blocked");
+    message["nonce"] = json!(test_nonce());
+    for request in [
+        message,
+        forum_post(seed, "help", &test_nonce(), "Blocked", &[], "blocked"),
+        forum_reply(seed, thread, &test_nonce(), "blocked"),
+        attachment_upload(
+            seed,
+            "general",
+            &test_nonce(),
+            "blocked.txt",
+            "text/plain",
+            "aGVsbG8=",
+        ),
+        attachment_get(seed, attachment),
+        json!({"op":"auth","session":hash(seed)}),
+        json!({"op":"channels","session":hash(seed)}),
+        json!({"op":"ownership","session":hash(seed)}),
+        json!({"op":"consent_ownership","session":hash(seed),"revision":0}),
+        json!({"op":"leave","session":hash(seed)}),
+        history(seed),
+        observe_timeouts(seed),
+    ] {
+        let reply = port.send(request.clone());
+        assert_eq!(
+            reply,
+            json!({"ok": false, "error": "unauthorized"}),
+            "{} for {seed}",
+            request["op"]
+        );
+    }
+}
+
+fn assert_can_participate(port: &mut Port, seed: &str, thread: &str) -> String {
+    let mut message = post(seed, "allowed");
+    message["nonce"] = json!(test_nonce());
+    assert_eq!(port.send(message)["replay"], false);
+    let reply = port.send(forum_reply(seed, thread, &test_nonce(), "allowed"));
+    assert_eq!(reply["ok"], true, "reply: {reply}");
+    let directory = port.send(json!({"op":"channels","session":hash(seed)}));
+    let voice = directory["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|channel| channel["id"] == "voice")
+        .unwrap();
+    assert_eq!(voice["canConnect"], true);
+    // Digits are valid base64. Attachment IDs hash the content, so vary it.
+    let nonce = test_nonce();
+    let data = format!("{:0>8}", nonce.rsplit('-').next().unwrap());
+    let upload = port.send(attachment_upload(
+        seed,
+        "general",
+        &nonce,
+        "hello.txt",
+        "text/plain",
+        &data,
+    ));
+    assert_eq!(upload["ok"], true, "upload: {upload}");
+    upload["attachment"]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn timeouts_survive_kick_and_rejoin() {
+    let fixture = Fixture::create();
+    let member = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let [owner, moderator, kicker, target, brief] = ['a', 'b', 'c', 'd', 'e'].map(member);
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (&owner, "owner"),
+        (&moderator, "moderator"),
+        (&kicker, "kicker"),
+        (&target, "target"),
+        (&brief, "brief"),
+    ] {
+        assert_eq!(port.send(proof(id, seed, Some(0)))["revision"], 1);
+    }
+    let db = fixture.database();
+    let timeouts_col = db.collection::<Document>("member_timeouts");
+    let stored = |member: &str| {
+        timeouts_col
+            .find_one(doc! {"_id": member_key(member)})
+            .run()
+            .checked()
+            .unwrap()
+    };
+
+    let roles = json!([
+        {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+         "permissions":(68_608_u64 | 1 << 20).to_string()},
+        {"id":"moderator","name":"Moderator","position":1,"color":null,"hoist":false,
+         "permissions":(1_u64 << 40).to_string()},
+        {"id":"kicker","name":"Kicker","position":2,"color":null,"hoist":false,"permissions":"2"},
+        {"id":"admin","name":"Administrator","position":3,"color":null,"hoist":false,"permissions":"8"}
+    ]);
+    let staff = [
+        json!({"member":&moderator,"generation":1,"roleIds":["moderator"]}),
+        json!({"member":&kicker,"generation":1,"roleIds":["kicker"]}),
+    ];
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("owner"),"revision":0,"roles":&roles,
+            "assignments":&staff,"channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok": true, "revision": 1})
+    );
+    let mut channels = forum_channels(
+        "Read before posting.",
+        forum_tags(&[("bug", "Bug", false, false)]),
+    );
+    channels.as_array_mut().unwrap().push(json!({
+        "id":"voice","name":"Voice","type":"voice","parentId":null,
+        "position":2,"topic":null,"slowmode":0,"overwrites":[]
+    }));
+    assert_eq!(
+        port.send(replace_channels("owner", 1, channels)),
+        json!({"ok": true, "revision": 2})
+    );
+    let opened = port.send(forum_post(
+        "owner",
+        "help",
+        &test_nonce(),
+        "Help",
+        &[],
+        "Ask here",
+    ));
+    let thread = opened["thread"]["id"].as_str().unwrap().to_owned();
+    let attachment = assert_can_participate(&mut port, "target", &thread);
+    let written = || {
+        ["messages", "forum_threads", "forum_messages", "attachments"].map(|name| {
+            db.collection::<Document>(name)
+                .count_documents(doc! {})
+                .run()
+                .checked()
+        })
+    };
+    let before = written();
+
+    // Leaving is refused while timed out, so a kick is the only way out.
+    let applied = port.send(apply_timeout("moderator", &target, 1, 600, "timeout"));
+    assert_eq!(applied["ok"], true, "apply: {applied}");
+    let until = applied["until"].as_i64().unwrap();
+    assert_timed_out(&mut port, "target", &thread, &attachment);
+
+    // Kicked by a member who may not touch timeouts, then a direct rejoin.
+    let listed = |generation: i64, revision: i64, until: i64| {
+        json!([{"member": &target, "generation": generation,
+                "until": until, "revision": revision}])
+    };
+    assert_eq!(
+        port.send(kick("kicker", &target, 1, "kick-1"))["revision"],
+        2
+    );
+    assert_eq!(
+        port.send(observe_timeouts("moderator"))["timeouts"],
+        json!([])
+    );
+    port.reject(
+        apply_timeout("moderator", &target, 2, 1, "while-out"),
+        "conflict",
+    );
+    let rejoined = port.send(proof(&target, "direct", Some(2)));
+    assert_eq!(rejoined["active"], true, "rejoin: {rejoined}");
+    assert_eq!(rejoined["revision"], 3);
+    assert_timed_out(&mut port, "direct", &thread, &attachment);
+    port.reject(proof(&target, "direct-resume", None), "denied");
+    port.reject(proof(&target, "direct-replay", Some(2)), "denied");
+    // Only the timeout may deny this transfer, so give the member a consent.
+    let consents = db.collection::<Document>("ownership_consents");
+    consents
+        .insert_one(doc! {"_id": member_key(&target), "generation": 3_i64, "revision": 0_i64})
+        .run()
+        .checked();
+    port.reject(
+        json!({"op":"transfer_ownership","session":hash("owner"),
+            "target":&target,"target_generation":3,"revision":0}),
+        "denied",
+    );
+    let kept = consents
+        .delete_one(doc! {"_id": member_key(&target)})
+        .run()
+        .checked();
+    assert_eq!(
+        kept.deleted_count, 1,
+        "a denied transfer must keep the consent"
+    );
+    assert_eq!(
+        port.send(observe_timeouts("moderator"))["timeouts"],
+        listed(3, 0, until)
+    );
+    port.reject(
+        apply_timeout("kicker", &target, 3, 1, "kicker-lift"),
+        "denied",
+    );
+
+    // A second kick and an invite do not shake it off either.
+    assert_eq!(
+        port.send(kick("kicker", &target, 3, "kick-2"))["revision"],
+        4
+    );
+    let policies = db.collection::<Document>("policies");
+    let allow_direct = |direct: bool| {
+        policies
+            .update_one(doc! {"_id": key()}, doc! {"$set": {"direct": direct}})
+            .run()
+            .checked();
+    };
+    allow_direct(false);
+    let mut invite_id = key();
+    invite_id.insert(
+        "digest",
+        Binary {
+            subtype: BinarySubtype::Generic,
+            bytes: hex::decode(hash("invite")).unwrap(),
+        },
+    );
+    db.collection::<Document>("invites")
+        .insert_one(
+            doc! {"_id": invite_id, "remaining": 1_i32, "revoked": false,
+            "expires": DateTime::now().timestamp_millis() + 3_600_000},
+        )
+        .run()
+        .checked();
+    let mut invited = proof(&target, "invited", Some(4));
+    invited["invite"] = json!(hash("invite"));
+    assert_eq!(port.send(invited)["revision"], 5);
+    allow_direct(true);
+    assert_timed_out(&mut port, "invited", &thread, &attachment);
+
+    // Neither do new roles, even ADMINISTRATOR.
+    let config = port.send(json!({"op":"roles","session":hash("owner")}));
+    let mut assignments = staff.to_vec();
+    assignments.push(json!({"member":&target,"generation":5,"roleIds":["admin"]}));
+    let promoted = port.send(json!({
+        "op":"replace_roles","session":hash("owner"),"revision":config["revision"],
+        "roles":&roles,"assignments":assignments,
+        "channels":[{"id":"general","overwrites":[]}]
+    }));
+    assert_eq!(promoted["ok"], true, "promote: {promoted}");
+    assert_timed_out(&mut port, "invited", &thread, &attachment);
+
+    // A new worker reads the same durable row, for old and new generations.
+    drop(port);
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [
+        (&owner, "owner-2"),
+        (&moderator, "moderator-2"),
+        (&kicker, "kicker-2"),
+    ] {
+        assert_eq!(port.send(proof(id, seed, None))["active"], true);
+    }
+    port.reject(proof(&target, "restarted", None), "denied");
+    assert_eq!(
+        port.send(observe_timeouts("moderator-2"))["timeouts"],
+        listed(5, 0, until)
+    );
+    assert_eq!(
+        port.send(kick("owner-2", &target, 5, "kick-3"))["revision"],
+        6
+    );
+    assert_eq!(
+        port.send(proof(&target, "restarted-join", Some(6)))["revision"],
+        7
+    );
+    assert_timed_out(&mut port, "restarted-join", &thread, &attachment);
+    assert_eq!(written(), before, "a refused request wrote something");
+    let row = stored(&target);
+    assert_eq!(row.get_i64("until"), Ok(until));
+    assert_eq!(row.get_str("requestId"), Ok("timeout"));
+
+    // A moderator changes it for the new generation only, then lifts it by
+    // replacing it with the shortest one. The old request cannot restore it.
+    port.reject(
+        apply_timeout("moderator-2", &target, 1, 1, "old-generation"),
+        "conflict",
+    );
+    let changed = port.send(apply_timeout("moderator-2", &target, 7, 300, "shorten"));
+    assert_eq!(changed["revision"], 1, "change: {changed}");
+    let shortened = changed["until"].as_i64().unwrap();
+    assert!(shortened < until);
+    assert_eq!(
+        port.send(observe_timeouts("moderator-2"))["timeouts"],
+        listed(7, 1, shortened)
+    );
+    port.reject(proof(&target, "shortened", None), "denied");
+    let lifted = port.send(apply_timeout("moderator-2", &target, 7, 1, "lift"));
+    assert_eq!(lifted["revision"], 2, "lift: {lifted}");
+    std::thread::sleep(std::time::Duration::from_millis(1_300));
+    assert_eq!(
+        port.send(apply_timeout("moderator-2", &target, 7, 300, "shorten"))["retry"],
+        true
+    );
+    assert_eq!(port.send(proof(&target, "lifted", None))["revision"], 7);
+    assert_can_participate(&mut port, "lifted", &thread);
+    assert_eq!(
+        port.send(observe_timeouts("moderator-2"))["timeouts"],
+        json!([])
+    );
+
+    // An expired timeout does not come back with a new generation.
+    assert_eq!(
+        port.send(kick("kicker-2", &target, 7, "kick-4"))["revision"],
+        8
+    );
+    assert_eq!(
+        port.send(proof(&target, "after-lift", Some(8)))["revision"],
+        9
+    );
+    assert_can_participate(&mut port, "after-lift", &thread);
+
+    // Left alone, a carried-over timeout ends at its original expiry.
+    let applied = port.send(apply_timeout("moderator-2", &brief, 1, 5, "brief"));
+    let until = applied["until"].as_i64().unwrap();
+    assert_eq!(
+        port.send(kick("kicker-2", &brief, 1, "kick-brief"))["revision"],
+        2
+    );
+    assert_eq!(
+        port.send(proof(&brief, "brief-rejoined", Some(2)))["revision"],
+        3
+    );
+    assert_timed_out(&mut port, "brief-rejoined", &thread, &attachment);
+    let remaining = until - DateTime::now().timestamp_millis();
+    assert!(remaining > 0, "the refusals must precede the expiry");
+    std::thread::sleep(std::time::Duration::from_millis(remaining as u64 + 50));
+    assert_can_participate(&mut port, "brief-rejoined", &thread);
+    assert_eq!(stored(&brief).get_i64("until"), Ok(until));
 }
 
 fn forum_catalog_fixture() -> Value {
