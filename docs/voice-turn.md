@@ -107,7 +107,7 @@ Someone who has the secret can make their own credentials and use your bandwidth
 | When a relay starts and ends, and how much it carries | The sound. It is encrypted between the member and the SFU |
 | A user name made of an expiry time and a random value | A link between two credentials of the same member, apart from the IP address |
 
-As configured, coturn writes no member IP addresses to its log. It logs the random user name of a failed sign-in. The SFU sees only the relay's address, never a member's.
+As configured, coturn does not log where a member connects from. It logs the random user name of a failed sign-in, and the address of any refused peer that a client asked for. The SFU sees only the relay's address, never a member's.
 
 **The host as a whole sees more.** The gateway knows the member, coturn knows the address and the SFU handles the unencrypted sound. An operator who controls all three can put them together. See the [privacy model](voice-chat.md#privacy-model).
 

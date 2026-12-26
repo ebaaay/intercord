@@ -164,6 +164,8 @@ export class TurnClient {
             attribute(ATTR.realm, realm),
             attribute(ATTR.nonce, nonce)
         ];
+        // MD5 is not a choice: RFC 8489 section 9.2.2 defines this key with it, and
+        // coturn's shared-secret mode offers nothing else. Test client only.
         this.#key = createHash("md5").update(`${credential.username}:${realm}:${credential.credential}`).digest();
         const result = await this.#request(REQUEST.allocate, build);
         const relayed = result.attributes.get(ATTR.relayed);

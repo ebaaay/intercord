@@ -136,7 +136,8 @@ ip netns exec client node --test-reporter=spec "$here/acceptance.mjs" "$work" | 
 grep -Eq '^ℹ pass 19$' "$work/result.txt" || fail 'expected 19 passing tests'
 
 # What the operator can later read about a call.
-if grep -Eq '10\.99\.1\.2|m_member' "$work/turn.log"; then fail 'the log names a client or member'; fi
+# A refused peer is an address the client asked for, here once its own.
+if grep -v 'A peer IP .* denied' "$work/turn.log" | grep -Eq '10\.99\.1\.2|m_member'; then fail 'the log names a client or member'; fi
 if grep -q -f "$work/secret" "$work/turn.log"; then fail 'the log contains the secret'; fi
 if grep -q 'Bad configuration format\|CONFIG ERROR\|deprecated' "$work/turn.log"; then fail 'coturn rejected an option'; fi
 echo 'ok: the log holds no client address, member or secret'
