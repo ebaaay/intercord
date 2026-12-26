@@ -77,7 +77,10 @@ pub(super) const FEATURE: Feature = Feature {
         member::<TransferOwnership>(),
     ],
     collections: &[
-        // Membership works without an owner. Transfers fail until it exists.
+        // Not required, because the first join creates it. If it is lost later,
+        // members can still sign in, but everything that depends on the owner
+        // is refused: channels, messages, forums, roles, moderation, voice,
+        // transfers and leaving.
         Collection {
             name: "ownership",
             required: false,

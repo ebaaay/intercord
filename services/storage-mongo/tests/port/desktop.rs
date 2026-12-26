@@ -17,13 +17,13 @@ const TESTS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/port");
 #[path = "supervisor.rs"]
 mod supervisor;
 
-struct Service {
+pub(super) struct Service {
     child: Child,
     output: UnixStream,
 }
 
 impl Service {
-    fn start(mut command: Command, home: &Path) -> Self {
+    pub(super) fn start(mut command: Command, home: &Path) -> Self {
         let (output, writer) = UnixStream::pair().unwrap();
         // The re-executed test runner writes its own status to stdout.
         if command.get_program() == "node" {
@@ -41,11 +41,11 @@ impl Service {
         Self { child, output }
     }
 
-    fn send(&mut self, line: &str) {
+    pub(super) fn send(&mut self, line: &str) {
         writeln!(self.child.stdin.as_mut().unwrap(), "{line}").expect("control pipe failed");
     }
 
-    fn expect(&mut self, message: &str, seconds: u64) {
+    pub(super) fn expect(&mut self, message: &str, seconds: u64) {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         for expected in message.bytes() {
             assert!(
@@ -92,7 +92,7 @@ impl Service {
         false
     }
 
-    fn finish(mut self) {
+    pub(super) fn finish(mut self) {
         assert!(self.shutdown(), "service shutdown failed");
     }
 }
@@ -151,7 +151,8 @@ fn forced_cleanup() {
     service.finish();
 }
 
-fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+/// The real gateway with the real worker, and the port it listens on.
+pub(super) fn gateway(host: &Fixture) -> (Service, u16) {
     let mut cmd = runner("gateway");
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
@@ -167,6 +168,11 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
     host.configure(&mut cmd);
     let mut gateway = Service::start(cmd, &host.dir);
     let port = gateway.gateway_port();
+    (gateway, port)
+}
+
+fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
+    let (gateway, port) = gateway(host);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
     desktop.expect(&format!("{name}\n"), 150);

@@ -31,14 +31,18 @@ impl Port {
         Self::start_configured(command(host), 8_388_608, 4)
     }
 
-    pub fn start_configured(mut cmd: Command, max_file_bytes: usize, max_files: usize) -> Self {
-        let mut worker = Self(
+    pub fn spawn(mut cmd: Command) -> Self {
+        Self(
             cmd.stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
-        );
+        )
+    }
+
+    pub fn start_configured(cmd: Command, max_file_bytes: usize, max_files: usize) -> Self {
+        let mut worker = Self::spawn(cmd);
         assert!(
             worker.send(json!({"op":"ping"}))
                 == json!({

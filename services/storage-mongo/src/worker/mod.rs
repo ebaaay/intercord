@@ -16,8 +16,10 @@ mod dispatch;
 mod forum;
 mod forum_commands;
 mod host;
+mod init;
 mod moderation;
 mod moderation_commands;
+mod owner_invite;
 mod ownership;
 mod roles_ops;
 pub mod schema;
@@ -28,6 +30,8 @@ mod wire;
 pub use access::Access;
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
+pub use init::run_init;
+pub use owner_invite::run_owner_invite;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -121,45 +125,55 @@ const FEATURES: &[Feature] = &[
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
-    let (Ok(origin), Ok(community)) = (
-        env::var("INTERCORD_ORIGIN"),
-        env::var("INTERCORD_COMMUNITY_ID"),
-    ) else {
-        return false;
-    };
+    configured(|host| {
+        let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
+        if !worker.ready() {
+            return false;
+        }
+        let runner = Runner::new(worker);
+        check
+            || wire::serve(input, output, |within, op, body| {
+                runner.run(within, op, body)
+            })
+            .is_ok()
+    })
+    .unwrap_or(false)
+}
+
+/// The operator's configuration. `--init` and `--owner-invite` use the store
+/// directly. The gateway cannot reach them: its requests go through `Worker`.
+struct Configured<'a> {
+    store: Store<'a>,
+    attachment_limits: config::AttachmentLimits,
+    attachment_objects: Option<attachment_objects::AttachmentObjects>,
+}
+
+/// Run with the operator's configuration, or say what is wrong with it. Nothing
+/// is sent to the database before every setting is valid.
+fn configured<T>(run: impl FnOnce(Configured<'static>) -> T) -> Result<T, config::Problem> {
+    use config::Problem::Setting;
+    let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
+    let community =
+        env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
     // Command threads need the scope for as long as the process lives.
     let scope = Scope {
         origin: origin.leak(),
         community_id: community.leak(),
     };
     if !valid_member(Member { scope, id: "check" }) {
-        return false;
+        return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));
     }
-    let Some(attachment_limits) = config::AttachmentLimits::load() else {
-        return false;
-    };
-    let attachment_objects = match env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR") {
-        Some(root) => match attachment_objects::AttachmentObjects::open(root.into(), scope) {
-            Ok(store) => Some(store),
-            Err(_) => return false,
-        },
-        None => None,
-    };
-    let Some(client) = config::connect() else {
-        return false;
-    };
-    let worker = Worker::new(
-        Store::new(&client, "intercord", scope),
+    let attachment_limits = config::AttachmentLimits::load().ok_or(Setting(
+        "INTERCORD_ATTACHMENT_MAX_BYTES or INTERCORD_ATTACHMENT_MAX_FILES",
+    ))?;
+    let attachment_objects = env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR")
+        .map(|root| attachment_objects::AttachmentObjects::open(root.into(), scope))
+        .transpose()
+        .map_err(|_| Setting("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
+    let client = config::connect()?;
+    Ok(run(Configured {
+        store: Store::new(&client, "intercord", scope),
         attachment_limits,
         attachment_objects,
-    );
-    if !worker.ready() {
-        return false;
-    }
-    let runner = Runner::new(worker);
-    check
-        || wire::serve(input, output, |within, op, body| {
-            runner.run(within, op, body)
-        })
-        .is_ok()
+    }))
 }

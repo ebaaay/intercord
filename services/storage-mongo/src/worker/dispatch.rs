@@ -457,6 +457,36 @@ mod tests {
                 "ownership"
             ]
         );
+        // Every other command needs a permission or the owner. Moving one of
+        // these to another kind is a decision too.
+        assert_eq!(
+            open(Access::Owner),
+            [
+                "replace_channels",
+                "replace_roles",
+                "roles",
+                "transfer_ownership"
+            ]
+        );
+        assert_eq!(
+            open(Access::Permission),
+            [
+                "apply_timeout",
+                "attachment_get",
+                "attachment_upload",
+                "forum_list",
+                "forum_post",
+                "forum_reply",
+                "forum_thread",
+                "forum_update",
+                "history",
+                "history_page",
+                "kick",
+                "post",
+                "timeouts",
+                "voice_admit"
+            ]
+        );
     }
 
     #[test]

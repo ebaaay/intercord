@@ -1,6 +1,6 @@
 //! The timeout and kick commands. `moderation.rs` holds the rules and writes.
 use super::{
-    access::{Moderation, Moderator},
+    access::{ActOnMember, Moderator, Moderators},
     dispatch::{member, After, Context, Feature, MemberCommand},
     moderation, pairwise, rows,
     schema::collection,
@@ -8,6 +8,7 @@ use super::{
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
+use intercord_storage::roles::MemberAction;
 use mongodb::error::Result as MongoResult;
 use serde::Deserialize;
 use serde_json::json;
@@ -71,7 +72,7 @@ pub(super) const FEATURE: Feature = Feature {
 
 impl MemberCommand for ApplyTimeout {
     type Input = Self;
-    type Policy = Moderation;
+    type Policy = ActOnMember;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)
@@ -84,8 +85,12 @@ impl MemberCommand for ApplyTimeout {
         Ok((self.session, self))
     }
 
-    fn policy(_: &Self) -> Moderation {
-        Moderation::TimeOut
+    fn policy(input: &Self) -> ActOnMember {
+        ActOnMember {
+            action: MemberAction::TimeOut,
+            target: input.target.clone(),
+            target_generation: input.target_generation,
+        }
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
@@ -132,7 +137,7 @@ impl MemberCommand for ApplyTimeout {
 
 impl MemberCommand for Kick {
     type Input = Self;
-    type Policy = Moderation;
+    type Policy = ActOnMember;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)
@@ -144,8 +149,12 @@ impl MemberCommand for Kick {
         Ok((self.session, self))
     }
 
-    fn policy(_: &Self) -> Moderation {
-        Moderation::Kick
+    fn policy(input: &Self) -> ActOnMember {
+        ActOnMember {
+            action: MemberAction::Kick,
+            target: input.target.clone(),
+            target_generation: input.target_generation,
+        }
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
@@ -180,17 +189,17 @@ impl MemberCommand for Kick {
 
 impl MemberCommand for Timeouts {
     type Input = Self;
-    type Policy = Moderation;
+    type Policy = Moderators;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
     }
 
-    fn policy(_: &Self) -> Moderation {
-        Moderation::TimeOut
+    fn policy(_: &Self) -> Moderators {
+        Moderators
     }
 
-    fn run(_: &Self, ctx: &mut Context<'_>, _: Moderator) -> MongoResult<Reply> {
+    fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
         Ok(Ok(ctx.store.observe_timeouts(ctx.session)?))
     }
 }

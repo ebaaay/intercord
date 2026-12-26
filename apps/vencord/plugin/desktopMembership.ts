@@ -1,12 +1,13 @@
 import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
+import type { MemberRoute } from "./memberRoute";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
 import { createChannels } from "./membershipChannels";
-import type { FeatureRequest, FeatureSession, MemberRequest } from "./membershipFeature";
+import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
@@ -43,14 +44,9 @@ function validInvite(invite: unknown): invite is string {
     return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
 }
 
-interface Driver {
+interface Driver extends MemberRoute {
     anonymous: Chat;
     connect: (address: string) => Connection;
-    configured: (domain: string) => boolean;
-    identify: (target: Destination, signal: AbortSignal) => Promise<{ memberId: string; proof: string; format: WireFormat; discordId?: string; }>;
-    request: (origin: string, request: MemberRequest) => Promise<unknown>;
-    watch: (origin: string, path: string, credential: string, signal: AbortSignal,
-        handlers: MemberLiveHandlers) => MemberLiveSocket;
 }
 
 function admission(doc: Record<string, unknown>, memberId: string, wall: number, started: number,
