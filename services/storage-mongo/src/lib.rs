@@ -75,11 +75,13 @@ struct OwnershipState {
 }
 
 /// The rows that decided who may transfer, for the write that follows.
-pub(crate) struct TransferGrant {
-    /// The revision of the exact transfer that is already durable.
-    completed: Option<i64>,
-    owner_row: Document,
-    target_row: Option<Document>,
+pub(crate) enum TransferGrant {
+    /// The exact transfer is already durable and made this revision.
+    Completed(i64),
+    Proceed {
+        owner_row: Document,
+        target_row: Option<Document>,
+    },
 }
 
 pub(crate) enum TransferOutcome {
@@ -496,11 +498,7 @@ impl<'a> Store<'a> {
                 .run()?
                 .is_some()
         {
-            return Ok(Some(TransferGrant {
-                completed: Some(current.revision),
-                owner_row,
-                target_row,
-            }));
+            return Ok(Some(TransferGrant::Completed(current.revision)));
         }
 
         // An active timeout for the target prevents a new transfer. Parse and
@@ -515,8 +513,7 @@ impl<'a> Store<'a> {
         if current.member != actor || current.generation != actor_generation {
             return Ok(None);
         }
-        Ok(Some(TransferGrant {
-            completed: None,
+        Ok(Some(TransferGrant::Proceed {
             owner_row,
             target_row,
         }))
@@ -533,18 +530,25 @@ impl<'a> Store<'a> {
         session: &mut ClientSession,
         actor_membership: Membership<'_>,
         request: OwnershipRequest<'_>,
+        request_id: Option<&str>,
         granted: &TransferGrant,
     ) -> MongoResult<TransferOutcome> {
-        if let Some(revision) = granted.completed {
-            return Ok(TransferOutcome::Committed {
-                revision,
-                retry: true,
-            });
-        }
+        let (owner_row, target_row) = match granted {
+            TransferGrant::Completed(revision) => {
+                return Ok(TransferOutcome::Committed {
+                    revision: *revision,
+                    retry: true,
+                })
+            }
+            TransferGrant::Proceed {
+                owner_row,
+                target_row,
+            } => (owner_row, target_row),
+        };
         let target = request.target;
-        let current = rows::ownership(self.scope, &granted.owner_row).map_err(Error::custom)?;
+        let current = rows::ownership(self.scope, owner_row).map_err(Error::custom)?;
         let target_membership =
-            rows::membership(target, granted.target_row.as_ref()).map_err(Error::custom)?;
+            rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
         let consent_row = self
             .db
             .collection::<Document>("ownership_consents")
@@ -591,6 +595,22 @@ impl<'a> Store<'a> {
                 })
                 .session(&mut *session)
                 .run()?;
+            if let Some(request_id) = request_id {
+                let receipt = rows::TransferReceipt {
+                    actor: request.actor.id.to_owned(),
+                    actor_generation: request.actor_generation,
+                    target: target.id.to_owned(),
+                    target_generation: request.target_generation,
+                    expected_revision: request.expected_revision,
+                };
+                // Two identical requests also compete for the ownership row,
+                // so the loser runs again and finds this receipt.
+                self.db
+                    .collection::<Document>("audit")
+                    .insert_one(rows::transfer_receipt_row(self.scope, request_id, &receipt))
+                    .session(&mut *session)
+                    .run()?;
+            }
             return Ok(TransferOutcome::Committed {
                 revision: plan.after.revision,
                 retry: false,

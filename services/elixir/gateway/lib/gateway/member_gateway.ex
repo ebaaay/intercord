@@ -1429,6 +1429,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp consent_command(_, _), do: {:error, 422}
 
+  # The request ID finds a completed transfer again after a lost reply. Clients
+  # that do not send one can repeat a transfer only within the same session.
+  defp transfer_command(%{"request_id" => request_id} = fields, session)
+       when is_binary(request_id) do
+    with true <- Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, request_id),
+         {:ok, command} <- transfer_command(Map.delete(fields, "request_id"), session) do
+      {:ok, Map.put(command, :request_id, request_id)}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
   defp transfer_command(
          %{"target" => target, "target_generation" => generation, "revision" => revision} =
            fields,

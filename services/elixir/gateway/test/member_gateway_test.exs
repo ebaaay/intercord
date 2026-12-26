@@ -2285,10 +2285,29 @@ defmodule Intercord.Gateway.MemberGatewayTest do
              "retry" => false
            }
 
+    # A request ID reaches the worker unchanged.
+    body = %{target: target, target_generation: 3, revision: 0, request_id: "transfer-1"}
+
+    task =
+      Task.async(fn ->
+        post(auth(token), community() <> "/ownership/transfer", Jason.encode!(body))
+      end)
+
+    {from, command} = command()
+    assert command["request_id"] == "transfer-1" and map_size(command) == 6
+    respond(from, %{member: target, revision: 1, retry: true})
+    assert (Task.await(task) |> json_response(200))["retry"] == true
+
     for invalid <- [
           %{target: owner, target_generation: 0, revision: 0},
           %{target: "guest", target_generation: 1, revision: 0},
-          %{target: target, target_generation: 1, revision: 0, extra: true}
+          %{target: target, target_generation: 1, revision: 0, extra: true},
+          %{target: target, target_generation: 1, revision: 0, request_id: nil},
+          %{target: target, target_generation: 1, revision: 0, request_id: 1},
+          %{target: target, target_generation: 1, revision: 0, request_id: ""},
+          %{target: target, target_generation: 1, revision: 0, request_id: "bad id"},
+          %{target: target, target_generation: 1, revision: 0, request_id: "x\n"},
+          %{target: target, target_generation: 1, revision: 0, request_id: "x", extra: true}
         ] do
       assert post(auth(token), community() <> "/ownership/transfer", Jason.encode!(invalid)).status ==
                422

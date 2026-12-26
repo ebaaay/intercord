@@ -96,8 +96,13 @@ active generations, revision and the exact consent in one transaction. It
 atomically deletes the consent, updates ownership and inserts one
 `ownership_transferred` audit event. A stale or otherwise denied owner attempt
 also consumes a matching consent, so the owner must obtain a fresh recipient
-decision. Repeating the exact request after a committed response returns the
-same revision without another event or consent check. A recipient departure
+decision. A transfer may carry a `request_id` of 1 to 128 letters, digits, `_`
+or `-`. The worker then stores a receipt in the same transaction. The former
+owner can repeat the exact request after a lost reply or a restart, from any
+session of the same membership generation, and gets the same revision with
+`retry: true`. Reusing the ID for another transfer answers `conflict` to the
+owner and `denied` to anyone else. Without a `request_id`, only the session that
+made the transfer can repeat it, and only until the worker restarts. A recipient departure
 removes any pending consent, so a rejoin requires a fresh decision. The former
 owner remains a member but has no owner-only authority until ownership is
 transferred back.
@@ -204,7 +209,7 @@ Use a complete, validated database on a replica set. The adapter does not initia
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, ownership_transfer_receipt, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
