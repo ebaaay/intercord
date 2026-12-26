@@ -8,7 +8,7 @@ const press = { key: "Escape" };
 // The real editor and composer with the real shortcut. Only focus is modeled.
 function edit(save) {
     const ui = createRuntime();
-    const { InlineEdit } = ui.load("DiscordMessage.tsx", "InlineEdit", { 
+    const { InlineEdit } = ui.load("DiscordMessage.tsx", "InlineEdit", {
         TextArea: "textarea", getIntlMessage: key => key, getUserSettingLazy: () => ({})
     });
     const view = workspace();
