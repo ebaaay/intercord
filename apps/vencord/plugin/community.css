@@ -225,6 +225,12 @@
     overflow-wrap: anywhere;
 }
 
+/* Disabling the button for real would drop focus. */
+.ic-status [aria-disabled="true"] {
+    cursor: default;
+    opacity: 0.5;
+}
+
 /* Focus rests here only while a view loads. Neither is a control. */
 .ic-loading:focus,
 [data-ic-slot="page"]:focus {

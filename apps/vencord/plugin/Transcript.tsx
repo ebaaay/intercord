@@ -78,13 +78,36 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
         onNavigateNextAtEnd: () => { focusComposer(rows.current); }
     });
     function limitTabs() {
-        if (rows.current) limitTabStops(rows.current);
+        if (rows.current) limitTabStops(rows.current, entry.current !== null);
     }
-    // Until a row is used, Tab enters the list at the newest message.
+    // Pressing Shift changes every toolbar at once. One pass covers them all.
+    const limiting = useRef(false);
+    function limitTabsSoon() {
+        if (limiting.current) return;
+        limiting.current = true;
+        Promise.resolve().then(() => {
+            limiting.current = false;
+            limitTabs();
+        });
+    }
+    // Where Tab enters the list: at the row in use, at the newest message, or, after
+    // scrolling away from both, at a row that Discord picks from those in view.
     const newest = visible.at(-1)?.id;
+    const entry = useRef<string | null | undefined>(undefined);
+    function enterAt(id: string | null) {
+        if (entry.current === id) return;
+        entry.current = id;
+        navigator.setFocus(id && "ic-message-" + ids.message(record.id, id));
+        limitTabs();
+    }
     useLayoutEffect(() => {
-        if (newest && !memory.used()) navigator.setFocus("ic-message-" + ids.message(record.id, newest));
+        if (newest && atEnd.current && !memory.used()) enterAt(newest);
     }, [newest]);
+    function scrolled() {
+        atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48;
+        if (rows.current?.contains(document.activeElement)) return;
+        enterAt(atEnd.current && newest ? newest : null);
+    }
     useLayoutEffect(() => {
         memory.restore(rows.current);
         limitTabs();
@@ -104,11 +127,11 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log" aria-live="off"
         aria-label={`Messages in ${channel.name}`}>
         <ScrollerAuto className={list.scroller} ref={viewport}
-            onScroll={() => atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48}>
+            onScroll={scrolled}>
         <div className={list.scrollerContent}>
         <div className={list.scrollerInner}>
             {loadOlder && <div className="ic-status">
-                <Button size="small" variant="secondary" disabled={older === "loading" || older === "end"}
+                <Button size="small" variant="secondary" aria-disabled={older === "loading" || older === "end"}
                     onClick={() => {
                         if (older === "idle" || older === "failed") loadOlder(capturePosition);
                     }}>
@@ -130,6 +153,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 ref={(node: HTMLOListElement | null) => { rows.current = navigator.containerProps.ref.current = node; }}
                 onFocusCapture={e => {
                     memory.focused(e.currentTarget, e.target);
+                    entry.current = undefined;
                     limitTabStops(e.currentTarget);
                 }}
                 onBlurCapture={e => memory.left(e.currentTarget, e.relatedTarget)}>
@@ -145,7 +169,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                     {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
-                        limitTabs={limitTabs} restoreFocus={() => memory.afterDialog(rows.current)}
+                        limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
                     {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         galleryOpen={openGallery === message.id}

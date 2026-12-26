@@ -13,7 +13,8 @@ import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
-import { focusComposer, focusHeading } from "./rowFocus";
+import { guardHeldKeys } from "./messageKeys";
+import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -188,13 +189,18 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [address, accountId, attempt, session]);
 
-    // As in Discord, choosing a channel continues in its message box.
+    useLayoutEffect(() => guardHeldKeys(window), []);
+    // As in Discord, choosing a channel continues in its message box. So does losing
+    // the open one, unless the user is elsewhere.
     const chosen = useRef<string | undefined>(undefined);
+    const shown = useRef<string | undefined>(undefined);
     const page = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
-        if (!chosen.current || chosen.current !== channel?.id) return;
+        const lost = !!shown.current && shown.current !== channel?.id && document.activeElement === document.body;
+        shown.current = channel?.id;
+        if (!lost && (!chosen.current || chosen.current !== channel?.id)) return;
         chosen.current = undefined;
-        if (!focusComposer(page.current)) focusHeading(page.current?.querySelector<HTMLElement>(".ic-channel-title bdi"));
+        focusView(page.current);
     });
 
     useEffect(() => {

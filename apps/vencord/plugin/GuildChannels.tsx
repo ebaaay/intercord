@@ -7,7 +7,7 @@ import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
-import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
+import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
 import type { useReadState } from "./readState";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
@@ -96,6 +96,8 @@ export function GuildChannels({ ids, address, onInvite, read, channels, selected
             renderIcon={(className: string) => <Icon size="custom" width={20} height={20} className={className} color="currentColor" aria-hidden />}
             onClick={() => select(channel)} />;
     };
+    useKeptFocus(navigator, "data-list-item-id", groups.flatMap(({ key, items }) => [ids.category(key), ...items.map(c => "ic-channel-" + c.id)])
+        .map(id => navigator.id + "___" + id));
     if (!renderList) throw new Error("Discord guild list renderer unavailable");
     const { ref, tabIndex, onKeyDown } = navigator.containerProps;
     const list = renderList.call({

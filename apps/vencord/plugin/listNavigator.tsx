@@ -1,6 +1,8 @@
 import { findByCodeLazy, findComponentByCodeLazy } from "@webpack";
-import { AccessibilityStore, useCallback, useMemo, useStateFromStores } from "@webpack/common";
+import { AccessibilityStore, useCallback, useLayoutEffect, useMemo, useStateFromStores } from "@webpack/common";
 import type { ComponentType, KeyboardEvent, ReactNode, RefObject } from "react";
+
+import { createKeyMemory } from "./rowFocus";
 
 export interface RowNavigator {
     id: string;
@@ -23,6 +25,16 @@ const Provider: ComponentType<{ navigator: unknown; children: ReactNode; }> =
 // Discord's server rail, which answers none of our keys.
 export const useListItem: (id: string) => ListItem = findByCodeLazy('role:"listitem"', ".useContext(", ".useLayoutEffect(", ".useState(-1)");
 
+// One of our icons in Discord's rail. If Discord changes the hook, the lookup
+// throws before it uses any state, and the icon is a plain button.
+export function useRailItem(id: string): Partial<ListItem> {
+    try {
+        return useListItem(id);
+    } catch {
+        return {};
+    }
+}
+
 // Discord's own arrow, Home and End handling: one Tab stop per list, at the row
 // used last. Like Discord's lists, it only runs while the keyboard is in use.
 export function useRowNavigator({ id, scroller, defaultFocused, onNavigateNextAtEnd }: {
@@ -38,6 +50,23 @@ export function useRowNavigator({ id, scroller, defaultFocused, onNavigateNextAt
         id, isEnabled, defaultFocused, onNavigateNextAtEnd,
         scrollToStart: useCallback(() => scroll("scrollToTop"), [scroll]),
         scrollToEnd: useCallback(() => scroll("scrollToBottom"), [scroll])
+    });
+}
+
+// Moves to a neighbor when the focused row is gone. keys lists the rows in order,
+// as their attribute names them.
+export function useKeptFocus({ containerProps: { ref } }: RowNavigator, attribute: string, keys: string[]) {
+    const memory = useMemo(() => createKeyMemory(attribute), [attribute]);
+    useLayoutEffect(() => {
+        const list = ref.current;
+        memory.restore(list, keys);
+        // The virtualizer can drop its row one frame later.
+        const frame = requestAnimationFrame(() => memory.restore(list, keys, true));
+        const stop = memory.watch(list, keys);
+        return () => {
+            cancelAnimationFrame(frame);
+            stop();
+        };
     });
 }
 

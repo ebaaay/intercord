@@ -10,6 +10,16 @@ export function focusComposer(from: Element | null | undefined) {
     return !!editor;
 }
 
+// A view's message box, else its heading, else the note that replaced it.
+export function focusView(page: HTMLElement | null) {
+    if (!page || focusComposer(page)) return;
+    const title = page.querySelector<HTMLElement>(".ic-channel-title bdi");
+    if (title) return focusHeading(title);
+    const note = page.querySelector<HTMLElement>(".ic-loading");
+    if (note) note.tabIndex = -1;
+    note?.focus();
+}
+
 // The heading of a view that has nothing to type in. It never becomes a Tab stop.
 export function focusHeading(title: HTMLElement | null | undefined) {
     const heading = title?.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,[role="heading"]');
@@ -20,10 +30,10 @@ export function focusHeading(title: HTMLElement | null | undefined) {
 
 // Discord makes every author name and quote a Tab stop. Keep only those of the
 // current row, so that Tab leaves the list instead of crossing its whole history.
-export function limitTabStops(list: HTMLElement) {
+export function limitTabStops(list: HTMLElement, keep = true) {
     const rows = Array.from(list.children);
     const active = list.ownerDocument.activeElement;
-    const current = rows.find(row => row.contains(active)) ??
+    const current = !keep ? undefined : rows.find(row => row.contains(active)) ??
         rows.find(row => row.querySelector(article + '[tabindex="0"]'));
     for (const row of rows) for (const control of row.querySelectorAll<HTMLElement>(controls))
         control.tabIndex = row === current ? 0 : -1;
@@ -64,6 +74,45 @@ export function createRowMemory() {
             const row = (same ?? rows[Math.min(last.index, rows.length - 1)])?.querySelector<HTMLElement>(article);
             if (row) row.focus({ preventScroll: true });
             else focusComposer(list);
+        }
+    };
+}
+
+// The same for a list of channels or members, whose rows come and go with
+// permissions. Rows are known by key, because scrolling also removes them.
+export function createKeyMemory(attribute: string) {
+    let last: { key: string; index: number; } | undefined;
+    const row = (target: EventTarget | null) => (target as Element | null)?.closest?.(`[${attribute}]`)?.getAttribute(attribute);
+    return {
+        // Returns the cleanup of its listeners.
+        watch(list: HTMLElement | null, keys: string[]) {
+            const focused = (event: FocusEvent) => {
+                const key = row(event.target);
+                const index = key ? keys.indexOf(key) : -1;
+                last = key && index >= 0 ? { key, index } : undefined;
+            };
+            const left = (event: FocusEvent) => {
+                const next = event.relatedTarget as Element | null;
+                if (next && !list!.contains(next) && !next.closest(popups)) last = undefined;
+            };
+            list?.addEventListener("focusin", focused);
+            list?.addEventListener("focusout", left);
+            return () => {
+                list?.removeEventListener("focusin", focused);
+                list?.removeEventListener("focusout", left);
+            };
+        },
+        // final: this is the last try, so a later loss of focus is not ours to repair.
+        restore(list: HTMLElement | null, keys: string[], final = false) {
+            if (!list?.isConnected || !last || keys.includes(last.key)) return;
+            const { activeElement, body } = list.ownerDocument;
+            if (activeElement && activeElement !== body && activeElement !== list) return;
+            const key = keys[Math.min(last.index, keys.length - 1)];
+            const next = key !== undefined && Array.from(list.querySelectorAll<HTMLElement>(`[${attribute}]`)).find(item => row(item) === key);
+            if (next || final) last = undefined;
+            if (!next) return;
+            last = { key, index: keys.indexOf(key) };
+            next.focus();
         }
     };
 }

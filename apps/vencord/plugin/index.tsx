@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
 import { parseAddress } from "./protocol";
-import { useListItem } from "./listNavigator";
+import { useRailItem } from "./listNavigator";
 import { groupMap, interleave, type Pin } from "./rail";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { MouseEvent } from "react";
@@ -194,13 +194,13 @@ function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => vo
     const initials = pin.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     const label = pin.name + " · Intercord · " + pin.address;
     // Join Discord's rail list. Its arrow keys would otherwise skip this server.
-    const item = useListItem("intercord-" + pin.address);
+    const item = useRailItem("intercord-" + pin.address);
     return (
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
                     <button {...props} {...item} role={undefined} className="ic-rail-icon" aria-label={label} aria-pressed={active} onClick={open}
-                        onFocus={() => { props.onFocus?.(); item.onFocus(); }}
+                        onFocus={() => { props.onFocus?.(); item.onFocus?.(); }}
                         onContextMenu={event => serverMenu(event, pin)}>
                         {initials}
                         <svg aria-hidden="true" viewBox="0 0 16 16">
