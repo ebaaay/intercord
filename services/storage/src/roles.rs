@@ -9,14 +9,41 @@ pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
+// Permission bits, with Discord's names and values. A stored role may hold any
+// 64-bit value: validation accepts bits without a name here and keeps them, and
+// they grant nothing. Naming a bit does not change that.
 pub const KICK_MEMBERS: u64 = 1 << 1;
+pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
-pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
+
+// Named for later features. Nothing checks these yet.
+pub const BAN_MEMBERS: u64 = 1 << 2;
+pub const MANAGE_CHANNELS: u64 = 1 << 4;
+pub const ADD_REACTIONS: u64 = 1 << 6;
+pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
+pub const STREAM: u64 = 1 << 9;
+pub const MANAGE_MESSAGES: u64 = 1 << 13;
+pub const EMBED_LINKS: u64 = 1 << 14;
+pub const ATTACH_FILES: u64 = 1 << 15;
+pub const MENTION_EVERYONE: u64 = 1 << 17;
+pub const MUTE_MEMBERS: u64 = 1 << 22;
+pub const MOVE_MEMBERS: u64 = 1 << 24;
+pub const MANAGE_ROLES: u64 = 1 << 28;
+pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
+pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
+pub const REQUEST_TO_SPEAK: u64 = 1 << 32;
+pub const MANAGE_EVENTS: u64 = 1 << 33;
+pub const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
+pub const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
+pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
+pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
+pub const CREATE_EVENTS: u64 = 1 << 44;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
@@ -555,6 +582,67 @@ mod tests {
         config.channels[0].overwrites.clear();
         config.roles.push(config.roles[1].clone());
         assert!(validate(&config, |_| Some(1)).is_err());
+    }
+
+    #[test]
+    fn bits_that_nothing_checks_are_accepted_and_grant_nothing() {
+        let checked = KICK_MEMBERS
+            | ADMINISTRATOR
+            | VIEW_CHANNEL
+            | SEND_MESSAGES
+            | READ_MESSAGE_HISTORY
+            | CONNECT
+            | SPEAK
+            | MODERATE_MEMBERS;
+        let mut config = config();
+        for role in &mut config.roles {
+            role.permissions = !checked;
+        }
+        config.channels[0].overwrites = vec![role_overwrite("everyone", !checked, 0)];
+        assert_eq!(validate(&config, |_| Some(1)), Ok(()));
+        let member = config.assignments[0].member.clone();
+        let member = Some((member.as_str(), config.assignments[0].generation));
+        for action in [
+            Action::History,
+            Action::Send,
+            Action::Connect,
+            Action::Speak,
+        ] {
+            assert_eq!(permissions(&config, member, None, "general", action), Ok(0));
+        }
+        assert!(!administrator(&config, member));
+        assert!(!can_moderate(&config, member, None));
+        assert!(!can_kick_members(&config, member, None));
+    }
+
+    #[test]
+    fn unused_permission_bits_have_discords_values() {
+        for (permission, bit) in [
+            (BAN_MEMBERS, 2),
+            (MANAGE_CHANNELS, 4),
+            (ADD_REACTIONS, 6),
+            (VIEW_AUDIT_LOG, 7),
+            (STREAM, 9),
+            (MANAGE_MESSAGES, 13),
+            (EMBED_LINKS, 14),
+            (ATTACH_FILES, 15),
+            (MENTION_EVERYONE, 17),
+            (MUTE_MEMBERS, 22),
+            (MOVE_MEMBERS, 24),
+            (MANAGE_ROLES, 28),
+            (MANAGE_WEBHOOKS, 29),
+            (MANAGE_GUILD_EXPRESSIONS, 30),
+            (USE_APPLICATION_COMMANDS, 31),
+            (REQUEST_TO_SPEAK, 32),
+            (MANAGE_EVENTS, 33),
+            (CREATE_PUBLIC_THREADS, 35),
+            (CREATE_PRIVATE_THREADS, 36),
+            (SEND_MESSAGES_IN_THREADS, 38),
+            (CREATE_GUILD_EXPRESSIONS, 43),
+            (CREATE_EVENTS, 44),
+        ] {
+            assert_eq!(permission, 1 << bit);
+        }
     }
 
     fn role_overwrite(id: &str, allow: u64, deny: u64) -> Overwrite {

@@ -5,7 +5,7 @@
 mod rows;
 mod worker;
 
-pub use worker::run_port;
+pub use worker::{run_port, schema};
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
