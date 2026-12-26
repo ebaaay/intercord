@@ -6,7 +6,7 @@
 // See docs/member-directory.md. The guest lab uses parseChannels in chat.ts.
 import type { Channel, Directory, Member, Role } from "./chat";
 import { parseForumConfig } from "./forum";
-import { color, identifier, record, snowflake } from "./validation";
+import { color, identifier, nameColor, record, snowflake } from "./validation";
 
 const SECTIONS = 66;
 const DIGEST = 16;
@@ -257,7 +257,8 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
             id: row.id, name: "Member " + row.id.slice(2, 10), roles, roleIds: roles.map(role => role.id),
             ...row.discordId && { discordId: row.discordId }, ...row.generation && { generation: row.generation },
             roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
-            color: roles.find(role => role.color)?.color ?? "#C0C5CE"
+            // Empty means the text color of the theme, which any theme can show.
+            color: nameColor(roles) ?? ""
         };
     }).sort((a, b) => a.id < b.id ? -1 : 1);
     unique(people.filter(person => person.discordId), person => person.discordId);
@@ -272,12 +273,15 @@ export function projectDirectory({ head, latest, members }: DirectoryState): Dir
     };
 }
 
-export async function readMemberDirectory(held: DirectoryState | undefined, get: (query: string) => Promise<unknown>) {
+// `keep` receives what has arrived so far, and nothing once it is complete.
+export async function readMemberDirectory(held: DirectoryState | undefined, get: (query: string) => Promise<unknown>,
+    keep: (state?: DirectoryState) => void = () => {}) {
     let state = held ?? empty;
     for (let round = 0; round < MAX_ROUNDS; round++) {
         const known = state.digests.some(digest => digest !== NOTHING) ? "?known=" + state.digests.join("") : "";
         const next = applyDirectory(state, await get(known));
         ({ state } = next);
+        keep(next.complete ? undefined : state);
         if (next.complete) return { state, directory: projectDirectory(state) };
     }
     return invalid("it never completes");

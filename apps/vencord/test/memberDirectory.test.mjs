@@ -40,7 +40,7 @@ test("a member is grouped by the top hoisted role and coloured by the top role w
     const { read } = sample();
     const { directory } = await read();
     const [first, second] = directory.members;
-    assert.deepEqual([first.role, first.roleId, first.color, first.roles], ["Members", "everyone", "#C0C5CE", []]);
+    assert.deepEqual([first.role, first.roleId, first.color, first.roles], ["Members", "everyone", "", []]);
     assert.deepEqual([second.role, second.roleId, second.color], ["Red", "red", "#0000ff"]);
     assert.deepEqual(second.roles.map(role => role.id), ["quiet", "blue", "red"]);
     assert.equal(second.discordId, "175928847299117063");
@@ -143,6 +143,64 @@ test("rejects every malformed or repeated part", async () => {
         assert.throws(() => projectDirectory(applyDirectory(none, head(change)).state), /owner|assignment/);
     }
     assert.throws(() => projectDirectory(applyDirectory(none, member({ discordId: second.members[0].discordId })).state), /duplicate/);
+});
+
+test("black is no color, so the next colored role decides", async () => {
+    const { host, read } = sample();
+    host.head.roles = [everyone, red, quiet, { ...blue, color: "#000000" }];
+    assert.equal((await read()).directory.members[1].color, "#ff0000");
+    host.head.roles = [everyone, { ...red, color: "#000000" }, quiet, { ...blue, color: null }];
+    assert.equal((await read()).directory.members[1].color, "", "the theme decides");
+});
+
+test("two forum tags that only the host tells apart do not hide the directory", async () => {
+    const { host, read } = sample();
+    const tag = (id, name) => ({ id, name, required: false, restricted: false });
+    const forum = tags => ({
+        id: "help", name: "Help", type: "forum", categoryId: null, topic: null, slowmode: 0, canPost: true, canModerate: false,
+        forum: { guidelines: "Be kind.", tags }
+    });
+    host.head.channels = [text("general"), forum([tag("one", "Bug"), tag("two", "Bug\ufeff")])];
+    assert.equal((await read()).directory.channels[1].forum.tags.length, 2);
+    host.head = { ...host.head, channels: [forum([tag("one", "Bug"), tag("two", " bug ")])] };
+    await assert.rejects(read(), /Duplicate forum tag/);
+});
+
+test("a read that runs out of time goes on where it stopped", async () => {
+    const host = directoryHost({ pageSize: 1 });
+    host.members = [alice, bob, ...Array.from("cdef", letter => "m_" + letter.repeat(43))].map(id => ({ id, roleIds: [] }));
+    host.head = { ...host.head, owner: bob };
+    const queries = [];
+    let budget;
+    const chat = createChat(domain => ({
+        canSend: true,
+        member: { domain, origin: "https://" + domain, id: "same", memberId: alice, trusts: () => true, current: () => true, invalidate: () => assert.fail("signed out") },
+        async request(_hostname, path) {
+            if (path === "/.well-known/communities") return { version: 1, origin: "https://" + domain, default: "main", communities: { main: "same" } };
+            if (path === "/v1/communities/same") {
+                return { id: "same", name: "Same", membership: { version: 1, direct: true }, historyPagination: { version: 1 }, memberDirectory: { version: 1 } };
+            }
+            if (budget-- === 0) throw new Error("too slow");
+            const known = new URL(path, "https://" + domain).searchParams.get("known") ?? undefined;
+            queries.push(known);
+            return host.answer(known);
+        }
+    }));
+    let tries = 0;
+    const load = async () => {
+        budget = 2;
+        tries++;
+        return chat.community("one.example");
+    };
+    await assert.rejects(load(), /too slow/);
+    await assert.rejects(load(), /too slow/);
+    const { members } = await load();
+    assert.equal(members.length, 6);
+    assert.equal(tries, 3);
+    assert.equal(queries.filter(known => known === undefined).length, 1, "nothing is fetched twice");
+    // Only a complete directory is shown, and the next read starts from it.
+    budget = 1;
+    assert.equal((await chat.community("one.example")).members.length, 6);
 });
 
 test("spaces around a name do not count towards its limit", async () => {
@@ -290,7 +348,7 @@ test("two hosts with the same IDs keep separate directories", async () => {
     const colour = async domain => (await chat.community(domain)).members.find(member => member.id === alice).color;
     assert.deepEqual([await colour("one.example"), await colour("two.example")], ["#111111", "#222222"]);
     hosts["one.example"].members = [{ id: alice, roleIds: [] }, { id: bob, roleIds: [] }];
-    assert.deepEqual([await colour("one.example"), await colour("two.example")], ["#C0C5CE", "#222222"]);
+    assert.deepEqual([await colour("one.example"), await colour("two.example")], ["", "#222222"]);
     // Each host only ever received digests that it sent itself.
     assert.deepEqual(queries.map(([domain, known]) => [domain, known === null]),
         [["one.example", true], ["two.example", true], ["one.example", false], ["two.example", false]]);
@@ -341,5 +399,5 @@ test("the member list has one section for each hoisted role, highest first", asy
         const { title, count } = view.renderSection({ section });
         return [title, count, Array.from(group.users, user => user.color)];
     });
-    assert.deepEqual(groups, [["Blue", 1, ["#0000ff"]], ["Red", 1, ["#ff0000"]], ["Members", 2, ["#C0C5CE", "#C0C5CE"]]]);
+    assert.deepEqual(groups, [["Blue", 1, ["#0000ff"]], ["Red", 1, ["#ff0000"]], ["Members", 2, ["", ""]]]);
 });
