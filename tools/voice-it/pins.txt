@@ -1,0 +1,5 @@
+# sha256  url
+# Chrome for Testing 152, the Chromium major that Discord desktop 1.0.9275 ships.
+0704631fb3e4f741092e08f55272f90abc3e307f991f05f332924364415b02e0 https://storage.googleapis.com/chrome-for-testing-public/152.0.7977.82/linux64/chrome-linux64.zip
+2c80e4dffd0eb410951ba469f5cf8bd9b4a0658afc72d816f5c519c0c988d75c https://github.com/coturn/coturn/archive/refs/tags/4.19.2.tar.gz
+f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz
