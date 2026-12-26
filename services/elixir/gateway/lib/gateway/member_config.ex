@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.MemberConfig do
   @moduledoc "Operator-only profile for the single-community member gateway."
 
-  alias Intercord.Gateway.{MembershipAdmission, Retro}
+  alias Intercord.Gateway.MembershipAdmission
 
   @derive {Inspect, only: [:origin, :community, :issuer]}
   defstruct [:origin, :community, :issuer, :public, :key, :executable]
@@ -31,7 +31,7 @@ defmodule Intercord.Gateway.MemberConfig do
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
 
-    with true <- community == Retro.id(),
+    with true <- community_id?(community),
          true <- MembershipAdmission.valid_scope?({origin, community}),
          true <- MembershipAdmission.valid_scope?({issuer, community}),
          true <- origin != issuer,
@@ -54,6 +54,14 @@ defmodule Intercord.Gateway.MemberConfig do
       _ -> invalid!()
     end
   end
+
+  # The ID service signs proofs only for a lower-case UUID, so nobody could ever
+  # sign in to another ID. The worker and the client accept this form too.
+  @doc false
+  def community_id?(id) when is_binary(id),
+    do: Regex.match?(~r/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, id)
+
+  def community_id?(_), do: false
 
   # Require an owner-only, read-only regular file. Never follow a symbolic
   # link to an unrelated readable file or accept an exposed admission key.

@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, process::Stdio};
 
 const SECOND: &str = "0194ad36-298f-7b7a-aee5-a860e50fef24";
+/// Never served. It only fills the member collection.
+const THIRD: &str = "0194ad36-298f-7b7a-aee5-a860e50fef25";
 const HOUR: i64 = 3_600_000;
 
 /// Everything a community stores. The second community must have a row in each,
@@ -67,6 +69,33 @@ fn seed_second(db: &Database) {
         }
         rows.insert_one(row).run().checked();
     }
+}
+
+/// A full community next door must not use up anyone else's member limit.
+fn fill_third(db: &Database) {
+    let rows = (0..256).map(|n| {
+        let mut id = scope(THIRD);
+        id.insert("member", format!("m_{n:043}"));
+        doc! {"_id":id,"active":false,"generation":2_i64}
+    });
+    db.collection::<Document>("members")
+        .insert_many(rows)
+        .run()
+        .checked();
+}
+
+/// One counter of the first and second community.
+fn counts(db: &Database, collection: &str, field: &str) -> (i64, i64) {
+    let read = |community| {
+        db.collection::<Document>(collection)
+            .find_one(doc! {"_id":scope(community)})
+            .run()
+            .checked()
+            .unwrap()
+            .get_i64(field)
+            .unwrap()
+    };
+    (read(COMMUNITY), read(SECOND))
 }
 
 fn start_second(host: &Fixture) -> Port {
@@ -247,15 +276,26 @@ fn contents(port: &mut Port, seed: &str, channel: &str, expected: &[&str]) {
     assert_eq!(found, expected);
 }
 
-/// Every owner-only action is refused. `target` has consented and `transfer_at`
-/// and `revision` are current, so only the missing ownership can refuse them.
+/// Everything the owner may do is refused to `member`, whose roles grant no
+/// moderation. `target` is an ordinary member who has consented, and both
+/// revisions are current, so nothing but the missing ownership is in the way.
 #[track_caller]
-fn not_owner(port: &mut Port, seed: &str, revision: i64, target: &str, transfer_at: i64) {
+fn not_owner(
+    port: &mut Port,
+    (seed, member): (&str, &str),
+    revision: i64,
+    target: &str,
+    transfer_at: i64,
+) {
+    let keep_role = json!([{"member":member,"generation":1,"roleIds":["writer"]}]);
     for request in [
         owned("roles", seed),
-        role_replace(seed, revision, json!([]), json!([])),
+        role_replace(seed, revision, keep_role, json!([])),
         replace_channels(seed, revision, catalog(0, &[])),
         transfer(seed, target, transfer_at),
+        apply_timeout(seed, target, 1, 60, "not-owner"),
+        kick(seed, target, 1, "not-owner"),
+        owned("timeouts", seed),
     ] {
         let op = request["op"].clone();
         assert_eq!(
@@ -291,19 +331,20 @@ fn communities_sharing_a_database_stay_separate() {
     let fixture = Fixture::create();
     let db = fixture.database();
     seed_second(&db);
+    fill_third(&db);
     seed_invite(&db, COMMUNITY, "invite-one");
     seed_invite(&db, SECOND, "invite-two");
     // Named so both communities can use the same nonce.
-    let [n1, n2, n3, n4, n5, s1, s2, s3, o1, c1, t1, r1, u1, f1, f2] =
+    let [n1, n2, n3, n4, n5, s1, s2, s3, o1, c1, t1, r1, r2, r3, u1, f1, f2] =
         std::array::from_fn(|_| test_nonce());
     let mut one = Port::start(&fixture);
     let mut two = start_second(&fixture);
 
-    // Ann, Bob and Dan have one member ID in both communities, so only the
+    // Ann, Bob, Dan and Eve have one member ID in both communities, so only the
     // community in each key separates their rows. The issuer gives a person a
     // different member ID in each community, as Cara has here.
     let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
-    let (ann, bob, dan) = (id('a'), id('b'), id('d'));
+    let (ann, bob, dan, eve) = (id('a'), id('b'), id('d'), id('f'));
     let (cara_one, cara_two) = (id('c'), id('e'));
     let cara = canonical("cara");
 
@@ -326,16 +367,27 @@ fn communities_sharing_a_database_stay_separate() {
     one.reject(invited(join_one("cara-x1"), "invite-two"), "denied");
     two.reject(invited(join_two("cara-x2"), "invite-one"), "denied");
     assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (2, 2));
-    assert_eq!(
-        one.send(invited(join_one("cara-1"), "invite-one"))["revision"],
-        1
-    );
-    assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (1, 2));
+
+    // Each community joins once while both have counted the same number of
+    // joins, so a write that finds the wrong counter shows up.
+    let joins = || counts(&db, "policies", "joins");
+    assert_eq!(joins(), (3, 3));
     assert_eq!(
         two.send(invited(join_two("cara-2"), "invite-two"))["revision"],
         1
     );
+    assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (2, 1));
+    assert_eq!(joins(), (3, 4));
+    assert_eq!(
+        one.send(invited(join_one("cara-1"), "invite-one"))["revision"],
+        1
+    );
     assert_eq!((uses_left(&db, COMMUNITY), uses_left(&db, SECOND)), (1, 1));
+    assert_eq!(joins(), (4, 4));
+    assert_eq!(one.send(proof(&eve, "eve-1", Some(0)))["revision"], 1);
+    assert_eq!(joins(), (5, 4));
+    assert_eq!(two.send(proof(&eve, "eve-2", Some(0)))["revision"], 1);
+    assert_eq!(joins(), (5, 5));
 
     // So does the identity a person resumes with.
     let resume_one = |seed| proof_with_discord(&cara_one, seed, None, &cara);
@@ -362,6 +414,51 @@ fn communities_sharing_a_database_stay_separate() {
             revision + 1
         );
     }
+
+    // Thread IDs come from the message counter, so both first threads get the
+    // same ID. Each community also writes while the counters are equal and while
+    // the thread revisions are equal, as with the joins above.
+    let written = || counts(&db, "chat_counters", "next");
+    assert_eq!(written(), (0, 0));
+    let open = |port: &mut Port, seed: &str, title: &str| {
+        let reply = port.send(forum_post(seed, "help", &t1, title, &["bug"], title));
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["thread"]["id"].as_str().unwrap().to_owned()
+    };
+    let thread = open(&mut two, "ann-2", "Two");
+    assert_eq!(written(), (0, 2));
+    assert_eq!(open(&mut one, "ann-1", "One"), thread);
+    assert_eq!(written(), (2, 2));
+    let answer = |port: &mut Port, seed: &str, nonce: &str, content: &str| {
+        let reply = port.send(forum_reply(seed, &thread, nonce, content));
+        assert_eq!(reply["replay"], false, "{reply}");
+    };
+    answer(&mut two, "bob-2", &r1, "two reply");
+    assert_eq!(written(), (2, 3));
+    answer(&mut one, "bob-1", &r1, "one reply");
+    assert_eq!(written(), (3, 3));
+    answer(&mut one, "bob-1", &r2, "one again");
+    assert_eq!(written(), (4, 3));
+    let read_threads = |one: &mut Port, two: &mut Port, seeds: [&str; 2], one_thread: &[&str]| {
+        for (port, seed, expected) in [
+            (one, seeds[0], one_thread),
+            (two, seeds[1], &["Two", "two reply"][..]),
+        ] {
+            let reply = port.send(forum_thread(seed, &thread));
+            assert_eq!(reply["thread"]["title"], expected[0], "{reply}");
+            let found: Vec<_> = reply["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| message["content"].as_str().unwrap())
+                .collect();
+            assert_eq!(found, expected);
+            let list = port.send(forum_list(seed, "help"));
+            assert_eq!(list["threads"].as_array().unwrap().len(), 1);
+        }
+    };
+    let mut one_thread = vec!["One", "one reply", "one again"];
+    read_threads(&mut one, &mut two, ["bob-1", "bob-2"], &one_thread);
 
     // The same author, channel and nonce in both: separate messages, sequences
     // and receipts.
@@ -399,23 +496,18 @@ fn communities_sharing_a_database_stay_separate() {
     two.reject(say("bob-2", "slow", &s2, "again"), "rate_limited");
     posted(&mut one, say("ann-1", "slow", &s1, "owner"), "msg-2");
 
-    // Forum threads and files can share IDs too.
-    for (port, seed, title) in [(&mut one, "ann-1", "One"), (&mut two, "ann-2", "Two")] {
-        let reply = port.send(forum_post(seed, "help", &t1, title, &["bug"], title));
-        assert_eq!(reply["ok"], true, "{reply}");
+    // Ten quick messages use up Bob's allowance in the first community only.
+    for n in 1..=10 {
+        let burst = say("bob-1", "news", &test_nonce(), "burst");
+        posted(&mut one, burst, &format!("msg-{n}"));
     }
-    let threads = [
-        one.send(forum_list("bob-1", "help")),
-        two.send(forum_list("bob-2", "help")),
-    ];
-    let thread_id = |list: &Value| {
-        assert_eq!(list["threads"].as_array().unwrap().len(), 1);
-        list["threads"][0]["thread"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let (thread_one, thread_two) = (thread_id(&threads[0]), thread_id(&threads[1]));
+    one.reject(
+        say("bob-1", "news", &test_nonce(), "too many"),
+        "rate_limited",
+    );
+    posted(&mut two, say("bob-2", "news", &n2, "no burst"), "msg-2");
+
+    // The same upload gets the same file ID in both.
     let upload = |seed, nonce, data| {
         attachment_upload(seed, "general", nonce, "hello.txt", "text/plain", data)
     };
@@ -459,20 +551,42 @@ fn communities_sharing_a_database_stay_separate() {
             port.send(read(seed, "general")),
             port.send(read(seed, "news")),
             port.send(forum_list(seed, "help")),
+            port.send(forum_thread(seed, &thread)),
+            port.send(owned("timeouts", seed)),
         ]
     };
     let second_view = observe(&mut two, "ann-2");
     assert!(second_view.iter().all(|reply| reply["ok"] == true));
+    // Ordered by member ID.
+    let moderated = |port: &mut Port, seed: &str| {
+        let reply = port.send(owned("timeouts", seed));
+        ["members", "timeouts"].map(|list| {
+            reply[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["member"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+    };
+    let everyone = [&ann, &bob, &dan, &cara_two, &eve].map(String::clone);
+    assert_eq!(
+        moderated(&mut two, "ann-2"),
+        [everyone.to_vec(), vec![dan.clone()]]
+    );
 
     // Ownership of the first community moves from Ann to Bob.
-    not_owner(&mut one, "bob-1", 1, &cara_one, 0);
+    assert_eq!(one.send(consent("cara-1", 0))["ok"], true);
+    not_owner(&mut one, ("bob-1", &bob), 1, &cara_one, 0);
     assert_eq!(one.send(consent("bob-1", 0))["ok"], true);
     assert_eq!(
         one.send(transfer("ann-1", &bob, 0)),
         json!({"ok":true,"member":bob,"revision":1,"retry":false})
     );
-    assert_eq!(one.send(consent("cara-1", 1))["ok"], true);
-    not_owner(&mut one, "ann-1", 1, &cara_one, 1);
+    for seed in ["cara-1", "eve-1"] {
+        assert_eq!(one.send(consent(seed, 1))["ok"], true);
+    }
+    not_owner(&mut one, ("ann-1", &ann), 1, &cara_one, 1);
     one.reject(say("ann-1", "slow", &s3, "waits now"), "rate_limited");
 
     // Bob uses each owner-only action, and the first community changes in
@@ -498,19 +612,21 @@ fn communities_sharing_a_database_stay_separate() {
     with_file["attachments"] = json!([only_one]);
     posted(&mut one, with_file, "msg-5");
     for request in [
-        forum_reply("ann-1", &thread_one, &r1, "reply"),
-        forum_update("bob-1", &thread_one, &u1, Some(true), Some(true), None),
+        forum_reply("ann-1", &thread, &r3, "one last"),
+        forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
     ] {
         let reply = one.send(request);
         assert_eq!(reply["ok"], true, "{reply}");
     }
+    let everyone = [&ann, &bob, &cara_one, &eve].map(String::clone);
+    assert_eq!(moderated(&mut one, "bob-1"), [everyone.to_vec(), vec![]]);
 
     let second_after = snapshot(&fixture, &db, SECOND);
     assert_unchanged(&second, &second_after);
     assert_eq!(observe(&mut two, "ann-2"), second_view);
-    not_owner(&mut two, "bob-2", 2, &cara_two, 0);
+    not_owner(&mut two, ("bob-2", &bob), 2, &cara_two, 0);
 
     // Restart both workers. Sessions end, and everything else holds.
     drop(one);
@@ -548,16 +664,14 @@ fn communities_sharing_a_database_stay_separate() {
     }
 
     assert_eq!(observe(&mut two, "ann-4"), second_view);
-    not_owner(&mut one, "ann-3", 3, &cara_one, 1);
-    not_owner(&mut two, "bob-4", 2, &cara_two, 0);
+    not_owner(&mut one, ("ann-3", &ann), 3, &cara_one, 1);
+    not_owner(&mut two, ("bob-4", &bob), 2, &cara_two, 0);
     assert_eq!(one.send(owned("roles", "bob-3"))["revision"], 3);
     receipts(&mut one, &mut two, "ann-3", "ann-4");
     two.reject(say("bob-4", "slow", &s2, "again"), "rate_limited");
     two.reject(attachment_get("ann-4", &only_one), "denied");
-    let mut seen = one.send(forum_thread("ann-3", &thread_one));
-    assert_eq!(seen["thread"]["title"], "One", "{seen}");
-    seen = two.send(forum_thread("ann-4", &thread_two));
-    assert_eq!(seen["thread"]["title"], "Two", "{seen}");
+    one_thread.push("one last");
+    read_threads(&mut one, &mut two, ["ann-3", "ann-4"], &one_thread);
 
     // Ann still runs the second community, and nothing she does there reaches
     // the first.
@@ -573,8 +687,29 @@ fn communities_sharing_a_database_stay_separate() {
         two.send(replace_channels("ann-4", 3, catalog(5, &["news"]))),
         json!({"ok":true,"revision":4})
     );
+    // Eve belongs to both and has consented only in the first. The second times
+    // her out and removes her.
+    for request in [
+        apply_timeout("ann-4", &eve, 1, 60, "eve"),
+        kick("ann-4", &eve, 1, "request"),
+    ] {
+        let reply = two.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
     // Bob's consent from before the first transfer was not spent by it.
-    assert_eq!(two.send(transfer("ann-4", &bob, 0))["revision"], 1);
+    let accepted = |retry| json!({"ok":true,"member":bob,"revision":1,"retry":retry});
+    assert_eq!(two.send(transfer("ann-4", &bob, 0)), accepted(false));
+    assert_eq!(two.send(transfer("ann-4", &bob, 0)), accepted(true));
+    // A retry needs the audit row of its own community. The first has one for
+    // the same people and revision.
+    let audit = db.collection::<Document>("audit");
+    let row = audit
+        .find_one_and_delete(doc! {"_id":{"scope":scope(SECOND),"revision":1_i64}})
+        .run()
+        .checked()
+        .unwrap();
+    two.reject(transfer("ann-4", &bob, 0), "denied");
+    audit.insert_one(row).run().checked();
     assert_unchanged(&first, &snapshot(&fixture, &db, COMMUNITY));
 
     // The new owner of the first community can also pass it on.
@@ -582,7 +717,7 @@ fn communities_sharing_a_database_stay_separate() {
     posted(&mut one, say("ann-3", "general", &n5, "one f"), "msg-6");
     assert_eq!(one.send(transfer("bob-3", &cara_one, 1))["revision"], 2);
     assert_eq!(one.send(consent("ann-3", 2))["ok"], true);
-    not_owner(&mut one, "bob-3", 3, &ann, 2);
+    not_owner(&mut one, ("bob-3", &bob), 3, &ann, 2);
     assert_eq!(one.send(owned("roles", "cara-3"))["ok"], true);
     assert_unchanged(&second, &snapshot(&fixture, &db, SECOND));
 }
