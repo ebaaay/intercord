@@ -3643,6 +3643,121 @@ test "moderation timeout routes forward exact commands, validate state and publi
 
   end
 
+  test "moderation kicks forward exact commands and publish catalog invalidation" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    path = @community <> "/moderation/kicks"
+    body = Jason.encode!(%{target: target, target_generation: 3, request_id: "req-1"})
+    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+
+    # An exact retry also invalidates the catalog.
+    for {retry, offset} <- [{false, 1}, {true, 2}] do
+      task = Task.async(fn -> post(auth(token), path, body) end)
+      {from, command} = command()
+
+      assert command == %{
+               "op" => "kick",
+               "session" => sha(token),
+               "target" => target,
+               "target_generation" => 3,
+               "request_id" => "req-1"
+             }
+
+      respond(from, %{member: target, generation: 3, revision: 4, retry: retry})
+
+      assert Task.await(task) |> json_response(200) == %{
+               "member_id" => target,
+               "target_generation" => 3,
+               "revision" => 4,
+               "retry" => retry
+             }
+
+      next = seq + offset
+      assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: ^next}}
+    end
+
+    # The invalidation closes a kicked member's live socket.
+    state = %{
+      origin: @origin,
+      community: @id,
+      session: sha(token),
+      epoch: epoch,
+      seq: seq,
+      monitor: make_ref()
+    }
+
+    event = %{op: "event", epoch: epoch, seq: seq + 1, kind: "update"}
+    socket = Task.async(fn -> ChannelLiveSocket.handle_info({:live, event}, state) end)
+    answer(%{"op" => "auth", "session" => sha(token)}, %{ok: false, error: "unauthorized"})
+    assert {:stop, :normal, 1008, _} = Task.await(socket)
+  end
+
+  test "moderation kick input fails closed before any worker dispatch" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    path = @community <> "/moderation/kicks"
+    base = %{target: target, target_generation: 1, request_id: "req-1"}
+
+    assert post(request(), path, Jason.encode!(base)).status == 401
+    assert post(auth(token), path <> "?extra=true", Jason.encode!(base)).status == 400
+    assert get(auth(token), path).status == 404
+
+    for body <- [
+          Map.delete(base, :target),
+          Map.delete(base, :target_generation),
+          Map.delete(base, :request_id),
+          Map.put(base, :duration_seconds, 60),
+          %{base | target: "guest"},
+          %{base | target: 1},
+          %{base | target_generation: 0},
+          %{base | target_generation: 9_007_199_254_740_992},
+          %{base | target_generation: 1.5},
+          %{base | target_generation: "1"},
+          %{base | request_id: ""},
+          %{base | request_id: String.duplicate("x", 129)},
+          %{base | request_id: "bad/id"},
+          %{base | request_id: 1}
+        ] do
+      assert post(auth(token), path, Jason.encode!(body)).status == 422
+    end
+
+    duplicate =
+      ~s({"target":"#{target}","target_generation":1,"request_id":"a","request_id":"b"})
+
+    assert post(auth(token), path, duplicate).status == 400
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "moderation kick failures and malformed worker replies do not publish" do
+    token = encode(:crypto.strong_rand_bytes(32))
+    target = "m_" <> random()
+    path = @community <> "/moderation/kicks"
+    body = Jason.encode!(%{target: target, target_generation: 3, request_id: "req-1"})
+    valid = %{member: target, generation: 3, revision: 4, retry: false}
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, @id, nil)
+
+    for {response, status} <- [
+          {%{ok: false, error: "denied"}, 403},
+          {%{ok: false, error: "conflict"}, 409},
+          {%{ok: false, error: "unauthorized"}, 401},
+          {%{valid | member: "m_" <> random()}, 503},
+          {%{valid | generation: 2}, 503},
+          {%{valid | revision: 3}, 503},
+          {%{valid | revision: 5}, 503},
+          {%{valid | revision: 4.0}, 503},
+          {%{valid | retry: "no"}, 503},
+          {Map.delete(valid, :retry), 503},
+          {Map.put(valid, :extra, true), 503}
+        ] do
+      task = Task.async(fn -> post(auth(token), path, body) end)
+      {from, _command} = command()
+      respond(from, response)
+      assert Task.await(task).status == status
+    end
+
+    refute_receive {:live, _}
+  end
+
   defp issue(key, member, overrides \\ []) do
     sign(key, proof_claims(member, overrides), "icp2")
   end

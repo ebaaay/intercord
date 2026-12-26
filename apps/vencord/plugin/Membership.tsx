@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import {
     membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
-    type TimeoutResult, type TimeoutState
+    type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { record } from "./validation";
@@ -80,6 +80,16 @@ function timeoutResultResponse(doc: unknown, target: string): TimeoutResult {
     return { memberId: target, targetGeneration, until, revision, retry };
 }
 
+function kickResultResponse(doc: unknown, target: string): KickResult {
+    if (!record(doc) || Object.keys(doc).length !== 4 || doc.memberId !== target) {
+        throw new Error("Invalid member kick response");
+    }
+    const targetGeneration = doc.targetGeneration, revision = doc.revision, retry = doc.retry;
+    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(revision, 2) || revision !== targetGeneration + 1 ||
+        typeof retry !== "boolean") throw new Error("Invalid member kick response");
+    return { memberId: target, targetGeneration, revision, retry };
+}
+
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -97,6 +107,7 @@ export interface MemberVisit {
     transfer: (target: string) => Promise<OwnershipTransfer>;
     timeouts: () => Promise<TimeoutState | undefined>;
     applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
+    kickMember: (target: string, requestId: string) => Promise<KickResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -276,6 +287,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
+        async function submitKick(target: string, requestId: string): Promise<KickResult> {
+            if (current !== screen) throw new Error("No member session");
+            try {
+                const result = await bridge.kickMember(visit, target, requestId);
+                if (current !== screen) throw new Error("No member session");
+                return kickResultResponse(result, target);
+            } catch (error) {
+                return reconcileSession(error);
+            }
+        }
         const screen: View = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -374,6 +395,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             },
             timeouts: readTimeouts,
             applyTimeout: submitTimeout,
+            kickMember: submitKick,
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);

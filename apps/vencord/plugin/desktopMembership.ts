@@ -22,6 +22,7 @@ export type ChannelReplacementResult =
     | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
 export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
 export type TimeoutState = { members: { member: string; generation: number; }[]; timeouts: TimeoutEntry[]; };
+export type KickResult = { memberId: string; targetGeneration: number; revision: number; retry: boolean; };
 export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
 export type VoiceLease = { lease: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
@@ -146,6 +147,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let consentRequest: Promise<OwnershipConsent> | undefined;
     let transferRequest: Promise<OwnershipTransfer> | undefined;
     let timeoutRequest: Promise<TimeoutResult> | undefined;
+    let kickRequest: Promise<KickResult> | undefined;
+    // Sent kicks whose outcome is unknown, by request ID. The member may already
+    // be gone from the list, so an exact retry reuses the generation it named.
+    const unconfirmedKicks = new Map<string, { target: string; generation: number; }>();
     let voiceRequest: Promise<VoiceLease> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
     let channelMutation: Promise<ChannelReplacementResult> | undefined;
@@ -390,6 +395,15 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return { memberId: target, targetGeneration: expectedGeneration, until: doc.until, revision: doc.revision, retry: doc.retry };
     }
 
+    function kickResult(doc: unknown, target: string, expectedGeneration: number): KickResult {
+        if (!record(doc) || Object.keys(doc).length !== 4 || doc.member_id !== target ||
+            doc.target_generation !== expectedGeneration || !validRevision(doc.revision) ||
+            doc.revision !== expectedGeneration + 1 || typeof doc.retry !== "boolean") {
+            throw new Error("Invalid member kick response");
+        }
+        return { memberId: target, targetGeneration: expectedGeneration, revision: doc.revision, retry: doc.retry };
+    }
+
     function currentMember(memberId: string): boolean {
         if (!active || status().state !== "active" || active.member !== memberId) {
             stop("expired");
@@ -527,6 +541,65 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             if (timeoutRequest === tracked) timeoutRequest = undefined;
         });
         timeoutRequest = tracked;
+        return tracked;
+    }
+
+    function kickMember(memberId: string, target: string, requestId: string): Promise<KickResult> {
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid member kick"));
+        if (!validRequestId(requestId)) return Promise.reject(new Error("Invalid member kick"));
+        if (kickRequest) return Promise.reject(new Error("Member kick already in progress"));
+        const pending = (async (): Promise<KickResult> => {
+            // The renderer supplies only a target. Read the authoritative
+            // active generation before every new kick and never invent one.
+            const unconfirmed = unconfirmedKicks.get(requestId);
+            let generation = unconfirmed?.target === target ? unconfirmed.generation : undefined;
+            if (generation === undefined) {
+                const state = await timeouts(memberId);
+                if (!state) throw new Error("Member kick was denied");
+                generation = state.members.find(entry => entry.member === target)?.generation;
+                if (generation === undefined) throw new Error("Target is not an active member");
+            }
+            if (!currentMember(memberId)) throw new Error("No member session");
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            try {
+                if (!active!.use(credential => {
+                    response = driver.request(origin, {
+                        path: base + "/moderation/kicks", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                        body: { target, target_generation: generation, request_id: requestId }
+                    });
+                }) || !response) {
+                    stop("expired");
+                    throw new Error("No member session");
+                }
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                const kicked = kickResult(result, target, generation);
+                unconfirmedKicks.delete(requestId);
+                if (!currentMember(memberId)) throw new Error("No member session");
+                return kicked;
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                unconfirmedKicks.delete(requestId);
+                if (!(error instanceof ForbiddenResponse || error instanceof NonceConflict)) {
+                    if (unconfirmedKicks.size >= 32) unconfirmedKicks.delete(unconfirmedKicks.keys().next().value!);
+                    unconfirmedKicks.set(requestId, { target, generation });
+                }
+                if (error instanceof ForbiddenResponse) throw new Error("Member kick was denied", { cause: error });
+                if (error instanceof NonceConflict) {
+                    throw new Error("Member kick failed: stale target or request conflict", { cause: error });
+                }
+                throw new Error("Member kick failed", { cause: error });
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (kickRequest === tracked) kickRequest = undefined;
+        });
+        kickRequest = tracked;
         return tracked;
     }
 
@@ -829,7 +902,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout,
+    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout, kickMember,
         voiceAdmit, voiceRenew, voiceLeave, watch, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
@@ -945,6 +1018,13 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
+        },
+        kickMember(sender: Sender, visit: string, target: string, requestId: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.kickMember(status.memberId, target, requestId);
         },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);

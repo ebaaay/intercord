@@ -36,6 +36,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
         applyTimeout: () => ({ memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false }),
+        kickMember: () => ({ memberId: bob, targetGeneration: 1, revision: 2, retry: false }),
         ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
@@ -200,7 +201,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 
 function desktop(account, room) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -1129,4 +1130,38 @@ test("member visit validates timeout results and reconciles revoked or expired s
     await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
     assert.equal(active.screen.state, "active");
     active.close();
+});
+
+test("member visit validates kick results and reconciles revoked sessions", async t => {
+    const valid = { memberId: bob, targetGeneration: 1, revision: 2, retry: false };
+    const accepted = await activeVisit(t, { kickMember: () => valid });
+    const kick = accepted.screen.session.kickMember;
+    assert.deepEqual(JSON.parse(JSON.stringify(await kick(bob, "req-1"))), valid);
+    assert.deepEqual(accepted.calls.find(([key]) => key === "kickMember").slice(2), [bob, "req-1"]);
+    accepted.close();
+    await assert.rejects(kick(bob, "req-1"), /No member session/);
+    assert.equal(accepted.calls.filter(([key]) => key === "kickMember").length, 1);
+
+    for (const bad of [
+        null, { ...valid, memberId: alice }, { ...valid, targetGeneration: 0 }, { ...valid, revision: 1 },
+        { ...valid, revision: 3 }, { ...valid, retry: "no" }, { ...valid, extra: true }
+    ]) {
+        const ui = await activeVisit(t, { kickMember: () => bad });
+        await assert.rejects(ui.screen.session.kickMember(bob, "req-2"), /Invalid member kick response/);
+        assert.equal(ui.screen.state, "active");
+        ui.close();
+    }
+
+    for (const [status, title] of [
+        [{ state: "disconnected" }, "Disconnected on this device"],
+        [{ state: "expired" }, "Session expired"]
+    ]) {
+        const ui = await activeVisit(t, {
+            kickMember: () => { throw new Error("Member access revoked"); },
+            status: () => status
+        });
+        await assert.rejects(ui.screen.session.kickMember(bob, "req-3"), /Member access revoked/);
+        assert.equal(ui.screen.title, title);
+        ui.close();
+    }
 });

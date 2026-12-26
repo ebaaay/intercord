@@ -339,6 +339,27 @@ defmodule Intercord.Gateway.MemberGateway do
     end
   end
 
+  defp dispatch(conn, config, "POST", @community <> "/moderation/kicks") do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- kick_command(fields, session),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_kick_result?(response, command) do
+      LiveFeed.publish_catalog(config.origin, config.community)
+
+      {:ok,
+       %{
+         member_id: response["member"],
+         target_generation: response["generation"],
+         revision: response["revision"],
+         retry: response["retry"]
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   defp dispatch(conn, _, "GET", @community <> "/moderation/timeouts") do
     with {:ok, session} <- bearer(conn),
          {:ok, response} <- MemberStore.request(%{op: "timeouts", session: session}),
@@ -1415,6 +1436,44 @@ defmodule Intercord.Gateway.MemberGateway do
        do: true
 
   defp valid_timeout_result?(_, _), do: false
+
+  defp kick_command(
+         %{"target" => target, "target_generation" => generation, "request_id" => request_id} =
+           fields,
+         session
+       )
+       when map_size(fields) == 3 and is_integer(generation) and generation in 1..@max_revision and
+              is_binary(request_id) do
+    if timeout_member?(target) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, request_id),
+      do:
+        {:ok,
+         %{
+           op: "kick",
+           session: session,
+           target: target,
+           target_generation: generation,
+           request_id: request_id
+         }},
+      else: {:error, 422}
+  end
+
+  defp kick_command(_, _), do: {:error, 422}
+
+  defp valid_kick_result?(
+         %{
+           "member" => member,
+           "generation" => generation,
+           "revision" => revision,
+           "retry" => retry
+         } = response,
+         %{target: target, target_generation: expected}
+       )
+       when map_size(response) == 4 and member == target and is_integer(generation) and
+              generation == expected and is_integer(revision) and revision == expected + 1 and
+              revision in 1..@max_revision and is_boolean(retry),
+       do: true
+
+  defp valid_kick_result?(_, _), do: false
 
   defp valid_timeout_state?(%{"members" => members, "timeouts" => timeouts} = state)
        when map_size(state) == 2 and is_list(members) and is_list(timeouts) and

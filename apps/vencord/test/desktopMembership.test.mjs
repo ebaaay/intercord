@@ -729,7 +729,8 @@ const timeoutPath = base + "/moderation/timeouts";
 
 async function joinedThree(t, options = {}) {
     if (options.owner === undefined) options.owner = alice;
-    const state = fixture(t, { ...options, identities: options.identities ?? [alice, bob, carol] });
+    options.identities ??= [alice, bob, carol];
+    const state = fixture(t, options);
     const a = { sender: new EventEmitter() }, b = { sender: new EventEmitter() }, c = { sender: new EventEmitter() };
     await signIn(a, aliceVisit, alice);
     await join(a, aliceVisit, alice);
@@ -998,4 +999,126 @@ test("timeout HTTP failures are terminal and retire only revoked sessions", asyn
     await assert.rejects(native.timeouts(observation.a, aliceVisit));
     assert.equal(observation.state.requests.length, beforeObservation + 1);
     assert.deepEqual(await native.status(observation.a, aliceVisit), { state: "disconnected" });
+});
+
+const kickPath = base + "/moderation/kicks";
+
+test("a kick re-reads the exact generation, removes the member and is not retried", async t => {
+    const { state, a, b } = await joinedMembers(t);
+    state.advanceGeneration(bob);
+    const before = state.requests.length;
+    assert.deepEqual(await native.kickMember(a, aliceVisit, bob, "kick-1"), {
+        memberId: bob, targetGeneration: 2, revision: 3, retry: false
+    });
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
+        ["GET", timeoutPath], ["POST", kickPath]
+    ]);
+    assert.deepEqual(state.requests[before + 1].body, { target: bob, target_generation: 2, request_id: "kick-1" });
+    assert.equal(state.requests[before].auth, state.requests[before + 1].auth);
+    assert.equal(state.members.has(bob), false);
+    assert.equal(await native.history(b, address, origin, id, "general", bobVisit), "revoked");
+    assert.deepEqual(await native.status(b, bobVisit), { state: "disconnected" });
+
+    // The departed target is no longer listed, so an explicit retry stops here.
+    const retry = state.requests.length;
+    await assert.rejects(native.kickMember(a, aliceVisit, bob, "kick-1"), /Target is not an active member/);
+    assert.deepEqual(state.requests.slice(retry).map(({ method, path }) => [method, path]), [["GET", timeoutPath]]);
+    assert.equal(state.kickReceipts.size, 1);
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+});
+
+test("the exact retry of an unconfirmed kick returns the stored result", async t => {
+    const options = { kickResponse: null };
+    const { state, a } = await joinedThree(t, options);
+    await assert.rejects(native.kickMember(a, aliceVisit, bob, "lost"), /Member kick failed/);
+    assert.equal(state.members.has(bob), false);
+    delete options.kickResponse;
+    assert.equal((await native.kickMember(a, aliceVisit, carol, "next")).retry, false);
+
+    // Another request is a new kick and needs the current list.
+    await assert.rejects(native.kickMember(a, aliceVisit, bob, "other"), /Target is not an active member/);
+    const before = state.requests.length;
+    assert.deepEqual(await native.kickMember(a, aliceVisit, bob, "lost"), {
+        memberId: bob, targetGeneration: 1, revision: 2, retry: true
+    });
+    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [["POST", kickPath]]);
+    await assert.rejects(native.kickMember(a, aliceVisit, bob, "lost"), /Target is not an active member/);
+});
+
+test("kick input, permissions and protected targets fail without removing anyone", async t => {
+    const { state, a, b, c } = await joinedThree(t, { admins: [bob], moderators: [carol] });
+    const before = state.requests.length;
+    for (const call of [
+        () => native.kickMember(a, aliceVisit, alice, "self"),
+        () => native.kickMember(a, aliceVisit, "guest", "bad-target"),
+        () => native.kickMember(a, aliceVisit, bob, ""),
+        () => native.kickMember(a, aliceVisit, bob, "bad/id"),
+        () => native.kickMember(a, aliceVisit, bob, "x".repeat(129)),
+        () => native.kickMember(a, aliceVisit, bob, 1),
+        () => native.kickMember(a, aliceVisit, bob),
+        () => native.kickMember(a, aliceVisit, bob, "extra", 1)
+    ]) await assert.rejects(call(), /Invalid member kick/);
+    assert.equal(state.requests.length, before);
+
+    for (const [actor, visit, target] of [[b, bobVisit, alice], [b, bobVisit, carol], [c, carolVisit, bob]]) {
+        const start = state.requests.length;
+        await assert.rejects(native.kickMember(actor, visit, target, "deny"), /Member kick was denied/);
+        assert.deepEqual(state.requests.slice(start).map(({ method }) => method), ["GET", "POST"]);
+    }
+    assert.equal(state.members.size, 3);
+    assert.equal(state.kickReceipts.size, 0);
+
+    const ordinary = await joinedMembers(t);
+    const start = ordinary.state.requests.length;
+    await assert.rejects(native.kickMember(ordinary.b, bobVisit, alice, "deny"), /Member kick was denied/);
+    assert.deepEqual(ordinary.state.requests.slice(start).map(({ method }) => method), ["GET"]);
+});
+
+test("a duplicate in-flight kick cannot start a second mutation", async t => {
+    const options = { delay: kickPath, delayMethod: "POST" };
+    const { state, a } = await joinedMembers(t, options);
+    const before = state.requests.length;
+    const pending = native.kickMember(a, aliceVisit, bob, "one");
+    await assert.rejects(native.kickMember(a, aliceVisit, bob, "two"), /already in progress/);
+    await setImmediate();
+    assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
+    options.release();
+    assert.equal((await pending).retry, false);
+    assert.equal(state.kickReceipts.size, 1);
+});
+
+test("kick HTTP failures and malformed results are terminal", async t => {
+    for (const [status, message] of [
+        [403, /Member kick was denied/], [409, /stale target or request conflict/], [422, /Member kick failed/], [503, /Member kick failed/]
+    ]) {
+        const { state, a } = await joinedMembers(t, { kickStatus: status });
+        const before = state.requests.length;
+        await assert.rejects(native.kickMember(a, aliceVisit, bob, "status-" + status), message);
+        await setImmediate();
+        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
+        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+    }
+
+    const revoked = await joinedMembers(t, { kickStatus: 401 });
+    await assert.rejects(native.kickMember(revoked.a, aliceVisit, bob, "unauthorized"));
+    assert.deepEqual(await native.status(revoked.a, aliceVisit), { state: "disconnected" });
+
+    const valid = { member_id: bob, target_generation: 1, revision: 2, retry: false };
+    for (const kickResponse of [
+        null,
+        { ...valid, member_id: alice },
+        { ...valid, target_generation: 2 },
+        { ...valid, revision: 1 },
+        { ...valid, revision: 3 },
+        { ...valid, retry: "no" },
+        { member_id: bob, target_generation: 1, revision: 2 },
+        { ...valid, extra: true }
+    ]) {
+        const { state, a } = await joinedMembers(t, { kickResponse });
+        const before = state.requests.length;
+        await assert.rejects(native.kickMember(a, aliceVisit, bob, "bad-result"),
+            error => error.message === "Member kick failed" && error.cause?.message === "Invalid member kick response");
+        await setImmediate();
+        assert.equal(state.requests.length, before + 2);
+    }
 });

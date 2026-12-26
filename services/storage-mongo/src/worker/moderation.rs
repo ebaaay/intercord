@@ -1,4 +1,4 @@
-//! Durable member timeouts and their scoped moderation receipts.
+//! Durable member timeouts, kicks and their scoped moderation receipts.
 //!
 //! Timeout rows retain the request that last changed them and are never
 //! deleted on expiry or generation replacement. Authorization, application
@@ -22,6 +22,12 @@ pub(super) enum TimeoutOutcome {
         retry: bool,
         active_generation: bool,
     },
+    Denied,
+    Conflict,
+}
+
+pub(super) enum KickOutcome {
+    Committed { revision: i64, retry: bool },
     Denied,
     Conflict,
 }
@@ -232,6 +238,104 @@ impl Store<'_> {
             revision,
             retry: false,
             active_generation: true,
+        })
+    }
+
+    /// Remove one active, exact-generation member. The caller has already
+    /// authenticated the actor and established the active grant.
+    pub(super) fn kick_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        actor: &str,
+        actor_generation: i64,
+        target: &str,
+        target_generation: i64,
+        request_id: &str,
+    ) -> MongoResult<KickOutcome> {
+        if !pairwise(actor)
+            || !(1..=MAX_GENERATION).contains(&actor_generation)
+            || !pairwise(target)
+            || !(1..=MAX_GENERATION).contains(&target_generation)
+            || !valid_request_id(request_id)
+        {
+            return Err(Error::custom(StoreError::Invalid));
+        }
+
+        let (owner, owner_generation) = self.ownership_binding(session)?;
+        let config = self.roles(session)?;
+        let owner = Some((owner.as_str(), owner_generation));
+        let kicker = Some((actor, actor_generation));
+        if target == actor || !roles::can_kick_members(&config, kicker, owner) {
+            return Ok(KickOutcome::Denied);
+        }
+
+        // An exact committed request is idempotent and writes nothing, even
+        // after the target rejoins. Check it before the hierarchy because a
+        // departed target no longer has any roles to compare.
+        let receipt_row = self.read(
+            session,
+            "audit",
+            rows::kick_receipt_key(self.scope, request_id),
+        )?;
+        if let Some(row) = receipt_row.as_ref() {
+            let receipt = rows::kick_receipt(self.scope, request_id, row).map_err(Error::custom)?;
+            if receipt.actor != actor
+                || receipt.actor_generation != actor_generation
+                || receipt.target != target
+                || receipt.target_generation != target_generation
+            {
+                return Ok(KickOutcome::Conflict);
+            }
+            return Ok(KickOutcome::Committed {
+                revision: receipt.revision,
+                retry: true,
+            });
+        }
+
+        if !roles::can_kick(&config, kicker, (target, target_generation), owner) {
+            return Ok(KickOutcome::Denied);
+        }
+        let member = Member {
+            scope: self.scope,
+            id: target,
+        };
+        let Some(row) = self.read(session, "members", rows::member_key(member))? else {
+            return Ok(KickOutcome::Denied);
+        };
+        if !matches!(
+            rows::membership(member, Some(&row)).map_err(Error::custom)?,
+            Membership::Active { generation, .. } if generation == target_generation
+        ) {
+            return Ok(KickOutcome::Conflict);
+        }
+
+        // A retained timeout row stays bound to the departed generation.
+        let revision = self.depart(session, member, target_generation, "kicked")?;
+        let receipt = rows::KickReceipt {
+            actor: actor.to_owned(),
+            actor_generation,
+            target: target.to_owned(),
+            target_generation,
+            revision,
+            request_id: request_id.to_owned(),
+        };
+        self.db
+            .collection::<Document>("audit")
+            .insert_one(rows::kick_receipt_row(self.scope, &receipt))
+            .session(session)
+            .run()
+            .map_err(|error| {
+                if duplicate_key(&error) {
+                    // A concurrent identical kick committed first. Abort and
+                    // retry once to return its durable receipt.
+                    Error::custom(CompareMiss)
+                } else {
+                    error
+                }
+            })?;
+        Ok(KickOutcome::Committed {
+            revision,
+            retry: false,
         })
     }
 
