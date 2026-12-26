@@ -564,10 +564,10 @@ fn many_scans(pixels: &[u8], size: (u16, u16)) -> Vec<u8> {
     out
 }
 
-/// 12 megapixels with enough detail to come close to 8 MiB.
+/// 16 megapixels with enough detail to come close to 8 MiB.
 fn noisy_photo() -> Vec<u8> {
     let mut state = 1u32;
-    let image = image::RgbImage::from_fn(4_032, 3_024, |x, y| {
+    let image = image::RgbImage::from_fn(4_560, 3_420, |x, y| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         let noise = (state >> 26) as u8;
         image::Rgb([
