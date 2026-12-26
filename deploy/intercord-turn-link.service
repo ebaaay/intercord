@@ -1,19 +1,30 @@
 [Unit]
 Description=Private network between the Intercord TURN relay and SFU
-After=network-pre.target nftables.service
-# Restarting or reloading nftables clears every table, including this one.
-PartOf=nftables.service
-ReloadPropagatedFrom=nftables.service
+After=network-pre.target nftables.service systemd-networkd.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-EnvironmentFile=/etc/intercord/turn/turn.env
+# Optional here, so that a missing file cannot keep the link from being removed.
+# Creating the link fails without its settings.
+EnvironmentFile=-/etc/intercord-turn/turn.env
 ExecStart=/opt/intercord-turn/intercord-turn.sh link-up
-ExecReload=/opt/intercord-turn/intercord-turn.sh firewall
+ExecReload=/opt/intercord-turn/intercord-turn.sh guard
 ExecStop=/opt/intercord-turn/intercord-turn.sh link-down
+
+# No Protect or Private setting: they give the unit its own mounts, and the
+# SFU's network namespace would not be visible outside of it.
 NoNewPrivileges=true
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount setns unshare
+SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target

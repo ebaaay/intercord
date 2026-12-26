@@ -20,17 +20,28 @@ fail() { echo "FAILED: $*" >&2; exit 1; }
 # Services settle in well under five seconds.
 settle() { for _ in {1..50}; do if "$@" >/dev/null 2>&1; then return; fi; sleep 0.1; done; return 1; }
 
+# deploy/README.md leaves this directory closed to every other user, and the
+# relay must work beside it.
+umask 022
+useradd --system --no-create-home --shell /usr/sbin/nologin intercord
+install -d -m 700 /etc/intercord
+
 useradd --system --no-create-home --shell /usr/sbin/nologin intercord-turn
-install -d -m 755 /opt/intercord-turn /etc/intercord /etc/intercord/turn /etc/intercord/turn/tls
+install -d -m 755 /opt/intercord-turn /etc/intercord-turn /etc/intercord-turn/tls
 install -m 755 "$binary" "$here/../intercord-turn.sh" /opt/intercord-turn/
 install -m 644 "$here/../turnserver.conf" /opt/intercord-turn/
 install -m 644 "$root"/deploy/intercord-turn{,-link}.service /etc/systemd/system/
-install -m 400 "$work/secret" /etc/intercord/turn/secret
+for service in nftables systemd-networkd; do
+    install -D -m 644 "$root/deploy/intercord-turn-guard.conf" "/etc/systemd/system/$service.service.d/intercord-turn.conf"
+done
+install -m 400 "$work/secret" /etc/intercord-turn/secret
+install -o intercord -m 400 /etc/intercord-turn/secret /etc/intercord-turn/gateway-secret
+runuser -u intercord -- cat /etc/intercord-turn/gateway-secret | cmp - "$work/secret" || fail 'the gateway cannot read its secret'
 
 certificate() {
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=turn.intercord.test \
         -addext subjectAltName=DNS:turn.intercord.test -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-    install -m 640 -g intercord-turn "$work/cert.pem" "$work/key.pem" /etc/intercord/turn/tls/
+    install -m 640 -g intercord-turn "$work/cert.pem" "$work/key.pem" /etc/intercord-turn/tls/
 }
 serves_certificate() {
     [[ $(openssl s_client -connect 10.99.1.1:5349 -servername turn.intercord.test </dev/null 2>/dev/null |
@@ -45,10 +56,16 @@ ip link set icpublic up
 certificate
 sed -e 's/^INTERCORD_TURN_LISTEN=.*/INTERCORD_TURN_LISTEN=10.99.1.1/' \
     -e 's/^INTERCORD_TURN_REALM=.*/INTERCORD_TURN_REALM=turn.intercord.test/' \
-    "$here/../turn.env.example" >/etc/intercord/turn/turn.env
+    "$here/../turn.env.example" >"$work/turn.env"
+install -m 644 "$work/turn.env" /etc/intercord-turn/turn.env
 
 systemctl daemon-reload
 systemd-analyze verify /etc/systemd/system/intercord-turn.service /etc/systemd/system/intercord-turn-link.service
+for unit in intercord-turn intercord-turn-link; do
+    allowed=" $(systemctl show -p SystemCallFilter --value "$unit") "
+    [[ $allowed == *' socket '* ]] || fail "cannot read the system calls of $unit"
+    [[ $allowed != *io_uring* ]] || fail "$unit may use io_uring"
+done
 systemctl start intercord-turn
 systemctl is-active --quiet intercord-turn intercord-turn-link || fail 'the units are not active'
 [[ $(ps -o user:32= -p "$(main_pid)") == intercord-turn* ]] || fail 'coturn runs as the wrong user'
@@ -70,6 +87,8 @@ for (const url of [{}, { port: 5349, transport: "tls", name: "turn.intercord.tes
     assert.equal(await turn.permit("10.213.77.2"), 0);
     turn.send("10.213.77.2", 9000, "unit");
     assert.equal(await turn.receive(), "echo unit");
+    // Otherwise it counts against the quota for ten more minutes.
+    assert.equal(await turn.refresh(0), 0);
     turn.close();
 }
 for (const credential of [wrong_secret, expired]) {
@@ -89,20 +108,56 @@ settle serves_certificate || fail 'a reload does not serve the renewed certifica
 [[ $(main_pid) == "$pid" ]] || fail 'a reload restarted coturn'
 echo 'ok: a reload serves the renewed certificate without a restart'
 
-# Both ways an operator can clear every nftables table.
-kill "$echo_pid"
+# Every way an operator can clear the nftables tables. Calls must go on, and
+# nobody else may reach the SFU, not even in between.
+table_exists() { nft list table inet intercord_turn; }
+outsider() {
+    runuser -u nobody -- "$(command -v node)" -e '
+        require("dgram").createSocket("udp4").send("outsider", 9000, "10.213.77.2", () => process.exit())'
+    sleep 0.2
+    if grep -q outsider "$work/sfu.log"; then fail "another local user reached the SFU after: $1"; fi
+}
+pid=$(main_pid)
 printf '#!/usr/sbin/nft -f\nflush ruleset\n' >/etc/nftables.conf
-systemctl start nftables
-for action in reload restart; do
+for action in start reload restart 'reload-or-restart' stop start; do
     systemctl "$action" nftables
-    settle nft list table inet intercord_turn || fail "the firewall is gone after a $action of nftables"
-    settle systemctl is-active intercord-turn || fail "the relay is down after a $action of nftables"
+    outsider "$action nftables"
+    if [[ $action == stop ]]; then
+        if table_exists >/dev/null 2>&1; then fail 'stopping nftables should have cleared the table'; fi
+    else
+        settle table_exists || fail "the firewall table is gone after: $action nftables"
+    fi
+    node "$work/smoke.mjs" || fail "the relay does not work after: $action nftables"
 done
-echo 'ok: the firewall and relay return after nftables reloads or restarts'
+nft -f /etc/nftables.conf
+if table_exists >/dev/null 2>&1; then fail 'nft -f should have cleared the table'; fi
+outsider 'nft -f /etc/nftables.conf'
+node "$work/smoke.mjs"
+systemctl reload intercord-turn-link
+table_exists >/dev/null || fail 'a reload of the link does not restore the table'
+[[ $(main_pid) == "$pid" ]] || fail 'an nftables change restarted the relay'
+echo 'ok: starting, reloading, stopping or flushing nftables neither opens the SFU nor ends calls'
 
+# systemd-networkd removes routing rules it does not know.
+for action in restart reload; do
+    systemctl "$action" systemd-networkd
+    sleep 3
+    outsider "$action systemd-networkd"
+    [[ $(ip rule | grep -c '^77') == 4 ]] || fail "the routing rules are gone after: $action systemd-networkd"
+    node "$work/smoke.mjs" || fail "the relay does not work after: $action systemd-networkd"
+done
+echo 'ok: the routing rules survive systemd-networkd'
+
+# A broken settings file must not keep the link alive.
+echo 'INTERCORD_TURN_LINK=' >/etc/intercord-turn/turn.env
+kill "$echo_pid"
 systemctl stop intercord-turn-link
+[[ ! -e /run/netns/intercord-sfu && ! -e /sys/class/net/icturn0 ]] || fail 'the link outlived its unit'
 if systemctl is-active --quiet intercord-turn; then fail 'the relay runs without its private link'; fi
-rm /etc/intercord/turn/secret
+if systemctl start intercord-turn-link 2>/dev/null; then fail 'the link started without its settings'; fi
+cp "$work/turn.env" /etc/intercord-turn/turn.env
+systemctl reset-failed intercord-turn-link
+rm /etc/intercord-turn/secret
 if timeout 20 systemctl start intercord-turn 2>/dev/null; then fail 'the relay started without a secret'; fi
 systemctl stop intercord-turn intercord-turn-link
 echo 'ok: there is no relay without the link or the secret'

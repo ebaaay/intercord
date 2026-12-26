@@ -180,7 +180,10 @@ export class TurnClient {
         return result;
     }
 
-    async refresh() { return (await this.#request(REQUEST.refresh)).code; }
+    /** A lifetime of 0 closes the relay. */
+    async refresh(lifetime = 600) {
+        return (await this.#request(REQUEST.refresh, () => [attribute(ATTR.lifetime, u32(lifetime))])).code;
+    }
 
     async permit(address) {
         return (await this.#request(REQUEST.createPermission, id =>

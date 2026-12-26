@@ -2,15 +2,15 @@
 Description=Intercord TURN relay (coturn)
 Wants=network-online.target
 After=network-online.target intercord-turn-link.service
-# Without the private link and its firewall there is nothing safe to relay to.
+# Without the private link and its guards there is nothing safe to relay to.
 BindsTo=intercord-turn-link.service
 
 [Service]
 Type=notify
 User=intercord-turn
 Group=intercord-turn
-EnvironmentFile=/etc/intercord/turn/turn.env
-LoadCredential=secret:/etc/intercord/turn/secret
+EnvironmentFile=/etc/intercord-turn/turn.env
+LoadCredential=secret:/etc/intercord-turn/secret
 RuntimeDirectory=intercord-turn
 RuntimeDirectoryMode=0700
 ExecStart=/opt/intercord-turn/intercord-turn.sh serve
@@ -41,7 +41,8 @@ LockPersonality=true
 MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
+# io_uring opens sockets without the calls that RestrictAddressFamilies checks.
+SystemCallFilter=~@privileged @resources io_uring_setup io_uring_enter io_uring_register
 SystemCallErrorNumber=EPERM
 MemoryMax=256M
 TasksMax=64

@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Runs the Intercord TURN relay and the private link to the SFU behind it.
 #
-#   link-up    create the link, the SFU's network namespace and the firewall (root)
-#   firewall   load the firewall table again (root)
-#   link-down  remove all of it (root)
+#   link-up    create the link, the SFU's network namespace and its guards (root)
+#   guard      set the routing rules and the firewall table again (root)
+#   link-down  remove all of it, whatever the settings say (root)
 #   serve      write coturn's configuration and become coturn (relay user)
 #
 #   host: icturn0, LINK+1  <--- veth --->  icsfu0, LINK+2 :netns intercord-sfu
 #
-# The SFU has no other network. The firewall lets one user on this host send UDP
-# to it, the one coturn runs as, and never forwards a packet either way.
+# Two guards keep everyone but coturn away from the SFU, and each is enough
+# without the other:
+#   Routing.  Only packets that coturn's user sends have a route to the SFU, and
+#             packets of root that carry the relay's address.
+#             Without these rules nobody has one.
+#   nftables. The same by user, address and protocol. It also limits what the SFU
+#             can send back. Anyone who flushes all tables removes this one.
 set -euo pipefail
 
 netns=intercord-sfu
+table=7477
 user=${INTERCORD_TURN_USER:-intercord-turn}
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 
@@ -26,16 +32,36 @@ ipv4() {
 }
 
 # INTERCORD_TURN_LINK is the first address of a private /30.
-link=${INTERCORD_TURN_LINK:-}
-ipv4 "$link" && [[ $link =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] && (( ${link##*.} % 4 == 0 )) ||
-    fail 'INTERCORD_TURN_LINK must be the first address of a private /30, such as 10.213.77.0'
-relay=${link%.*}.$(( ${link##*.} + 1 ))
-sfu=${link%.*}.$(( ${link##*.} + 2 ))
+read_link() {
+    link=${INTERCORD_TURN_LINK:-}
+    ipv4 "$link" && [[ $link =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]] && (( ${link##*.} % 4 == 0 )) ||
+        fail 'INTERCORD_TURN_LINK must be the first address of a private /30, such as 10.213.77.0'
+    relay=${link%.*}.$(( ${link##*.} + 1 ))
+    sfu=${link%.*}.$(( ${link##*.} + 2 ))
+}
 
-firewall() {
+remove_rules() {
+    local rule
+    for rule in "7701 table $table" "7702 table $table" '7703 unreachable' '7704 unreachable'; do
+        # shellcheck disable=SC2086
+        while ip rule delete pref $rule 2>/dev/null; do :; done
+    done
+}
+
+guard() {
     local uid
     uid=$(id -u -- "$user") || fail "there is no user $user"
-    # One transaction, so there is no moment without rules.
+
+    # "iif lo" means sent by this host. A forwarded packet never matches it.
+    remove_rules
+    ip rule add pref 7703 to "$link/30" unreachable
+    ip rule add pref 7704 iif icturn0 unreachable
+    ip rule add pref 7701 iif lo to "$sfu" uidrange "$uid-$uid" table "$table"
+    # The kernel's reverse path check asks for the way back to the SFU as root.
+    ip rule add pref 7702 iif lo from "$relay" to "$sfu" uidrange 0-0 table "$table"
+    ip route replace "$sfu" dev icturn0 src "$relay" table "$table"
+
+    # One transaction, so there is no moment without the table.
     nft -f - <<NFT
 table inet intercord_turn
 delete table inet intercord_turn
@@ -64,24 +90,32 @@ NFT
 }
 
 link_down() {
+    remove_rules
     ip netns delete "$netns" 2>/dev/null || true
     ip link delete icturn0 2>/dev/null || true
     nft delete table inet intercord_turn 2>/dev/null || true
 }
 
 link_up() {
+    local used
     link_down
-    trap link_down ERR
-    firewall
+    used=$({ ip route show table all to match "$link/30"; ip route show table all to root "$link/30"; } |
+        grep -vE '^((unreachable|blackhole|prohibit|throw) )?(default|0\.0\.0\.0/1|128\.0\.0\.0/1) ' || true)
+    [[ -z $used ]] || fail "$link/30 is already in use on this host: ${used%%$'\n'*}"
+
+    trap link_down EXIT
     ip netns add "$netns"
     ip link add icturn0 type veth peer name icsfu0 netns "$netns"
     ip link set icturn0 addrgenmode none
     ip -n "$netns" link set icsfu0 addrgenmode none
-    ip address add "$relay/30" dev icturn0
-    ip -n "$netns" address add "$sfu/30" dev icsfu0
+    # No route of its own on the host. In the namespace, only the relay's address.
+    ip address add "$relay/32" dev icturn0 noprefixroute
+    ip -n "$netns" address add "$sfu" peer "$relay" dev icsfu0
     ip -n "$netns" link set lo up
     ip -n "$netns" link set icsfu0 up
     ip link set icturn0 up
+    guard
+    trap - EXIT
 }
 
 serve() {
@@ -97,14 +131,15 @@ serve() {
         [[ $label =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail 'INTERCORD_TURN_REALM must be the DNS name of this relay'
     done <<<"${realm//./$'\n'}"
 
-    # Never the wildcard. It would put the listener on the private link too.
+    # Never the wildcard, which has many IPv6 spellings. It would put the listener
+    # on the private link too. So accept only global and unique local addresses.
     read -ra listen <<<"${INTERCORD_TURN_LISTEN:-}"
     (( ${#listen[@]} )) || fail 'INTERCORD_TURN_LISTEN must name the public addresses of this host'
     for address in "${listen[@]}"; do
         if [[ $address == *:* ]]; then
-            [[ $address =~ ^[0-9a-f:]{3,39}$ && $address != :: ]] || fail "$address is not a usable IPv6 address"
+            [[ $address =~ ^([23][0-9a-f]{3}|f[cd][0-9a-f]{2}):[0-9a-f:]{1,34}$ ]] || fail "$address is not a usable IPv6 address"
         else
-            ipv4 "$address" && [[ $address != 0.* && $address != 127.* && $address != "$relay" ]] ||
+            ipv4 "$address" && [[ $address != 0.* && $address != 127.* && $address != "$relay" && $address != "$sfu" ]] ||
                 fail "$address is not a usable IPv4 address"
         fi
     done
@@ -136,9 +171,9 @@ serve() {
 }
 
 case ${1:-} in
-    link-up) link_up ;;
+    link-up) read_link; link_up ;;
     link-down) link_down ;;
-    firewall) firewall ;;
-    serve) serve ;;
-    *) fail 'usage: intercord-turn.sh link-up | link-down | firewall | serve' ;;
+    guard) read_link; guard ;;
+    serve) read_link; serve ;;
+    *) fail 'usage: intercord-turn.sh link-up | guard | link-down | serve' ;;
 esac
