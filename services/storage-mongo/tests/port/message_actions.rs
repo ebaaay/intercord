@@ -273,6 +273,10 @@ fn moderators_delete_but_never_edit() {
     port.reject(delete("bob", "general", "msg-1", "d1"), "denied");
     let granted = moderators("owner", 1, &[BOB], manage, json!([]));
     assert_eq!(port.send(granted)["ok"], true);
+    let may_manage = |port: &mut Port| {
+        ["owner", "ann", "bob"].map(|seed| port.send(page(seed, "general"))["canManage"] == true)
+    };
+    assert_eq!(may_manage(&mut port), [true, false, true]);
     let request = delete("bob", "general", "msg-1", "d1");
     assert_eq!(port.send(request.clone())["replay"], false);
     repeated(&mut port, request.clone());
@@ -309,6 +313,7 @@ fn moderators_delete_but_never_edit() {
     let denied = moderators("owner", 2, &[BOB], manage, overwrite);
     assert_eq!(port.send(denied)["ok"], true);
     port.reject(delete("bob", "general", "msg-5", "d5"), "denied");
+    assert_eq!(may_manage(&mut port), [true, false, false]);
     sent(&mut port, say("ann", "other", "o1", "text"));
     assert_eq!(port.send(delete("bob", "other", "msg-1", "d1"))["ok"], true);
 
@@ -423,37 +428,43 @@ fn deleting_gives_no_new_allowance() {
     }
     drop(port);
     let mut port = Port::start(&fixture);
-    sign_in(&mut port, "");
-    for seed in ["ann", "bob"] {
+    sign_in(&mut port, "-2");
+    for seed in ["ann-2", "bob-2"] {
         port.reject(say(seed, "slow", "s2", "again"), "rate_limited");
     }
 
     // Ten posts in ten seconds, also when some were deleted.
     for n in 0..10 {
-        sent(&mut port, say("ann", "general", &format!("b{n}"), "text"));
+        sent(&mut port, say("ann-2", "general", &format!("b{n}"), "text"));
         if n < 4 {
             let id = format!("msg-{}", n + 1);
-            let request = delete("ann", "general", &id, &format!("x{n}"));
+            let request = delete("ann-2", "general", &id, &format!("x{n}"));
             assert_eq!(port.send(request)["ok"], true);
         }
     }
-    port.reject(say("ann", "general", "b10", "text"), "rate_limited");
-    sent(&mut port, say("bob", "general", "b10", "text"));
+    port.reject(say("ann-2", "general", "b10", "text"), "rate_limited");
+    sent(&mut port, say("bob-2", "general", "b10", "text"));
 
     // Ten edits and deletions in ten seconds. Exact retries are free, others
     // have their own allowance, and a refused request changes nothing.
     for n in 0..6 {
-        let request = edit("ann", "general", "msg-5", &format!("e{n}"), &format!("{n}"));
+        let request = edit(
+            "ann-2",
+            "general",
+            "msg-5",
+            &format!("e{n}"),
+            &format!("{n}"),
+        );
         sent(&mut port, request);
     }
     for request in [
-        edit("ann", "general", "msg-5", "e6", "too many"),
-        delete("ann", "general", "msg-5", "x9"),
+        edit("ann-2", "general", "msg-5", "e6", "too many"),
+        delete("ann-2", "general", "msg-5", "x9"),
     ] {
         port.reject(request, "rate_limited");
     }
-    repeated(&mut port, edit("ann", "general", "msg-5", "e5", "5"));
-    sent(&mut port, edit("bob", "general", "msg-11", "e1", "fine"));
+    repeated(&mut port, edit("ann-2", "general", "msg-5", "e5", "5"));
+    sent(&mut port, edit("bob-2", "general", "msg-11", "e1", "fine"));
     assert_eq!(row(&db, "general", 5).get_str("content"), Ok("5"));
 
     // The limit ends with its ten seconds.
@@ -465,7 +476,7 @@ fn deleting_gives_no_new_allowance() {
         )
         .run()
         .checked();
-    sent(&mut port, edit("ann", "general", "msg-5", "e6", "again"));
+    sent(&mut port, edit("ann-2", "general", "msg-5", "e6", "again"));
 }
 
 #[test]
@@ -639,7 +650,8 @@ fn older_gateways_get_their_old_answers() {
     assert_eq!(messages[0]["id"], "msg-19");
     assert_eq!(messages[49]["content"], "edited");
     for message in messages {
-        let fields: Vec<_> = message.as_object().unwrap().keys().collect();
+        let mut fields: Vec<_> = message.as_object().unwrap().keys().collect();
+        fields.sort();
         assert_eq!(fields, ["authorId", "content", "createdAt", "id"]);
     }
     last_page["before"] = json!(19);

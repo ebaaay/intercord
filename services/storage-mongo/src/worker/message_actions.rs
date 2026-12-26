@@ -107,9 +107,11 @@ impl MemberCommand for MessagePage {
         TextChannel::read(&input.channel)
     }
 
-    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+    fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        let manages = manages(ctx, &granted, &input.channel)?;
+        let MessagePage { before, since, .. } = *input;
         ctx.store
-            .message_page(ctx.session, &input.channel, input.before, input.since)
+            .message_page(ctx.session, &input.channel, before, since, manages)
     }
 }
 
@@ -152,18 +154,23 @@ impl MemberCommand for MessageDelete {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        let manages = manages(ctx, &granted, &input.channel)?;
         let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
-        let permissions = roles::permissions(
-            &granted.config,
-            Some(actor),
-            Some(&granted.owner),
-            &input.channel,
-            Action::ManageMessages,
-        )
-        .map_err(|_| corrupt())?;
-        let manages = permissions & roles::MANAGE_MESSAGES != 0;
         ctx.store.delete(ctx.session, input, actor, manages)
     }
+}
+
+/// Whether the member may delete the messages of others in this channel.
+fn manages(ctx: &Context<'_>, granted: &TextGrant, channel: &str) -> MongoResult<bool> {
+    let permissions = roles::permissions(
+        &granted.config,
+        Some((&ctx.actor.member, ctx.actor.revision)),
+        Some(&granted.owner),
+        channel,
+        Action::ManageMessages,
+    )
+    .map_err(|_| corrupt())?;
+    Ok(permissions & roles::MANAGE_MESSAGES != 0)
 }
 
 /// What an earlier request with this nonce was. Posts have receipts without a
@@ -219,6 +226,7 @@ impl Store<'_> {
         channel: &str,
         before: Option<i64>,
         since: Option<i64>,
+        manages: bool,
     ) -> MongoResult<Reply> {
         let mut rows = self.newest_messages(session, channel, before, PAGE + 1)?;
         let more = rows.len() > PAGE as usize;
@@ -242,6 +250,8 @@ impl Store<'_> {
             "authors":authors,
             "messages":messages,
             "nextBefore":next_before,
+            // For the controls that a client shows. Each deletion checks again.
+            "canManage":manages,
             "change":latest,
             "updated":changes.updated,
             "deleted":changes.deleted,
