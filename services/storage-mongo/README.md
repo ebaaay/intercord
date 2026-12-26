@@ -22,13 +22,30 @@ TMPDIR=/tmp INTERCORD_TEST_MONGOD=/absolute/path/to/mongod \
 
 Require one passing test. This is separate from the adapter CI command. Run
 only the Cargo entry point. It owns a private replica set, keys and child
-processes. The test keeps the synthetic issuer, native clients and loopback
+processes. The test keeps the ID service, native clients and loopback
 TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
 and recovery. It checks direct admission, author-scoped retries and conflicts,
 stale sessions, fresh sign-in without rejoining and both histories. Two messages
-and two nonce records must survive the crash. After Alice signs out, Bob's
-next post must increase both counts to three while the join count stays at two.
-It does not exercise Electron or Discord. Failures report the expected
+and two nonce records must survive the crash. After Alice signs out, the host
+must refuse Alice's old session. Bob's next post must increase both counts to
+three while the join count stays at two.
+
+Each sign-in runs the ID service's [Discord code](../identity/src/discordIdentity.mjs)
+in a fresh browser: `/sign-in`, the S256 authorization redirect, the callback,
+`/pair`, consent and native redemption. Only `discord.com` is a local
+[double](../identity/test/productPeer.mjs). Every sign-in first cancels at Discord,
+then checks that another browser cannot use the callback and that a used state
+or code is refused. The proxy records everything the clients send to Phoenix.
+The test fails if a Discord token, code, state, browser cookie or a PKCE
+verifier that was sent to Discord appears there as plain text, hex, or inside up
+to two layers of base64url, such as a signed proof. It does not find other
+encodings or partial values, and it does not check what the native client
+receives. The
+[fixture](../identity/fixtures/issuer/discordAcceptance.mjs) mounts the request
+handler itself because `startIdentity` refuses `.test` names. The
+[identity suite](../identity/test/discordIdentity.test.mjs) covers that entry point.
+
+The test does not exercise Electron or live Discord. Failures report the expected
 phase without relaying child logs.
 
 Each gateway binds loopback port zero. The test requires Phoenix 1.8.18
