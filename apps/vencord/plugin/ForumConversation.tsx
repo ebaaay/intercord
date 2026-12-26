@@ -1,0 +1,196 @@
+import { Button } from "@components/Button";
+import { classes } from "@utils/misc";
+import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+
+import { ChannelView, useChannelRecord } from "./ChannelView";
+import { MemberList } from "./MemberList";
+import { forum as ForumApi } from "./api";
+import type { ForumThread, ForumVisibility } from "./forum";
+import { UnauthorizedResponse } from "./chat";
+import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
+import type { Room } from "./room";
+import { forumMemberName, useForum } from "./forumList";
+import { ForumThreadView } from "./ForumThreadView";
+
+export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
+    room: Room; expanded: boolean; toggle: () => void; restoreAdmissionFocus?: (title: HTMLElement | null) => void;
+}) {
+    const { channel, server, ids, session } = room;
+    const record = useChannelRecord(channel, ids);
+    const [tag, setTag] = useState("");
+    const [sort, setSort] = useState<"latest" | "created">("latest");
+    const [visibility, setVisibility] = useState<ForumVisibility>("public");
+    const [postVisibility, setPostVisibility] = useState<ForumVisibility>("public");
+    const [archived, setArchived] = useState(false);
+    const [openThread, setOpenThread] = useState<ForumThread>();
+    const [title, setTitle] = useState("");
+    const [tags, setTags] = useState<string[]>([]);
+    const [content, setContent] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string>();
+    const postAttempt = useRef<{ key: string; nonce: string }>();
+    const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const config = channel.forum;
+    const available = !!session && !!ForumApi;
+    const canPost = available && server.canSend === true && channel.canPost === true;
+    const canModerate = available && server.canSend === true && channel.canModerate === true;
+    const archivedView = archived && canModerate;
+    const forum = useForum(room, tag, sort, visibility, archivedView);
+    const titleText = useRef<HTMLElement>(null);
+    const reloadRef = useRef(forum.reload);
+    reloadRef.current = forum.reload;
+    useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
+    useEffect(() => {
+        if (!canModerate) setArchived(false);
+    }, [canModerate]);
+    useEffect(() => {
+        // The server rejects these tags and the form no longer lets the user clear them.
+        const current = config?.tags ?? [];
+        setTag(old => current.some(item => item.id === old) ? old : "");
+        setTags(old => {
+            const usable = old.filter(id => current.some(item => item.id === id && (!item.restricted || canModerate)));
+            return usable.length === old.length ? old : usable;
+        });
+    }, [config, canModerate]);
+    useEffect(() => {
+        if (!room.forumRefresh) return;
+        room.forumRefresh.current = failedOnly => {
+            reloadRef.current.current(failedOnly);
+            threadReload.current(failedOnly);
+        };
+        return () => { if (room.forumRefresh) room.forumRefresh.current = () => {}; };
+    }, [room.forumRefresh]);
+    const required = config?.tags.filter(item => item.required).map(item => item.id) ?? [];
+    const missingRequired = required.filter(id => !tags.includes(id));
+    function toggleTag(id: string) {
+        setTags(old => old.includes(id) ? old.filter(value => value !== id) : [...old, id]);
+    }
+    async function submitPost(event: React.FormEvent) {
+        event.preventDefault();
+        if (!available || !canPost || busy) return;
+        if (!title.trim() || !content.trim()) { setError("Add a title and starter message."); return; }
+        if (missingRequired.length) { setError("Select every required tag."); return; }
+        const key = JSON.stringify([title, tags, content, postVisibility]);
+        const attempt = postAttempt.current;
+        const nonce = attempt?.key === key ? attempt.nonce : crypto.randomUUID();
+        postAttempt.current = { key, nonce };
+        setBusy(true);
+        setError(undefined);
+        try {
+            const result = await ForumApi!.forumPost(room.address, server.origin, server.id, channel.id,
+                { nonce, title, tags, content, visibility: postVisibility }, session!.visit);
+            if (result === "revoked") return room.revoked();
+            const createdVisibility = postVisibility;
+            postAttempt.current = undefined;
+            setTitle(""); setTags([]); setContent(""); setPostVisibility("public");
+            if (createdVisibility !== visibility) setVisibility(createdVisibility);
+            else reloadRef.current.current();
+            setOpenThread(result.thread);
+        } catch (err) {
+            if (err instanceof UnauthorizedResponse) return room.revoked();
+            session?.check();
+            setError(err instanceof Error ? err.message : "Post failed");
+            reloadRef.current.current();
+        } finally {
+            setBusy(false);
+        }
+    }
+    const people = server.members;
+    const header = <Header className={chat.title} aria-label={channel.name} toolbar={<>
+            <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
+                aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
+            <label className={classes(search.searchBar, "ic-search")}>
+                <select aria-label="Filter by tag" value={tag} onChange={event => setTag(event.target.value)}>
+                    <option value="">All tags</option>
+                    {config?.tags.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                </select>
+            </label>
+            <label className={classes(search.searchBar, "ic-search")}>
+                <select aria-label="Sort threads" value={sort} onChange={event => setSort(event.target.value as "latest" | "created")}>
+                    <option value="latest">Latest activity</option>
+                    <option value="created">Newest</option>
+                </select>
+            </label>
+            {available && <label className={classes(search.searchBar, "ic-search")}>
+                <select aria-label="Thread visibility" value={visibility}
+                    onChange={event => setVisibility(event.target.value as ForumVisibility)}>
+                    <option value="public">Public threads</option>
+                    <option value="private">Private threads</option>
+                </select>
+            </label>}
+            {canModerate && <label className={classes(search.searchBar, "ic-search")}>
+                <select aria-label="Thread view" value={archivedView ? "archived" : "open"}
+                    onChange={event => setArchived(event.target.value === "archived")}>
+                    <option value="open">Active threads</option>
+                    <option value="archived">Archived threads</option>
+                </select>
+            </label>}
+        </>}>
+            <Header.ChannelIcon icon={TextIcon} />
+            <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
+            {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
+        </Header>;
+    if (openThread) return <ChannelView record={record} header={header}
+        members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
+        chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
+            onBack={() => { setOpenThread(undefined); reloadRef.current.current(); }}
+            onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
+    return <ChannelView record={record} header={header}
+        members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
+        chat={<main className={chat.chatContent}>
+            <div className="ic-forum">
+                {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
+                {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
+                {available && canPost && !archivedView && <form className="ic-forum-post" onSubmit={submitPost}>
+                    <input aria-label="New thread title" placeholder="Thread title" value={title} maxLength={100}
+                        disabled={busy} onChange={event => setTitle(event.target.value)} />
+                    <div className="ic-forum-tags" role="group" aria-label="Thread tags">
+                        {config?.tags.map(item => <label key={item.id}>
+                            <input type="checkbox" checked={tags.includes(item.id)} disabled={busy || item.restricted && !canModerate}
+                                onChange={() => toggleTag(item.id)} />
+                            {item.name}{item.required ? " (required)" : ""}{item.restricted ? " (moderator only)" : ""}
+                        </label>)}
+                    </div>
+                    <div className="ic-forum-tags" role="group" aria-label="Thread visibility">
+                        <label>
+                            <input type="checkbox" checked={postVisibility === "private"} disabled={busy}
+                                onChange={event => setPostVisibility(event.target.checked ? "private" : "public")} />
+                            Private thread (only you and moderators)
+                        </label>
+                    </div>
+                    <textarea aria-label="Starter message" placeholder="Write the first post…" value={content} rows={3}
+                        maxLength={2000} disabled={busy} onChange={event => setContent(event.target.value)} />
+                    <Button size="small" disabled={busy} type="submit">Create post</Button>
+                </form>}
+                {error && <div className="ic-status" role="alert">{error}</div>}
+                {available && forum.offline && <div className="ic-status" role="alert">Can’t refresh forum threads. <Button size="small" onClick={() => reloadRef.current.current()}>Retry</Button></div>}
+                {available && forum.loading && !forum.page && <div className="ic-loading" role="status">Loading threads…</div>}
+                {forum.page ? <>
+                    <ol className="ic-forum-threads">
+                        {forum.page.threads.map(({ thread, starter }) => <li key={thread.id}>
+                            <button className="ic-forum-thread" onClick={() => setOpenThread(thread)}>
+                                <span className="ic-forum-title">{thread.pinned ? "📌 " : ""}{thread.title}</span>
+                                <span className="ic-forum-meta">
+                                    {thread.tags.map(id => <span className="ic-forum-tag" key={id}>
+                                        {config?.tags.find(item => item.id === id)?.name ?? id}
+                                    </span>)}
+                                    {thread.visibility === "private" && <span className="ic-forum-flag">Private</span>}
+                                    {thread.locked && <span className="ic-forum-flag">Locked</span>}
+                                    {thread.archived && <span className="ic-forum-flag">Archived</span>}
+                                </span>
+                                <span className="ic-forum-sub">{forumMemberName(people, starter.authorId)} · {new Date(starter.createdAt).toLocaleString()}</span>
+                                <span className="ic-forum-preview">{starter.content}</span>
+                            </button>
+                        </li>)}
+                    </ol>
+                    {!forum.page.threads.length && <div className="ic-status">{
+                        archivedView
+                            ? visibility === "private" ? "No archived private threads." : "No archived threads."
+                            : visibility === "private" ? "No private threads." : "No threads yet."
+                    }</div>}
+                    {forum.page.nextCursor && <Button size="small" variant="secondary" disabled={forum.loading || forum.loadingMore}
+                        onClick={() => void forum.loadMore()}>{forum.loadingMore ? "Loading…" : "Load more threads"}</Button>}
+                </> : null}
+            </div>
+        </main>} />;
+}

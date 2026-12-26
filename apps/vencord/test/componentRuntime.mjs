@@ -1,8 +1,7 @@
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
+
+import { createLoader } from "./pluginLoader.mjs";
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -123,11 +122,6 @@ export function createRuntime() {
             }
         },
         load(file, names, overrides) {
-            const source = readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8");
-            const code = ts.transpileModule(source + "\nexport { " + names + " };", {
-                fileName: file,
-                compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
-            }).outputText;
             const Header = Object.assign(props => [props.toolbar, props.children], { Icon: empty, ChannelIcon: empty, Title: children });
             const host = {
                 default: children, Button: "button", Clickable: "button", Paragraph: "p", TextInput: "input", Modal: children,
@@ -140,14 +134,13 @@ export function createRuntime() {
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
                 GuildSidebar: empty, MemberList: empty, ...overrides
             };
-            const exports = {};
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
-            runInNewContext(code, {
-                exports, document, crypto, Error, window: { innerWidth: 500 },
+            const globals = {
+                document, crypto, Error, window: { innerWidth: 500 },
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
-                require: name => modules[name] ?? host, React: { createElement, Fragment: children }
-            });
-            return exports;
+                React: { createElement, Fragment: children }
+            };
+            return createLoader({ host, globals, modules })(file, names);
         }
     };
 }
