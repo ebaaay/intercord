@@ -209,20 +209,12 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp dispatch(conn, config, "POST", @community <> "/voice/renew") do
+    scope = {config.origin, config.community}
+
     with {:ok, session} <- bearer(conn),
-         {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn),
-         {:ok, lease} <- VoiceLeases.lookup({config.origin, config.community}, token, session),
-         {:ok, %{"active" => true, "member" => member}} <-
-           MemberStore.request(%{op: "auth", session: session}),
-         true <- member == lease.member,
-         {:ok, %{"revision" => revision, "channels" => channels}} <-
-           MemberStore.request(%{op: "channels", session: session}),
-         true <- valid_channels_response?(revision, channels),
-         true <- voice_allowed?(channels, lease.channel, lease.seat),
-         {:ok, renewed} <- VoiceLeases.renew({config.origin, config.community}, token, session) do
-      {:ok, voice_lease_response(renewed)}
+         {:ok, %{"lease" => token} = fields} when map_size(fields) == 1 <- body(conn) do
+      renew_voice_lease(scope, session, token)
     else
-      {:error, :expired} -> {:error, 403}
       {:error, _} = error -> error
       _ -> {:error, 403}
     end
@@ -1601,6 +1593,38 @@ defmodule Intercord.Gateway.MemberGateway do
   end
 
   defp voice_allowed?(_, _, _), do: false
+
+  defp renew_voice_lease(scope, session, token) do
+    with {:ok, lease} <- VoiceLeases.lookup(scope, token, session),
+         {:ok, %{"active" => active, "member" => member}} when is_boolean(active) <-
+           MemberStore.request(%{op: "auth", session: session}),
+         true <- (active or revoke_voice_lease(scope, token, session)),
+         true <- (member == lease.member or revoke_voice_lease(scope, token, session)),
+         {:ok, %{"revision" => revision, "channels" => channels}} <-
+           MemberStore.request(%{op: "channels", session: session}),
+         true <- valid_channels_response?(revision, channels),
+         true <-
+                   (voice_allowed?(channels, lease.channel, lease.seat) or
+                      revoke_voice_lease(scope, token, session)),
+         {:ok, renewed} <- VoiceLeases.renew(scope, token, session) do
+      {:ok, voice_lease_response(renewed)}
+    else
+      {:error, :expired} -> {:error, 403}
+      {:error, code} when code in [401, 403] -> revoke_voice_lease_error(scope, token, session, code)
+      {:error, _} = error -> error
+      _ -> {:error, 403}
+    end
+  end
+
+  defp revoke_voice_lease(scope, token, session) do
+    :ok = VoiceLeases.revoke(scope, token, session)
+    false
+  end
+
+  defp revoke_voice_lease_error(scope, token, session, code) do
+    :ok = VoiceLeases.revoke(scope, token, session)
+    {:error, code}
+  end
 
   defp voice_lease_response(%{token: token, channel: channel, seat: seat, expires_at: expires_at}),
     do: %{version: 1, lease: token, channel_id: channel, seat: seat, expires_at: expires_at}
