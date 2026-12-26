@@ -61,10 +61,10 @@ struct Snapshot<'a> {
     timeout: Option<rows::TimeoutRecord>,
 }
 
-fn active_timeout(timeout: &Option<rows::TimeoutRecord>, generation: i64, now: i64) -> bool {
-    timeout
-        .as_ref()
-        .is_some_and(|entry| entry.generation == generation && now < entry.until)
+/// A timeout binds the member until it expires, not only the generation it was
+/// applied to. Otherwise a kick and rejoin would clear it.
+fn active_timeout(timeout: &Option<rows::TimeoutRecord>, now: i64) -> bool {
+    timeout.as_ref().is_some_and(|entry| now < entry.until)
 }
 
 struct OwnershipState {
@@ -173,11 +173,7 @@ impl<'a> Store<'a> {
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
                 Membership::Active { generation, .. } => {
-                    if active_timeout(
-                        &state.timeout,
-                        generation,
-                        DateTime::now().timestamp_millis(),
-                    ) {
+                    if active_timeout(&state.timeout, DateTime::now().timestamp_millis()) {
                         return Err(Error::custom(StoreError::Denied));
                     }
                     State::Active(generation)
@@ -508,14 +504,10 @@ impl<'a> Store<'a> {
             });
         }
 
-        // An active timeout for the requested target generation prevents a new
-        // transfer. Parse and check the authoritative row before consuming
-        // consent so a denied attempt cannot spend it.
-        if active_timeout(
-            &target_timeout,
-            target_generation,
-            DateTime::now().timestamp_millis(),
-        ) {
+        // An active timeout for the target prevents a new transfer. Parse and
+        // check the authoritative row before consuming consent, so that a
+        // denied attempt cannot spend it.
+        if active_timeout(&target_timeout, DateTime::now().timestamp_millis()) {
             return Ok(TransferOutcome::Denied);
         }
 
@@ -608,7 +600,7 @@ impl<'a> Store<'a> {
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
                 Some(Plan::Retry { generation, .. }) => {
-                    if active_timeout(&state.timeout, generation, now) {
+                    if active_timeout(&state.timeout, now) {
                         return Err(Error::custom(StoreError::Denied));
                     }
                     Ok(Admission::Retry(generation))

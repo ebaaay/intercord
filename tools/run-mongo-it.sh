@@ -105,6 +105,7 @@ for test_name in \
     owner_can_replace_channel_catalog_and_restart_preserves_it \
     durable_member_timeouts \
     durable_member_kicks \
+    timeouts_survive_kick_and_rejoin \
     durable_forum_posts_replies_and_lifecycle \
     forum_listing_filters_sorts_and_binds_cursors \
     forum_restart_generation_and_binding_enforcement \
