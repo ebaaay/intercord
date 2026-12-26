@@ -1,9 +1,10 @@
 //! Durable member timeouts, kicks and their scoped moderation receipts.
 //!
 //! Timeout rows retain the request that last changed them and are never
-//! deleted on expiry or generation replacement. Authorization, application
-//! and observation all re-read the strict row inside the same transaction as
-//! the membership and ownership checks.
+//! deleted on expiry or generation replacement. An unexpired row applies to
+//! every later generation of the member, so a kick and rejoin cannot clear it.
+//! Authorization, application and observation all re-read the strict row inside
+//! the same transaction as the membership and ownership checks.
 
 use super::{
     corrupt, pairwise, rows, ClientSession, DateTime, Document, Error, ErrorKind, Member,
@@ -156,10 +157,9 @@ impl Store<'_> {
             .checked_add(duration_ms)
             .filter(|value| (1..=rows::MAX_MEMBER_VALUE).contains(value))
             .ok_or_else(corrupt)?;
-        let revision = match current
-            .as_ref()
-            .filter(|entry| entry.generation == target_generation)
-        {
+        // A carried-over timeout is observed under the new generation, so its
+        // revision must keep advancing when that generation is changed.
+        let revision = match current.as_ref() {
             Some(entry) => entry
                 .revision
                 .checked_add(1)
@@ -309,7 +309,8 @@ impl Store<'_> {
             return Ok(KickOutcome::Conflict);
         }
 
-        // A retained timeout row stays bound to the departed generation.
+        // The timeout row is left alone. It keeps binding this member until its
+        // original expiry, whatever generation a rejoin starts.
         let revision = self.depart(session, member, target_generation, "kicked")?;
         let receipt = rows::KickReceipt {
             actor: actor.to_owned(),
@@ -341,8 +342,8 @@ impl Store<'_> {
 
     /// Authoritative moderation observation for an exact-generation owner or
     /// moderator. Every scoped timeout row is parsed, including expired and
-    /// older-generation rows, while only unexpired exact active-generation
-    /// entries are returned.
+    /// older-generation rows. An unexpired timeout is returned under the
+    /// member's current active generation, which is the one to change it for.
     pub(super) fn observe_timeouts(
         &self,
         session: &mut ClientSession,
@@ -426,10 +427,10 @@ impl Store<'_> {
             if entry.generation > generation {
                 return Err(corrupt());
             }
-            if active && entry.generation == generation && now < entry.until {
+            if active && now < entry.until {
                 let value = json!({
                     "member": &entry.member,
-                    "generation": entry.generation,
+                    "generation": generation,
                     "until": entry.until,
                     "revision": entry.revision
                 });

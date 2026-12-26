@@ -12,7 +12,7 @@ const hooks = registerHooks({
         return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
     }
 });
-const { allowedMemberRequest } = await import("../plugin/desktopMembership.ts");
+const { allowedMemberRequest } = await import("../plugin/membershipRequests.ts");
 hooks.deregister();
 
 async function waitFor(event, visit, expected) {
