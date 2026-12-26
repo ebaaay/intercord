@@ -48,7 +48,7 @@ export async function runScenario(scenario, {assets, build, transport}) {
     const failed = settled.find(({status}) => status === "rejected");
     if (failed) throw failed.reason;
 
-    const bridge = createBridge(transport, operators);
+    const bridge = createBridge(transport, operators, {extend: scenario.extend});
     stops.unshift(() => bridge.stop());
     const open = async options => {
       const session = await openDiscord({
@@ -64,7 +64,7 @@ export async function runScenario(scenario, {assets, build, transport}) {
         ...desktop, bridge, operators,
         // Another desktop client of the same operators, with its own browser.
         openSecond: async () => {
-          const second = createBridge(transport, operators, "second desktop");
+          const second = createBridge(transport, operators, {via: "second desktop", extend: scenario.extend});
           stops.unshift(() => second.stop());
           return {...await open({bridge: second}), bridge: second};
         },
