@@ -116,6 +116,11 @@ for test_name in \
     two_communities::communities_sharing_a_database_stay_separate \
     voice_channels_are_listed_without_message_history \
     voice_admission_checks_one_snapshot \
+    forum_limits::burst_is_shared_by_posts_and_replies \
+    forum_limits::slowmode_is_per_member_and_channel \
+    forum_limits::concurrent_writes_cannot_both_pass \
+    forum_limits::readiness_requires_the_audit_index \
+    forum_limits::threads_ahead_of_the_clock_do_not_extend_limits \
     forum_private_threads_are_author_and_moderator_only \
     desktop::forced_cleanup \
     desktop::two_members; do

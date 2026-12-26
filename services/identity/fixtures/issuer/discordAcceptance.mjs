@@ -115,6 +115,8 @@ export async function startDiscordIssuer() {
 
     async function close() {
         app.dispose();
+        // A late token revocation must not outlive the simulated Discord.
+        await app.settled;
         server.closeAllConnections();
         await server[Symbol.asyncDispose]();
         for (const run of cleanup) await run();
