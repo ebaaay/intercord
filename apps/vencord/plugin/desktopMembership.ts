@@ -23,6 +23,7 @@ export type ChannelReplacementResult =
 export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
 export type TimeoutState = { members: { member: string; generation: number; }[]; timeouts: TimeoutEntry[]; };
 export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
+export type VoiceLease = { lease: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -60,6 +61,16 @@ export function allowedMemberRequest(communityId: string, method: MemberRequest[
     if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return false;
     const base = "/v1/communities/" + communityId;
     const attachments = base + "/attachments";
+    const voice = base + "/voice";
+    if (path === voice + "/admit") {
+        return method === "POST" && record(body) && Object.keys(body).length === 2 &&
+            typeof body.channel_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.channel_id) &&
+            (body.seat === "listen" || body.seat === "publish");
+    }
+    if (path === voice + "/renew" || path === voice + "/lease") {
+        return (method === "POST" || method === "DELETE") && record(body) && Object.keys(body).length === 1 &&
+            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
+    }
     if (path === attachments) return method === "POST" && allowedAttachmentUpload(body);
     if (path.startsWith(attachments + "/")) {
         return method === "GET" && body === undefined && validAttachmentId(path.slice(attachments.length + 1));
@@ -131,6 +142,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let consentRequest: Promise<OwnershipConsent> | undefined;
     let transferRequest: Promise<OwnershipTransfer> | undefined;
     let timeoutRequest: Promise<TimeoutResult> | undefined;
+    let voiceRequest: Promise<VoiceLease> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
     let channelMutation: Promise<ChannelReplacementResult> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
@@ -297,6 +309,17 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
     function validRequestId(value: unknown): value is string {
         return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+    }
+
+    function voiceLease(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceLease {
+        if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
+            typeof doc.lease !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(doc.lease) ||
+            doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
+            !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
+            doc.expires_at > Date.now() + 120_000) {
+            throw new Error("Invalid voice lease");
+        }
+        return { lease: doc.lease, channelId, seat, expiresAt: doc.expires_at };
     }
 
     function ownershipState(doc: unknown, memberId: string): OwnershipState {
@@ -503,6 +526,106 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
+    function voiceAdmit(memberId: string, channelId: string, seat: "listen" | "publish"): Promise<VoiceLease> {
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (!/^[A-Za-z0-9_-]{1,128}$/.test(channelId) || (seat !== "listen" && seat !== "publish")) {
+            return Promise.reject(new Error("Invalid voice admission request"));
+        }
+        if (voiceRequest) return Promise.reject(new Error("Voice admission already in progress"));
+        const pending = (async () => {
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            if (!active!.use(credential => {
+                response = driver.request(origin, {
+                    path: base + "/voice/admit", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                    body: { channel_id: channelId, seat }
+                });
+            }) || !response) {
+                stop("expired");
+                throw new Error("No member session");
+            }
+            try {
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                return voiceLease(result, channelId, seat);
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                if (error instanceof ForbiddenResponse) throw new Error("Voice admission was denied", { cause: error });
+                throw new Error("Voice admission failed", { cause: error });
+            }
+        })();
+        const tracked = pending.finally(() => {
+            if (voiceRequest === tracked) voiceRequest = undefined;
+        });
+        voiceRequest = tracked;
+        return tracked;
+    }
+
+    function voiceRenew(memberId: string, lease: VoiceLease): Promise<VoiceLease> {
+        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
+        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
+            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
+            (lease.seat !== "listen" && lease.seat !== "publish")) {
+            return Promise.reject(new Error("Invalid voice lease"));
+        }
+        const pending = (async () => {
+            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            let response: Promise<unknown> | undefined;
+            if (!active!.use(credential => {
+                response = driver.request(origin, {
+                    path: base + "/voice/renew", method: "POST", credential, signal: deadline, limit: 16 * 1024,
+                    body: { lease: lease.lease }
+                });
+            }) || !response) {
+                stop("expired");
+                throw new Error("No member session");
+            }
+            try {
+                const result = await response;
+                if (status().state !== "active") throw new Error("No member session");
+                return voiceLease(result, lease.channelId, lease.seat);
+            } catch (error) {
+                if (error instanceof UnauthorizedResponse) {
+                    stop("disconnected");
+                    throw error;
+                }
+                if (error instanceof ForbiddenResponse) throw new Error("Voice lease was denied", { cause: error });
+                throw new Error("Voice lease renewal failed", { cause: error });
+            }
+        })();
+        return pending;
+    }
+
+    async function voiceLeave(memberId: string, lease: VoiceLease): Promise<boolean> {
+        if (!currentMember(memberId)) throw new Error("No member session");
+        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) throw new Error("Invalid voice lease");
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+        let response: Promise<unknown> | undefined;
+        if (!active!.use(credential => {
+            response = driver.request(origin, {
+                path: base + "/voice/lease", method: "DELETE", credential, signal: deadline, limit: 16 * 1024,
+                body: { lease: lease.lease }
+            });
+        }) || !response) {
+            stop("expired");
+            throw new Error("No member session");
+        }
+        try {
+            await response;
+            return status().state === "active";
+        } catch (error) {
+            if (error instanceof UnauthorizedResponse) {
+                stop("disconnected");
+                throw error;
+            }
+            if (error instanceof ForbiddenResponse) throw new Error("Voice lease was denied", { cause: error });
+            throw new Error("Voice lease release failed", { cause: error });
+        }
+    }
+
     async function ownerCatalog(memberId: string): Promise<{ raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined> {
         if (!currentMember(memberId)) throw new Error("No member session");
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
@@ -702,10 +825,11 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return tracked;
     }
 
-    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout, watch, chat: () => {
-        const current = status();
-        return current.state === "active" ? active?.chat : undefined;
-    } };
+    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout,
+        voiceAdmit, voiceRenew, voiceLeave, watch, chat: () => {
+            const current = status();
+            return current.state === "active" ? active?.chat : undefined;
+        } };
 }
 
 // No global "current user": IPC sender + visit lifetime is the local owner.
@@ -817,6 +941,27 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
+        },
+        voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceAdmit(status.memberId, channelId, seat);
+        },
+        voiceRenew(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceRenew(status.memberId, lease);
+        },
+        voiceLeave(sender: Sender, visit: string, lease: VoiceLease) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.voiceLeave(status.memberId, lease);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

@@ -3,7 +3,15 @@ defmodule Intercord.Gateway.MemberGatewayTest do
 
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, MemberConfig, MemberHistory, MemberProof, MemberStore}
+  alias Intercord.Gateway.{
+    ChannelLiveSocket,
+    LiveFeed,
+    MemberConfig,
+    MemberHistory,
+    MemberProof,
+    MemberStore,
+    VoiceLeases
+  }
 
   @endpoint Intercord.Gateway.Endpoint
   @id Intercord.Gateway.Retro.id()
@@ -24,6 +32,7 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     }
 
     Process.register(self(), MemberStore)
+    start_supervised!(VoiceLeases)
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
     on_exit(fn -> Application.delete_env(:gateway, :membership) end)
@@ -55,6 +64,73 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert json_response(conn, 401) == %{"error" => "Unauthorized"}
     assert get_resp_header(conn, "cache-control") == ["no-store"]
     refute_received {:"$gen_call", _, _}
+  end
+
+  test "voice admission binds a short lease to the authenticated session and seat" do
+    token = random()
+    session = sha(token)
+    member = "m_" <> random()
+    voice = %{
+      id: "voice",
+      name: "Voice",
+      type: "voice",
+      parentId: nil,
+      position: 1,
+      topic: nil,
+      slowmode: 0,
+      canSend: false,
+      canConnect: true,
+      canSpeak: true
+    }
+    general = %{
+      id: "general",
+      name: "general",
+      type: "text",
+      parentId: nil,
+      position: 0,
+      topic: nil,
+      slowmode: 0,
+      canSend: true
+    }
+
+    task =
+      Task.async(fn ->
+        post(
+          auth(token),
+          @community <> "/voice/admit",
+          Jason.encode!(%{channel_id: "voice", seat: "publish"})
+        )
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(%{"op" => "channels", "session" => session}, %{revision: 4, channels: [general, voice]})
+    response = Task.await(task) |> json_response(200)
+    assert response["version"] == 1
+    assert response["channel_id"] == "voice"
+    assert response["seat"] == "publish"
+    assert is_binary(response["lease"])
+    assert is_integer(response["expires_at"])
+
+    renew =
+      Task.async(fn ->
+        post(
+          auth(token),
+          @community <> "/voice/renew",
+          Jason.encode!(%{lease: response["lease"]})
+        )
+      end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(%{"op" => "channels", "session" => session}, %{revision: 4, channels: [general, voice]})
+    renewed = Task.await(renew) |> json_response(200)
+    assert renewed["lease"] == response["lease"]
+    assert renewed["expires_at"] >= response["expires_at"]
+
+    lease_request =
+      auth(token)
+      |> put_req_body(Jason.encode!(%{lease: response["lease"]}))
+
+    assert delete(lease_request, @community <> "/voice/lease").status == 204
   end
 
   test "attachment routes pass the documented payload size through both boundaries" do
