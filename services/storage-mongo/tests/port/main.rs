@@ -5,6 +5,7 @@ mod access;
 mod attachments;
 mod catalog;
 mod desktop;
+mod faults;
 mod fixture;
 mod forum;
 mod forum_limits;

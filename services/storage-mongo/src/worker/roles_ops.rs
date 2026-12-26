@@ -92,12 +92,27 @@ pub(super) struct OverwriteInput {
     pub deny: String,
 }
 
-/// Validate against the members' current generations.
+/// Validate against the members' current generations. A failed read is not a
+/// verdict on the configuration: return it as it is, so that the driver sees
+/// its labels and can retry the transaction.
 fn validate_with(
     config: &Config,
     mut generation: impl FnMut(&str) -> MongoResult<Option<i64>>,
 ) -> MongoResult<Result<(), &'static str>> {
-    Ok(roles::validate(config, |id| generation(id).ok().flatten()))
+    let mut failed = None;
+    let verdict = roles::validate(config, |id| {
+        if failed.is_some() {
+            return None;
+        }
+        generation(id).unwrap_or_else(|error| {
+            failed = Some(error);
+            None
+        })
+    });
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(verdict),
+    }
 }
 
 impl Store<'_> {

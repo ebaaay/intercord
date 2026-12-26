@@ -2,7 +2,7 @@
 //! pinned mongod executable, never a URI, existing data directory, or account.
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     options::ClientOptions,
     sync::{Client, Database},
 };
@@ -131,6 +131,8 @@ impl Fixture {
                 "--auth",
                 "--keyFile",
                 "key",
+                "--setParameter",
+                "enableTestCommands=1",
                 "--filePermissions",
                 "0700",
                 "--unixSocketPrefix",
@@ -183,6 +185,17 @@ impl Fixture {
             ),
         );
 
+        let faults = random();
+        setup
+            .database("admin")
+            .run_command(doc! {"createUser":"faults","pwd":&faults,"roles":["root"]})
+            .run()
+            .checked();
+        secret(
+            &self.dir.join("faults"),
+            &format!("mongodb://faults:{faults}@{socket}/admin?directConnection=true"),
+        );
+
         let db = self.database();
         for collection in collections() {
             db.create_collection(collection.name).run().checked();
@@ -221,6 +234,18 @@ impl Fixture {
         let db = client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("intercord");
         wait_primary(&db);
         db
+    }
+
+    /// Configure the server's `failCommand` fail point. The worker never sees
+    /// this account.
+    pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        client(&fs::read_to_string(self.dir.join("faults")).unwrap())
+            .database("admin")
+            .run_command(doc! {
+                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
+            })
+            .run()
+            .checked();
     }
 
     /// Rename a collection, which keeps its rows and indexes.
