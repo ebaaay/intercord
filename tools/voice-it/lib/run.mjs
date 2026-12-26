@@ -8,7 +8,7 @@ import { IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
 import { Browser } from "./browser.mjs";
 import { startCoturn } from "./coturn.mjs";
 import { PLACES, TURN_ADDRESS, addCable, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
-import { deadline, sleep, until } from "./util.mjs";
+import { deadline, readJson, sleep, until } from "./util.mjs";
 
 const [mode, work] = process.argv.slice(2);
 const programs = process.env.VOICE_IT_DIR;
@@ -51,24 +51,10 @@ function writeTone(file, hz) {
     writeFileSync(file, data);
 }
 
-// Runs a small script in a network and reads its one JSON answer. Whatever goes wrong rejects.
 function runNode(network, script, args) {
     const command = [here(script), ...args];
     const child = network ? spawnIn(network, process.execPath, command) : spawn(process.execPath, command);
-    let output = "";
-    let errors = "";
-    child.stdout.on("data", chunk => { output += chunk; });
-    child.stderr.on("data", chunk => { errors += chunk; });
-    return deadline(script, 15_000, new Promise((done, reject) => {
-        child.on("error", reject);
-        // Not "exit": the output can still be on its way then.
-        child.on("close", code => {
-            try {
-                if (code !== 0) fail(errors.trim().split("\n").find(line => line.includes("Error")) ?? `exit code ${code}`);
-                done(JSON.parse(output));
-            } catch (error) { reject(new Error(`${script} failed: ${error.message}`)); }
-        });
-    }));
+    return deadline(script, 15_000, readJson(child, script));
 }
 
 // ---- what a client hears ----
@@ -151,10 +137,8 @@ const checks = {
             const answers = await runNode(network, "turn-probe.mjs", [TURN_ADDRESS, username, password, PROBE_PORT, turn.sfu.address, ...refused]);
             const allowed = answers[turn.sfu.address];
             if (allowed.permission !== 0 || allowed.channel !== 0 || !allowed.echoed) fail(`relay to the SFU does not work: ${JSON.stringify(allowed)}`);
-            for (const peer of refused) {
-                const { permission, channel, echoed } = answers[peer];
-                if (permission !== 403 || channel !== 403 || echoed) fail(`relay from ${network} to ${peer} was not refused: ${JSON.stringify(answers[peer])}`);
-            }
+            const open = refused.filter(peer => answers[peer].permission !== 403 || answers[peer].channel !== 403 || answers[peer].echoed);
+            if (open.length) fail(`coturn did not refuse ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
         }));
         return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, a public address and 169.254.169.254. The SFU is relayed`;
     },
@@ -178,7 +162,11 @@ const checks = {
 
     a_hears_b_over_turn_udp: () => hearsOver("a", TONE.b, "udp"),
     // Both clients get the same addresses, UDP first. The network of b drops UDP, see joinWithoutUdp.
-    b_falls_back_to_turn_tcp_when_udp_is_blocked: () => hearsOver("b", TONE.a, "tcp"),
+    async b_falls_back_to_turn_tcp_when_udp_is_blocked() {
+        const { servers } = await browsers.b.run("return window.voiceProbe.offered()");
+        if (!servers.some(url => /^turn:(?!.*transport=tcp)/.test(url))) fail(`b was offered no UDP address to fall back from: ${servers.join(", ")}`);
+        return hearsOver("b", TONE.a, "tcp");
+    },
 
     async mute_silences_and_unmute_restores() {
         await waitForTone("b", TONE.a).catch(error => fail(`no level to mute: ${error.message}`));
@@ -292,6 +280,11 @@ async function misconfigureRelay(peers) {
     });
     return async () => { await kill(open); await turn.start(); };
 }
+async function nameOnly(transport) {
+    turnUrls.splice(0, turnUrls.length, ...turn.urls.filter(url => url.endsWith(transport)));
+    await join("b").catch(() => {});
+    return () => { turnUrls.splice(0, turnUrls.length, ...turn.urls); };
+}
 const staysDown = service => () => {
     faults.keepDown = true;
     return async () => { faults.keepDown = false; await service.start(); };
@@ -308,10 +301,10 @@ const proofs = () => [
         () => addCable(PLACES.b, turn.sfu), /b reached \S+ directly over udp and tcp/],
     [RELAY, "coturn also allows the clients", () => misconfigureRelay([
         "--denied-peer-ip=0.0.0.0-255.255.255.255", ...[turn.sfu, PLACES.a, PLACES.b].map(place => `--allowed-peer-ip=${place.address}`)
-    ]), /to 10\.77\.[12]\.2 was not refused/],
+    ]), /did not refuse . a relay to 10\.77\.1\.2, 10\.77\.2\.2:/],
     [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
         `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
-    ]), new RegExp(`to ${unusedNeighbor(turn.sfu.address).replaceAll(".", "\\.")} was not refused`)],
+    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 1.1.1.1, 169.254.169.254:`)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
@@ -328,12 +321,8 @@ const proofs = () => [
         await joinBoth();
         return () => { allowUdp = blockUdp(PLACES.b); };
     }, /relay over udp, not relay over tcp/],
-    [FALLBACK, "the gateway names only the UDP address", async () => {
-        const { urls } = turn;
-        turnUrls.splice(0, turnUrls.length, ...urls.filter(url => url.endsWith("udp")));
-        await join("b").catch(() => {});
-        return () => { turnUrls.splice(0, turnUrls.length, ...urls); };
-    }, /last: silence/],
+    [FALLBACK, "the gateway names only the UDP address", () => nameOnly("udp"), /last: silence/],
+    [FALLBACK, "the gateway names only the TCP address", () => nameOnly("tcp"), /no UDP address to fall back from/],
     [FALLBACK, "a sends silence, although packets still flow", async () => {
         await mic("a", { hz: 440, gain: 0 });
         await joinBoth();

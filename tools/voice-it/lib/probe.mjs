@@ -38,8 +38,9 @@ export function installProbe() {
                 const analyser = context.createAnalyser();
                 analyser.fftSize = 4096;
                 analyser.smoothingTimeConstant = 0;
-                context.createMediaStreamSource(element.srcObject).connect(analyser);
-                peer.meters.push({ element, analyser, samples: [] });
+                const source = context.createMediaStreamSource(element.srcObject);
+                source.connect(analyser);
+                peer.meters.push({ element, source, analyser, samples: [] });
             });
         }
     };
@@ -48,7 +49,14 @@ export function installProbe() {
     const spectrum = new Float32Array(2048);
     setInterval(() => {
         for (const peer of peers) {
-            if (peer.connection.connectionState === "closed") continue;
+            if (peer.connection.connectionState === "closed") {
+                // Let go of finished calls, or every new one costs more memory.
+                for (const { element, source } of peer.meters.splice(0)) {
+                    source.disconnect();
+                    element.srcObject = null;
+                }
+                continue;
+            }
             for (const { analyser, samples } of peer.meters) {
                 analyser.getFloatTimeDomainData(wave);
                 analyser.getFloatFrequencyData(spectrum);
@@ -69,7 +77,11 @@ export function installProbe() {
     state.samples = since => (current()?.meters ?? []).map(meter => meter.samples.filter(sample => sample.at >= since));
     state.offered = () => {
         const peer = peers.at(-1);
-        return { candidates: peer?.candidates ?? [], sdp: peer?.connection.localDescription?.sdp ?? "" };
+        return {
+            candidates: peer?.candidates ?? [],
+            sdp: peer?.connection.localDescription?.sdp ?? "",
+            servers: (peer?.connection.getConfiguration().iceServers ?? []).flatMap(server => server.urls)
+        };
     };
     state.transport = async () => {
         const peer = current();
