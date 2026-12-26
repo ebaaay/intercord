@@ -2,6 +2,7 @@
 //! The integration workflow asks the compiled tests for their names.
 #![cfg(target_os = "linux")]
 mod access;
+mod announcements;
 mod attachments;
 mod bans;
 mod catalog;

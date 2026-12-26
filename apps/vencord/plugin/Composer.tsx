@@ -306,7 +306,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                             <SendIcon color="currentColor" aria-hidden />
                         </Button>}
                     </Tooltip>
-                </> : <span>{server.canSend ? "You don’t have permission to send messages in this channel." : "This community is read-only."}</span>}
+                </> : <span>{!server.canSend ? "This community is read-only."
+                    : channel.type === "announcement" ? "You don’t have permission to post announcements here."
+                        : "You don’t have permission to send messages in this channel."}</span>}
             </div>
         </div>}
         {consentAvailable && consentPanel && <div className="ic-consent" role="dialog" aria-label="Ownership consent">
