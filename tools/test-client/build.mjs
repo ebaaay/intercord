@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { httpsOrigin } from "../../apps/vencord/plugin/protocol.ts";
-import { downloadVencord, vencord } from "../plugin-types/vencord.mjs";
+import { downloadVencord, installLocked, vencord } from "../plugin-types/vencord.mjs";
 import { checkedSums, files, newFolder } from "./checks.mjs";
 
 const repository = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
@@ -22,9 +22,11 @@ function run(command, args, options) {
   return stdout.trim();
 }
 
-// The committed plugin only, so that the noted commit describes the build.
+// Only committed files, so that the noted commit describes the build.
 function committedPlugin() {
-  if (run("git", ["status", "--porcelain", "--", "apps/vencord"], { cwd: repository })) throw new Error("Commit or undo the changes in apps/vencord first");
+  const sources = ["apps/vencord", "package-lock.json", "tools/plugin-types", "tools/test-client"];
+  const changed = run("git", ["status", "--porcelain", "--", ...sources], { cwd: repository });
+  if (changed) throw new Error(`Commit or undo these changes first:\n${changed}`);
   const source = readFileSync(join(plugin, "signInOrigin.ts"), "utf8");
   if (source.split(unset).length !== 2) throw new Error("The repository must not set a sign-in service");
   const [commit, time] = run("git", ["log", "-1", "--format=%H %ct"], { cwd: repository }).split(" ");
@@ -34,10 +36,13 @@ function committedPlugin() {
 function build(origin, { source, time }) {
   const work = mkdtempSync(join(tmpdir(), "intercord-build-"));
   try {
-    const checkout = downloadVencord(work);
+    const checkout = downloadVencord(work, join(work, "store"));
+    const locked = join(work, "locked");
+    mkdirSync(locked);
+    const ws = installLocked("ws", join(repository, "package-lock.json"), locked);
     const copy = join(checkout, "src/userplugins/intercord");
     cpSync(plugin, copy, { recursive: true });
-    cpSync(join(repository, "node_modules/ws"), join(copy, "node_modules/ws"), { recursive: true });
+    cpSync(ws, join(copy, "node_modules/ws"), { recursive: true });
     const bundle = text => {
       writeFileSync(join(copy, "signInOrigin.ts"), text);
       rmSync(join(checkout, "dist"), { recursive: true, force: true });

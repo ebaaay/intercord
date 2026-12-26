@@ -39,9 +39,10 @@ function npmCli() {
 }
 
 // Download the pinned commit into an empty folder and install its locked dependencies.
-// Git checks what it fetches against the commit, and pnpm checks each package against the lockfile.
+// Git checks what it fetches against the commit, and pnpm checks what it downloads against the lockfile.
+// pnpm trusts files that are already in `store`, so give it an empty one unless speed matters more.
 // No install script runs: neither the type check nor a build needs one.
-export function downloadVencord(work) {
+export function downloadVencord(work, store) {
   const checkout = join(work, "vencord");
   const pnpm = join(work, "pnpm");
   mkdirSync(checkout);
@@ -53,8 +54,22 @@ export function downloadVencord(work) {
   for (const name of ["package.json", "package-lock.json"]) cpSync(join(tool, name), join(pnpm, name));
   run(process.execPath, [npmCli(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"], pnpm);
   run(process.execPath, [join(pnpm, "node_modules/pnpm/bin/pnpm.mjs"), "install", "--frozen-lockfile", "--ignore-scripts",
-    "--store-dir", join(cache, "pnpm-store")], checkout);
+    "--store-dir", store], checkout);
   return checkout;
+}
+
+// Install one package of this repository's lockfile, without dependencies, into an empty folder.
+// npm checks it against the lockfile's hash, also when it comes from npm's own cache.
+export function installLocked(name, lockfile, work) {
+  const { version, resolved, integrity, dependencies } = JSON.parse(readFileSync(lockfile, "utf8")).packages[`node_modules/${name}`];
+  if (!integrity || dependencies) throw new Error(`${name} needs a hash and must have no dependencies`);
+  const root = { name: "locked", version: "0.0.0", dependencies: { [name]: version } };
+  writeFileSync(join(work, "package.json"), JSON.stringify(root));
+  writeFileSync(join(work, "package-lock.json"), JSON.stringify({
+    ...root, lockfileVersion: 3, requires: true, packages: { "": root, [`node_modules/${name}`]: { version, resolved, integrity } }
+  }));
+  run(process.execPath, [npmCli(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"], work);
+  return join(work, "node_modules", name);
 }
 
 // The shared copy for the type check. Two first runs may overlap, so each prepares its own folder and
@@ -66,7 +81,7 @@ export function prepareVencord() {
   mkdirSync(cache, { recursive: true });
   const work = mkdtempSync(prefix + "-");
   try {
-    const checkout = downloadVencord(work);
+    const checkout = downloadVencord(work, join(cache, "pnpm-store"));
     const draft = join(work, "path");
     writeFileSync(draft, checkout);
     // Unlike a rename, a link never replaces a checkout that another run already uses.

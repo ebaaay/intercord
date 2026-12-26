@@ -2,14 +2,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { signInOrigin } from "../../apps/vencord/plugin/signInOrigin.ts";
-import { checkedSums, files, newFolder } from "./checks.mjs";
+import { installLocked } from "../plugin-types/vencord.mjs";
+import { checkedSums, files, isNetworkPath, newFolder } from "./checks.mjs";
 
 const script = fileURLToPath(new URL("build.mjs", import.meta.url));
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -81,10 +82,33 @@ test("only a new folder outside the repository is accepted, whatever it is calle
   for (const path of [join(folder, "link", "client"), join(repository, "..client"), join(repository, "apps/vencord/client")]) {
     assert.throws(() => newFolder(path, repository), /outside the repository/, path);
   }
-  if (process.platform === "win32") {
-    const share = "\\\\localhost\\" + repository.replace(":", "$") + "client";
-    assert.throws(() => newFolder(share, repository), /local drive|outside the repository|ENOENT|EPERM|UNKNOWN/);
+});
+
+test("a network path is refused, a local one in long form is not", t => {
+  for (const share of [String.raw`\\server\share\client`, String.raw`\\localhost\D$\client`, String.raw`\\?\UNC\server\share\client`, String.raw`\\.\unc\server\share`]) {
+    assert.equal(isNetworkPath(share), true, share);
+    if (process.platform === "win32") assert.throws(() => newFolder(share, repository), { message: "Choose a folder on a local drive" }, share);
   }
+  for (const local of [String.raw`D:\client`, String.raw`\\?\D:\client`, String.raw`\\.\D:\client`, "/home/client", String.raw`D:\a\\server\b`]) {
+    assert.equal(isNetworkPath(local), false, local);
+  }
+  if (process.platform === "win32") {
+    const { out } = setup(t);
+    assert.ok(newFolder("\\\\?\\" + out, repository).endsWith("client"));
+  }
+});
+
+test("a package that does not match the lockfile's hash is not installed", t => {
+  const { folder } = setup(t);
+  const lock = JSON.parse(readFileSync(join(repository, "package-lock.json"), "utf8"));
+  const good = join(folder, "good"), bad = join(folder, "bad"), lockfile = join(folder, "lock.json");
+  mkdirSync(good);
+  mkdirSync(bad);
+  const installed = installLocked("ws", join(repository, "package-lock.json"), good);
+  assert.equal(JSON.parse(readFileSync(join(installed, "package.json"), "utf8")).version, lock.packages["node_modules/ws"].version);
+  lock.packages["node_modules/ws"].integrity = "sha512-" + Buffer.alloc(64).toString("base64");
+  writeFileSync(lockfile, JSON.stringify(lock));
+  assert.throws(() => installLocked("ws", lockfile, bad), /npm-cli.js ci .* exited with/);
 });
 
 test("a wrong address or wrong arguments are refused before anything is built", t => {

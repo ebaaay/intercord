@@ -7,12 +7,22 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 const main = "vencordDesktopMain.js";
 export const files = [main, "vencordDesktopPreload.js", "vencordDesktopRenderer.js", "vencordDesktopRenderer.css"];
 
+// A share can lead back to the repository under a name that nothing here can compare.
+// \\?\D:\ is a local path. \\?\UNC\ is a share.
+export function isNetworkPath(path) {
+  return /^\\\\(?![?.]\\)/.test(path) || /^\\\\[?.]\\UNC\\/i.test(path);
+}
+
 // A folder that does not exist yet, outside the repository under any name it may have.
 export function newFolder(path, repository) {
   // npm runs in the repository's root, so a relative path would never mean what it says.
   if (!isAbsolute(path)) throw new Error("Give the absolute path of the new folder");
-  const parent = realpathSync.native(dirname(resolve(path)));
-  if (process.platform === "win32" && parent.startsWith("\\\\")) throw new Error("Choose a folder on a local drive");
+  const local = folder => {
+    if (process.platform === "win32" && isNetworkPath(folder)) throw new Error("Choose a folder on a local drive");
+    return folder;
+  };
+  // Before and after following links, because a link can lead to a share.
+  const parent = local(realpathSync.native(dirname(local(resolve(path)))));
   const folder = join(parent, basename(resolve(path)));
   if (existsSync(folder)) throw new Error("Name a new folder. Nothing is overwritten.");
   const identity = directory => {
