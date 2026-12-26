@@ -37,7 +37,14 @@ defmodule Intercord.Gateway.MemberGateway do
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
 
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, MemberProof, MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{
+    ChannelLiveSocket,
+    LiveFeed,
+    MemberProof,
+    MemberStore,
+    RequestBody,
+    VoiceLeases
+  }
 
   alias Intercord.Gateway.Member.{
     Attachments,
@@ -79,14 +86,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @impl true
   def call(conn, _opts) do
+    conn = RequestBody.start(conn)
+
     case Application.fetch_env(:gateway, :membership) do
       :error ->
         conn
 
       {:ok, config} ->
         conn = put_resp_header(conn, "cache-control", "no-store")
+        answer = route(conn, config, conn.method, scoped_path(config, conn.request_path))
+        conn = RequestBody.finish(conn)
 
-        case route(conn, config, conn.method, scoped_path(config, conn.request_path)) do
+        case answer do
           {:upgrade, conn, socket_state} ->
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
@@ -436,10 +447,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp read(conn, max_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case read_body(conn, length: max_body, read_length: max_body) do
-        {:ok, data, _} when byte_size(data) <= max_body -> decode(data)
-        {:error, _} -> {:error, 400}
-        _ -> {:error, 413}
+      case RequestBody.read(conn, max_body) do
+        {:ok, data} -> decode(data)
+        :error -> {:error, 400}
+        :too_large -> {:error, 413}
       end
     else
       _ -> {:error, 415}
