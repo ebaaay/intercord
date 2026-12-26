@@ -1,0 +1,569 @@
+//! Seats, rooms and forwarding.
+
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use str0m::rtp::RtpPacket;
+
+use crate::config::{Community, Limits};
+use crate::contract::{MAX_PUBLISHERS, SLOTS};
+use crate::ended::Ended;
+use crate::grant::{self, Binding, Role, Room, SeatId};
+use crate::meter::{Bucket, Voice};
+use crate::offer;
+use crate::peer::{self, Net, Peer};
+use crate::slots::{self, Position, Slot};
+use crate::wire::{Event, Open, Place, Reason, Refusal, Reply, Request};
+
+/// A transport that has not connected by then never will.
+const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+/// Opus in 5 ms frames, or 512 kbit/s. Nobody speaking needs more.
+const PACKETS_PER_SECOND: u32 = 200;
+const BYTES_PER_SECOND: u32 = 64_000;
+
+#[derive(Clone, Copy)]
+pub struct Clock {
+    pub mono: Instant,
+    /// Unix milliseconds.
+    pub wall: u64,
+}
+
+pub struct Engine {
+    communities: Vec<Community>,
+    limits: Limits,
+    net: Net,
+    /// Oldest first.
+    seats: Vec<Seat>,
+    ended: Ended,
+    events: Vec<Event>,
+}
+
+struct Seat {
+    binding: Binding,
+    community: usize,
+    channel: Rc<str>,
+    issued_at: u64,
+    expires_at: u64,
+    /// The same moment on the monotonic clock, in case the wall clock is set back.
+    deadline: Instant,
+    connect_by: Instant,
+    announced: bool,
+    muted: bool,
+    deafened: bool,
+    voice: Voice,
+    packets: Bucket,
+    bytes: Bucket,
+    peer: Peer,
+    slots: [Slot; SLOTS],
+}
+
+impl Seat {
+    fn is_in(&self, community: usize, channel: &str) -> bool {
+        self.community == community && *self.channel == *channel
+    }
+
+    fn wake(&self) -> Instant {
+        let mut wake = self.peer.wake().min(self.deadline);
+        if !self.peer.is_ready() {
+            wake = wake.min(self.connect_by);
+        }
+        self.voice.wake().map_or(wake, |end| wake.min(end))
+    }
+
+    /// A deafened seat counts as muted.
+    fn is_silent(&self) -> bool {
+        self.muted || self.deafened
+    }
+
+    fn slot_of(&self, speaker: SeatId) -> Option<usize> {
+        self.slots.iter().position(|slot| slot.holds(speaker))
+    }
+}
+
+impl Engine {
+    pub fn new(communities: Vec<Community>, limits: Limits, net: Net, now: Instant) -> Self {
+        Self {
+            ended: Ended::new(communities.len(), now),
+            communities,
+            limits,
+            net,
+            seats: Vec::new(),
+            events: Vec::new(),
+        }
+    }
+
+    pub fn net(&mut self) -> &mut Net {
+        &mut self.net
+    }
+
+    pub fn seat_ids(&self) -> Vec<String> {
+        let ids = self.seats.iter().map(|s| s.binding.seat_id.to_string());
+        ids.collect()
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    pub fn wake(&self) -> Option<Instant> {
+        self.seats.iter().map(Seat::wake).min()
+    }
+
+    /// The reply is final: when a close returns, the seat is gone.
+    pub fn handle(&mut self, request: Request, now: Clock) -> Reply {
+        let result = match request {
+            Request::Open(open) => self.open(&open, now),
+            Request::Restart { seat, sdp } => self.restart(seat, &sdp, now),
+            Request::Renew { seat, grant } => self.renew(seat, &grant, now),
+            Request::Set {
+                seat,
+                muted,
+                deafened,
+            } => self.set(seat, muted, deafened),
+            Request::Close { seat } => {
+                if let Some(index) = self.find(seat) {
+                    self.remove(index, now);
+                } else {
+                    // Its grant may still be on the way.
+                    self.ended.end_seat(seat, now);
+                }
+                Ok(Reply::Done)
+            }
+            Request::CloseCommunity {
+                origin,
+                community,
+                before,
+            } => self.close_community(&origin, &community, before, now),
+            Request::Health => Ok(self.health()),
+        };
+        result.unwrap_or_else(|code| Reply::Refused { code })
+    }
+
+    fn open(&mut self, open: &Open, now: Clock) -> Result<Reply, Refusal> {
+        let community = self.community(&open.origin, &open.community)?;
+        if !grant::is_channel(&open.channel) {
+            return Err(Refusal::Grant);
+        }
+        let grant = self
+            .verify(community, &open.channel, &open.grant, now)
+            .ok_or(Refusal::Grant)?;
+        let binding = grant.binding;
+        if self.find(binding.seat_id).is_some()
+            || self
+                .ended
+                .refuses(community, binding.seat_id, grant.issued_at)
+        {
+            return Err(Refusal::Ended);
+        }
+
+        let in_room = |s: &&Seat| s.is_in(community, &open.channel);
+        let same_member =
+            |s: &&Seat| s.community == community && s.binding.member == binding.member;
+        let room = self.seats.iter().filter(in_room).count();
+        if self.seats.len() >= self.limits.seats
+            || room >= self.limits.seats_per_room
+            || (room == 0 && self.rooms() >= self.limits.rooms)
+            || self.seats.iter().filter(same_member).count() >= self.limits.seats_per_member
+            || !self.ended.has_room(self.seats.len())
+        {
+            return Err(Refusal::Limit);
+        }
+
+        // Nobody is admitted unheard.
+        let publishes = binding.role == Role::Publish;
+        let speakers: Vec<SeatId> = self
+            .seats
+            .iter()
+            .filter(|s| s.is_in(community, &open.channel) && s.binding.role == Role::Publish)
+            .map(|s| s.binding.seat_id)
+            .collect();
+        if publishes && speakers.len() >= MAX_PUBLISHERS {
+            return Err(Refusal::Limit);
+        }
+        let can_hear = |s: &Seat| slots::available(&s.slots, now.mono).is_some();
+        if publishes && !self.seats.iter().filter(in_room).all(can_hear) {
+            return Err(Refusal::Busy);
+        }
+
+        let plan = offer::check(&open.sdp, binding.role).ok_or(Refusal::Offer)?;
+        let (peer, sdp) =
+            Peer::open(&plan, binding.role, self.net.local, now.mono).ok_or(Refusal::Offer)?;
+
+        let mut slots: [Slot; SLOTS] = Default::default();
+        let mut hears = Vec::new();
+        for (slot, speaker) in speakers.into_iter().enumerate() {
+            slots[slot].give(speaker);
+            hears.push(Place {
+                seat_id: speaker.to_string(),
+                slot,
+            });
+        }
+        let mut heard_by = Vec::new();
+        for listener in &mut self.seats {
+            if publishes
+                && listener.is_in(community, &open.channel)
+                && let Some(slot) = slots::available(&listener.slots, now.mono)
+            {
+                listener.slots[slot].give(binding.seat_id);
+                heard_by.push(Place {
+                    seat_id: listener.binding.seat_id.to_string(),
+                    slot,
+                });
+            }
+        }
+        let reply = Reply::Answer {
+            seat_id: binding.seat_id.to_string(),
+            expires_at: grant.expires_at,
+            sdp,
+            hears,
+            heard_by,
+        };
+        self.seats.push(Seat {
+            binding,
+            community,
+            channel: open.channel.as_str().into(),
+            issued_at: grant.issued_at,
+            expires_at: grant.expires_at,
+            deadline: now.mono + Duration::from_millis(grant.expires_at - now.wall),
+            connect_by: now.mono + CONNECT_WITHIN,
+            announced: false,
+            muted: open.muted,
+            deafened: open.deafened,
+            voice: Voice::default(),
+            packets: Bucket::new(PACKETS_PER_SECOND, PACKETS_PER_SECOND / 4, now.mono),
+            bytes: Bucket::new(BYTES_PER_SECOND, BYTES_PER_SECOND / 4, now.mono),
+            peer,
+            slots,
+        });
+        Ok(reply)
+    }
+
+    /// A new offer on a live seat is an ICE restart. The grant stays the same.
+    fn restart(&mut self, seat: SeatId, sdp: &str, now: Clock) -> Result<Reply, Refusal> {
+        let index = self.find(seat).ok_or(Refusal::Unknown)?;
+        let held = &mut self.seats[index];
+        let role = held.binding.role;
+        let plan = offer::check(sdp, role).ok_or(Refusal::Offer)?;
+        let sdp = held
+            .peer
+            .restart(&plan, role, now.mono)
+            .ok_or(Refusal::Offer)?;
+        held.connect_by = now.mono + CONNECT_WITHIN;
+        Ok(Reply::Restarted { sdp })
+    }
+
+    fn renew(&mut self, seat: SeatId, token: &str, now: Clock) -> Result<Reply, Refusal> {
+        let index = self.find(seat).ok_or(Refusal::Unknown)?;
+        let held = &self.seats[index];
+        let (community, channel) = (held.community, held.channel.clone());
+        let grant = self
+            .verify(community, &channel, token, now)
+            .ok_or(Refusal::Grant)?;
+
+        let held = &mut self.seats[index];
+        // The same seat, membership, session and role, and not an older grant.
+        if grant.binding != held.binding
+            || grant.issued_at < held.issued_at
+            || grant.expires_at < held.expires_at
+        {
+            return Err(Refusal::Grant);
+        }
+        held.issued_at = grant.issued_at;
+        held.expires_at = grant.expires_at;
+        held.deadline = now.mono + Duration::from_millis(grant.expires_at - now.wall);
+        Ok(Reply::Renewed {
+            expires_at: grant.expires_at,
+        })
+    }
+
+    fn set(&mut self, seat: SeatId, muted: bool, deafened: bool) -> Result<Reply, Refusal> {
+        let index = self.find(seat).ok_or(Refusal::Unknown)?;
+        let held = &mut self.seats[index];
+        held.muted = muted;
+        held.deafened = deafened;
+        if held.is_silent() {
+            held.voice.silence();
+        }
+        if deafened {
+            held.slots.iter_mut().for_each(Slot::interrupt);
+        }
+        if held.is_silent() {
+            self.at_listeners(seat, Slot::interrupt);
+        }
+        Ok(Reply::Done)
+    }
+
+    fn close_community(
+        &mut self,
+        origin: &str,
+        community: &str,
+        before: u64,
+        now: Clock,
+    ) -> Result<Reply, Refusal> {
+        let community = self.community(origin, community)?;
+        self.ended.end_community(community, before, now);
+        for index in (0..self.seats.len()).rev() {
+            if self.seats[index].community == community {
+                self.remove(index, now);
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    fn health(&self) -> Reply {
+        Reply::Health {
+            seats: self.seats.len(),
+            connected: self.seats.iter().filter(|s| s.announced).count(),
+            rooms: self.rooms(),
+            max_seats: self.limits.seats,
+        }
+    }
+
+    /// Take one datagram from the media socket.
+    pub fn datagram(&mut self, bytes: &[u8], source: SocketAddr, now: Clock) {
+        if source.ip() != self.net.relay {
+            return;
+        }
+        let Some(input) = peer::parse(bytes, source, self.net.local, now.mono) else {
+            return;
+        };
+        // Newest first: the relay may give a new client the address of an old one.
+        let owner = self.seats.iter().rposition(|s| s.peer.accepts(&input));
+        let Some(index) = owner else { return };
+        let seat = &mut self.seats[index];
+        let packet = seat.peer.receive(input, source, bytes, &self.net, now.mono);
+        if let Some(packet) = packet {
+            self.forward(index, &packet, now);
+        }
+    }
+
+    fn forward(&mut self, from: usize, packet: &RtpPacket, now: Clock) {
+        let seat = &mut self.seats[from];
+        // The offer rules already leave a listener no section to send in.
+        if seat.binding.role != Role::Publish
+            || seat.is_silent()
+            || now.mono >= seat.deadline
+            || packet.payload.is_empty()
+            || !seat.packets.take(1, now.mono)
+            || !seat.bytes.take(packet.payload.len(), now.mono)
+        {
+            return;
+        }
+        let level = packet.header.ext_vals.audio_level;
+        seat.voice.hear(level, packet.payload.len(), now.mono);
+        let speaker = seat.binding.seat_id;
+        let (community, channel) = (seat.community, seat.channel.clone());
+        let position = Position {
+            ssrc: *packet.header.ssrc,
+            seq: *packet.seq_no,
+            time: packet.header.timestamp,
+        };
+
+        for listener in &mut self.seats {
+            if !listener.is_in(community, &channel) || !listener.announced || listener.deafened {
+                continue;
+            }
+            // The speaker has no slot for itself.
+            let Some(slot) = listener.slot_of(speaker) else {
+                continue;
+            };
+            if let Some(rewritten) = listener.slots[slot].rewrite(position, now.mono) {
+                listener.peer.write(slot, &rewritten, packet, now.mono);
+                listener.peer.advance(&self.net, now.mono);
+            }
+        }
+    }
+
+    /// Run timers, close what has ended and note what changed.
+    pub fn tick(&mut self, now: Clock) {
+        for index in (0..self.seats.len()).rev() {
+            let seat = &mut self.seats[index];
+            if now.mono >= seat.deadline || now.wall >= seat.expires_at {
+                self.end(index, Reason::Expired, now);
+                continue;
+            }
+            if now.mono >= seat.peer.wake() {
+                seat.peer.advance(&self.net, now.mono);
+            }
+            if seat.peer.has_failed() || (!seat.peer.is_ready() && now.mono >= seat.connect_by) {
+                self.end(index, Reason::Media, now);
+                continue;
+            }
+            let seat_id = seat.binding.seat_id;
+            if !seat.announced && seat.peer.is_ready() {
+                seat.announced = true;
+                self.events.push(Event::Connected {
+                    seat_id: seat_id.to_string(),
+                });
+            }
+            if let Some(speaking) = seat.voice.change(now.mono) {
+                let seat_id = seat_id.to_string();
+                self.events.push(Event::Speaking { seat_id, speaking });
+            }
+        }
+        self.ended.prune(now.mono);
+    }
+
+    fn end(&mut self, index: usize, reason: Reason, now: Clock) {
+        let seat_id = self.seats[index].binding.seat_id.to_string();
+        self.remove(index, now);
+        self.events.push(Event::SeatClosed { seat_id, reason });
+    }
+
+    fn remove(&mut self, index: usize, now: Clock) {
+        let seat = self.seats.remove(index);
+        self.ended.end_seat(seat.binding.seat_id, now);
+        seat.peer.close(&self.net, now.mono);
+        self.at_listeners(seat.binding.seat_id, |slot| slot.free(now.mono));
+    }
+
+    /// Change the slot that `speaker` holds at every listener.
+    fn at_listeners(&mut self, speaker: SeatId, change: impl Fn(&mut Slot)) {
+        for listener in &mut self.seats {
+            if let Some(slot) = listener.slot_of(speaker) {
+                change(&mut listener.slots[slot]);
+            }
+        }
+    }
+
+    fn verify(
+        &self,
+        community: usize,
+        channel: &str,
+        token: &str,
+        now: Clock,
+    ) -> Option<grant::Grant> {
+        let Community {
+            origin,
+            community,
+            key,
+        } = &self.communities[community];
+        let room = Room {
+            origin,
+            community,
+            channel,
+        };
+        grant::verify(key, room, token, now.wall)
+    }
+
+    fn community(&self, origin: &str, community: &str) -> Result<usize, Refusal> {
+        self.communities
+            .iter()
+            .position(|c| c.origin == origin && c.community == community)
+            .ok_or(Refusal::Unknown)
+    }
+
+    fn find(&self, seat: SeatId) -> Option<usize> {
+        self.seats.iter().position(|s| s.binding.seat_id == seat)
+    }
+
+    fn rooms(&self) -> usize {
+        let first_of_room = |(index, seat): &(usize, &Seat)| {
+            !self.seats[..*index]
+                .iter()
+                .any(|s| s.is_in(seat.community, &seat.channel))
+        };
+        self.seats.iter().enumerate().filter(first_of_room).count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use data_encoding::BASE64URL_NOPAD;
+    use ed25519_dalek::{Signer, SigningKey};
+    use serde_json::json;
+
+    const OFFER: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
+
+    fn open(engine: &mut Engine, signer: &SigningKey, now: Clock) -> Reply {
+        let claims = json!({
+            "version": 2, "audience": "intercord-sfu", "origin": "o", "community": "c",
+            "member": format!("m_{}", BASE64URL_NOPAD.encode(&[1; 32])), "generation": 1,
+            "session": BASE64URL_NOPAD.encode(&[2; 32]),
+            "seat_id": BASE64URL_NOPAD.encode(&[3; 16]), "channel_id": "v", "seat": "publish",
+            "issued_at": now.wall, "expires_at": now.wall + 60_000
+        });
+        let payload = BASE64URL_NOPAD.encode(claims.to_string().as_bytes());
+        let signed = format!("icvg2.{payload}");
+        let signature = signer.sign(signed.as_bytes()).to_bytes();
+        let request = Request::Open(Open {
+            origin: "o".into(),
+            community: "c".into(),
+            channel: "v".into(),
+            grant: format!("{signed}.{}", BASE64URL_NOPAD.encode(&signature)),
+            muted: false,
+            deafened: false,
+            sdp: OFFER.into(),
+        });
+        engine.handle(request, now)
+    }
+
+    fn engine(signer: &SigningKey, now: Instant) -> Engine {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let socket = mio::net::UdpSocket::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let net = Net {
+            local: socket.local_addr().unwrap(),
+            relay: "127.0.0.1".parse().unwrap(),
+            socket,
+        };
+        let community = Community {
+            origin: "o".into(),
+            community: "c".into(),
+            key: signer.verifying_key(),
+        };
+        Engine::new(vec![community], Limits::default(), net, now)
+    }
+
+    fn closed(engine: &mut Engine) -> Vec<Reason> {
+        let events = engine.take_events().into_iter();
+        let reasons = events.filter_map(|event| match event {
+            Event::SeatClosed { reason, .. } => Some(reason),
+            _ => None,
+        });
+        reasons.collect()
+    }
+
+    #[test]
+    fn a_seat_that_never_connects_is_closed() {
+        let signer = SigningKey::from_bytes(&[5; 32]);
+        let start = Clock {
+            mono: Instant::now(),
+            wall: 1_000_000,
+        };
+        let mut engine = engine(&signer, start.mono);
+        assert!(matches!(
+            open(&mut engine, &signer, start),
+            Reply::Answer { .. }
+        ));
+        let after = |ms: u64| Clock {
+            mono: start.mono + Duration::from_millis(ms),
+            wall: start.wall + ms,
+        };
+        engine.tick(after(19_999));
+        assert_eq!(engine.seats.len(), 1);
+        assert!(engine.wake().unwrap() <= after(20_000).mono);
+        engine.tick(after(20_000));
+        assert_eq!(engine.seats.len(), 0);
+        assert_eq!(closed(&mut engine), [Reason::Media]);
+    }
+
+    #[test]
+    fn a_seat_expires_on_whichever_clock_is_first() {
+        let signer = SigningKey::from_bytes(&[5; 32]);
+        let start = Clock {
+            mono: Instant::now(),
+            wall: 1_000_000,
+        };
+        for (mono, wall) in [(60_000, 0), (0, 60_000)] {
+            let mut engine = engine(&signer, start.mono);
+            open(&mut engine, &signer, start);
+            engine.tick(Clock {
+                mono: start.mono + Duration::from_millis(mono),
+                wall: start.wall + wall,
+            });
+            assert_eq!(closed(&mut engine), [Reason::Expired]);
+        }
+    }
+}

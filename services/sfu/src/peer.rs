@@ -1,0 +1,398 @@
+//! One WebRTC transport. This is the only module that calls str0m.
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
+
+use mio::net::UdpSocket;
+use str0m::change::SdpOffer;
+use str0m::format::Codec;
+use str0m::media::{Direction, MediaKind, Mid, Pt};
+use str0m::net::{DatagramRecv, Protocol, Receive};
+use str0m::rtp::{ExtensionValues, RtpPacket, RtpWrite};
+use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
+
+use crate::grant::Role;
+use crate::offer::Plan;
+use crate::slots::Rewritten;
+
+/// str0m keeps state for every remote address and every SSRC it has seen, and
+/// never forgets either. An admitted client could use that to fill the memory.
+const MAX_SOURCES: usize = 8;
+const MAX_SSRCS: usize = 16;
+/// Far more than one datagram or timeout can produce.
+const MAX_OUTPUTS: usize = 1_024;
+
+/// The one media socket, open to the relay only.
+pub struct Net {
+    pub socket: UdpSocket,
+    pub local: SocketAddr,
+    pub relay: IpAddr,
+}
+
+impl Net {
+    pub fn receive(&self, buffer: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        self.socket.recv_from(buffer)
+    }
+
+    // A full socket buffer or an unreachable relay is packet loss.
+    fn send(&self, to: SocketAddr, bytes: &[u8]) {
+        if to.ip() == self.relay {
+            let _ = self.socket.send_to(bytes, to);
+        }
+    }
+}
+
+pub struct Peer {
+    rtc: Rtc,
+    opus: Pt,
+    /// The sections of the slots, in order.
+    slots: Vec<Mid>,
+    sources: Vec<SocketAddr>,
+    ssrcs: Vec<u32>,
+    secured: bool,
+    reachable: bool,
+    failed: bool,
+    next: Instant,
+}
+
+impl Peer {
+    /// Answer an offer that `offer::check` has planned.
+    pub fn open(
+        plan: &Plan,
+        role: Role,
+        local: SocketAddr,
+        now: Instant,
+    ) -> Option<(Self, String)> {
+        let mut rtc = guard(|| {
+            let mut rtc = Rtc::builder()
+                .set_ice_lite(true)
+                .set_rtp_mode(true)
+                .clear_codecs()
+                .enable_opus(true, false)
+                .build(now);
+            rtc.add_local_candidate(Candidate::host(local, "udp").ok()?)?;
+            Some(rtc)
+        })??;
+        let (answer, opus) = negotiate(&mut rtc, plan, role)?;
+        let peer = Self {
+            rtc,
+            opus,
+            slots: plan.mids[1..]
+                .iter()
+                .map(|m| Mid::from(m.as_str()))
+                .collect(),
+            sources: Vec::new(),
+            ssrcs: Vec::new(),
+            secured: false,
+            reachable: false,
+            failed: false,
+            next: now,
+        };
+        Some((peer, answer))
+    }
+
+    /// Answer a later offer with the same sections and new ICE credentials.
+    /// A failure may leave half of it applied, so it ends the peer.
+    pub fn restart(&mut self, plan: &Plan, role: Role, now: Instant) -> Option<String> {
+        let kept = plan.mids[1..].iter().map(|m| Mid::from(m.as_str()));
+        if self.failed || !kept.eq(self.slots.iter().copied()) {
+            return None;
+        }
+        let answer = negotiate(&mut self.rtc, plan, role);
+        match answer {
+            Some((answer, opus)) if opus == self.opus => {
+                // str0m has just forgotten the old addresses as well.
+                self.sources.clear();
+                self.reachable = false;
+                self.next = now;
+                Some(answer)
+            }
+            _ => {
+                self.failed = true;
+                None
+            }
+        }
+    }
+
+    /// Whether the client is connected at this moment.
+    pub fn is_ready(&self) -> bool {
+        self.secured && self.reachable
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.failed
+    }
+
+    pub fn wake(&self) -> Instant {
+        self.next
+    }
+
+    pub fn accepts(&self, input: &Input<'_>) -> bool {
+        !self.failed && guard(|| self.rtc.accepts(input)).unwrap_or(false)
+    }
+
+    /// Take a datagram that this peer accepts, and return its audio.
+    pub fn receive(
+        &mut self,
+        input: Input<'_>,
+        source: SocketAddr,
+        bytes: &[u8],
+        net: &Net,
+        now: Instant,
+    ) -> Option<RtpPacket> {
+        if !remember(&mut self.sources, source, MAX_SOURCES) {
+            return None;
+        }
+        if let Some(ssrc) = rtp_ssrc(bytes)
+            && !remember(&mut self.ssrcs, ssrc, MAX_SSRCS)
+        {
+            return None;
+        }
+        self.feed(input);
+        self.drain(net, now)
+    }
+
+    /// Run timers and send what is due.
+    pub fn advance(&mut self, net: &Net, now: Instant) {
+        self.feed(Input::Timeout(now));
+        self.drain(net, now);
+    }
+
+    /// Queue one packet for a slot. `advance` sends it.
+    pub fn write(&mut self, slot: usize, position: &Rewritten, packet: &RtpPacket, now: Instant) {
+        if self.failed {
+            return;
+        }
+        // Only these two describe the audio. The rest belong to one hop.
+        let extensions = ExtensionValues {
+            audio_level: packet.header.ext_vals.audio_level,
+            voice_activity: packet.header.ext_vals.voice_activity,
+            ..Default::default()
+        };
+        let rtp = RtpWrite::new(
+            self.opus,
+            position.seq.into(),
+            position.time,
+            now,
+            packet.payload.clone(),
+        )
+        .marker(position.start || packet.header.marker)
+        .ext_vals(extensions);
+        let mid = self.slots[slot];
+        let written = guard(|| {
+            let mut direct = self.rtc.direct_api();
+            direct
+                .stream_tx_by_mid(mid, None)
+                .map(|stream| stream.write_rtp(rtp))
+        });
+        self.failed |= written.flatten().is_none();
+    }
+
+    /// Say goodbye with a DTLS alert and an RTCP BYE. Nothing is
+    /// sent or accepted for this peer afterwards, because it no longer exists.
+    pub fn close(mut self, net: &Net, now: Instant) {
+        if !self.failed {
+            self.failed = guard(|| self.rtc.close()).is_none_or(|closed| closed.is_err());
+            self.drain(net, now);
+        }
+    }
+
+    fn feed(&mut self, input: Input<'_>) {
+        if !self.failed {
+            let result = guard(|| self.rtc.handle_input(input));
+            self.failed = result.is_none_or(|handled| handled.is_err());
+        }
+    }
+
+    fn drain(&mut self, net: &Net, now: Instant) -> Option<RtpPacket> {
+        let mut received = None;
+        for _ in 0..MAX_OUTPUTS {
+            if self.failed {
+                return None;
+            }
+            match guard(|| self.rtc.poll_output()) {
+                Some(Ok(Output::Timeout(at))) => {
+                    self.next = at.max(now);
+                    self.failed |= !self.rtc.is_alive();
+                    return received;
+                }
+                Some(Ok(Output::Transmit(datagram))) => {
+                    net.send(datagram.destination, &datagram.contents);
+                }
+                Some(Ok(Output::Event(event))) => match event {
+                    Event::Connected => self.secured = true,
+                    Event::RtpPacket(packet) => received = Some(packet),
+                    Event::IceConnectionStateChange(state) => match state {
+                        IceConnectionState::Connected | IceConnectionState::Completed => {
+                            self.reachable = true;
+                        }
+                        IceConnectionState::Disconnected => self.failed = true,
+                        _ => {}
+                    },
+                    _ => {}
+                },
+                Some(Err(_)) | None => self.failed = true,
+            }
+        }
+        self.failed = true;
+        None
+    }
+}
+
+/// Let str0m answer, then check what it negotiated rather than what the text
+/// seemed to say. Returns the answer and the payload type of Opus.
+fn negotiate(rtc: &mut Rtc, plan: &Plan, role: Role) -> Option<(String, Pt)> {
+    guard(|| {
+        let offer = SdpOffer::from_sdp_string(&plan.sdp).ok()?;
+        let answer = rtc.sdp_api().accept_offer(offer).ok()?;
+
+        let mut opus = None;
+        for (index, mid) in plan.mids.iter().enumerate() {
+            let expected = match (index, role) {
+                (0, Role::Publish) => Direction::RecvOnly,
+                (0, Role::Listen) => Direction::Inactive,
+                _ => Direction::SendOnly,
+            };
+            let mid = Mid::from(mid.as_str());
+            let media = rtc.media(mid)?;
+            if media.kind() != MediaKind::Audio || media.direction() != expected {
+                return None;
+            }
+            let agreed = *media.remote_pts().first()?;
+            if *opus.get_or_insert(agreed) != agreed {
+                return None;
+            }
+            if index > 0 {
+                rtc.direct_api().stream_tx_by_mid(mid, None)?;
+            }
+        }
+        let opus = opus?;
+        rtc.codec_config()
+            .find(|params| params.pt() == opus && params.spec().codec == Codec::Opus)?;
+        Some((answer.to_sdp_string(), opus))
+    })?
+}
+
+pub fn parse(
+    bytes: &[u8],
+    source: SocketAddr,
+    destination: SocketAddr,
+    now: Instant,
+) -> Option<Input<'_>> {
+    let contents = guard(|| DatagramRecv::try_from(bytes).ok())??;
+    Some(Input::Receive(
+        now,
+        Receive {
+            proto: Protocol::Udp,
+            source,
+            destination,
+            contents,
+        },
+    ))
+}
+
+/// A panic in the parser must end one seat, not every call on the host. The
+/// peer it happened in is never used again.
+fn guard<T>(call: impl FnOnce() -> T) -> Option<T> {
+    catch_unwind(AssertUnwindSafe(call)).ok()
+}
+
+/// Whether `item` is known or there was still space to note it.
+fn remember<T: PartialEq>(known: &mut Vec<T>, item: T, limit: usize) -> bool {
+    if known.contains(&item) {
+        return true;
+    }
+    if known.len() < limit {
+        known.push(item);
+        return true;
+    }
+    false
+}
+
+/// The SSRC of an RTP packet, as opposed to RTCP, STUN or DTLS (RFC 7983).
+fn rtp_ssrc(bytes: &[u8]) -> Option<u32> {
+    let is_rtp = bytes.len() >= 12 && bytes[0] >> 6 == 2 && !(192..=223).contains(&bytes[1]);
+    is_rtp.then(|| u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::offer;
+
+    const PUBLISH: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
+    const LISTEN: &str = include_str!("../tests/fixtures/chromium_listen.sdp");
+
+    fn open(offer: &str, role: Role) -> Option<(Peer, String)> {
+        str0m::crypto::from_feature_flags().install_process_default();
+        let plan = offer::check(offer, role).unwrap();
+        let local = "10.77.3.2:3479".parse().unwrap();
+        Peer::open(&plan, role, local, Instant::now())
+    }
+
+    #[test]
+    fn answers_real_chromium_offers_with_opus_and_one_candidate() {
+        for (offer, role, first) in [
+            (PUBLISH, Role::Publish, "a=recvonly"),
+            (LISTEN, Role::Listen, "a=inactive"),
+        ] {
+            let (_, answer) = open(offer, role).unwrap();
+            assert!(answer.contains("a=ice-lite"));
+            assert_eq!(answer.matches(first).count(), 1);
+            assert_eq!(answer.matches("a=sendonly").count(), 16);
+            assert!(answer.contains("opus/48000"));
+            assert!(!answer.contains("G722") && !answer.contains("red/"));
+            let candidates: Vec<_> = answer
+                .lines()
+                .filter(|line| line.starts_with("a=candidate:"))
+                .collect();
+            assert!(!candidates.is_empty());
+            for candidate in candidates {
+                assert!(candidate.contains(" 10.77.3.2 3479 typ host"));
+            }
+        }
+        let no_opus = PUBLISH.replace("opus/48000/2", "speex/48000/2");
+        assert!(open(&no_opus, Role::Publish).is_none());
+    }
+
+    #[test]
+    fn a_restart_keeps_the_sections_and_changes_the_credentials() {
+        let (mut peer, first) = open(PUBLISH, Role::Publish).unwrap();
+        let line = |sdp: &str, name: &str| {
+            let found = sdp.lines().find(|line| line.starts_with(name));
+            found.unwrap().to_owned()
+        };
+        let old = line(PUBLISH, "a=ice-ufrag:");
+        let offer = PUBLISH.replace(&old, "a=ice-ufrag:abcd");
+        let plan = offer::check(&offer, Role::Publish).unwrap();
+        let answer = peer.restart(&plan, Role::Publish, Instant::now()).unwrap();
+        assert_ne!(line(&first, "a=ice-ufrag:"), line(&answer, "a=ice-ufrag:"));
+        assert_eq!(
+            line(&first, "a=fingerprint:"),
+            line(&answer, "a=fingerprint:")
+        );
+
+        let moved = offer.replace("a=mid:16", "a=mid:99");
+        let plan = offer::check(&moved, Role::Publish).unwrap();
+        assert!(peer.restart(&plan, Role::Publish, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn caps_what_one_peer_makes_str0m_remember() {
+        let mut known = Vec::new();
+        assert_eq!((0..100).filter(|n| remember(&mut known, *n, 8)).count(), 8);
+        assert!(remember(&mut known, 3, 8));
+        assert_eq!(known.len(), 8);
+
+        let mut rtp = [0; 12];
+        rtp[0] = 0x80;
+        rtp[1] = 111;
+        rtp[11] = 9;
+        assert_eq!(rtp_ssrc(&rtp), Some(9));
+        rtp[1] = 200;
+        assert_eq!(rtp_ssrc(&rtp), None);
+        assert_eq!(rtp_ssrc(&rtp[..11]), None);
+    }
+}

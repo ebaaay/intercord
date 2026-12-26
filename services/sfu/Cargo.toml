@@ -9,7 +9,10 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
+# str0m changes its API between minor versions, so the version is exact.
+str0m = { version = "=0.26.0", default-features = false, features = ["rust-crypto"] }
 data-encoding = "2.11"
 ed25519-dalek = "3.0"
+mio = { version = "1.2", features = ["net", "os-poll"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -1,13 +1,21 @@
 //! A small audio SFU for one Intercord host.
 //!
-//! `docs/sfu-protocol.md` describes the control protocol and the guarantees.
-//! This part decodes and checks everything that comes in: the operator's
-//! configuration, the gateway's messages, room grants and SDP offers.
+//! It verifies room grants with public keys only, takes orders from one local
+//! gateway and exchanges media with one TURN relay. `docs/sfu-protocol.md`
+//! describes the control protocol and the guarantees.
 
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod contract;
 pub mod grant;
-pub mod offer;
 pub mod wire;
+
+mod control;
+mod ended;
+mod engine;
+mod meter;
+pub mod offer;
+mod peer;
+pub mod server;
+mod slots;
