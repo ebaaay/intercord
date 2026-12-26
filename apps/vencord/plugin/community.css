@@ -10,7 +10,8 @@
     container-type: inline-size;
 }
 
-.ic-community :is(button, [role="button"], [tabindex="0"]):focus-visible {
+/* Discord already draws a ring around its own rows. */
+.ic-community :is(button, [role="button"], [tabindex="0"]):not(.ic-message [role="article"], .ic-members [role="listitem"]):focus-visible {
     outline: 2px solid var(--__adaptive-focus-ring-color, var(--border-focus));
     outline-offset: -2px;
 }
