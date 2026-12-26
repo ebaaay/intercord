@@ -21,8 +21,8 @@ TMPDIR=/tmp INTERCORD_TEST_MONGOD=/absolute/path/to/mongod \
 ```
 
 Require one passing test. The [MongoDB integration workflow](../../.github/workflows/mongo-integration.yml)
-runs it and `desktop::forced_cleanup` when the adapter, gateway, ID service or
-client changes. Run only the Cargo entry point. It owns a private replica set,
+runs it and `desktop::forced_cleanup` when the adapter, gateway, ID service or the
+client's `.ts` modules change. Run only the Cargo entry point. It owns a private replica set,
 keys and child processes. The test keeps the ID service, native clients and
 loopback TLS proxy alive while replacing Phoenix and its worker around a Mongo crash
 and recovery. It checks direct admission, author-scoped retries and conflicts,
