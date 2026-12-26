@@ -204,3 +204,27 @@ test("a removed or newly restricted tag leaves the forum filter and draft", asyn
     await forum.submit();
     assert.deepEqual(posts, [["bug"]]);
 });
+
+test("a slow older thread read cannot replace a newer one", async () => {
+    for (const fail of [false, true]) {
+        const slow = Promise.withResolvers();
+        const answer = message(11, "My reply");
+        const reads = [async () => detail(1), () => slow.promise, async () => detail(1, {}, answer)];
+        const forum = await openForum({
+            forumList: async () => page(1), forumThread: () => reads.shift()(),
+            forumReply: async () => ({ thread: thread(1), message: answer })
+        });
+        const { ui, refresh } = forum;
+        await forum.press(forum.threads()[0]);
+        refresh.current();
+        await ui.settle();
+        await forum.type("Reply to thread", "My reply");
+        await forum.submit();
+        assert.match(ui.text(), /My reply/);
+        if (fail) slow.reject(new Error("offline"));
+        else slow.resolve(detail(1));
+        await ui.settle();
+        assert.match(ui.text(), /My reply/);
+        assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+    }
+});

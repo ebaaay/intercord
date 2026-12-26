@@ -1045,21 +1045,22 @@ function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload }
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
     useEffect(() => {
-        let stopped = false, failed = false;
+        let latest = 0, stopped = false, failed = false;
         async function load() {
             if (!ForumApi || !session) return;
+            const generation = ++latest;
             failed = false;
             setOfflineThreadId(undefined);
             try {
                 const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
-                if (stopped) return;
+                if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 const parsed = parseForumThreadDetail(result);
                 setLoaded({ threadId: thread.id, detail: parsed });
                 setOfflineThreadId(undefined);
                 onUpdated(parsed.thread);
             } catch (err) {
-                if (stopped) return;
+                if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
                 failed = true;
                 setOfflineThreadId(thread.id);
