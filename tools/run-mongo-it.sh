@@ -125,7 +125,8 @@ for test_name in \
     schema::readiness_requires_every_listed_collection_and_index \
     schema::readiness_requires_index_keys_in_order \
     desktop::forced_cleanup \
-    desktop::two_members; do
+    desktop::two_members \
+    desktop::sign_in::ordinary_build; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
