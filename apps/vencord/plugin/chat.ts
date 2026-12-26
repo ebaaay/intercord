@@ -531,8 +531,10 @@ export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
 export class NonceConflict extends Error {}
 
+// Only what identifies the host and the member. The owner can edit the name,
+// branding and join policy, so those come from the latest verified metadata.
 type MemberPin = {
-    domain: string; origin: string; id: string; name: string; direct: boolean; memberId: string;
+    domain: string; origin: string; id: string; memberId: string;
     current: () => boolean; invalidate: () => void;
 };
 
@@ -591,26 +593,16 @@ export function createChat(connect: (address: string) => Connection) {
 
     function identityChanged(previous: CommunityInfo, current: CommunityInfo) {
         return previous.origin !== current.origin || previous.id !== current.id ||
-            previous.membership?.direct !== current.membership?.direct ||
+            previous.membership?.version !== current.membership?.version ||
             previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
             previous.messageActions?.version !== current.messageActions?.version ||
             previous.historyPagination?.version !== current.historyPagination?.version ||
             previous.messageAttachments?.version !== current.messageAttachments?.version;
     }
 
-    function brandingChanged(previous: CommunityInfo, current: CommunityInfo) {
-        return previous.branding?.version !== current.branding?.version ||
-            previous.branding?.description !== current.branding?.description ||
-            previous.branding?.icon !== current.branding?.icon;
-    }
-
-    function directoryChanged(previous: CommunityInfo, current: CommunityInfo) {
-        return identityChanged(previous, current) || brandingChanged(previous, current);
-    }
-
     function matchesPin(info: CommunityInfo, member: MemberPin) {
         return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
-            info.name === member.name && info.membership?.direct === member.direct;
+            info.membership !== undefined;
     }
 
     async function readMemberInfo(key: string, connection: Connection, member: MemberPin, order: DirectoryOrder, revision: number) {
@@ -650,7 +642,7 @@ export function createChat(connect: (address: string) => Connection) {
             const { verified } = order;
             if (!verified || revision > verified.revision) {
                 const previous = verified?.info ?? cache.get(key)?.data;
-                if (previous && directoryChanged(previous, info)) {
+                if (previous && identityChanged(previous, info)) {
                     cache.delete(key);
                     order.applied = revision;
                 }
@@ -691,9 +683,9 @@ export function createChat(connect: (address: string) => Connection) {
                 throw new Error("Missing channel Discord ID for message actions");
             }
             // A newer directory or an operator change wins, even after eviction.
-            if (revision < order.applied || (order.verified && directoryChanged(order.verified.info, info))) return data;
+            if (revision < order.applied || (order.verified && identityChanged(order.verified.info, info))) return data;
             const prior = cache.get(key);
-            const targets = prior && !directoryChanged(prior.data, info) ? prior.targets : messageTargets();
+            const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
             cache.delete(key);
             if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
             cache.set(key, { data, expires: Date.now() + CACHE_MS, targets });

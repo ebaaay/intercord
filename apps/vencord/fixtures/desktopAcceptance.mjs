@@ -105,7 +105,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
     const bridges = [];
     for (const actor of actors) {
         // The issuer fixture signs in at Discord's stand-in with a separate
-        // browser. The native client never sees a cookie, code or token.
+        // browser. The desktop side gives it only a pairing handle.
         bridges.push(await loadDesktop({
             gateway, issuer: { ca: issuer.ca, port: issuer.port },
             pair: handle => issuer.pair(handle, actor)

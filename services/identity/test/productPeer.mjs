@@ -65,7 +65,7 @@ export function browser(client) {
 // The product transport has no configurable provider, fixture switch or user.
 export async function provider(t, clientId, site = issuer) {
     const { ca, cert, key } = ephemeralTls("discord.com");
-    const codes = new Map(), tokens = new Map();
+    const codes = new Map(), tokens = new Map(), challenges = new Set();
     // Every secret of an exchange, so that a caller can look for leaks.
     const secrets = new Set();
     const people = new Map([
@@ -94,8 +94,10 @@ export async function provider(t, clientId, site = issuer) {
                 query.get("redirect_uri") !== site + callback || query.get("response_type") !== "code" ||
                 query.get("scope") !== "identify" || query.get("prompt") !== "consent" ||
                 query.get("code_challenge_method") !== "S256" || !/^[\w-]{43}$/.test(query.get("code_challenge")) ||
+                challenges.has(query.get("code_challenge")) ||
                 !/^[\w-]{43}$/.test(query.get("state"))) return fail();
             stats.authorize++;
+            challenges.add(query.get("code_challenge"));
             secrets.add(query.get("state"));
             if (headers["x-fixture-decision"] === "cancel") {
                 const q = new URLSearchParams({
@@ -116,15 +118,17 @@ export async function provider(t, clientId, site = issuer) {
         if (method === "POST" && url === "/api/oauth2/token") {
             stats.grant++;
             const fields = new URLSearchParams(await text(req));
+            const verifier = fields.get("code_verifier");
+            if (verifier) secrets.add(verifier);
             const record = codes.get(fields.get("code"));
             codes.delete(fields.get("code"));
             if (!record || headers.authorization || headers["content-type"] !== "application/x-www-form-urlencoded" ||
                 fields.size !== 5 || fields.get("grant_type") !== "authorization_code" || fields.get("client_id") !== clientId ||
-                fields.get("redirect_uri") !== site + callback || challenge(fields.get("code_verifier") ?? "") !== record.digest) return fail();
+                fields.get("redirect_uri") !== site + callback || challenge(verifier ?? "") !== record.digest) return fail();
             const token = random();
             tokens.set(token, record.person);
             const grant = { access_token: token, scope: "identify", token_type: "Bearer", expires_in: 300, refresh_token: random() };
-            for (const secret of [token, grant.refresh_token, fields.get("code_verifier")]) secrets.add(secret);
+            for (const secret of [token, grant.refresh_token]) secrets.add(secret);
             if (control.mode === "scope") grant.scope = "identify email";
             if (Object.hasOwn(control, "expiresIn")) grant.expires_in = control.expiresIn;
             if (control.mode === "duplicate") return answer('{"scope":"other",' + JSON.stringify(grant).slice(1));
