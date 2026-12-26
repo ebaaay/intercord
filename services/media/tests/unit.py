@@ -53,13 +53,19 @@ for number in (425, 426, 427):
     attempt(f"io_uring {number}", lambda: io_uring(number))
 attempt("read hidden file", lambda: open(sys.argv[1]).read())
 attempt("read users", lambda: open("/etc/passwd").read())
-attempt("list /run", lambda: os.listdir("/run/systemd"))
 attempt("list /var", lambda: os.listdir("/var/lib"))
 attempt("list /home", lambda: os.listdir("/home"))
 for folder in ("/etc", "/tmp", "/dev/shm", "/usr/lib", "/"):
     attempt("write to " + folder, lambda: write(folder + "/media-probe"))
 for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
     attempt(family, lambda: socket.socket(getattr(socket, family), socket.SOCK_DGRAM))
+if report["uid"] != 0:
+    # Everything it can see, apart from the system libraries and what the kernel provides.
+    skip = {"/dev", "/lib", "/lib64", "/proc", "/sys", "/usr/lib", "/usr/lib64", "/usr/bin"}
+    report["files"] = []
+    for folder, folders, files in os.walk("/"):
+        folders[:] = [name for name in folders if os.path.join(folder, name) not in skip]
+        report["files"] += [os.path.join(folder, name) for name in files]
 print(json.dumps(report), flush=True)
 """
 
@@ -168,7 +174,7 @@ def check_sandbox():
     outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
     print("outside:", outside)
     for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
-                 "list /run", "list /var", "list /home", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
+                 "list /var", "list /home", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
         assert name in outside["done"], name
     drop_in = SYSTEM / "intercord-media@.service.d"
     drop_in.mkdir()
@@ -181,6 +187,8 @@ def check_sandbox():
     print("inside:", inside)
     assert inside["uid"] != 0
     assert inside["done"] == []
+    allowed = {str(LIBRARY / "intercord-media"), str(LIBRARY / "probe.py"), "/etc/ld.so.cache"}
+    assert set(inside["files"]) <= allowed
 
 
 def main():
