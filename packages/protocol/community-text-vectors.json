@@ -3,7 +3,7 @@
     "why": "Older or hand-written names that may not be saved any more, but must still be shown",
     "names": [" Retro ", "Re\u200btro", "Re\u3164tro"]
   },
-  "note": "Community names and descriptions that the worker, the gateway and the client accept or refuse. Repeat a value as often as `times` says. Limits count UTF-16 code units. The icon list is for the gateway and the client.",
+  "note": "Community names and descriptions that the worker, the gateway and the client accept or refuse. Repeat a value as often as `times` says. Limits count UTF-16 code units. The same three check the icon addresses.",
   "any": {
     "accepted": [
       {"why": "plain", "value": "Retro Games"},
@@ -66,7 +66,9 @@
       {"why": "only a Khmer inherent vowel", "value": "\u17b4"},
       {"why": "only the fourth Mongolian variation selector", "value": "\u180f"},
       {"why": "only a Mongolian vowel separator", "value": "\u180e"},
-      {"why": "only a Mongolian variation selector", "value": "\u180b"}
+      {"why": "only the first Mongolian variation selector", "value": "\u180b"},
+      {"why": "only the second Mongolian variation selector", "value": "\u180c"},
+      {"why": "only the third Mongolian variation selector", "value": "\u180d"}
     ]
   },
   "name": {

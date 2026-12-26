@@ -101,8 +101,14 @@ const maxGuidelinesLength = 2000;
 const maxTagNameLength = 40;
 const maxTags = 20;
 
+// As the host does it. JavaScript also trims U+FEFF, so two tags that differ for
+// the host would be equal here, and the forum would be refused.
+function trimmed(value: string) {
+    return value.replace(/^[^\S\uFEFF]+|[^\S\uFEFF]+$/gu, "");
+}
+
 function text(value: unknown, max: number) {
-    if (typeof value !== "string" || !value.trim() || Array.from(value.trim()).length > max ||
+    if (typeof value !== "string" || !trimmed(value) || Array.from(trimmed(value)).length > max ||
         /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(value)) {
         throw new Error("Invalid forum text");
     }
@@ -186,7 +192,7 @@ export function parseForumConfig(doc: unknown): ForumConfig {
     }
     const tags = doc.tags.map(parseTag);
     if (new Set(tags.map(tag => tag.id)).size !== tags.length ||
-        new Set(tags.map(tag => tag.name.trim().toLowerCase())).size !== tags.length) {
+        new Set(tags.map(tag => trimmed(tag.name).toLowerCase())).size !== tags.length) {
         throw new Error("Duplicate forum tag");
     }
     return { guidelines, tags };

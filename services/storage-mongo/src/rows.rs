@@ -83,22 +83,6 @@ fn valid_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_icon(value: &str) -> bool {
-    if value.len() > 2048 || !value.starts_with("https://") {
-        return false;
-    }
-    let authority_end = value[8..]
-        .find(['/', '?', '#'])
-        .map_or(value.len(), |offset| offset + 8);
-    let authority = &value[8..authority_end];
-    !authority.is_empty()
-        && !authority.contains('@')
-        && !value.contains('#')
-        && !value
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
-}
-
 /// What the community shows of itself. An operator may have written these
 /// values by hand. One that clients refuse must not close the community, because
 /// then its owner could not repair it either.
@@ -118,7 +102,9 @@ pub(super) fn settings(scope: Scope, row: &Document) -> Result<CommunitySettings
     let shown = description
         .filter(|value| display::showable(value, display::MAX_DESCRIPTION))
         .map(|value| value.trim().to_owned());
-    let safe = icon.filter(|value| valid_icon(value)).map(str::to_owned);
+    let safe = icon
+        .filter(|value| display::showable_icon(value))
+        .map(str::to_owned);
     let (revision, exact) = match row.get("revision") {
         Some(Bson::Int64(revision)) => (*revision, true),
         // What the MongoDB shell writes for a plain number.

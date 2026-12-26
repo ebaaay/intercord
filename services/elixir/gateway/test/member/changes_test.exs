@@ -139,7 +139,14 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
       {"PUT", {:community, "/settings"},
-       %{revision: 1, name: "Arcade", description: nil, direct: true, request_id: "r"}, [%{revision: 2, retry: false}],
+       %{
+         revision: 1,
+         from: %{name: "Retro", description: nil, direct: true},
+         name: "Arcade",
+         description: nil,
+         direct: true,
+         request_id: "r"
+       }, [%{revision: 2, retry: false}],
        :told},
       {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
        [%{channel: "c-1", retry: false}], :told},
