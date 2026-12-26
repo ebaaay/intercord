@@ -1,7 +1,7 @@
 import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "./attachment";
 import { parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
-import { noBody, type RequestRule, route } from "./membershipFeature";
+import { noBody, requestTable, route } from "./membershipFeature";
 import { record } from "./validation";
 
 // The directory, history, messages, attachments and forums are built by chat.ts.
@@ -27,16 +27,16 @@ function messageBody(body: unknown) {
     }
 }
 
-export const chatRequests: RequestRule[] = [
+export const chatRequests = requestTable(
     route("GET", "/channels", noBody),
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },
     {
         method: "POST",
         allows: (_communityId, path, body) => /^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path) && messageBody(body)
     }
-];
+);
 
-export const attachmentRequests: RequestRule[] = [
+export const attachmentRequests = requestTable(
     route("POST", "/attachments", allowedAttachmentUpload),
     {
         method: "GET",
@@ -45,9 +45,9 @@ export const attachmentRequests: RequestRule[] = [
             return path.startsWith(attachments) && body === undefined && validAttachmentId(path.slice(attachments.length));
         }
     }
-];
+);
 
-export const forumRequests: RequestRule[] = [
+export const forumRequests = requestTable(
     {
         method: "GET",
         allows(communityId, path, body) {
@@ -63,4 +63,4 @@ export const forumRequests: RequestRule[] = [
         }
     },
     { method: "PATCH", allows: (communityId, path, body) => parseMemberForumRequest(communityId, "PATCH", path, body) === "forum-update" }
-];
+);

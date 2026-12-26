@@ -34,7 +34,7 @@ function fixture() {
             return [owner[index] ?? initial, value => { owner[index] = value; }];
         },
         useLayoutEffect(effect) { layout.push(effect); },
-        openMessageMenu(event, handlers) { menu = handlers; }
+        escapeFirst: () => stub, openMessageMenu(event, handlers) { menu = handlers; }
     };
     const exports = {};
     const React = {
