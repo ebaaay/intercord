@@ -21,3 +21,24 @@ export function interleave<T>(native: readonly T[], pins: readonly Pin[], render
     }
     return result;
 }
+
+// The longest name that the sidebar editor accepts.
+export const MAX_SHORTCUT = 48;
+
+function shortcutName(name: string) {
+    let short = "";
+    for (const character of name) {
+        if (short.length + character.length > MAX_SHORTCUT) break;
+        short += character;
+    }
+    return short.trim();
+}
+
+// The shortcuts after a community changed its name. One that a person named
+// themselves keeps its name.
+export function renamePins(pins: readonly Pin[], address: string, before: string, after: string): Pin[] | undefined {
+    const pin = pins.find(entry => entry.address === address);
+    if (!pin || before === after || pin.name !== before && pin.name !== shortcutName(before)) return undefined;
+    const name = shortcutName(after);
+    return name === pin.name ? undefined : pins.map(entry => entry === pin ? { ...entry, name } : entry);
+}

@@ -15,6 +15,8 @@ interface Actions {
     pin: Pin;
     read?: ReadState;
     invite: () => void;
+    // Only for a member who may change the community's settings.
+    settings?: () => void;
     edit: () => void;
     move: (position: number) => void;
     unpin: () => void;
@@ -29,10 +31,11 @@ export function bindGuildMenu(render: typeof guildMenu) {
 const loadGuildMenu = menuLoader(() => !!guildMenu, () => extractAndLoadChunks(["guildHeaderDropdownButtonRef"],
     /handleHeaderContextMenu=.{0,240}?Promise\.all\(\[([^\]]+)\]\)\.then\(\i\.bind\(\i,(\d+)\)\)/));
 
-function Management({ edit, move, unpin }: Actions) {
+function Management({ settings, edit, move, unpin }: Actions) {
     return <>
         <Menu.MenuGroup>
-            <Menu.MenuItem id="intercord-settings" label={label("154/bL")} action={edit} />
+            {settings && <Menu.MenuItem id="intercord-settings" label={label("154/bL")} action={settings} />}
+            <Menu.MenuItem id="intercord-edit" label="Edit sidebar shortcut" action={edit} />
             <Menu.MenuItem id="intercord-move" label={label("A95Fzm")}>
                 <Menu.MenuItem id="intercord-first" label={label("IMqgs9")} action={() => move(0)} />
                 <Menu.MenuItem id="intercord-last" label={label("8fQe3x")} action={() => move(9999)} />

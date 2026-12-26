@@ -13,7 +13,7 @@ import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
 import { parseAddress } from "./protocol";
-import { groupMap, interleave, type Pin } from "./rail";
+import { groupMap, interleave, MAX_SHORTCUT, type Pin, renamePins } from "./rail";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { MouseEvent } from "react";
 import { captureCategory } from "./Category";
@@ -26,6 +26,7 @@ import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
 import type { useReadState } from "./readState";
+import { settingsFor } from "./SettingsScreen";
 import { bindList } from "./GuildChannels";
 import { DiscordSlot, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
@@ -107,7 +108,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const error = duplicate ? "This server is already in your sidebar."
         : input.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
         : !/^\d{1,4}$/.test(position) ? "Choose a whole number from 0 to 9999."
-        : name.trim().length > 48 ? "Use at most 48 characters."
+        : name.trim().length > MAX_SHORTCUT ? `Use at most ${MAX_SHORTCUT} characters.`
         : undefined;
 
     function save() {
@@ -175,6 +176,7 @@ function serverMenu(event: MouseEvent, pin: Pin) {
     openGuildMenu(event, {
         pin, read: reads.get(pin.address),
         invite: () => invite(pin),
+        settings: settingsFor(pin.address),
         edit: () => edit(pin),
         move: after => {
             settings.store.pins = settings.plain.pins.map(p => p.address === pin.address ? { ...p, after } : p);
@@ -217,9 +219,13 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     const [address, select] = useState("");
     const close = useCallback(() => select(""), []);
     const active = pins.find(pin => pin.address === address);
+    // Runs at every sign-in and when an open community changes its name.
     const rememberJoined = useCallback((host: { origin: string; id: string; name: string; }) => {
         const bookmark = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "joined", new Date().toISOString());
         const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
+        const before = current.find(row => row.origin === host.origin && row.communityId === host.id)?.name;
+        const renamed = before !== undefined && renamePins(settings.plain.pins ?? [], address, before, host.name);
+        if (renamed) settings.store.pins = renamed;
         settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId, upsertCommunity(current, bookmark));
     }, [pins, address, accountId]);
     const rememberLeft = useCallback((host: { origin: string; id: string; name: string; }) => {

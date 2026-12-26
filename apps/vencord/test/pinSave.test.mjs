@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
 import { parseAddress } from "../plugin/protocol.ts";
+import { MAX_SHORTCUT } from "../plugin/rail.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
 const start = source.indexOf("function canonicalAddress(");
@@ -27,7 +28,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, parseAddress,
+        settings, parseAddress, MAX_SHORTCUT,
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;

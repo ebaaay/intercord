@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
-import { createServer, request } from "node:https";
+import { createServer, get } from "node:https";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -39,12 +39,11 @@ function checkTraffic(secrets) {
     assert.deepEqual([...new Set(accounts)].sort(), discordIds);
 }
 
-async function open(route, path, headers = {}, method = "GET", body = undefined) {
-    const req = request({
+async function open(route, path, headers = {}) {
+    const req = get({
         host: loopback, port: route.gatewayPort, servername: host, headers: { host, ...headers },
-        agent: false, ca: route.gatewayCA, path, method, signal: AbortSignal.timeout(6000)
+        agent: false, ca: route.gatewayCA, path, signal: AbortSignal.timeout(6000)
     });
-    req.end(body);
     const [response] = await once(req, "response");
     return response;
 }
@@ -71,28 +70,6 @@ async function checkSessions(route) {
         else assert.equal(response.statusCode, 401);
     }
     assert.ok(accepted.length === 1 && accepted[0] !== ended);
-}
-
-// The owner renames the community through the host's own route. Of the four
-// sessions so far, two ended with the old worker and one is not the owner's.
-async function rename(route, name) {
-    const settings = community + "/settings";
-    const owners = [], others = [];
-    for (const authorization of [...traffic.credentials]) {
-        const response = await open(route, community + "/directory", { authorization });
-        const directory = await json(response);
-        if (response.statusCode === 200) (directory.head.can.manageCommunity ? owners : others).push(authorization);
-        else assert.equal(response.statusCode, 401);
-    }
-    assert.ok(owners.length === 1 && others.length === 1);
-    const refused = await open(route, settings, { authorization: others[0] });
-    refused.resume();
-    assert.equal(refused.statusCode, 403);
-    const [authorization] = owners;
-    const { revision, ...current } = await json(await open(route, settings, { authorization }));
-    const body = JSON.stringify({ ...current, name, revision, request_id: "rename" });
-    const saved = await open(route, settings, { authorization, "content-type": "application/json" }, "PUT", body);
-    assert.deepEqual(await json(saved), { revision: revision + 1, retry: false });
 }
 
 async function ready(route) {
@@ -149,7 +126,7 @@ async function run() {
             if (phase === "before") {
                 await desktop.beforeRestart();
                 assert.ok(traffic.liveSockets > 0);
-            } else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route), rename: name => rename(route, name) });
+            } else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
             checkTraffic(issuer.secrets);
             traffic.backend = undefined;
             process.stdout.write(phase + "\n");

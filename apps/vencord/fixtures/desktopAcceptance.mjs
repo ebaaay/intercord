@@ -108,6 +108,8 @@ async function client(native, slot, expectedMember) {
             },
             send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
             status: () => native.status(event, visit),
+            settings: () => native.readSettings(event, visit),
+            save: (...change) => native.saveSettings(event, visit, ...change),
             signOut: () => native.signOut(event, visit)
         };
     } catch {
@@ -180,7 +182,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
         },
-        async afterRestart({ gatewayCA: renewed, checkSessions, rename }) {
+        async afterRestart({ gatewayCA: renewed, checkSessions }) {
             assert.ok(renewed);
             assert.equal(clients.length, 2);
             gateway.ca = renewed;
@@ -192,8 +194,15 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
 
-            // Both members are connected when the owner renames the community.
-            // They hear of it and stay signed in.
+            // Alice joined first, so she owns the community. Both members are
+            // connected when she renames it. They hear of it and stay signed in.
+            const [owner, member] = clients;
+            assert.equal((await owner.directory()).can.manageCommunity, true);
+            assert.equal((await member.directory()).can.manageCommunity, false);
+            const { revision, ...settings } = await owner.settings();
+            const change = [revision, { ...settings, name: "Arcade \u{1f3ae}" }, randomUUID()];
+            assert.equal(await member.settings(), undefined);
+            assert.deepEqual(await member.save(...change), { state: "denied" });
             // Rename only once both have an open socket and have seen the old name.
             const opened = clients.map(() => Promise.withResolvers());
             const watches = clients.map((c, slot) => c.watch(({ name }) => {
@@ -201,7 +210,10 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
                 return name === "Arcade \u{1f3ae}";
             }));
             assert.deepEqual(await Promise.all(opened.map(({ promise }) => promise)), ["Retro Games", "Retro Games"]);
-            await rename("Arcade \u{1f3ae}");
+            const saved = { state: "saved", revision: revision + 1 };
+            assert.deepEqual(await owner.save(...change), saved);
+            assert.deepEqual(await owner.save(...change), saved);
+            assert.deepEqual(await owner.save(revision, change[1], randomUUID()), { state: "conflict" });
             await Promise.all(watches);
             for (const [slot, c] of clients.entries()) {
                 assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });

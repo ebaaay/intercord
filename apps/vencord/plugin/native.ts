@@ -10,6 +10,7 @@ import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
+import type { SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
@@ -104,6 +105,14 @@ export async function replaceChannels({ sender }: Event, visit: string, expected
         throw new Error("Invalid channel replacement request");
     }
     return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
+}
+
+export async function readSettings({ sender }: Event, visit: string) {
+    return membership.readSettings(sender, visit);
+}
+
+export async function saveSettings({ sender }: Event, visit: string, revision: number, values: SettingsValues, requestId: string) {
+    return membership.saveSettings(sender, visit, revision, values, requestId);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {

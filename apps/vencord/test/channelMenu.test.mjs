@@ -66,8 +66,34 @@ function fixture(preferences = {}) {
         return find(await menu);
     }
     const { createReadTracker, observeReadTail } = load("readState.ts", { "@api/DataStore": store });
-    return { createReadTracker, observeReadTail, open, saves, toggles, channels: list.GuildChannels };
+    // The entries that the server menu adds of its own, by ID.
+    async function entries(props) {
+        guild.openGuildMenu({ preventDefault: stub, stopPropagation: stub }, props);
+        const found = new Map();
+        function visit(node) {
+            if (Array.isArray(node)) return node.forEach(visit);
+            if (typeof node?.type === "function") return visit(node.type(node));
+            if (node?.type === "item") found.set(node.id, node);
+            node?.children?.forEach(visit);
+        }
+        visit(await menu);
+        return found;
+    }
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, channels: list.GuildChannels };
 }
+
+test("the server menu offers the community's settings only to who may change them", async () => {
+    const { entries } = fixture();
+    const pressed = [];
+    const edit = () => pressed.push("shortcut"), settings = () => pressed.push("settings");
+    const member = await entries({ edit });
+    assert.equal(member.has("intercord-settings"), false);
+    member.get("intercord-edit").action();
+    const manager = await entries({ edit, settings });
+    manager.get("intercord-settings").action();
+    manager.get("intercord-edit").action();
+    assert.deepEqual(pressed, ["shortcut", "settings", "shortcut"]);
+});
 
 test("the active channel can be marked read even with its unread badge hidden", async t => {
     const { createReadTracker, observeReadTail, open, saves } = fixture();

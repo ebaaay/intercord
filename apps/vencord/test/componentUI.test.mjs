@@ -26,7 +26,7 @@ const event = { preventDefault() {} };
 function setup() {
     const ended = [];
     const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
-        disconnect: () => ended.push("disconnected"), check() {} };
+        disconnect: () => ended.push("disconnected"), check() {}, renamed() {} };
     const directory = channel => ({
         id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
         members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]

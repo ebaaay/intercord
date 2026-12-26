@@ -9,6 +9,7 @@ import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
+import { createSettingsSource, offerSettings } from "./SettingsScreen";
 import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
@@ -163,6 +164,25 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [origin, communityId, session]);
 
+    // The sign-in screens, the leave dialog and the sidebar still have the name
+    // from the start of the visit.
+    const name = server?.name;
+    useEffect(() => { if (name !== undefined) session?.renamed(name); }, [session, name]);
+
+    // The server menu and an open settings window get the newest directory here.
+    const settings = useRef<ReturnType<typeof createSettingsSource> | undefined>(undefined);
+    useEffect(() => { if (server) settings.current?.update(server); }, [server]);
+    const loaded = !!server;
+    useEffect(() => {
+        if (!session || !visible.current) return;
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
+        const withdraw = offerSettings(address, source);
+        return () => {
+            withdraw();
+            source.end();
+        };
+    }, [session, address, loaded]);
+
     useEffect(() => {
         let stopped = false;
         const focus = session?.admissionFocus;
@@ -198,7 +218,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
 
     // A live notice reads the ownership too. Without the socket, a directory with
     // another owner does.
-    const loaded = !!server;
     const ownerId = server?.ownerId;
     useEffect(() => {
         let stopped = false;

@@ -20,6 +20,7 @@ const hooks = registerHooks({
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
 const { ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
 const origin = "https://intercord.test", id = "retro", base = "/v1/communities/" + id;
@@ -78,6 +79,57 @@ test("owner channels are read, then replaced at the revision that was read", asy
     assert.equal(body.channels[0].name, "lobby");
     assert.equal(limit, 1_048_576);
     assert.equal(state(), "active");
+});
+
+const values = { name: "Arcade", description: null, direct: false };
+
+test("community settings are read and saved with exactly the shown values", async () => {
+    const stored = { revision: 3, name: "Re\u202etro", description: "Games", direct: true };
+    const { requests, call, state } = await signedIn(({ method }) => method === "GET" ? stored : { revision: 4, retry: false });
+    // The editor must see a bad stored name to be able to replace it.
+    assert.deepEqual(await call("readSettings"), stored);
+    assert.deepEqual(await call("saveSettings", 3, values, "r-1"), { state: "saved", revision: 4 });
+    assert.deepEqual(requests, [
+        ["GET", base + "/settings", undefined, 16_384],
+        ["PUT", base + "/settings", { revision: 3, ...values, request_id: "r-1" }, 16_384]
+    ]);
+    for (const bad of [
+        [-1, values, "r"], ["3", values, "r"], [3, values, "a b"], [3, null, "r"], [3, { ...values, icon: "x" }, "r"],
+        [3, { ...values, name: "Arcade " }, "r"], [3, { ...values, name: "A\u202e" }, "r"], [3, { ...values, name: "x".repeat(101) }, "r"],
+        [3, { ...values, description: "" }, "r"], [3, { ...values, description: undefined }, "r"], [3, { ...values, direct: 1 }, "r"]
+    ]) assert.deepEqual(await call("saveSettings", ...bad), { state: "invalid" });
+    assert.equal(requests.length, 2);
+    assert.equal(state(), "active");
+});
+
+test("settings failures map to one result and only a revoked session signs out", async () => {
+    for (const [write, result, after] of [
+        [fail(new ForbiddenResponse()), "denied", "active"],
+        [fail(new NonceConflict()), "conflict", "active"],
+        [fail(new InvalidResponse()), "invalid", "active"],
+        [fail(new Error("offline")), "indeterminate", "active"],
+        [() => ({ revision: 9, retry: false }), "indeterminate", "active"],
+        [() => ({ revision: 4 }), "indeterminate", "active"],
+        [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(write);
+        assert.deepEqual(await call("saveSettings", 3, values, "r"), { state: result });
+        assert.equal(state(), after);
+    }
+    const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
+    assert.deepEqual(await limited.call("saveSettings", 3, values, "r"), { state: "limited", seconds: 2 });
+    const denied = await signedIn(fail(new ForbiddenResponse()));
+    assert.equal(await denied.call("readSettings"), undefined);
+    assert.equal(denied.state(), "active");
+    const revoked = await signedIn(fail(new UnauthorizedResponse()));
+    await assert.rejects(revoked.call("readSettings"));
+    assert.equal(revoked.state(), "disconnected");
+    for (const reply of [{}, null, { revision: 1, name: "A", description: 1, direct: true }, { revision: 1, name: "A", direct: true },
+        { revision: 1, name: "A", description: null, direct: true, owner: alice }]) {
+        const { call, state } = await signedIn(() => reply);
+        await assert.rejects(call("readSettings"), /Invalid community settings/);
+        assert.equal(state(), "active");
+    }
 });
 
 test("a stale, invalid or overlapping channel edit is not sent", async () => {

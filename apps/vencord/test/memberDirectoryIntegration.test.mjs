@@ -196,7 +196,7 @@ test("the open view shows a new name, and never an invalid one", async t => {
         GuildSidebar: ({ name }) => { shown.push(name); return null; },
         ChannelView: ({ header }) => header
     });
-    const session = { visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push("disconnected") };
+    const session = { visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, renamed() {}, disconnect: () => ended.push("disconnected") };
     ui.render(Session, { reads: new Map(), address, accountId: "101", session, sidebar: {} });
     await ui.settle();
     assert.equal(shown.at(-1), first.name);
@@ -239,7 +239,7 @@ test("each change is read once, over one live socket", async () => {
     });
     const ownership = async () => { reads.ownership++; return { owner: alice, revision: 0, targets: [] }; };
     ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: {
-        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: assert.fail, ownership
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, renamed() {}, disconnect: assert.fail, ownership
     } });
     await ui.settle();
     assert.deepEqual(reads, { directory: 1, ownership: 1, sockets: 1 });

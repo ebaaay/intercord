@@ -490,3 +490,169 @@
     color: var(--text-muted);
     white-space: nowrap;
 }
+
+/* Discord's modal body clips what sticks out and does not keep anything in
+   view. So the window's content has its own limit, and only the section list and
+   the page's fields scroll inside it. */
+.ic-settings-screen {
+    display: flex;
+    gap: 24px;
+    height: min(560px, calc(100vh - 260px));
+    min-height: 180px;
+}
+
+.ic-settings-screen > nav {
+    display: flex;
+    flex: 0 0 150px;
+    flex-direction: column;
+    gap: 2px;
+    overflow-y: auto;
+}
+
+.ic-settings-screen > nav > button {
+    padding: 8px 10px;
+    border-radius: var(--radius-xs, 4px);
+    background: none;
+    color: var(--text-muted);
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+}
+
+.ic-settings-screen > nav > button:is(:hover, [aria-current]) {
+    background: var(--background-modifier-selected, #ffffff1a);
+    color: var(--text-strong);
+}
+
+.ic-settings-screen > nav > button:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: -2px;
+}
+
+.ic-settings-ended {
+    margin-bottom: 16px;
+    padding: 10px 12px;
+    border-inline-start: 4px solid var(--status-danger, #f23f43);
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-settings {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+    color: var(--text-default);
+}
+
+.ic-settings-scroll {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 20px;
+    min-height: 0;
+    overflow-y: auto;
+    /* Room for the focus ring of a field. */
+    padding: 2px;
+}
+
+.ic-settings-scroll > * {
+    flex-shrink: 0;
+}
+
+.ic-settings h2 {
+    margin: 0;
+    font: 600 20px/24px var(--font-display);
+    color: var(--text-strong);
+}
+
+.ic-settings-status {
+    border-radius: var(--radius-sm, 8px);
+    overflow-wrap: anywhere;
+}
+
+.ic-settings-status:not(:empty) {
+    padding: 10px 12px;
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-settings-status[data-urgent] {
+    border-inline-start: 4px solid var(--status-danger, #f23f43);
+}
+
+.ic-settings-status:focus {
+    outline: none;
+}
+
+.ic-settings-status:focus-visible {
+    outline: 2px solid var(--focus-primary, #7acaff);
+}
+
+.ic-settings-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.ic-settings-field > label {
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.ic-settings-help {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+
+.ic-settings-problem {
+    color: var(--text-feedback-critical, #fa777c);
+}
+
+.ic-settings-bar {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-base-lowest, #1e1f22);
+}
+
+.ic-settings-bar > :first-child {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ic-settings-bar > button {
+    flex-shrink: 0;
+}
+
+.ic-settings-bar[data-held] {
+    outline: 2px solid var(--status-danger, #f23f43);
+    outline-offset: -2px;
+}
+
+/* Two names, so that each further attempt starts the movement again. */
+@media (prefers-reduced-motion: no-preference) {
+    .ic-settings-bar[data-held="odd"] {
+        animation: ic-settings-odd .3s ease-in-out;
+    }
+
+    .ic-settings-bar[data-held="even"] {
+        animation: ic-settings-even .3s ease-in-out;
+    }
+}
+
+@keyframes ic-settings-odd {
+    25% { transform: translateX(-6px); }
+    75% { transform: translateX(6px); }
+}
+
+@keyframes ic-settings-even {
+    25% { transform: translateX(-6px); }
+    75% { transform: translateX(6px); }
+}

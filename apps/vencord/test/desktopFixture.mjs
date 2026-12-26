@@ -79,7 +79,7 @@ function fixture(t, options = {}) {
         ...options.forumPage && { forumPagination: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
-    let counter = 16;
+    let counter = 16, settingsRevision = 0;
     route.pair = async (handle, signal) => {
         const attempt = [...attempts.values()].find(({ pairing }) => pairing === handle);
         assert.ok(attempt);
@@ -196,6 +196,19 @@ function fixture(t, options = {}) {
                 ? options.ownershipTargets ?? [...members].filter(id => id !== ownershipOwner).map(id => ({ member: id, generation: memberGenerations.get(id) ?? 1 }))
                 : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
+        }
+        if (path === base + "/settings") {
+            const { name, branding, membership } = metadata;
+            if (method === "GET") {
+                return [200, { revision: settingsRevision, name, description: branding.description ?? null, direct: membership.direct }];
+            }
+            assert.equal(method, "PUT");
+            assert.deepEqual(Object.keys(body), ["revision", "name", "description", "direct", "request_id"]);
+            if (body.revision !== settingsRevision) return error(409);
+            metadata.name = body.name;
+            metadata.branding = { version: 1, ...body.description !== null && { description: body.description } };
+            metadata.membership = { version: 1, direct: body.direct };
+            return [200, { revision: ++settingsRevision, retry: false }];
         }
         if (path === base + "/ownership/consent") {
             assert.equal(method, "POST");

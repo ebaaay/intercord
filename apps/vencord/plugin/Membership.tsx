@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -109,6 +110,10 @@ export interface MemberVisit {
     timeouts: () => Promise<TimeoutState | undefined>;
     applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
     kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    // The community's name changed while this visit is open.
+    renamed: (name: string) => void;
+    readSettings: () => Promise<CommunitySettings | undefined>;
+    saveSettings: (revision: number, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -326,7 +331,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
-                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
                         }
@@ -400,6 +405,22 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             timeouts: readTimeouts,
             applyTimeout: submitTimeout,
             kickMember: submitKick,
+            renamed(name: string) {
+                if (current !== screen || !destination || destination.name === name) return;
+                destination = { ...destination, name };
+                try { onJoined?.({ ...host, name }); } catch { /* As above. */ }
+            },
+            readSettings() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readSettings(visit).catch(reconcileSession);
+            },
+            async saveSettings(revision: number, values: SettingsValues, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.saveSettings(visit, revision, values, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);
