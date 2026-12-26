@@ -1,0 +1,37 @@
+defmodule Intercord.Gateway.RequestBody do
+  @moduledoc """
+  Reads a request body, and keeps the connection in step with it.
+
+  `Plug.Conn.read_body/2` returns a new connection that knows how much of the
+  body was read. If the response is sent on the old one, the web server takes
+  the body for unread, and drops as many bytes of the next request on the same
+  connection. The code that sends a response often no longer has the new one, so
+  this module remembers it for the request, and `finish/1` puts it back.
+  """
+
+  @doc "Forget the earlier request on this connection. Call it first for every request."
+  def start(conn) do
+    Process.delete(__MODULE__)
+    conn
+  end
+
+  @doc "At most `limit` bytes, or `:too_large`. Call it once for a request."
+  def read(conn, limit) do
+    case Plug.Conn.read_body(conn, length: limit, read_length: limit) do
+      {:error, _} ->
+        :error
+
+      {status, data, conn} ->
+        Process.put(__MODULE__, conn.adapter)
+        if status == :ok and byte_size(data) <= limit, do: {:ok, data}, else: :too_large
+    end
+  end
+
+  @doc "The connection to send the response on. Harmless if nothing was read."
+  def finish(conn) do
+    case Process.get(__MODULE__) do
+      nil -> conn
+      adapter -> %{conn | adapter: adapter}
+    end
+  end
+end
