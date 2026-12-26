@@ -267,6 +267,25 @@ test("a cursor from an old host key starts the thread again from its newest repl
     assert.deepEqual(view.ended, []);
 });
 
+test("a thread that starts again on one page has nothing older to load", async () => {
+    let last = 207, reads = 0;
+    const view = await open(async (...args) => {
+        reads++;
+        return args[6] && last < 207 ? "expired" : serve(last, args[6] && below(args[6]));
+    });
+    await view.press("Load older replies");
+    last = 30;
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), sequence(2, 30));
+    assert.match(view.ui.text(), /Beginning of thread/);
+    const button = view.ui.button("Load older replies");
+    assert.equal(button.props["aria-disabled"], true);
+    const before = reads;
+    button.props.onClick();
+    await view.ui.settle();
+    assert.equal(reads, before);
+});
+
 test("an expired cursor frees the button, also when the host gives out the same one again", async () => {
     const reads = [];
     let refuse = true;

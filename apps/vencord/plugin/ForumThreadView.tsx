@@ -225,7 +225,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             {row(detail.starter)}
             {(cursor !== undefined || paged) && <li key="older" className="ic-status">
                 <LoadOlder rows="replies" list="thread" load={() => void loadOlder()}
-                    state={olderState ?? (restarted ? "restarted" : cursor === undefined ? "end" : "idle")} />
+                    state={olderState ?? (cursor === undefined ? "end" : restarted ? "restarted" : "idle")} />
             </li>}
             {detail.replies.map((message, index) => row(message, index === 0))}
             {detail.truncated && <li key="truncated" className="ic-status">
