@@ -424,3 +424,53 @@ fn bans_are_listed_in_pages_and_stay_in_their_community() {
     let damaged = proof_with_discord(&name(0), "damaged", Some(0), "1000");
     port.reject(damaged, "unavailable");
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_database_from_before_bans_needs_no_preparation() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    db.collection::<Document>("bans").drop().run().checked();
+    check(&fixture, true);
+    let mut left = start(&fixture, &["owner", "one", "two", "plain"]);
+    let mut right = Port::start(&fixture);
+    assert_eq!(
+        right.send(proof(&member("owner"), "owner-2", None))["active"],
+        true
+    );
+    assert_eq!(left.send(bans("owner"))["bans"], json!([]));
+    left.reject(unban("owner", &member("one"), "none"), "conflict");
+    assert!(!db
+        .list_collection_names()
+        .run()
+        .checked()
+        .contains(&"bans".to_owned()));
+
+    // Two first bans at once: both create the collection, and both count.
+    let [one, two] = ["one", "two"].map(member);
+    let barrier = std::sync::Barrier::new(2);
+    let (first, second) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            barrier.wait();
+            left.send(ban("owner", &one, "one"))
+        });
+        barrier.wait();
+        let second = right.send(ban("owner-2", &two, "two"));
+        (running.join().unwrap(), second)
+    });
+    assert_eq!((first, second), (done(&one, false), done(&two, false)));
+    for target in [&one, &two] {
+        left.reject(proof(target, &test_nonce(), Some(2)), "banned");
+        let renamed = proof_with_discord(
+            &member("renamed"),
+            &test_nonce(),
+            Some(0),
+            &canonical(target),
+        );
+        right.reject(renamed, "banned");
+    }
+    assert_eq!(
+        left.send(proof(&member("plain"), "plain-2", None))["active"],
+        true
+    );
+}

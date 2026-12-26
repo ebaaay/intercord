@@ -299,7 +299,7 @@ A ban is about the person, not one membership. The `bans` collection holds one r
 
 The refusal is `banned`, and only a verified sign-in proof that was not used before gets it. The gateway answers 403 with `{"error":"Forbidden","code":"banned"}`; every other refusal has no `code`. An older gateway answers 503 instead.
 
-`--init` creates the collection in a new database. Before upgrading an existing one, create it with its index, or the worker does not start: `db.bans.createIndex({"_id.origin":1,"_id.community":1,"discord_id":1},{unique:true,partialFilterExpression:{discord_id:{$type:"string"}}})`. Update every worker of a community, because older ones do not check bans. A ban does not delete messages.
+`--init` creates the collection and its index. An existing database needs no preparation: without the collection nobody is banned, and the first ban creates it. Until it has the index, each sign-in reads every ban of the database, which only matters with many. Update every worker of a community, because older ones do not check bans. A ban does not delete messages.
 
 ## Public and private forum projection
 

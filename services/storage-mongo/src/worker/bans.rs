@@ -11,7 +11,7 @@ use super::{
     moderation::{ActionOutcome, ActionRequest},
     moderation_commands::reason,
     pairwise, rows,
-    schema::{indexed, Index, Kind},
+    schema::{Collection, Index, Kind},
     valid_id,
     wire::{request, Digest},
     Failure, Reply,
@@ -89,15 +89,18 @@ request!(
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<Ban>(), member::<Unban>(), member::<Bans>()],
-    // One Discord account has at most one ban in each community.
-    collections: &[indexed(
-        "bans",
-        &[Index {
+    // One Discord account has at most one ban in each community. Without the
+    // collection nobody is banned, and the first ban creates it. Without the
+    // index the same lookup reads every ban.
+    collections: &[Collection {
+        name: "bans",
+        required: false,
+        indexes: &[Index {
             keys: &[("_id.origin", 1), ("_id.community", 1), ("discord_id", 1)],
             kind: Kind::UniqueString("discord_id"),
-            required: true,
+            required: false,
         }],
-    )],
+    }],
 };
 
 /// Seeing and lifting bans. A banned person has no roles left to compare, so
