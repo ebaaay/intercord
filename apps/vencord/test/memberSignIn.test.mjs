@@ -78,7 +78,7 @@ async function world(t, options = {}) {
             iss: options.iss ?? issuer, aud: origin, community_id: id, discord_id: discordId,
             sub: member, jti: random(), iat, exp: iat + 60_000, intent: "join"
         };
-        return [200, { member_id: member, origin, community_id: id, proof: encodeProof("icp2", claims).proof }];
+        return [200, { member_id: member, origin, community_id: id, proof: options.proof?.(claims) ?? encodeProof("icp2", claims).proof }];
     }, { redirect: options.moveService });
 
     const host = await serve(t, options.hostNames?.(domain, login) ?? [domain], async ({ path, method, body, headers }, res) => {
@@ -305,6 +305,39 @@ test("another Discord account in the browser needs a native confirmation before 
     while (left.seen.dialogs.length < 2) await delay(5);
     await delay(50);
     assert.ok(!left.host.requests.some(r => r.path.endsWith("/membership/resume")));
+});
+
+test("the account question closes after a minute, and a proof without a Discord ID is never used", async t => {
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 60_000 ? 200 : ms));
+    const w = await world(t, { accountId: "101" });
+    w.press(options => options.buttons[0].startsWith("Copy") ? 0 : once(options.signal, "abort").then(() => 0));
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "timeout" });
+    assert.equal(w.seen.dialogs.length, 2);
+    assert.equal(w.seen.dialogs[1].signal.aborted, true);
+
+    // An old form of the proof. Nobody could check which account it is for.
+    const old = await world(t, { proof: ({ discord_id: _id, ...claims }) => encodeProof("icp1", claims).proof });
+    assert.deepEqual(await old.signIn(), { state: "failed" });
+    for (const { host } of [w, old]) assert.ok(!host.requests.some(r => r.path.includes("/membership/")));
+});
+
+test("leaving cuts off a question to the service that is still open", async t => {
+    const asked = Promise.withResolvers(), cut = Promise.withResolvers();
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem")) return undefined;
+        res.on("close", cut.resolve);
+        asked.resolve();
+        return null;
+    } });
+    await w.observe();
+    await w.native.signIn(w.event, w.visit, w.origin, id);
+    await asked.promise;
+    const left = performance.now();
+    await w.native.close(w.event, w.visit);
+    await cut.promise;
+    // Its own limit would take five seconds.
+    assert.ok(performance.now() - left < 2000);
 });
 
 test("reloading the page ends an active session, moving inside Discord does not", async t => {
