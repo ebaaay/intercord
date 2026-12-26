@@ -12,6 +12,8 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
+mod page;
+
 pub(super) const DEFAULT_LIMIT: usize = 20;
 pub(super) const MAX_LIMIT: usize = 50;
 const DETAIL_MESSAGES: i64 = 200;
@@ -98,7 +100,7 @@ pub(super) struct Access<'a> {
 }
 
 impl Access<'_> {
-    fn is_moderator(&self) -> bool {
+    pub(super) fn is_moderator(&self) -> bool {
         roles::can_moderate(
             self.config,
             Some((self.member, self.generation)),
@@ -227,9 +229,9 @@ fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoRes
     )
 }
 
-struct ThreadRow {
+pub(super) struct ThreadRow {
     id: String,
-    channel: String,
+    pub(super) channel: String,
     visibility: Visibility,
     title: String,
     author: String,
@@ -713,7 +715,7 @@ impl Store<'_> {
         Ok(Some(self.parse_thread(&row, thread)?))
     }
 
-    fn visible_thread(
+    pub(super) fn visible_thread(
         &self,
         session: &mut ClientSession,
         access: &Access<'_>,
@@ -769,7 +771,7 @@ impl Store<'_> {
         }))
     }
 
-    fn found_channel<'a>(
+    pub(super) fn found_channel<'a>(
         &self,
         config: &'a Config,
         channel: &str,
@@ -913,7 +915,7 @@ impl Store<'_> {
         access: &Access<'_>,
         entry: &Channel,
         now: DateTime,
-    ) -> MongoResult<bool> {
+    ) -> MongoResult<Option<chat::RateLimit>> {
         let written = doc! {
             "_id.origin": self.scope.origin,
             "_id.community": self.scope.community_id,
@@ -987,12 +989,9 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         access: &Access<'_>,
+        entry: &Channel,
         request: PostRequest<'_>,
     ) -> MongoResult<Reply> {
-        let entry = match self.found_channel(access.config, request.channel, access, true)? {
-            Ok(entry) => entry,
-            Err(error) => return Ok(Err(error)),
-        };
         if !super::valid_id(request.nonce)
             || !valid_title(request.title)
             || !valid_content(request.content)
@@ -1066,8 +1065,8 @@ impl Store<'_> {
             Err(error) => return Ok(Err(error)),
         };
         let now = DateTime::now();
-        if self.forum_write_limited(session, access, entry, now)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let created_order = seen.checked_add(1).ok_or_else(corrupt)?;
         let starter_seq = seen.checked_add(2).ok_or_else(corrupt)?;
@@ -1140,19 +1139,13 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         access: &Access<'_>,
+        entry: &Channel,
         request: ListRequest<'_>,
     ) -> MongoResult<Reply> {
-        let entry = match self.found_channel(access.config, request.channel, access, false)? {
-            Ok(entry) => entry,
-            Err(error) => return Ok(Err(error)),
-        };
         if !(1..=MAX_LIMIT).contains(&request.limit)
             || request.tag.is_some_and(|tag| !super::valid_id(tag))
         {
             return Ok(Err(Failure::Invalid));
-        }
-        if request.archived && !access.is_moderator() {
-            return Ok(Err(Failure::Denied));
         }
         if let Some(tag) = request.tag {
             if !entry
@@ -1275,31 +1268,22 @@ impl Store<'_> {
         )?))
     }
 
+    /// The first messages of a thread, for clients from before pages. Longer
+    /// threads need `forum_thread_page`.
     pub(super) fn forum_thread(
         &self,
         session: &mut ClientSession,
-        access: &Access<'_>,
-        thread_id: &str,
+        thread: &ThreadRow,
     ) -> MongoResult<Reply> {
-        let thread = match self.visible_thread(session, access, thread_id)? {
-            Ok(thread) => thread,
-            Err(error) => return Ok(Err(error)),
-        };
-        match self.found_channel(access.config, &thread.channel, access, false)? {
-            Ok(_) => {}
-            Err(error) => return Ok(Err(error)),
-        }
         let _ = self.counter(session)?;
         let mut cursor = self
             .db
             .collection::<Document>("forum_messages")
-            .find(doc! {
-                "_id.origin": self.scope.origin,
-                "_id.community": self.scope.community_id,
-                "_id.thread": thread_id,
-                "_id.seq": {"$gte": 1_i64}
-            })
-            .sort(doc! {"_id.seq": 1})
+            .find(doc! {"_id": {
+                "$gte": self.forum_message_key(&thread.id, 1),
+                "$lte": self.forum_message_key(&thread.id, i64::MAX)
+            }})
+            .sort(doc! {"_id": 1})
             .limit(DETAIL_MESSAGES)
             .session(&mut *session)
             .run()?;
@@ -1316,19 +1300,19 @@ impl Store<'_> {
                 return Err(corrupt());
             }
             previous = seq;
-            let message = self.parse_message(&row, &thread, seq, seq == thread.starter_seq)?;
+            let message = self.parse_message(&row, thread, seq, seq == thread.starter_seq)?;
             messages.push(self.message_value(&message)?);
         }
         if messages.is_empty() {
             return Err(corrupt());
         }
-        let starter = self.starter(session, &thread)?;
+        let starter = self.starter(session, thread)?;
         if messages[0]["id"].as_str() != Some(starter.id.as_str()) {
             return Err(corrupt());
         }
         Ok(Ok(json!({
             "ok": true,
-            "thread": self.thread_value(&thread)?,
+            "thread": self.thread_value(thread)?,
             "messages": messages
         })))
     }
@@ -1337,6 +1321,8 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         access: &Access<'_>,
+        entry: &Channel,
+        mut thread: ThreadRow,
         request: ReplyRequest<'_>,
     ) -> MongoResult<Reply> {
         if !valid_thread_id(request.thread)
@@ -1345,14 +1331,6 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let mut thread = match self.visible_thread(session, access, request.thread)? {
-            Ok(thread) => thread,
-            Err(error) => return Ok(Err(error)),
-        };
-        let entry = match self.found_channel(access.config, &thread.channel, access, true)? {
-            Ok(entry) => entry,
-            Err(error) => return Ok(Err(error)),
-        };
         let hash = request_hash(&json!({
             "content": request.content,
             "thread": request.thread
@@ -1399,8 +1377,8 @@ impl Store<'_> {
         // Compare against the real clock. `activity_at` can be ahead of it, and
         // would make this member's earlier writes look older than they are.
         let clock = DateTime::now();
-        if self.forum_write_limited(session, access, entry, clock)? {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.forum_write_limited(session, access, entry, clock)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let seq = seen.checked_add(1).ok_or_else(corrupt)?;
         let previous_revision = thread.revision;
@@ -1472,6 +1450,8 @@ impl Store<'_> {
         &self,
         session: &mut ClientSession,
         access: &Access<'_>,
+        entry: &Channel,
+        mut thread: ThreadRow,
         request: UpdateRequest<'_>,
     ) -> MongoResult<Reply> {
         if !valid_thread_id(request.thread)
@@ -1479,17 +1459,6 @@ impl Store<'_> {
             || (request.pinned.is_none() && request.locked.is_none() && request.archived.is_none())
         {
             return Ok(Err(Failure::Invalid));
-        }
-        let mut thread = match self.visible_thread(session, access, request.thread)? {
-            Ok(thread) => thread,
-            Err(error) => return Ok(Err(error)),
-        };
-        let entry = match self.found_channel(access.config, &thread.channel, access, false)? {
-            Ok(entry) => entry,
-            Err(error) => return Ok(Err(error)),
-        };
-        if !access.is_moderator() {
-            return Ok(Err(Failure::Denied));
         }
         let mut payload = Map::new();
         payload.insert("thread".to_owned(), json!(request.thread));

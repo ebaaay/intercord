@@ -1,6 +1,15 @@
 //! The text and announcement channel commands. `chat.rs` holds the queries and writes.
-use super::{attachment, chat, corrupt, valid_id, wire::Digest, Failure, Reply, Worker};
-use intercord_storage::roles::{self, Action};
+use super::{
+    access::{Access, Policy},
+    attachment, chat, corrupt,
+    dispatch::{member, Context, Feature, MemberCommand},
+    schema::{collection, indexed, Index, Kind},
+    valid_id,
+    wire::{request, Digest},
+    Failure, Reply,
+};
+use intercord_storage::roles::{self, Action, Config};
+use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
 #[derive(Deserialize)]
@@ -14,12 +23,27 @@ pub(super) struct Post {
     pub attachments: Vec<String>,
 }
 
+request!(
+    Post,
+    "post",
+    optional: ["attachments"],
+    example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1", "content": "Hello",
+        "attachments": [] }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct History {
     pub session: Digest,
     pub channel: String,
 }
+
+request!(
+    History,
+    "history",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general" }
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +54,14 @@ pub(super) struct HistoryPage {
     pub before: Option<i64>,
 }
 
-fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+request!(
+    HistoryPage,
+    "history_page",
+    optional: ["before"],
+    example: { "session": "b".repeat(64), "channel": "general", "before": 50 }
+);
+
+pub(super) fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
     let before = i64::deserialize(input)?;
     if before > 0 {
         Ok(Some(before))
@@ -39,110 +70,181 @@ fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D:
     }
 }
 
-impl Worker<'_> {
-    pub(super) fn post(
-        &self,
-        Post {
-            session,
-            channel,
-            nonce,
-            content,
-            attachments,
-        }: Post,
-    ) -> Reply {
-        if !valid_id(&channel)
-            || !valid_id(&nonce)
-            || !attachment::valid_references(&attachments)
-            || !chat::valid_post_content(&content, !attachments.is_empty())
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[
+        member::<History>(),
+        member::<HistoryPage>(),
+        member::<Post>(),
+    ],
+    collections: &[
+        collection("chat_counters"),
+        // Queries are correct without these two indexes, only slower.
+        indexed(
+            "messages",
+            &[
+                Index {
+                    keys: &[
+                        ("_id.origin", 1),
+                        ("_id.community", 1),
+                        ("_id.channel", 1),
+                        ("author", 1),
+                        ("createdAt", -1),
+                    ],
+                    kind: Kind::Plain,
+                    required: false,
+                },
+                Index {
+                    keys: &[
+                        ("_id.origin", 1),
+                        ("_id.community", 1),
+                        ("_id.channel", 1),
+                        ("bucket", 1),
+                        ("messageId", -1),
+                    ],
+                    kind: Kind::Plain,
+                    required: false,
+                },
+            ],
+        ),
+        collection("nonces"),
+    ],
+};
+
+/// Read or write in one channel with message history.
+pub(super) struct TextChannel {
+    channel: String,
+    write: bool,
+}
+
+pub(super) struct TextGrant {
+    config: Config,
+    owner: String,
+    slowmode_seconds: u32,
+}
+
+impl Policy for TextChannel {
+    const ACCESS: Access = Access::Permission;
+    type Granted = TextGrant;
+
+    fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
+        let config = ctx.store.roles(ctx.session)?;
+        let owner = ctx.store.ownership_state(ctx.session)?.owner;
+        let Some(entry) = config
+            .channels
+            .iter()
+            .find(|entry| entry.id == self.channel)
+        else {
+            return Ok(Err(Failure::Denied));
+        };
+        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
+        let allowed = if self.write {
+            roles::can_post(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
+        } else {
+            let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
+            !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
+                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
+                    .map_err(|_| corrupt())?
+                    & required
+                    == required
+        };
+        if !allowed {
+            return Ok(Err(Failure::Denied));
+        }
+        let slowmode_seconds = entry.slowmode_seconds;
+        Ok(Ok(TextGrant {
+            config,
+            owner,
+            slowmode_seconds,
+        }))
+    }
+}
+
+impl MemberCommand for Post {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel)
+            || !valid_id(&self.nonce)
+            || !attachment::valid_references(&self.attachments)
+            || !chat::valid_post_content(&self.content, !self.attachments.is_empty())
         {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let owner = self.store.ownership_state(s)?.owner;
-            let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
-                return Ok(Err(Failure::Denied));
-            };
-            if !roles::can_post(
-                &config,
-                Some((&grant.member, grant.revision)),
-                Some(&owner),
-                &channel,
-            )
-            .map_err(|_| corrupt())?
-            {
-                return Ok(Err(Failure::Denied));
-            }
-            self.store.post(
-                s,
-                chat::PostRequest {
-                    channel: &channel,
-                    author: &grant.member,
-                    nonce: &nonce,
-                    content: &content,
-                    attachments: &attachments,
-                    max_files: self.attachment_limits.max_files_per_message,
-                    slowmode_seconds: entry.slowmode_seconds,
-                    bypass_slowmode: grant.member == owner
-                        || roles::administrator(&config, Some((&grant.member, grant.revision))),
-                },
-            )
-        })
+        Ok((self.session, self))
     }
 
-    pub(super) fn history(&self, History { session, channel }: History) -> Reply {
-        self.history_response(session, channel, None, false)
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel {
+            channel: input.channel.clone(),
+            write: true,
+        }
     }
 
-    pub(super) fn history_page(
-        &self,
-        HistoryPage {
-            session,
-            channel,
-            before,
-        }: HistoryPage,
-    ) -> Reply {
-        self.history_response(session, channel, before, true)
+    fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        let member = &ctx.actor.member;
+        ctx.store.post(
+            ctx.session,
+            chat::PostRequest {
+                channel: &input.channel,
+                author: member,
+                nonce: &input.nonce,
+                content: &input.content,
+                attachments: &input.attachments,
+                max_files: ctx.attachment_limits.max_files_per_message,
+                slowmode_seconds: granted.slowmode_seconds,
+                bypass_slowmode: *member == granted.owner
+                    || roles::administrator(&granted.config, Some((member, ctx.actor.revision))),
+            },
+        )
     }
+}
 
-    fn history_response(
-        &self,
-        session: Digest,
-        channel: String,
-        before: Option<i64>,
-        page: bool,
-    ) -> Reply {
-        if !valid_id(&channel) || (page && before.is_some_and(|before| before <= 0)) {
+impl MemberCommand for History {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel) {
             return Err(Failure::Invalid);
         }
-        self.authorized(session, |s, grant| {
-            let config = self.store.roles(s)?;
-            let owner = self.store.ownership_state(s)?.owner;
-            let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
-                return Ok(Err(Failure::Denied));
-            };
-            if matches!(entry.kind.as_str(), "category" | "forum" | "voice") {
-                return Ok(Err(Failure::Denied));
-            }
-            let permissions = roles::permissions(
-                &config,
-                Some((&grant.member, grant.revision)),
-                Some(&owner),
-                &channel,
-                Action::History,
-            )
-            .map_err(|_| corrupt())?;
-            if permissions & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
-                != (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
-            {
-                return Ok(Err(Failure::Denied));
-            }
-            let history = if page {
-                self.store.history_page(s, &channel, before)?
-            } else {
-                self.store.history(s, &channel)?
-            };
-            Ok(Ok(history))
-        })
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel {
+            channel: input.channel.clone(),
+            write: false,
+        }
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        Ok(Ok(ctx.store.history(ctx.session, &input.channel)?))
+    }
+}
+
+impl MemberCommand for HistoryPage {
+    type Input = Self;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self))
+    }
+
+    fn policy(input: &Self) -> TextChannel {
+        TextChannel {
+            channel: input.channel.clone(),
+            write: false,
+        }
+    }
+
+    fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        let page = ctx
+            .store
+            .history_page(ctx.session, &input.channel, input.before)?;
+        Ok(Ok(page))
     }
 }

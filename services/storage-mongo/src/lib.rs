@@ -5,7 +5,7 @@
 mod rows;
 mod worker;
 
-pub use worker::{run_port, schema};
+pub use worker::{commands, run_init, run_owner_invite, run_port, schema, Access, Command};
 
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
@@ -54,6 +54,9 @@ pub struct Store<'a> {
 
 struct Snapshot<'a> {
     policy: Policy<'a>,
+    /// The stored join policy, which applies once the owner has joined.
+    direct: bool,
+    owner_invite: Option<rows::OwnerInvite>,
     joins: i64,
     membership: Membership<'a>,
     persisted: bool,
@@ -74,6 +77,14 @@ struct OwnershipState {
     owner_generation: i64,
     revision: i64,
     candidates: Vec<(String, i64)>,
+}
+
+/// The rows that decided who may transfer, for the write that follows.
+pub(crate) struct TransferGrant {
+    /// The revision of the exact transfer that is already durable.
+    completed: Option<i64>,
+    owner_row: Document,
+    target_row: Option<Document>,
 }
 
 pub(crate) enum TransferOutcome {
@@ -475,24 +486,22 @@ impl<'a> Store<'a> {
         Ok(consent.revision)
     }
 
-    /// Atomically consume consent and transfer the scoped owner after
-    /// rechecking both active membership generations and the ownership
-    /// revision. The original request is retained on an exact retry, so a lost
-    /// response cannot write a second audit event. A non-retry attempt that
-    /// consumes consent commits even when stale or otherwise denied, so that
-    /// consent cannot be reused.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn transfer_in_transaction(
+    /// Decide who may transfer: the current owner, or the former owner who
+    /// repeats an exact completed transfer. `None` denies.
+    pub(crate) fn transfer_grant(
         &self,
         session: &mut ClientSession,
-        state: Snapshot<'_>,
-        actor: Member<'_>,
-        actor_generation: i64,
-        target: Member<'_>,
-        target_generation: i64,
-        expected_revision: i64,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
         allow_retry: bool,
-    ) -> MongoResult<TransferOutcome> {
+    ) -> MongoResult<Option<TransferGrant>> {
+        let OwnershipRequest {
+            actor,
+            actor_generation,
+            target,
+            target_generation,
+            expected_revision,
+        } = request;
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -501,14 +510,6 @@ impl<'a> Store<'a> {
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
         let target_timed_out = self.timeout_is_running(session, target, target_membership)?;
-        let actor_membership = state.membership;
-        let request = OwnershipRequest {
-            actor,
-            actor_generation,
-            target,
-            target_generation,
-            expected_revision,
-        };
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
@@ -534,25 +535,55 @@ impl<'a> Store<'a> {
                 .run()?
                 .is_some()
         {
-            return Ok(TransferOutcome::Committed {
-                revision: current.revision,
-                retry: true,
-            });
+            return Ok(Some(TransferGrant {
+                completed: Some(current.revision),
+                owner_row,
+                target_row,
+            }));
         }
 
         // An active timeout for the target prevents a new transfer, even while
         // the target is exempt from it as an administrator. Check it before
         // consuming consent, so that a denied attempt cannot spend it.
         if target_timed_out {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
 
         // Only the current owner can spend a recipient's consent. Otherwise a
         // different active member could consume it without authorization.
         if current.member != actor || current.generation != actor_generation {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
+        Ok(Some(TransferGrant {
+            completed: None,
+            owner_row,
+            target_row,
+        }))
+    }
 
+    /// Atomically consume consent and transfer the scoped owner after
+    /// rechecking both active membership generations and the ownership
+    /// revision. The original request is retained on an exact retry, so a lost
+    /// response cannot write a second audit event. A non-retry attempt that
+    /// consumes consent commits even when stale or otherwise denied, so that
+    /// consent cannot be reused.
+    pub(crate) fn transfer_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
+        granted: &TransferGrant,
+    ) -> MongoResult<TransferOutcome> {
+        if let Some(revision) = granted.completed {
+            return Ok(TransferOutcome::Committed {
+                revision,
+                retry: true,
+            });
+        }
+        let target = request.target;
+        let current = rows::ownership(self.scope, &granted.owner_row).map_err(Error::custom)?;
+        let target_membership =
+            rows::membership(target, granted.target_row.as_ref()).map_err(Error::custom)?;
         let consent_row = self
             .db
             .collection::<Document>("ownership_consents")
@@ -622,8 +653,17 @@ impl<'a> Store<'a> {
                 self.bind_discord(session, request.member, discord_id, &mut state)?;
             }
             // An exact retry does not depend on the invite still existing.
-            let invite = match (state.membership, request.method) {
-                (Membership::Inactive { .. }, Method::Invite(digest)) => {
+            let invite = match (state.membership, request.method, state.owner_invite) {
+                // Until the owner has joined, no other invite admits anyone.
+                (Membership::Inactive { .. }, Method::Invite(digest), Some(owner)) => {
+                    (digest == owner.digest).then_some(Invite {
+                        scope: self.scope,
+                        digest,
+                        remaining: 1,
+                        expires_at_unix_ms: owner.expires,
+                    })
+                }
+                (Membership::Inactive { .. }, Method::Invite(digest), None) => {
                     let key = rows::invite_key(self.scope, digest);
                     let row = self
                         .read(session, "invites", key)?
@@ -701,6 +741,7 @@ impl<'a> Store<'a> {
                         .ok_or_else(|| Error::custom(StoreError::Denied))?;
                     let (policy, joins) =
                         rows::policy(self.scope, &scope).map_err(Error::custom)?;
+                    let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
                     let row = self.read(session, "members", rows::member_key(member))?;
                     let membership =
                         rows::membership(member, row.as_ref()).map_err(Error::custom)?;
@@ -745,6 +786,8 @@ impl<'a> Store<'a> {
                         session,
                         Snapshot {
                             policy,
+                            direct: scope.get_bool("direct") == Ok(true),
+                            owner_invite,
                             joins,
                             membership,
                             persisted: row.is_some(),
@@ -777,18 +820,34 @@ impl<'a> Store<'a> {
         if state.joins == i64::MAX {
             return Err(Error::custom(StoreError::Unavailable));
         }
-        let policy = doc! {
-            "_id": rows::key(self.scope), "direct": state.policy.allow_direct, "joins": state.joins
+        let mut policy = doc! {
+            "_id": rows::key(self.scope), "direct": state.direct, "joins": state.joins
         };
+        let mut change = doc! { "$inc": { "joins": 1 } };
+        match state.owner_invite {
+            None => {
+                policy.insert("owner_invite", doc! { "$exists": false });
+            }
+            // The plan already matched the digest. The same write spends the
+            // invite and opens the community to the stored policy.
+            Some(invite) => {
+                policy.insert("owner_invite", rows::owner_invite_row(invite));
+                policy.insert(
+                    "$expr",
+                    doc! { "$gt": ["$owner_invite.expires", { "$toLong": "$$NOW" }] },
+                );
+                change.insert("$unset", doc! { "owner_invite": "" });
+            }
+        }
         changed(
             self.db
                 .collection::<Document>("policies")
-                .update_one(policy, doc! { "$inc": { "joins": 1 } })
+                .update_one(policy, change)
                 .session(&mut *session)
                 .run()?,
         )?;
 
-        if let Some(invite) = spend {
+        if let Some(invite) = spend.filter(|_| state.owner_invite.is_none()) {
             // Recheck expiration on the server at debit, not just at planning.
             let current = doc! {
                 "_id": rows::invite_key(invite.scope, invite.digest),
@@ -847,6 +906,9 @@ impl<'a> Store<'a> {
             match self.read(session, "ownership", rows::key(self.scope))? {
                 Some(row) => {
                     rows::ownership(self.scope, &row).map_err(Error::custom)?;
+                    if state.owner_invite.is_some() {
+                        return Err(Error::custom(StoreError::Corrupt));
+                    }
                 }
                 None => {
                     self.db
