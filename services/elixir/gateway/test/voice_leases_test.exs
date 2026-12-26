@@ -291,4 +291,31 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope)
     assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "session-a", 1_001)
   end
+
+  test "leases, reservations and limits follow a session through its renewals" do
+    lease = admit(@scope, "one", 0)
+    {:ok, waiting} = VoiceLeases.reserve(@scope, "one", 0)
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "two", "three", 0)
+
+    # Another community and another session are not affected.
+    assert {:error, :expired} = VoiceLeases.lookup(@other, lease.token, "three", 1)
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "four", 1)
+    assert {:ok, _} = VoiceLeases.renew(@scope, lease.token, "three", 900_000, 1)
+
+    # The places of one session are counted together, whichever digest it uses.
+    for name <- ["two", "three", "one"], do: assert({:ok, _} = VoiceLeases.reserve(@scope, name, 1))
+    assert {:error, :busy} = VoiceLeases.reserve(@scope, "three", 1)
+
+    assert :ok = VoiceLeases.revoke_session(@scope, "three")
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "one", 1)
+    assert {:error, :revoked} = VoiceLeases.admit(waiting, seat(), 1)
+  end
+
+  test "an old link between two digests is forgotten" do
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "other", "next", 16 * 60_000)
+    refute Map.has_key?(:sys.get_state(VoiceLeases).first, {@scope, "two"})
+  end
 end

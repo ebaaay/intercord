@@ -564,7 +564,7 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
       state = %{
         origin: @origin,
         community: id(),
-        session: session,
+        sign_in: session,
         epoch: "e",
         seq: 0,
         monitor: make_ref()

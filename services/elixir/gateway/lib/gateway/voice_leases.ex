@@ -12,6 +12,10 @@ defmodule Intercord.Gateway.VoiceLeases do
   reservation, so an answer from before a kick cannot become a lease after it.
   `release/1` returns the place when the worker does not admit.
 
+  A sign-in replaces its bearer every few minutes. `follow/3` records that two
+  digests belong together, so that a lease and a revocation still find each
+  other. A lease keeps the digest that the sign-in had first in this process.
+
   Every function returns `{:error, :unavailable}` when this process does not
   answer in time. The exit itself is not passed on, because it would carry the
   lease token and session digest into a log. A revocation that times out stays
@@ -36,11 +40,13 @@ defmodule Intercord.Gateway.VoiceLeases do
   @reservation_ms 10_000
   @max_reservations 256
   @max_session_reservations 4
+  # A digest is replaced or ends within 15 minutes.
+  @follow_ms 16 * 60_000
   @token_bytes 32
   @seat_bytes 16
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{leases: %{}, reservations: %{}, subscribers: %{}},
+    GenServer.start_link(__MODULE__, %{leases: %{}, reservations: %{}, subscribers: %{}, first: %{}},
       name: __MODULE__
     )
   end
@@ -76,6 +82,11 @@ defmodule Intercord.Gateway.VoiceLeases do
     call({:revoke, scope, token, session, reason})
   end
 
+  @doc "The worker has replaced this session's digest. Repeating the call is safe."
+  def follow(scope, session, next, now \\ System.system_time(:millisecond)) do
+    call({:follow, scope, session, next, now})
+  end
+
   def revoke_session(scope, session) do
     call({:revoke_session, scope, session})
   end
@@ -107,6 +118,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   @impl true
   def handle_call({:reserve, scope, session, now}, _from, state)
       when is_tuple(scope) and is_binary(session) and is_integer(now) do
+    session = first(state, scope, session)
     # The cap keeps this scan short whatever callers do.
     state = drop_reservations(state, &(&1.expires_at <= now))
     held = Enum.count(state.reservations, fn {_, entry} -> entry.session == session end)
@@ -164,6 +176,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:lookup, scope, token, session, now}, _from, state) do
+    session = first(state, scope, session)
     state = expire(state, token, now)
 
     case state.leases[token] do
@@ -177,6 +190,7 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def handle_call({:renew, scope, token, session, session_expires, now}, _from, state)
       when is_integer(session_expires) and is_integer(now) do
+    session = first(state, scope, session)
     state = expire(state, token, now)
 
     case state.leases[token] do
@@ -193,6 +207,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:revoke, scope, token, session, reason}, _from, state) do
+    session = first(state, scope, session)
+
     case state.leases[token] do
       %{scope: ^scope, session: ^session} ->
         {:reply, :ok, end_lease(state, token, reason)}
@@ -205,9 +221,18 @@ defmodule Intercord.Gateway.VoiceLeases do
     end
   end
 
+  def handle_call({:follow, scope, session, next, now}, _from, state) do
+    first = first(state, scope, session)
+    known = Map.filter(state.first, fn {_, {_, until}} -> until > now end)
+    {:reply, :ok, %{state | first: Map.put(known, {scope, next}, {first, now + @follow_ms})}}
+  end
+
   def handle_call({:revoke_session, scope, session}, _from, state) do
+    session = first(state, scope, session)
+    known = Map.reject(state.first, fn {{of, _}, {first, _}} -> of == scope and first == session end)
+
     state =
-      state
+      %{state | first: known}
       |> drop_reservations(&(&1.scope == scope and &1.session == session))
       |> end_session(scope, session)
 
@@ -249,6 +274,13 @@ defmodule Intercord.Gateway.VoiceLeases do
   def handle_info({:DOWN, ref, :process, _, _}, state) do
     {_, state} = pop_in(state, [:subscribers, ref])
     {:noreply, state}
+  end
+
+  defp first(state, scope, session) do
+    case state.first do
+      %{{^scope, ^session} => {first, _}} -> first
+      _ -> session
+    end
   end
 
   # The timer ends an idle lease. This check covers a clock that moved ahead.

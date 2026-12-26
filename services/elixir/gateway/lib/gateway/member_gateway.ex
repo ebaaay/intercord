@@ -229,6 +229,7 @@ defmodule Intercord.Gateway.MemberGateway do
       {"POST", {:community, "/membership/resume"}, :keeps_voice},
       {"POST", {:community, "/membership/join"}, :keeps_voice},
       {"DELETE", {:community, "/membership/session"}, :keeps_voice},
+      {"POST", {:community, "/membership/session/renew"}, :keeps_voice},
       {"DELETE", {:community, "/membership"}, :ends_voice}
     ]
   end
@@ -272,6 +273,42 @@ defmodule Intercord.Gateway.MemberGateway do
          {:ok, command} <- join_command(fields, revision),
          {:ok, proof} <- MemberProof.accept(config, offer, revision) do
       exchange(config, proof, command)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 422}
+    end
+  end
+
+  # The rules are in docs/host-membership-increment.md, "Session renewal". The
+  # answer holds no bearer: the client has made the next one itself.
+  defp dispatch(conn, config, "POST", {:community, "/membership/session/renew"}) do
+    scope = {config.origin, config.community}
+
+    with {:ok, session} <- bearer(conn),
+         {:ok, %{"next" => next} = fields} when map_size(fields) == 1 <- body(conn),
+         true <- digest?(next) do
+      case MemberStore.request(%{op: "renew", session: session, next: next}) do
+        {:ok, %{"member" => member, "active" => true, "expires" => expires}} ->
+          # Voice leases follow first. If they cannot, the client repeats the
+          # same request, and the worker answers it again.
+          with true <- MemberProof.member?(member),
+               {:ok, metadata} <- metadata(config, member, expires),
+               :ok <- VoiceLeases.follow(scope, session, next) do
+            {:ok, %{metadata: metadata}}
+          else
+            _ -> {:error, 503}
+          end
+
+        # The sign-in is over, perhaps because someone reused this bearer.
+        {:error, 401} = error ->
+          with :ok <- VoiceLeases.revoke_session(scope, session), do: error
+
+        {:error, _} = error ->
+          error
+
+        _ ->
+          {:error, 503}
+      end
     else
       {:error, _} = error -> error
       _ -> {:error, 422}
@@ -349,21 +386,9 @@ defmodule Intercord.Gateway.MemberGateway do
     case MemberStore.request(request) do
       {:ok, %{"member" => ^member, "active" => true, "revision" => rev, "expires" => expires}}
       when rev in 1..@max_revision and is_integer(expires) ->
-        remaining = expires - System.system_time(:millisecond) - 1
-
-        if remaining in 1..900_000 do
+        with {:ok, metadata} <- metadata(config, member, expires) do
           if command.op == "join", do: LiveFeed.publish_catalog(config.origin, config.community)
-
-          metadata = %{
-            origin: config.origin,
-            community_id: config.community,
-            member_id: member,
-            remaining_ms: remaining
-          }
-
           {:ok, %{metadata: metadata, credential: credential}}
-        else
-          {:error, 503}
         end
 
       {:ok, %{"member" => ^member, "active" => false, "revision" => revision}}
@@ -390,6 +415,26 @@ defmodule Intercord.Gateway.MemberGateway do
         {:error, 503}
     end
   end
+
+  # A session as its owner sees it, without any credential.
+  defp metadata(config, member, expires) when is_integer(expires) do
+    remaining = expires - System.system_time(:millisecond) - 1
+
+    if remaining in 1..900_000,
+      do:
+        {:ok,
+         %{
+           origin: config.origin,
+           community_id: config.community,
+           member_id: member,
+           remaining_ms: remaining
+         }},
+      else: {:error, 503}
+  end
+
+  defp metadata(_, _, _), do: {:error, 503}
+
+  defp digest?(value), do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
 
   defp proof_fields(%{format: :icp1_unbound, jti: jti}, op) do
     %{proof: MemberProof.digest([op, 0, jti])}
