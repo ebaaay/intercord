@@ -175,6 +175,26 @@ test("a reconnect refreshes permissions and history even during a burst of event
     assert.equal(await pending, "closed");
 });
 
+test("a read notice is kept beside a refresh, and neither replaces the other", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let handlers;
+    const bridge = liveBridge((_query, callbacks) => {
+        handlers = callbacks;
+        return { close() {}, send() {} };
+    }, true);
+    t.after(bridge.stop);
+    handlers.message('{"op":"ready","epoch":"first","seq":0}');
+    for (let i = 0; i < 2; i++) handlers.message('{"op":"reads"}');
+    assert.equal(await bridge.wait(), "refresh");
+    assert.equal(await bridge.wait(), "reads");
+    const waiting = bridge.wait();
+    handlers.message('{"op":"reads"}');
+    assert.equal(await waiting, "reads");
+    const idle = bridge.wait();
+    t.mock.timers.tick(20_000);
+    assert.equal(await idle, "idle");
+});
+
 function simulateSockets(t) {
     const sockets = [];
     globalThis.testLiveSocket = (url, options) => {

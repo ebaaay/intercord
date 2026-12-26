@@ -90,6 +90,12 @@ async function client(native, slot, expectedMember) {
                 return page.messages;
             },
             send: (content, nonce) => native.send(event, address, origin, id, channel, content, nonce, undefined, undefined, visit),
+            keepsReads: !!server.readState,
+            reads: async () => (await native.readState(event, visit)).positions,
+            markRead: async (message, unread = false) => {
+                const { revision } = await native.readState(event, visit);
+                return (await native.markRead(event, visit, revision, [{ channel, message, unread }])).positions;
+            },
             status: () => native.status(event, visit),
             signOut: () => native.signOut(event, visit)
         };
@@ -120,6 +126,15 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
         for (const c of clients.splice(0)) c.close();
     }
 
+    // Alice has read one message. Bob never sees that, and each new sign-in is a
+    // new device to the host.
+    async function checkReads() {
+        const [alice, bob] = clients;
+        if (!alice.keepsReads) return;
+        assert.deepEqual(await alice.reads(), [{ channel, message: messages[0].id }]);
+        assert.deepEqual(await bob.reads(), []);
+    }
+
     async function checkHistories() {
         for (const c of clients) assert.deepEqual(await c.history(), messages);
     }
@@ -143,6 +158,13 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal(new Set(members).size, 2);
             assert.notEqual(messages[0].id, messages[1].id);
             await checkHistories();
+            if (clients[0].keepsReads) {
+                const [first, last] = messages.map(message => ({ channel, message: message.id }));
+                assert.deepEqual(await clients[0].markRead(last.message), [last]);
+                assert.deepEqual(await clients[0].markRead(first.message), [last]);
+                assert.deepEqual(await clients[0].markRead(last.message, true), [first]);
+            }
+            await checkReads();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
         },
         async afterRestart({ gatewayCA: renewed, checkSessions }) {
@@ -156,6 +178,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
+            await checkReads();
             assert.equal(await clients[0].signOut(), true);
             await checkSessions();
             assert.deepEqual(await clients[1].history(), messages);

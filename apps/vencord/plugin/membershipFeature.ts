@@ -19,6 +19,8 @@ export type MemberRequest = {
     body?: object;
     credential?: string;
     limit?: number;
+    // Let the host receive this although the visit is closing.
+    finish?: boolean;
     signal: AbortSignal;
 };
 

@@ -66,7 +66,27 @@ function fixture(preferences = {}) {
         return find(await menu);
     }
     const { createReadTracker, observeReadTail } = load("readState.ts", { "@api/DataStore": store });
-    return { createReadTracker, observeReadTail, open, saves, toggles, channels: list.GuildChannels };
+    // Every item of the first group, for a menu that offers more than one.
+    async function group(read, channel) {
+        const row = list.GuildChannels({ channels: [channel], read, selected: "" })(0);
+        row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
+        const [child] = (await menu).children;
+        return [child.type(child)].flat();
+    }
+    async function serverItems(read) {
+        const items = [{ props: { id: "mark-guild-read", label: "Mark As Read" } }];
+        guild.bindGuildMenu(() => ({ props: { children: [{ props: { children: items } }] } }));
+        guild.openGuildMenu({ preventDefault: stub, stopPropagation: stub }, { read });
+        const found = [];
+        (function find(node) {
+            if (Array.isArray(node)) return node.forEach(find);
+            if (typeof node?.type === "function") return find(node.type(node));
+            if (/^mark-/.test(node?.id)) found.push(node);
+            node?.children?.forEach(find);
+        })(await menu);
+        return found;
+    }
+    return { group, serverItems, createReadTracker, observeReadTail, open, saves, toggles, channels: list.GuildChannels };
 }
 
 test("the active channel can be marked read even with its unread badge hidden", async t => {
@@ -127,4 +147,24 @@ test("the server menu can restore hidden channels even without the native mute t
         // An unopened server has no read tracker to change.
         assert.deepEqual(await toggles(undefined), []);
     }
+});
+
+test("mark unread is offered only when the host keeps read state", async () => {
+    const { group, serverItems } = fixture();
+    const calls = [];
+    const guest = { unread: new Set(["news"]), muted: new Set(), pinned: new Set(), markRead: (...args) => calls.push(["read", ...args]), markAll: () => calls.push(["all"]) };
+    const member = { ...guest, markUnread: id => calls.push(["unread", id]), markAllUnread: () => calls.push(["all unread"]) };
+    const news = { id: "news", latestMessageId: "msg-3" }, general = { id: "general", latestMessageId: "msg-5" };
+    assert.deepEqual((await group(guest, news)).map(item => item.id), ["mark-channel-read"]);
+    assert.deepEqual((await serverItems(guest)).map(item => item.id), ["mark-guild-read"]);
+
+    const [read, unread] = await group(member, general);
+    assert.deepEqual([read.disabled, unread.id, unread.disabled], [true, "mark-channel-unread", false]);
+    unread.action();
+    const [again, disabled] = await group(member, news);
+    assert.deepEqual([again.disabled, disabled.disabled], [false, true]);
+    again.action();
+    assert.equal((await group(member, { id: "empty" }))[1].disabled, true);
+    for (const item of await serverItems(member)) item.action();
+    assert.deepEqual(calls, [["unread", "general"], ["read", "news", "msg-3"], ["all"], ["all unread"]]);
 });

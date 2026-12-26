@@ -32,6 +32,8 @@ export const requests = [
     ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
+    ["readState", "GET", base + "/read-state"],
+    ["readState", "POST", base + "/read-state", { revision: 0, marks: [] }],
     ["moderation", "GET", base + "/moderation/timeouts"],
     ["moderation", "POST", base + "/moderation/timeouts",
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],

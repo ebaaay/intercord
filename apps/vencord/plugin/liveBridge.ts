@@ -1,15 +1,16 @@
 import { createLive, type LiveConnect } from "./live";
 
-type Notice = "refresh" | "resync" | "idle" | "closed" | "revoked";
+type Notice = "refresh" | "resync" | "reads" | "idle" | "closed" | "revoked";
 
 // Vencord native helpers use request/response IPC. Hold one request until
 // something changes and coalesce bursts while the renderer fetches history.
-export function liveBridge(connect: LiveConnect) {
+export function liveBridge(connect: LiveConnect, followReads = false) {
     let pending: Notice | undefined;
     let waiting: ((value: Notice) => void) | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let ready = false;
     let reconnecting = false;
+    let reads = false;
     function notify(value: Notice) {
         if (pending === "closed" || pending === "revoked") return;
         if (pending === "resync" && value === "refresh") return;
@@ -30,7 +31,11 @@ export function liveBridge(connect: LiveConnect) {
             reconnecting = true;
             queueMicrotask(() => notify("refresh"));
         }
-    }, () => notify("revoked"));
+    }, () => notify("revoked"), followReads ? () => {
+        // Keep it beside any other notice, so that neither replaces the other.
+        if (waiting) notify("reads");
+        else reads = true;
+    } : undefined);
     return {
         wait(): Promise<Notice> {
             if (waiting) throw new Error("Already waiting for live updates");
@@ -38,6 +43,10 @@ export function liveBridge(connect: LiveConnect) {
                 const value = pending;
                 if (value === "refresh" || value === "resync") pending = undefined;
                 return Promise.resolve(value);
+            }
+            if (reads) {
+                reads = false;
+                return Promise.resolve("reads");
             }
             return new Promise(resolve => {
                 waiting = resolve;

@@ -7,7 +7,7 @@ import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
 
 const BasicChannelRow = findComponentByCodeLazy("renderIcon:", "showUnread:", "trailing:");
 const modes = findCssClassesLazy("modeMuted", "modeUnreadImportant", "modeSelected");
@@ -19,7 +19,7 @@ interface Props {
     ids: ViewIds;
     address: string;
     onInvite: () => void;
-    read: ReturnType<typeof useReadState>;
+    read: Reads;
     channels: Channel[];
     selected: string;
     select: (channel: Channel) => void;

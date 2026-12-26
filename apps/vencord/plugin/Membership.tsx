@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ReadsHost } from "./hostReads";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -92,6 +93,9 @@ function kickResultResponse(doc: unknown, target: string): KickResult {
 }
 
 export interface MemberVisit {
+    reads: ReadsHost;
+    // Called when the visit is about to end, while it can still send.
+    onEnding: (finish: () => Promise<void>) => void;
     visit: string;
     domain: string;
     origin: string;
@@ -145,6 +149,13 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     let current: View | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let admissionFocus: ReturnType<typeof captureAdmissionFocus>;
+    let finish: (() => Promise<void>) | undefined;
+
+    function ending() {
+        const last = finish;
+        finish = undefined;
+        return last?.().catch(() => {});
+    }
 
     function show(next: View) {
         clearTimeout(timer);
@@ -153,6 +164,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     }
 
     function close() {
+        void ending();
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
@@ -299,11 +311,25 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             }
         }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
+            // A failed read or mark never closes the visit. It is tried again.
+            reads: {
+                async load() {
+                    if (current !== screen) throw new Error("No member session");
+                    return bridge.readState(visit).catch(reconcileSession);
+                },
+                async save(revision, marks) {
+                    if (current !== screen) throw new Error("No member session");
+                    return bridge.markRead(visit, revision, marks).catch(reconcileSession);
+                }
+            },
+            onEnding(callback) { if (current === screen) finish = callback; },
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
             disconnect: () => { if (current === screen) disconnected(); },
             async signOut() {
                 if (current !== screen) return;
+                // Sent first, but never waited for: the session must end.
+                void ending();
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
                 if (current !== waiting) return;

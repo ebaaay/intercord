@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createLive } from "../plugin/live.ts";
 
-function fixture(t) {
+function fixture(t, reads) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const connections = [];
     const notifications = [];
@@ -19,7 +19,7 @@ function fixture(t) {
         };
         connections.push(socket);
         return socket;
-    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"));
+    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"), reads && (() => notifications.push("reads")));
     t.after(session.stop);
     return { connections, notifications, tick: ms => t.mock.timers.tick(ms), stop: session.stop };
 }
@@ -173,4 +173,30 @@ test("connection and ping failures enter the same retry loop", t => {
     t.mock.timers.tick(2000);
     assert.equal(attempts, 3);
     subscription.stop();
+});
+
+test("read notices are asked for on every connection and leave the resume cursor alone", t => {
+    const { connections, notifications, tick } = fixture(t, true);
+    const [first] = connections;
+    first.frame("ready", 3);
+    assert.deepEqual(first.sent, [{ op: "reads" }]);
+    first.raw('{"op":"reads"}');
+    first.frame("event", 4, "update");
+    first.raw('{"op":"reads"}');
+    first.disconnect();
+    tick(1000);
+    assert.equal(connections[1].query, "?epoch=boot-1&seq=4");
+    connections[1].frame("ready", 4);
+    assert.deepEqual(connections[1].sent, [{ op: "reads" }]);
+    assert.deepEqual(notifications, [true, "refresh", "reads", "refresh", "reads", false, true, "refresh"]);
+    connections[1].raw('{"op":"reads","channel":"general"}');
+    assert.equal(connections[1].closed, true, "a notice says nothing else");
+});
+
+test("a host that was not asked for read notices may not send one", t => {
+    const { connections, notifications } = fixture(t);
+    connections[0].frame("ready", 0);
+    connections[0].raw('{"op":"reads"}');
+    assert.equal(connections[0].closed, true);
+    assert.ok(!notifications.includes("reads"));
 });

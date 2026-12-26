@@ -36,7 +36,9 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void) {
+// `reads` asks the host to announce that another device of this member changed
+// what they have read. Pass it only for a host that supports it.
+export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void, reads?: () => void) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -87,6 +89,8 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
 
         function message(text: string) {
             if (closed || stopped) return;
+            // Not part of the numbered events, and without anything in it.
+            if (reads && ready && text === '{"op":"reads"}') return reads();
             const frame = parse(text);
             if (!frame) return close();
             const { op, epoch, seq } = frame;
@@ -101,6 +105,13 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
                 clearTimeout(timer);
                 timer = setTimeout(ping, PING_MS);
                 status?.(true);
+                if (reads) {
+                    try {
+                        socket?.send('{"op":"reads"}');
+                    } catch {
+                        return close();
+                    }
+                }
                 // Refresh even on the first connection to cover a change
                 // between fetching history and subscribing to this channel.
                 invalidate();

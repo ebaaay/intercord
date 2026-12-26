@@ -11,6 +11,7 @@ import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { createReadState, type ReadMark } from "./membershipReadState";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
@@ -272,12 +273,13 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     // memberRequests; the bearer, origin and deadline are added here only.
     function feature(name: keyof typeof memberRequests): FeatureSession {
         function send(request: FeatureRequest) {
-            const { path, method, body, limit } = request;
+            const { path, method, body, limit, finish } = request;
             if (!allowedRequest(memberRequests[name], id, method, path, body)) {
                 stop("disconnected");
                 throw new Error("Unsupported member request");
             }
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+            const timeout = AbortSignal.timeout(5000);
+            const deadline = finish ? timeout : AbortSignal.any([signal, timeout]);
             let response: Promise<unknown> | undefined;
             if (!active!.use(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
@@ -291,6 +293,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createChannels(feature("channels")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
+        ...createReadState(feature("readState")),
         ...createVoice(feature("voice")),
         start, status, stop, revoke, watch, chat: () => {
             const current = status();
@@ -450,6 +453,20 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.voiceLeave(status.memberId, lease);
+        },
+        readState(sender: Sender, visit: string) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readState(status.memberId);
+        },
+        markRead(sender: Sender, visit: string, revision: number, marks: ReadMark[]) {
+            const owner = find(sender, visit);
+            const session = owner?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.markRead(status.memberId, revision, marks);
         },
         watch(sender: Sender, visit: string, path: string, handlers: MemberLiveHandlers) {
             const owner = find(sender, visit);

@@ -10,6 +10,7 @@ import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
+import type { ReadMark } from "./membershipReadState";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
@@ -93,6 +94,15 @@ export async function close({ sender }: Event, visit: string) {
 
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
+}
+
+export async function readState({ sender }: Event, visit: string) {
+    return membership.readState(sender, visit);
+}
+
+// The core checks the revision and every mark before it sends them.
+export async function markRead({ sender }: Event, visit: string, revision: number, marks: unknown) {
+    return membership.markRead(sender, visit, revision, marks as ReadMark[]);
 }
 
 export async function ownerChannels({ sender }: Event, visit: string) {
@@ -261,15 +271,15 @@ export function unwatch({ sender }: { sender: Sender; }, key: string) {
 }
 
 export function watchDirectory({ sender }: { sender: Sender; }, key: string, visit: string,
-    origin: string, id: string) {
+    origin: string, id: string, reads = false) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key) || typeof visit !== "string" ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) {
+        typeof origin !== "string" || typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || typeof reads !== "boolean") {
         throw new Error("Invalid directory subscription");
     }
     if (new URL(origin).protocol !== "https:") throw new Error("Invalid directory origin");
     const bridge = liveBridge((query, handlers) => membership.watch(sender, visit,
-        `/v1/communities/${id}/channels/live${query}`, handlers));
+        `/v1/communities/${id}/channels/live${query}`, handlers), reads);
     let lease: ReturnType<typeof setTimeout>;
     function stop() {
         clearTimeout(lease);

@@ -45,6 +45,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
+    let readState: { version: 1; } | undefined;
+    if (record(metadata) && "readState" in metadata) {
+        const capability = metadata.readState;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !membership) {
+            throw new Error("Unsupported read state");
+        }
+        readState = { version: 1 };
+    }
     let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
     if (record(metadata) && "attachmentLimits" in metadata) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
@@ -63,7 +71,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...forumPagination && { forumPagination },
-        ...voiceChat && { voiceChat },
+        ...voiceChat && { voiceChat }, ...readState && { readState },
         ...attachmentLimits && { attachmentLimits }
     };
 }

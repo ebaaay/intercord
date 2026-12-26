@@ -3,6 +3,7 @@ import { channelRequests } from "./membershipChannels";
 import type { MemberRequest, RequestRule } from "./membershipFeature";
 import { moderationRequests } from "./membershipModeration";
 import { ownershipRequests } from "./membershipOwnership";
+import { readStateRequests } from "./membershipReadState";
 import { voiceRequests } from "./membershipVoice";
 
 // Every request that can carry a member's bearer, by feature. The core adds
@@ -14,6 +15,7 @@ export const memberRequests = Object.freeze({
     forum: forumRequests,
     moderation: moderationRequests,
     ownership: ownershipRequests,
+    readState: readStateRequests,
     voice: voiceRequests
 } satisfies Record<string, readonly RequestRule[]>);
 

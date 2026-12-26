@@ -8,7 +8,7 @@ import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
 import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
-import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
+import { Modal, openModal, React, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
@@ -25,9 +25,10 @@ import { bindMemberList, memberListPatch } from "./MemberList";
 import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
 import { bindList } from "./GuildChannels";
 import { DiscordSlot, Workspace } from "./Workspace";
+import { hasUnreadBadge, setUnreadBadge, subscribeUnreadBadges } from "./unreadBadge";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
 const settings = definePluginSettings({
@@ -169,7 +170,7 @@ function invite(pin: Pin) {
     </Modal>);
 }
 
-const reads = new Map<string, ReturnType<typeof useReadState>>();
+const reads = new Map<string, Reads>();
 
 function serverMenu(event: MouseEvent, pin: Pin) {
     openGuildMenu(event, {
@@ -189,14 +190,16 @@ function serverMenu(event: MouseEvent, pin: Pin) {
     });
 }
 
-function Icon({ pin, active, open }: { pin: Pin; active: boolean; open: () => void; }) {
+function Icon({ accountId, pin, active, open }: { accountId: string; pin: Pin; active: boolean; open: () => void; }) {
+    const unread = React.useSyncExternalStore(subscribeUnreadBadges, () => hasUnreadBadge(accountId, pin.address));
     const initials = pin.name.split(/\s+/).slice(0, 2).map(word => Array.from(word)[0]).join("").toUpperCase();
     const label = pin.name + " · Intercord · " + pin.address;
     return (
         <div className="ic-rail-item">
             <Tooltip text={label} position="right">
                 {props => (
-                    <button {...props} className="ic-rail-icon" aria-label={label} aria-pressed={active} onClick={open}
+                    <button {...props} className="ic-rail-icon" aria-label={label} aria-pressed={active}
+                        aria-description={unread ? "Unread messages" : undefined} data-unread={unread || undefined} onClick={open}
                         onContextMenu={event => serverMenu(event, pin)}>
                         {initials}
                         <svg aria-hidden="true" viewBox="0 0 16 16">
@@ -223,6 +226,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
         settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId, upsertCommunity(current, bookmark));
     }, [pins, address, accountId]);
     const rememberLeft = useCallback((host: { origin: string; id: string; name: string; }) => {
+        setUnreadBadge(accountId, address, false);
         const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
         const timestamp = new Date().toISOString();
         const fallback = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "left", timestamp);
@@ -232,7 +236,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     useLayoutEffect(close, [location, close]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
-        {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
+        {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}
             active={address === pin.address} open={() => select(pin.address)} />)}
         {active && accountId && <ErrorBoundary key={address} onError={close}>
             <Workspace reads={reads} pin={active} accountId={accountId} onClose={close} onMenu={event => serverMenu(event, active)} onInvite={() => invite(active)}

@@ -6,14 +6,13 @@ import type { MouseEvent, ReactElement, ReactNode } from "react";
 
 import { menuLoader } from "./menuLoader";
 import type { Pin } from "./rail";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
 
 const guilds = findByPropsLazy("dangerouslyConstructGuildRecordFromUntypedObject");
 
-type ReadState = ReturnType<typeof useReadState>;
 interface Actions {
     pin: Pin;
-    read?: ReadState;
+    read?: Reads;
     invite: () => void;
     edit: () => void;
     move: (position: number) => void;
@@ -44,7 +43,7 @@ function Management({ edit, move, unpin }: Actions) {
     </>;
 }
 
-function muteToggle(read?: ReadState) {
+function muteToggle(read?: Reads) {
     return read && <Menu.MenuCheckboxItem id="hide-muted-channels" label={label("UwOLJO")} checked={read.hideMuted} action={read.toggleHide} />;
 }
 
@@ -73,7 +72,10 @@ function ExternalMenu(props: Actions) {
         const { id, label: text } = child.props;
         switch (id) {
             case "mark-guild-read":
-                return <Menu.MenuItem id={id} label={text} disabled={!read?.unread.size} action={read?.markAll} />;
+                return <>
+                    <Menu.MenuItem id={id} label={text} disabled={!read?.unread.size} action={read?.markAll} />
+                    {read?.markAllUnread && <Menu.MenuItem id="mark-guild-unread" label={label("RpE9k7")} action={read.markAllUnread} />}
+                </>;
             case "invite-people":
                 return <Menu.MenuItem id={id} label={label("Sd8Ixw")} action={props.invite} />;
             case "hide-muted-channels": {

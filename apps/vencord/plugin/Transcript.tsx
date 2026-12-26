@@ -12,8 +12,10 @@ import type { FindMessages } from "./MemberRoles";
 import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
+import type { Reads } from "./memberReads";
 import { matchesSearch } from "./transcriptSearch";
 import type { useHistory } from "./history";
+import { messageNumber } from "./membershipReadState";
 
 const DateDivider = findComponentByCodeLazy("isBeforeGroup:", "itemId:", 'role:"separator"');
 const list = findCssClassesLazy("messagesWrapper", "scrollerContent", "scrollerInner", "scroller", "scrollerSpacer");
@@ -26,8 +28,11 @@ function groupingRecord(message: Message) {
     };
 }
 
-export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, older, loadOlder, loadAttachment }: {
+export function Transcript({ ids, record, messages, channel, people, filter, authorId, actions, find, markRead, arrived, newAfter, older, loadOlder, loadAttachment }: {
     markRead: ReturnType<typeof useReadState>["markRead"];
+    arrived?: Reads["arrived"];
+    // The last message that was read when the member opened the channel.
+    newAfter?: bigint;
     find: FindMessages;
     ids: ViewIds;
     record: ChannelRecord;
@@ -74,6 +79,15 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
         if (tail.current && latest) return observeReadTail(tail.current, needle, () => markRead(channel.id, latest, messages));
     }, [channel.id, messages, markRead, needle]);
 
+    useLayoutEffect(() => {
+        const latest = messages.at(-1)?.id;
+        if (document.hidden && latest) arrived?.(channel.id, latest);
+    }, [arrived, channel.id, messages]);
+
+    // Search results leave out messages, so a line between them would mislead.
+    const firstNew = needle || newAfter === undefined ? undefined
+        : visible.find(message => (messageNumber(message.id) ?? 0n) > newAfter)?.id;
+
     let groupId = "";
     function capturePosition() {
         const row = firstRow.current;
@@ -107,11 +121,12 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const before = visible[index - 1];
                 const date = new Date(message.createdAt);
                 const newDay = !before || date.toDateString() !== new Date(before.createdAt).toDateString();
-                const grouped = !needle && !newDay && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
+                const isNew = message.id === firstNew;
+                const grouped = !needle && !newDay && !isNew && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
                 return <div key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
-                    {newDay && <DateDivider isBeforeGroup>{dateLabel.format(date)}</DateDivider>}
+                    {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
                         member={authors.get(message.authorId)} groupId={groupId} parent={parent}
                         parentMember={parent && authors.get(parent.authorId)} />

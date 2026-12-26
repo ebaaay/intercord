@@ -5,6 +5,8 @@ import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useSt
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
+import { type Reads, useMemberReads } from "./memberReads";
+import { setUnreadBadge } from "./unreadBadge";
 import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
@@ -24,7 +26,7 @@ interface Props {
     address: string;
     accountId: string;
     session?: MemberVisit;
-    reads: Map<string, ReturnType<typeof useReadState>>;
+    reads: Map<string, Reads>;
     sidebar: HTMLElement;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
@@ -84,13 +86,35 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const channel = view?.channel;
     const visible = useRef(server);
     const ids = useMemo(createViewIds, [server?.origin, server?.id, server?.guildSnapshot?.id]);
-    const read = useReadState(session ? null : accountId, address, server);
+    const read = useMemberReads(useReadState(session ? null : accountId, address, server), server, session);
     useLayoutEffect(() => {
         visible.current = server;
         if (!server) return;
         reads.set(address, read);
         return () => { reads.delete(address); };
     }, [reads, address, read, server]);
+    const unread = [...read.unread ?? []].some(id => !read.muted.has(id));
+    useLayoutEffect(() => {
+        // The icon keeps the last known state after this view closes.
+        if (server && read.loaded !== false) setUnreadBadge(accountId, address, unread);
+    }, [accountId, address, server, read.loaded, unread]);
+    const { opened, reload } = read;
+    useLayoutEffect(() => {
+        if (channel?.id) opened?.(channel.id);
+    }, [opened, channel?.id]);
+    useEffect(() => {
+        if (!reload) return;
+        // Covers a missed live notice, and a change made through another gateway.
+        const check = () => { if (!document.hidden) reload(); };
+        const timer = setInterval(check, 60_000);
+        document.addEventListener("visibilitychange", check);
+        return () => {
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", check);
+        };
+    }, [reload]);
+    const reloadReads = useRef(reload);
+    reloadReads.current = reload;
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
     const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
@@ -136,8 +160,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let stopped = false;
         const next = async () => {
             try {
-                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id);
+                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id, !!source.readState);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
+                    if (notice === "reads") {
+                        reloadReads.current?.();
+                        notice = await live.nextDirectoryUpdate(key);
+                        continue;
+                    }
                     if (notice !== "idle") {
                         // The directory does not say who owns the community.
                         readOwnership(true);
@@ -281,7 +310,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
-                : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
+                : <Conversation markRead={read.markRead} arrived={read.arrived} newAfter={read.newAfter} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                 ownership, ownershipChanged: refreshOwnership, attachmentReceipts,
                 beginDelete: read.beginDelete,
                 revoked: session?.disconnect ?? (() => setView(current => {

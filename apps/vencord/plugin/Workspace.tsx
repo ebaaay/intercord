@@ -5,7 +5,7 @@ import { Community } from "./Community";
 import { Membership } from "./Membership";
 import { workspaceEscape } from "./messageKeys";
 import { SidebarLoader } from "./SidebarLoader";
-import type { useReadState } from "./readState";
+import type { Reads } from "./memberReads";
 import type { Pin } from "./rail";
 import type { MembershipObservation } from "./desktopMembership";
 
@@ -28,7 +28,7 @@ export function DiscordSlot({ intercordSlot, children, ...props }: SlotProps) {
 }
 
 interface Props {
-    reads: Map<string, ReturnType<typeof useReadState>>;
+    reads: Map<string, Reads>;
     pin: Pin;
     accountId: string;
     onClose: () => void;
