@@ -201,6 +201,25 @@ fn canonical_member_index(index: &mongodb::IndexModel) -> bool {
         && options.clustered().is_none()
 }
 
+// The forum write limits read these entries on every forum write. A partial,
+// sparse, hidden or collated index cannot serve that query, a unique one would
+// refuse writes and a TTL one would delete audit rows.
+fn forum_limit_index(index: &mongodb::IndexModel) -> bool {
+    index.keys
+        == doc! {
+            "_id.origin": 1, "_id.community": 1, "channel": 1, "actor": 1,
+            "event": 1, "createdAt": -1
+        }
+        && index.options.as_ref().is_none_or(|options| {
+            options.partial_filter_expression.is_none()
+                && options.sparse != Some(true)
+                && options.hidden != Some(true)
+                && options.unique != Some(true)
+                && options.collation.is_none()
+                && options.expire_after.is_none()
+        })
+}
+
 struct Deadline {
     expires: i64,
     until: Instant,
@@ -443,6 +462,7 @@ impl Store<'_> {
         }
         self.check_ledger()?;
         self.check_member_identity()?;
+        self.check_forum_limits()?;
         let mut session = self.client.start_session().run()?;
         let row = self
             .read(&mut session, "policies", rows::key(self.scope))?
@@ -496,6 +516,20 @@ impl Store<'_> {
         } else {
             Err(corrupt())
         }
+    }
+
+    fn check_forum_limits(&self) -> MongoResult<()> {
+        for entry in self
+            .db
+            .collection::<Document>("audit")
+            .list_indexes()
+            .run()?
+        {
+            if forum_limit_index(&entry?) {
+                return Ok(());
+            }
+        }
+        Err(corrupt())
     }
 
     // Deliberately independent of the admission transaction. A valid proof
@@ -1060,6 +1094,58 @@ impl Worker<'_> {
             }
             Command::Auth { session } => {
                 self.authorized(session, |_, grant| Ok(Ok(grant.response())))
+            }
+            // Decide one voice seat in the transaction that proved the exact
+            // active generation and the absence of a timeout. The reply names
+            // that generation so the gateway never combines two snapshots.
+            Command::VoiceAdmit {
+                session,
+                channel,
+                seat,
+            } => {
+                if !valid_id(&channel) {
+                    return Err(Failure::Invalid);
+                }
+                let (name, required) = match seat {
+                    roles::VoiceSeat::Listen => ("listen", roles::VIEW_CHANNEL | roles::CONNECT),
+                    roles::VoiceSeat::Publish => (
+                        "publish",
+                        roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
+                    ),
+                };
+                self.authorized(session, |s, grant| {
+                    let config = self.store.roles(s)?;
+                    let (owner, owner_generation) = self.store.ownership_binding(s)?;
+                    if owner == grant.member && owner_generation != grant.revision {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    if !config
+                        .channels
+                        .iter()
+                        .any(|entry| entry.id == channel && entry.kind == "voice")
+                    {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    let permissions = roles::voice_permissions(
+                        &config,
+                        Some((&grant.member, grant.revision)),
+                        Some(&owner),
+                        &channel,
+                        seat,
+                    )
+                    .map_err(|_| corrupt())?;
+                    if permissions & required != required {
+                        return Ok(Err(Failure::Denied));
+                    }
+                    Ok(Ok(json!({
+                        "ok": true,
+                        "member": grant.member,
+                        "generation": grant.revision,
+                        "channel": &channel,
+                        "seat": name,
+                        "expires": grant.deadline.expires
+                    })))
+                })
             }
             Command::Ownership { session } => {
                 self.authorized(session, |session, grant| {

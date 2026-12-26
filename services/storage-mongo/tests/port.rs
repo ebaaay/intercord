@@ -3,6 +3,8 @@
 mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
+#[path = "port/forum_limits.rs"]
+mod forum_limits;
 #[path = "port/two_communities.rs"]
 mod two_communities;
 
@@ -2900,7 +2902,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "general",
-            "wrong-channel",
+            &test_nonce(),
             "Title",
             &[],
             "body",
@@ -3042,7 +3044,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_update(
             "forum-member",
             "thread-1",
-            "member-pin",
+            &test_nonce(),
             Some(true),
             None,
             None,
@@ -3064,14 +3066,14 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let archived = port.send(forum_update(
         "forum-admin",
         "thread-1",
-        "admin-archive",
+        &test_nonce(),
         None,
         None,
         Some(true),
     ));
     assert_eq!(archived["thread"]["archived"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", "reply-archive", "Denied."),
+        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
         "denied",
     );
     let archived_replay = port.send(forum_reply(
@@ -3091,7 +3093,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let locked = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-unarchive-lock",
+        &test_nonce(),
         None,
         Some(true),
         Some(false),
@@ -3099,13 +3101,13 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(locked["thread"]["archived"], false);
     assert_eq!(locked["thread"]["locked"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", "reply-locked", "Denied."),
+        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
         "denied",
     );
     let unlocked = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-unlock",
+        &test_nonce(),
         None,
         Some(false),
         None,
@@ -3115,7 +3117,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let second_reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-2",
+        &test_nonce(),
         "Second reply.",
     ));
     assert_eq!(second_reply["message"]["id"], "fmsg-8");
@@ -3140,7 +3142,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "missing-required",
+            &test_nonce(),
             "No tag",
             &[],
             "Body.",
@@ -3151,7 +3153,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "restricted-tag",
+            &test_nonce(),
             "Restricted",
             &["bug", "verified"],
             "Body.",
@@ -3162,7 +3164,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "unknown-tag",
+            &test_nonce(),
             "Unknown",
             &["nope"],
             "Body.",
@@ -3172,7 +3174,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let second = port.send(forum_post(
         "forum-member",
         "help",
-        "second-post",
+        &test_nonce(),
         "Second post",
         &["bug"],
         "Second body.",
@@ -3182,7 +3184,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let admin_post = port.send(forum_post(
         "forum-admin",
         "help",
-        "admin-post",
+        &test_nonce(),
         "Admin post",
         &["bug", "verified"],
         "Admin body.",
@@ -4181,7 +4183,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_update(
             "forum-owner",
             &t2,
-            "pin-bravo",
+            &test_nonce(),
             Some(true),
             None,
             None,
@@ -4198,7 +4200,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_update(
             "forum-owner",
             &t3,
-            "archive-charlie",
+            &test_nonce(),
             None,
             None,
             Some(true),
@@ -4215,7 +4217,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_reply(
             "forum-member",
             &t1,
-            "bump-alpha",
+            &test_nonce(),
             "Latest activity."
         ))["message"]["id"],
         "fmsg-15"
@@ -4485,6 +4487,8 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn forum_restart_generation_and_binding_enforcement() {
+    // These requests are repeated exactly later, so each keeps one nonce.
+    let (restart_post, restart_reply, restart_pin) = (test_nonce(), test_nonce(), test_nonce());
     let mut fixture = Fixture::create();
     let owner = format!("m_{}", "a".repeat(43));
     let member = format!("m_{}", "b".repeat(43));
@@ -4526,7 +4530,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let created = port.send(forum_post(
         "forum-member",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4536,14 +4540,14 @@ fn forum_restart_generation_and_binding_enforcement() {
     let reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "restart-reply",
+        &restart_reply,
         "Persisted reply body.",
     ));
     assert_eq!(reply["message"]["id"], "fmsg-3");
     let pinned = port.send(forum_update(
         "forum-member",
         "thread-1",
-        "restart-pin",
+        &restart_pin,
         Some(true),
         None,
         None,
@@ -4571,7 +4575,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let post_replay = port.send(forum_post(
         "forum-member-restart",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4582,7 +4586,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let reply_replay = port.send(forum_reply(
         "forum-member-restart",
         "thread-1",
-        "restart-reply",
+        &restart_reply,
         "Persisted reply body.",
     ));
     assert_eq!(reply_replay["replay"], true);
@@ -4590,7 +4594,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let pin_replay = port.send(forum_update(
         "forum-member-restart",
         "thread-1",
-        "restart-pin",
+        &restart_pin,
         Some(true),
         None,
         None,
@@ -4601,7 +4605,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let fresh_reply = port.send(forum_reply(
         "forum-member-restart",
         "thread-1",
-        "after-worker-restart",
+        &test_nonce(),
         "After worker restart.",
     ));
     assert_eq!(fresh_reply["message"]["id"], "fmsg-5");
@@ -4633,7 +4637,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let crash_replay = port.send(forum_post(
         "forum-member-crash",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4666,14 +4670,14 @@ fn forum_restart_generation_and_binding_enforcement() {
         "unauthorized",
     );
     port.reject(
-        forum_reply("forum-member-crash", "thread-1", "departed", "Denied."),
+        forum_reply("forum-member-crash", "thread-1", &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-crash",
             "thread-1",
-            "departed-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4689,7 +4693,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         forum_update(
             "forum-member-rejoin",
             "thread-1",
-            "ordinary-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4703,7 +4707,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let rejoin_replay = port.send(forum_post(
         "forum-member-rejoin",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4727,14 +4731,14 @@ fn forum_restart_generation_and_binding_enforcement() {
         "unauthorized",
     );
     port.reject(
-        forum_reply("forum-member-rejoin", "thread-1", "unbound", "Denied."),
+        forum_reply("forum-member-rejoin", "thread-1", &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-rejoin",
             "thread-1",
-            "unbound-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4745,7 +4749,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         forum_post(
             "forum-member-rejoin",
             "help",
-            "restart-post",
+            &restart_post,
             "Persisted post",
             &["bug"],
             "Persisted starter body.",
@@ -4859,4 +4863,161 @@ fn voice_channels_are_listed_without_message_history() {
     assert_eq!(ids, ["general", "lounge", "voice", "muted"]);
     assert_eq!(channels[2]["canConnect"], true);
     assert_eq!(channels[3]["canConnect"], false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn voice_admission_checks_one_snapshot() {
+    let fixture = Fixture::create();
+    let id = |ch: char| format!("m_{}", ch.to_string().repeat(43));
+    let (owner, speaker, listener) = (id('a'), id('b'), id('c'));
+    let mut port = Port::start(&fixture);
+    // Moderation goes through a second worker. The first one keeps its
+    // in-memory session, so only durable state can deny it.
+    let mut other = Port::start(&fixture);
+    for (member, seed) in [
+        (&owner, "va-owner"),
+        (&speaker, "va-speaker"),
+        (&listener, "va-listener"),
+    ] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(
+        other.send(proof(&owner, "va-moderator", None))["active"],
+        true
+    );
+
+    let (view, connect, speak) = (1_u64 << 10, 1_u64 << 20, 1_u64 << 21);
+    let role = |id: &str, position: u16, permissions: u64| {
+        json!({"id":id,"name":id,"position":position,"color":null,"hoist":false,
+            "permissions":permissions.to_string()})
+    };
+    let replace_roles = |revision: i64, speakers: Value| {
+        json!({
+            "op":"replace_roles","session":hash("va-owner"),"revision":revision,
+            "roles":[role("everyone", 0, 68_608 | connect), role("speakers", 1, speak)],
+            "assignments":speakers,"channels":[{"id":"general","overwrites":[]}]
+        })
+    };
+    assert_eq!(
+        port.send(replace_roles(
+            0,
+            json!([{"member":speaker,"generation":1,"roleIds":["speakers"]}])
+        )),
+        json!({"ok":true,"revision":1})
+    );
+    let channel = |id: &str, kind: &str, position: u16, deny: u64| {
+        json!({"id":id,"name":id,"type":kind,"parentId":null,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom",
+            "overwrites":[{"type":"role","id":"everyone","generation":null,
+                "allow":"0","deny":deny.to_string()}]})
+    };
+    let catalog = |deny: u64| {
+        json!([
+            channel("general", "text", 0, 0),
+            channel("lounge", "category", 1, 0),
+            channel("voice", "voice", 2, deny),
+            channel("hidden", "voice", 3, view)
+        ])
+    };
+    assert_eq!(
+        port.send(replace_channels("va-owner", 1, catalog(0))),
+        json!({"ok":true,"revision":2})
+    );
+
+    let admit = |seed: &str, channel: &str, seat: &str| json!({"op":"voice_admit","session":hash(seed),"channel":channel,"seat":seat});
+    let allowed = |port: &mut Port, seed: &str, member: &str, generation: i64, seat: &str| {
+        let mut reply = port.send(admit(seed, "voice", seat));
+        let expires = reply["expires"].take().as_i64().unwrap();
+        let remaining = expires - DateTime::now().timestamp_millis();
+        assert!((1..=900_000).contains(&remaining));
+        assert_eq!(
+            reply,
+            json!({"ok":true,"member":member,"generation":generation,
+                "channel":"voice","seat":seat,"expires":null})
+        );
+    };
+    allowed(&mut port, "va-speaker", &speaker, 1, "publish");
+    allowed(&mut port, "va-speaker", &speaker, 1, "listen");
+    allowed(&mut port, "va-listener", &listener, 1, "listen");
+
+    // SPEAK is separate from CONNECT, and a denial keeps the session.
+    port.reject(admit("va-listener", "voice", "publish"), "denied");
+    port.reject(admit("va-listener", "hidden", "listen"), "denied");
+    allowed(&mut port, "va-listener", &listener, 1, "listen");
+    // The owner bypasses a channel deny, but never the channel kind.
+    assert_eq!(
+        port.send(admit("va-owner", "hidden", "publish"))["generation"],
+        1
+    );
+    for (seed, channel) in [
+        ("va-owner", "general"),
+        ("va-owner", "lounge"),
+        ("va-owner", "missing"),
+        ("va-speaker", "general"),
+    ] {
+        port.reject(admit(seed, channel, "listen"), "denied");
+    }
+    port.reject(admit("va-speaker", "bad/id", "listen"), "invalid");
+    port.reject(admit("va-speaker", "voice", "speak"), "invalid");
+    port.reject(admit("va-unknown", "voice", "listen"), "unauthorized");
+
+    // Ownership that names another generation of the same member does not give
+    // this one the owner's bypass.
+    let db = fixture.database();
+    let ownership = db.collection::<Document>("ownership");
+    let bind_owner = |generation: i64| {
+        let result = ownership
+            .update_one(
+                doc! {"_id": key(), "member": &owner},
+                doc! {"$set": {"generation": generation}},
+            )
+            .run()
+            .checked();
+        assert_eq!(result.modified_count, 1);
+    };
+    bind_owner(2);
+    port.reject(admit("va-owner", "voice", "listen"), "denied");
+    port.reject(admit("va-owner", "hidden", "publish"), "denied");
+    bind_owner(1);
+    allowed(&mut port, "va-owner", &owner, 1, "publish");
+
+    // A channel deny and a removed role apply to the next admission.
+    assert_eq!(
+        port.send(replace_channels("va-owner", 2, catalog(connect))),
+        json!({"ok":true,"revision":3})
+    );
+    port.reject(admit("va-listener", "voice", "listen"), "denied");
+    assert_eq!(
+        port.send(replace_channels("va-owner", 3, catalog(0))),
+        json!({"ok":true,"revision":4})
+    );
+    allowed(&mut port, "va-speaker", &speaker, 1, "publish");
+    assert_eq!(
+        port.send(replace_roles(4, json!([]))),
+        json!({"ok":true,"revision":5})
+    );
+    port.reject(admit("va-speaker", "voice", "publish"), "denied");
+    allowed(&mut port, "va-speaker", &speaker, 1, "listen");
+
+    // A timeout committed elsewhere denies a session this worker still holds.
+    assert_eq!(
+        other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
+        true
+    );
+    port.reject(admit("va-listener", "voice", "listen"), "unauthorized");
+
+    // A kick ends generation 1. A rejoin does not revive its old session, and
+    // the new session is admitted under the new generation.
+    assert_eq!(
+        other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
+        2
+    );
+    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    assert_eq!(
+        other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
+        3
+    );
+    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    allowed(&mut other, "va-rejoined", &speaker, 3, "listen");
 }

@@ -43,7 +43,7 @@ function voiceLease(doc: unknown, channelId: string, seat: "listen" | "publish")
 
 function voiceGrantResponse(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceGrant {
     if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
-        typeof doc.grant !== "string" || !/^icvg1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
+        typeof doc.grant !== "string" || !/^icvg2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
         doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
         !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
         doc.expires_at > Date.now() + 120_000) {
