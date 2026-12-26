@@ -41,7 +41,7 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     :sys.get_state(LiveFeed)
 
     receive do
-      {:message, channel, kind, clients} when clients > 0 -> {channel, kind}
+      {:message, channel, kind} -> {channel, kind}
     after
       0 -> nil
     end
@@ -279,6 +279,24 @@ defmodule Intercord.Gateway.Member.ChannelMessagesTest do
     task = send_json(:post, token, old, Map.put(body, "replyTo", "msg-1"))
     answer(%{"op" => "auth", "session" => session}, active(me))
     assert Task.await(task).status == 422
+
+    # Nobody is told when nothing was posted: not even asked, or refused.
+    for error <- ["unavailable", "unauthorized"] do
+      task = send_json(:post, token, old, body)
+      answer(%{"op" => "auth", "session" => session}, %{ok: false, error: error})
+      assert Task.await(task).status in [401, 503]
+      assert announced() == nil
+    end
+
+    for {reply, told} <- [
+          {%{ok: false, error: "rate_limited", retryAfterMs: 900, slowmode: true}, nil},
+          {%{ok: false, error: "denied"}, nil},
+          {%{ok: false, error: "unknown"}, {"general", "create"}},
+          {%{message: message(1, "m_" <> random()), replay: false}, {"general", "create"}}
+        ] do
+      write(context, :post, old, body, Map.put(body, "op", "post"), reply)
+      assert announced() == told, inspect(reply)
+    end
 
     # New fields that a worker sends by mistake do not pass.
     for extra <- [%{"replyTo" => "msg-1"}, %{"editedAt" => @later}] do

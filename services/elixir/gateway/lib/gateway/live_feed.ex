@@ -30,6 +30,10 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:message, {origin, community}, channel, kind})
   end
 
+  @doc "Close the sockets of a session that its member ended."
+  def end_session(origin, community, session),
+    do: GenServer.cast(__MODULE__, {:session_ended, {origin, community}, session})
+
   def subscribe(channel, cursor) do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
   end
@@ -91,11 +95,13 @@ defmodule Intercord.Gateway.LiveFeed do
   end
 
   def handle_cast({:message, scope, channel, kind}, state) do
-    listeners = stream(state, {:catalog, scope}).listeners
+    tell(state, scope, {:message, channel, Atom.to_string(kind)})
+  end
 
-    for {_, pid} <- listeners,
-        do: send(pid, {:message, channel, Atom.to_string(kind), map_size(listeners)})
+  def handle_cast({:session_ended, scope, session}, state), do: tell(state, scope, {:session_ended, session})
 
+  defp tell(state, scope, message) do
+    for {_, pid} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)
     {:noreply, state}
   end
 

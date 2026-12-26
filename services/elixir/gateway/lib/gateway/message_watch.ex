@@ -7,44 +7,56 @@ defmodule Intercord.Gateway.MessageWatch do
   channel. After that, `message` says that messages were created, updated or
   deleted, never which ones or what they say.
 
-  The worker checks the session and the channel before every one of these
-  frames. Events that arrive while a check waits are sent together, and the wait
-  grows with the number of connected clients, because they all ask the same
-  worker and then read the channel. A lost event does no harm: a client reads
-  the changes since its last visit from the database.
+  The worker checks the session and the channel before every one of these frames,
+  and after every change of roles, channels or members. Each socket checks at
+  most twice a second, and `NoticeTurns` limits all of them together. Events that
+  arrive while a check waits are sent together. A lost event does no harm: a
+  client reads the changes since its last visit from the database.
   """
 
-  alias Intercord.Gateway.MemberStore
+  alias Intercord.Gateway.{MemberStore, NoticeTurns}
 
-  # The most checks for one socket is one in this time.
   @interval_ms 500
-  @spread_ms 100
-  # With many clients, together at most about 50 checks a second.
-  @per_client_ms 20
-  @max_wait_ms 5_000
+  @max_failures 8
 
-  defstruct channel: nil, answer: false, kinds: [], timer: nil, last: nil, failures: 0
+  defstruct channel: nil, answer: false, kinds: [], waiting: false, last: nil, failures: 0
 
   def new, do: %__MODULE__{}
 
   @doc "Watch another channel. The answer waits for its turn like an event."
   def watch(watch, nil), do: %{watch | channel: nil, answer: false, kinds: []}
-  def watch(watch, channel), do: schedule(%{watch | channel: channel, answer: true, kinds: []}, 1)
+  def watch(watch, channel), do: wait(%{watch | channel: channel, answer: true, kinds: []}, @interval_ms)
 
-  def message(%{channel: channel} = watch, channel, kind, clients) when is_binary(channel) do
+  @doc "Something happened in a channel."
+  def message(%{channel: channel} = watch, channel, kind) when is_binary(channel) do
     kinds = if kind in watch.kinds, do: watch.kinds, else: watch.kinds ++ [kind]
-    schedule(%{watch | kinds: kinds}, max(@spread_ms, clients * @per_client_ms))
+    wait(%{watch | kinds: kinds}, @interval_ms)
   end
 
-  def message(watch, _, _, _), do: watch
+  def message(watch, _, _), do: watch
 
-  @doc "The frames to send now, or `:revoked` when the session is over."
-  def flush(%{channel: nil} = watch, _session), do: {:ok, [], %{watch | timer: nil}}
+  @doc "Rights may have changed, so check the channel before anything happens in it."
+  def recheck(%{channel: nil} = watch), do: watch
+  def recheck(watch), do: wait(watch, @interval_ms)
 
-  def flush(%{channel: channel} = watch, session) do
-    watch = %{watch | timer: nil, last: now()}
+  @doc "The socket's own limit has passed. Queue for a turn."
+  def ask(watch) do
+    NoticeTurns.ask(if watch.answer, do: :answer, else: :notice)
+    watch
+  end
 
-    case MemberStore.request(%{op: "channel_read", session: session, channel: channel}) do
+  @doc "Use the turn: the frames to send now, or `:revoked` when the session is over."
+  def turn(%{channel: nil} = watch, _session) do
+    NoticeTurns.done(false)
+    {:ok, [], %{watch | waiting: false}}
+  end
+
+  def turn(%{channel: channel} = watch, session) do
+    result = MemberStore.request(%{op: "channel_read", session: session, channel: channel})
+    NoticeTurns.done(true)
+    watch = %{watch | waiting: false, last: now()}
+
+    case result do
       {:ok, reply} when map_size(reply) == 0 ->
         answer = if watch.answer, do: [%{op: "watching", channel: channel}], else: []
         events = for kind <- watch.kinds, do: %{op: "message", channel: channel, kind: kind}
@@ -55,22 +67,22 @@ defmodule Intercord.Gateway.MessageWatch do
 
       # Permission lost, channel removed, or a worker from before this command.
       {:error, code} when code in [403, 404, 422] ->
-        {:ok, [%{op: "unwatched", channel: channel}], new()}
+        {:ok, [%{op: "unwatched", channel: channel}], %{new() | last: watch.last}}
 
       # Nothing is lost by waiting, so a busy worker does not end the socket.
       _ ->
-        failures = min(watch.failures + 1, 8)
-        {:ok, [], schedule(%{watch | failures: failures}, failures * @interval_ms)}
+        failures = min(watch.failures + 1, @max_failures)
+        {:ok, [], wait(%{watch | failures: failures}, (failures + 1) * @interval_ms)}
     end
   end
 
-  defp schedule(%{timer: nil} = watch, spread) do
-    since = if watch.last, do: now() - watch.last, else: @interval_ms
-    wait = max(@interval_ms - since, 0) + :rand.uniform(min(spread, @max_wait_ms))
-    %{watch | timer: Process.send_after(self(), :watched_messages, wait)}
-  end
+  defp wait(%{waiting: true} = watch, _), do: watch
 
-  defp schedule(watch, _), do: watch
+  defp wait(watch, interval) do
+    since = if watch.last, do: now() - watch.last, else: interval
+    if since >= interval, do: ask(watch), else: Process.send_after(self(), :ask_notice_turn, interval - since)
+    %{watch | waiting: true}
+  end
 
   defp now, do: System.monotonic_time(:millisecond)
 end

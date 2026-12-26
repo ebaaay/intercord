@@ -116,8 +116,10 @@ the channel it shows with `{"op":"watch","channel":"general"}`. The host answers
 `watching`, or `unwatched` if the member may not read the channel, and then sends
 `{"op":"message","channel":"general","kind":"create"}`, or `update` or `delete`.
 These notices have no content, author or message ID. The worker checks the
-session and the channel before each one. Notices that arrive close together are
-combined, up to two times a second and less often on hosts with many clients.
+session and the channel before each one, and again after every change of roles,
+channels or members. Notices that arrive close together are combined, up to two
+times a second. All sockets of a gateway share one queue for these checks, about
+30 a second, so that they never crowd out reads and posts. @@LOAD@@
 After a notice or a reconnect the client asks with `since`, so a lost notice
 loses nothing. The older `/v1/channels/{channel}/messages` routes keep their exact
 answers for older clients, without replies, edits or deleted messages.

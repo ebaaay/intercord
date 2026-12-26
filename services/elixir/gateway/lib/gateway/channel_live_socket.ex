@@ -57,14 +57,21 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   @impl true
   def handle_info({:live, event}, state) do
-    deliver(event, %{state | seq: event.seq})
+    # The change may have hidden the watched channel, and nothing may show later
+    # that messages arrive there.
+    state = Map.replace_lazy(%{state | seq: event.seq}, :watch, &MessageWatch.recheck/1)
+    deliver(event, state)
   end
 
-  def handle_info({:message, channel, kind, clients}, %{watch: watch} = state),
-    do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind, clients)}}
+  def handle_info({:message, channel, kind}, %{watch: watch} = state),
+    do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind)}}
 
-  def handle_info(:watched_messages, state) do
-    case MessageWatch.flush(state.watch, state.session) do
+  def handle_info({:session_ended, session}, %{session: session} = state), do: {:stop, :normal, 1008, state}
+
+  def handle_info(:ask_notice_turn, state), do: {:ok, %{state | watch: MessageWatch.ask(state.watch)}}
+
+  def handle_info(:notice_turn, state) do
+    case MessageWatch.turn(state.watch, state.session) do
       {:ok, [], watch} -> {:ok, %{state | watch: watch}}
       {:ok, frames, watch} -> {:push, Enum.map(frames, &encode/1), %{state | watch: watch}}
       :revoked -> {:stop, :normal, 1008, state}
