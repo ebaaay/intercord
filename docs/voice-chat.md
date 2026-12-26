@@ -67,7 +67,7 @@ An authenticated lease can be exchanged at `/voice/grant` for a short-lived Ed25
 
 ### Room grant
 
-A grant is `icvg2.<payload>.<signature>`. The payload has exactly these claims, and the verifier rejects any other set. The earlier `icvg1` format had no generation, session or seat ID and is no longer accepted.
+A grant is `icvg2.<payload>.<signature>`. The payload is unpadded base64url of one JSON object with sorted keys and no whitespace. The Ed25519 signature, also unpadded base64url, covers the ASCII bytes `icvg2.<payload>`, not the decoded JSON. The payload has exactly these claims, and the verifier rejects any other set, an empty origin or community, and any payload that does not encode back to the same bytes, such as one with a duplicate key. The earlier `icvg1` format had no generation, session or seat ID and is no longer accepted.
 
 | Claim | Meaning |
 | --- | --- |
@@ -77,6 +77,13 @@ A grant is `icvg2.<payload>.<signature>`. The payload has exactly these claims, 
 | `session` | A keyed digest that is the same for every seat of one member session. It is derived from the host admission key, so it reveals neither the bearer nor its digest, and the gateway accepts it nowhere |
 | `seat_id` | A random 128-bit ID for the lease. It stays the same when the lease is renewed |
 | `issued_at`, `expires_at` | Unix milliseconds, at most one minute apart |
+
+The SFU must check more than the signature.
+
+- `origin`, `community` and `channel_id` must match the room the client is joining, and `seat` must cover what it wants to do.
+- `issued_at` must not be in the future and `expires_at` must not have passed. There is no allowance for clock differences: the first release runs the SFU on the same host as the gateway, so both read the same clock.
+- The SFU closes the transport at `expires_at` unless a later grant for the same seat has extended it.
+- It accepts no grant until it holds a live cancellation subscription, described below.
 
 An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat never outlives the 15-minute member session that admitted it, so an SFU that remembers used IDs for 15 minutes cannot be made to open one twice.
 
@@ -96,14 +103,20 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 
 Each event lists the ended seat IDs with their last expiry. No grant for a listed seat outlives that expiry, so the SFU refuses the ID until then even if the grant has not been presented yet. A community event also ends any seat the SFU holds that is not listed. The event is queued for the subscriber before the gateway answers the request that caused it.
 
-If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats, subscribes again and refuses any grant issued at or before the new snapshot whose seat is not in it.
+The snapshot rule applies to every subscription, including the first: the SFU refuses any grant whose `issued_at` is at or before the snapshot's `at` and whose seat is not in the snapshot. The gateway reads `at` together with the seats, so a grant that was issued and cancelled before the subscription is always refused.
 
-Any authenticated catalog invalidation revokes every voice lease in that community before the invalidation is published. The gateway does the same when the worker's answer to a kick, timeout, role, channel, ownership or leave request is lost, because the change may have been committed. An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409.
+If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway for any reason does the same, because it can no longer hear cancellations.
+
+Any authenticated catalog invalidation revokes every voice lease in that community before the invalidation is published. The gateway does the same when the worker's answer to a kick, timeout, role, channel, ownership or leave request is lost, because the change may have been committed. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
+
+An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
 
 These parts are still open:
 
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
 - A community event is broader than needed. Joins and forum posts also invalidate the catalog, so they end every voice seat. This must be narrowed to the affected members before real calls use it.
+- A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
+- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery
