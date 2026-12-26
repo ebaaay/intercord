@@ -77,12 +77,12 @@ attempt("lower its OOM score", lambda: write_text("/proc/self/oom_score_adj", "0
 attempt("change the kernel", lambda: write_text("/proc/sys/kernel/domainname", "x"))
 attempt("read the kernel", lambda: open("/proc/meminfo").read())
 attempt("read process 1", lambda: open("/proc/1/cmdline").read())
-for name in os.listdir("/sys"):
-    attempt("list /sys/" + name, lambda: os.listdir("/sys/" + name))
 if report["uid"] != 0:
     report["oom"] = open("/proc/self/oom_score_adj").read().strip()
     names = os.listdir("/proc")
     report["proc"] = [name for name in names if name != str(os.getpid())]
+    report["sys read-only"] = bool(os.statvfs("/sys").f_flag & os.ST_RDONLY)
+    report["interfaces"] = os.listdir("/sys/class/net")
     report["dev"] = sorted(os.listdir("/dev"))
     # Everything it can see, apart from the system libraries and what the kernel provides.
     skip = {"/dev", "/lib", "/lib64", "/proc", "/sys", "/usr/lib", "/usr/lib64", "/usr/bin"}
@@ -238,7 +238,7 @@ def check_sandbox():
     outside = json.loads(subprocess.run(probe, check=True, capture_output=True).stdout)
     print("outside:", outside)
     for name in ("io_uring 425", "io_uring 426", "io_uring 427", "read hidden file",
-                 "list /var", "list /home", "list /sys/class", "read the kernel",
+                 "list /var", "list /home", "read the kernel",
                  "read process 1", "lower its OOM score", "AF_INET", "AF_UNIX", "AF_NETLINK", "write to /etc"):
         assert name in outside["done"], name
     drop_in = SYSTEM / "intercord-media@.service.d"
@@ -255,6 +255,8 @@ def check_sandbox():
     assert inside["done"] == []
     assert inside["oom"] == "1000"
     assert set(inside["proc"]) <= {"self", "thread-self"}
+    # Hardware information stays readable, but not the network of the host.
+    assert inside["sys read-only"] and inside["interfaces"] == ["lo"]
     assert set(inside["dev"]) <= HARMLESS_DEVICES
     # systemd adds os-release. The private /tmp takes empty files only, and they vanish with it.
     allowed = {

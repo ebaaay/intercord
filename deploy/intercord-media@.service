@@ -13,16 +13,14 @@ StandardError=journal
 DynamicUser=yes
 User=intercord-media
 
-# It sees the program and the system libraries, and no other file of the host.
+# It sees the program and the system libraries, and no other file of the host. The hardware
+# information in /sys stays readable. InaccessiblePaths did not hide it in unit.py.
 # TemporaryFileSystem=/ has no effect here. unit.py found the files of the host with it.
 RootDirectory=/var/lib/intercord-media
 BindReadOnlyPaths=/usr/local/lib/intercord/intercord-media
 BindReadOnlyPaths=/usr/lib -/usr/lib64 -/lib -/lib64 -/etc/ld.so.cache
 NoExecPaths=/
 ExecPaths=/usr/local/lib/intercord/intercord-media /usr/lib -/usr/lib64
-# /sys itself cannot be named here: systemd mounts it over the block.
-InaccessiblePaths=-/sys/block -/sys/bus -/sys/class -/sys/dev -/sys/devices -/sys/firmware
-InaccessiblePaths=-/sys/fs -/sys/hypervisor -/sys/kernel -/sys/module -/sys/power
 
 # No network of any kind. The request arrives on a socket that systemd already opened.
 PrivateNetwork=yes

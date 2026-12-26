@@ -68,7 +68,7 @@ systemctl daemon-reload
 
 `systemctl enable --now intercord-media.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-media.sock`. systemd starts one process for each request, one at a time, under a user of its own. To allow more, raise `MaxConnections` and plan 512 MiB for each.
 
-The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself, the system libraries and the name of the operating system. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket or use io_uring, and cannot write data to any file.
+The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself, the system libraries, the name of the operating system and, read-only, the hardware information in `/sys`. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket or use io_uring, and cannot write data to any file.
 
 ## Tests
 
