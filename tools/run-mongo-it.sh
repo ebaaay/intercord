@@ -104,7 +104,7 @@ for test_name in \
     paginated_member_history_uses_sequences_and_keeps_departed_authors \
     owner_can_replace_channel_catalog_and_restart_preserves_it \
     durable_member_timeouts \
-    consent_race::a_consent_waits_for_a_timeout_or_departure consent_race::a_consent_racing_a_timeout_never_outlives_it \
+    consent_race::a_consent_waits_for_a_timeout_or_departure consent_race::a_repeated_consent_writes_nothing consent_race::a_consent_racing_a_timeout_never_outlives_it \
     durable_member_kicks \
     timeouts_survive_kick_and_rejoin \
     durable_forum_posts_replies_and_lifecycle \
