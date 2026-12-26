@@ -23,7 +23,11 @@ defmodule Intercord.Gateway.MemberGateway do
        seats and tells connected clients. Add the route to the tables in
        `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
-    6. Put tests in `test/member/<name>_test.exs`, with a denied case.
+       Add the module to the `alias` list above it. Keep the routes below the
+       community path: apart from discovery, `feature/1` sends every other path
+       to `Messages`.
+    6. Put tests in `test/member/<name>_test.exs`, with a denied case. Add the
+       routes to `@routes` in `test/member_community_test.exs`.
 
   Checks that several features need are in `member/fields.ex`.
   """
