@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -11,6 +11,7 @@ import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
+import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
@@ -83,7 +84,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
-    let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
+    let active: {
+        member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
+        renewal: ReturnType<typeof createRenewal>;
+    } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
         for (const socket of liveSockets) socket.close();
@@ -99,6 +103,13 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function status(): MembershipStatus {
         if (offer && !offer.valid() || active && !active.use()) stop("expired");
         return state ?? { state: "disconnected" };
+    }
+
+    // Run one request with the bearer. While a renewal has had no answer for too
+    // long, the bearer may be a replaced one, and using it would end the sign-in.
+    function withBearer(run: (token: string) => undefined) {
+        if (active && !active.renewal.safe()) throw new UnavailableResponse("Waiting for the session to be renewed");
+        return !!active?.use(run);
     }
 
     // This client and its directory cache belong to a single visit. Discovery
@@ -132,7 +143,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         throw new Error("Unsupported member request");
                     }
                     let response: Promise<unknown> | undefined;
-                    if (!active?.use(credential => {
+                    if (!withBearer(credential => {
                         response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
                     }) || !response) {
                         stop("expired");
@@ -199,7 +210,24 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             active = {
                 member: memberId,
                 chat: client(memberId), logout: coordinator.logout,
-                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential)))
+                use: run => coordinator.use(scope, run && ((_destination, credential) => run(credential))),
+                renewal: createRenewal(coordinator.left(), {
+                    signal, ended: () => stop("disconnected"),
+                    install: (result, bearer, sent) => coordinator.replace(scope, result, bearer, sent),
+                    async send(next) {
+                        let response: Promise<unknown> | undefined;
+                        if (!active?.use(credential => {
+                            response = driver.request(origin, {
+                                path: base + "/membership/session/renew", method: "POST", body: { next }, credential,
+                                signal: AbortSignal.any([signal, AbortSignal.timeout(5000)])
+                            });
+                        }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
+                    }
+                })
             };
             state = { state: "active", memberId };
         } else if (next) {
@@ -228,6 +256,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
     function revoke(scope: "device" | "membership") {
         let response: Promise<unknown> | undefined;
+        // Signing out works with a replaced bearer too. Leaving does not.
+        if (scope === "membership" && active && !active.renewal.safe()) return undefined;
         active?.use(credential => {
             response = driver.request(origin, {
                 path: base + (scope === "device" ? "/membership/session" : "/membership"),
@@ -248,7 +278,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function watch(path: string, handlers: MemberLiveHandlers): MemberLiveSocket {
         if (!allowedLivePath(id, path)) throw new Error("Unsupported live path");
         let socket: MemberLiveSocket | undefined;
-        if (!active?.use(credential => {
+        if (!withBearer(credential => {
             // The native transport owns its handshake timeout. The session signal
             // must remain usable for the entire socket lifetime so it only closes
             // when the visit is actually retired.
@@ -279,7 +309,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             }
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
             let response: Promise<unknown> | undefined;
-            if (!active!.use(credential => {
+            if (!withBearer(credential => {
                 response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
             })) return undefined;
             return response;

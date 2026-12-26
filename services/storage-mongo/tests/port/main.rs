@@ -18,6 +18,7 @@ mod messages;
 mod moderation;
 mod owner_invite;
 mod rate_limit_wait;
+mod renewal;
 mod roles;
 mod schema;
 mod sessions;
