@@ -13,6 +13,8 @@ defmodule Intercord.Gateway.MemberStore do
   @max_attachment_reply 12 * 1024 * 1024
   # The longest slowmode, six hours.
   @max_wait 21_600_000
+  # The largest roles and channels that the worker stores, with a page of members.
+  @max_directory_reply 5 * 1024 * 1024
   @unavailable {:error, 503}
   @errors %{
     "unauthorized" => 401,
@@ -162,6 +164,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(%{op: op}) when op in ["attachment_upload", "attachment_get"],
     do: @max_attachment_reply
 
+  defp reply_limit(%{op: "directory"}), do: @max_directory_reply
   defp reply_limit(_), do: @max_reply
 
   defp disconnect(state) do

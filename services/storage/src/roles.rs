@@ -14,8 +14,10 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // they grant nothing. Naming a bit does not change that.
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
+pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
+pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
@@ -23,11 +25,9 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
 // Named for later features. Nothing checks these yet.
 pub const BAN_MEMBERS: u64 = 1 << 2;
-pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
-pub const MANAGE_MESSAGES: u64 = 1 << 13;
 pub const EMBED_LINKS: u64 = 1 << 14;
 pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
@@ -272,7 +272,8 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
     changed
 }
 
-/// Resolve the required permission bits for one channel action.
+/// Resolve every permission bit a member holds in one channel. The owner and
+/// administrators hold all of them.
 ///
 /// The order matches Discord's channel permission rules and the gateway's
 /// static resolver: base `@everyone` plus assigned roles, an owner or
@@ -280,12 +281,11 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
 /// assigned-role overwrite tier, and finally the exact-generation member
 /// overwrite. All assigned roles form one tier; an allow wins over a deny
 /// regardless of role position or input order.
-pub fn permissions(
+fn channel_bits(
     config: &Config,
     member: Option<(&str, i64)>,
     owner: Option<&str>,
     channel: &str,
-    action: Action,
 ) -> Result<u64, &'static str> {
     let channel = config
         .channels
@@ -321,14 +321,8 @@ pub fn permissions(
         .iter()
         .filter(|role| role.id == "everyone" || assigned.iter().any(|id| id == &role.id))
         .fold(0, |bits, role| bits | role.permissions);
-    let required = match action {
-        Action::History => VIEW_CHANNEL | READ_MESSAGE_HISTORY,
-        Action::Send => VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES,
-        Action::Connect => VIEW_CHANNEL | CONNECT,
-        Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
-    };
     if member.is_some_and(|(id, _)| owner == Some(id)) || bits & ADMINISTRATOR != 0 {
-        return Ok(required);
+        return Ok(u64::MAX);
     }
     if let Some(overwrite) = overwrites
         .iter()
@@ -356,7 +350,52 @@ pub fn permissions(
             bits = (bits & !overwrite.deny) | overwrite.allow;
         }
     }
-    Ok(bits & required)
+    Ok(bits)
+}
+
+/// Resolve the required permission bits for one channel action, in the order
+/// that `channel_bits` describes.
+pub fn permissions(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    action: Action,
+) -> Result<u64, &'static str> {
+    let required = match action {
+        Action::History => VIEW_CHANNEL | READ_MESSAGE_HISTORY,
+        Action::Send => POST,
+        Action::Connect => VIEW_CHANNEL | CONNECT,
+        Action::Speak => VIEW_CHANNEL | CONNECT | SPEAK,
+    };
+    Ok(channel_bits(config, member, owner, channel)? & required)
+}
+
+const POST: u64 = VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES;
+
+/// Whether a member may post messages in one channel.
+///
+/// An announcement channel also needs `MANAGE_MESSAGES`, so that a member who
+/// may only send cannot announce. Discord asks for `SEND_MESSAGES` alone and
+/// leaves it to each server to deny that. Only text and announcement channels
+/// hold messages. Forums have their own posts.
+pub fn can_post(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    let entry = config
+        .channels
+        .iter()
+        .find(|entry| entry.id == channel)
+        .ok_or("unknown channel")?;
+    let required = match entry.kind.as_str() {
+        "text" => POST,
+        "announcement" => POST | MANAGE_MESSAGES,
+        _ => return Ok(false),
+    };
+    Ok(channel_bits(config, member, owner, channel)? & required == required)
 }
 
 /// Resolve admission bits for an audio-only voice seat.
@@ -432,6 +471,15 @@ pub fn can_moderate(
         return true;
     }
     assigned_role_bits(config, Some((id, generation))) & (ADMINISTRATOR | MODERATE_MEMBERS) != 0
+}
+
+/// Whether an exact-generation member holds a server-wide permission, as the
+/// owner, through `ADMINISTRATOR` or directly.
+///
+/// This decides what a member is shown. It does not permit a change: use
+/// [`decide_member_action`] before acting on a member.
+pub fn holds(config: &Config, member: (&str, i64), owner: (&str, i64), permission: u64) -> bool {
+    member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | permission) != 0
 }
 
 /// Position of the highest role assigned at the exact generation, or zero.
@@ -595,6 +643,22 @@ mod tests {
     }
 
     #[test]
+    fn a_held_permission_is_exact_and_bound_to_the_generation() {
+        let mut config = config();
+        let member = (MEMBER, 1);
+        let owner = ("m_owner", 1);
+        assert!(!holds(&config, member, owner, MANAGE_CHANNELS));
+        config.roles[1].permissions = MANAGE_CHANNELS;
+        assert!(holds(&config, member, owner, MANAGE_CHANNELS));
+        assert!(!holds(&config, member, owner, KICK_MEMBERS));
+        assert!(!holds(&config, (MEMBER, 2), owner, MANAGE_CHANNELS));
+        config.roles[1].permissions = ADMINISTRATOR;
+        assert!(holds(&config, member, owner, KICK_MEMBERS));
+        assert!(holds(&config, owner, owner, KICK_MEMBERS));
+        assert!(!holds(&config, ("m_owner", 2), owner, KICK_MEMBERS));
+    }
+
+    #[test]
     fn validates_generations_and_resolves_required_bits() {
         let config = config();
         assert!(
@@ -650,6 +714,7 @@ mod tests {
             | ADMINISTRATOR
             | VIEW_CHANNEL
             | SEND_MESSAGES
+            | MANAGE_MESSAGES
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
@@ -680,6 +745,87 @@ mod tests {
                 MemberDecision::Denied
             );
         }
+    }
+
+    #[test]
+    fn announcements_need_manage_messages_as_well_as_sending() {
+        let mut config = config();
+        config.channels.push(Channel {
+            id: "news".into(),
+            kind: "announcement".into(),
+            position: 1,
+            ..config.channels[0].clone()
+        });
+        let member = Some((MEMBER, 1));
+        let base = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, false),
+            (MANAGE_MESSAGES, None, false),
+            (SEND_MESSAGES | MANAGE_MESSAGES, None, true),
+            (ADMINISTRATOR, None, true),
+            // The channel can add or remove either permission.
+            (SEND_MESSAGES, Some((MANAGE_MESSAGES, 0)), true),
+            (
+                SEND_MESSAGES | MANAGE_MESSAGES,
+                Some((0, SEND_MESSAGES)),
+                false,
+            ),
+            (
+                SEND_MESSAGES | MANAGE_MESSAGES,
+                Some((0, MANAGE_MESSAGES)),
+                false,
+            ),
+            (
+                SEND_MESSAGES | MANAGE_MESSAGES,
+                Some((0, VIEW_CHANNEL)),
+                false,
+            ),
+            (ADMINISTRATOR, Some((0, SEND_MESSAGES)), true),
+        ] {
+            config.roles[0].permissions = base;
+            config.roles[1].permissions = role;
+            config.channels[1].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                can_post(&config, member, None, "news"),
+                Ok(expected),
+                "{role} {overwrite:?}"
+            );
+        }
+
+        // The role belongs to one exact membership, and the owner needs none.
+        config.channels[1].overwrites.clear();
+        config.roles[1].permissions = SEND_MESSAGES | MANAGE_MESSAGES;
+        assert_eq!(
+            can_post(&config, Some((MEMBER, 2)), None, "news"),
+            Ok(false)
+        );
+        assert_eq!(can_post(&config, None, None, "news"), Ok(false));
+        config.assignments.clear();
+        assert_eq!(can_post(&config, member, None, "news"), Ok(false));
+        assert_eq!(can_post(&config, member, Some(MEMBER), "news"), Ok(true));
+    }
+
+    #[test]
+    fn only_text_and_announcement_channels_hold_messages() {
+        let mut config = config();
+        for (kind, expected) in [
+            ("text", true),
+            ("announcement", true),
+            ("forum", false),
+            ("voice", false),
+            ("category", false),
+        ] {
+            config.channels[0].kind = kind.into();
+            assert_eq!(
+                can_post(&config, Some((MEMBER, 1)), Some(MEMBER), "general"),
+                Ok(expected),
+                "{kind}"
+            );
+        }
+        assert!(can_post(&config, Some((MEMBER, 1)), None, "missing").is_err());
     }
 
     #[test]
