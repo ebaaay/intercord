@@ -142,7 +142,20 @@ defmodule Intercord.Gateway.Member.SettingsTest do
         Map.put(@change, :direct, "false")
       ] ++
         for(
-          {field, value} <- [name: nil, name: 1, name: "A ", name: "", description: "", description: 1],
+          {field, value} <- [
+            name: nil,
+            name: 1,
+            name: "A ",
+            name: "",
+            name: "A\u200Bb",
+            description: "",
+            description: 1,
+            description: "Games ",
+            # Shown if an operator stored it, but not to be saved.
+            description: "Ga\u200Bmes",
+            description: "Ga\u2067mes",
+            description: String.duplicate("😀", 81)
+          ],
           do: Map.put(@change, field, value)
         ) ++
         for revision <- [-1, 1.5, "4", nil, 9_007_199_254_740_991], do: Map.put(@change, :revision, revision)

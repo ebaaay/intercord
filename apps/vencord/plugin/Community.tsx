@@ -138,10 +138,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (origin === undefined || communityId === undefined || !session || !live) return;
         const key = crypto.randomUUID();
         let stopped = false;
+        let again: ReturnType<typeof setTimeout>;
+        let pause = 2000;
         const next = async () => {
             try {
                 let notice = await live.watchDirectory(key, session.visit, origin, communityId);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
+                    pause = 2000;
                     if (notice !== "idle") {
                         // The directory does not say who owns the community.
                         readOwnership(true);
@@ -151,14 +154,23 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }
-                if (!stopped && notice === "revoked") session.disconnect();
+                if (notice === "revoked") {
+                    if (!stopped) session.disconnect();
+                    return;
+                }
             } catch {
-                // Polling remains active when the optional live catalog route is unavailable.
+                // Polling continues while there is no live route.
             }
+            if (stopped) return;
+            // The native side ends a watch that nobody asked about for a minute,
+            // as after sleep. The first notice of a new one reads what was missed.
+            again = setTimeout(next, pause);
+            pause = Math.min(pause * 2, 60_000);
         };
         void next();
         return () => {
             stopped = true;
+            clearTimeout(again);
             live.unwatchDirectory(key);
         };
     }, [origin, communityId, session]);
