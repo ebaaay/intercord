@@ -22,12 +22,13 @@ registerHooks({
         const key = new URL(parent).searchParams.get("release");
         const at = name => next(directory + name + ".ts" + (key ? "?release=" + key : ""), context);
         if (!key) return next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
-        const { origin } = desktops.get(key);
+        const { origin, lab } = desktops.get(key);
         if (specifier === "electron") {
             return next(module("import { electronFor } from " + JSON.stringify(import.meta.url) +
                 "; export const { BrowserWindow, clipboard, dialog, shell } = electronFor(" + JSON.stringify(key) + ");"), context);
         }
         if (specifier === "./signInOrigin") return next(module("export const signInOrigin = " + JSON.stringify(origin) + ";"), context);
+        if (specifier === "./lab" && lab) return next(module("export const lab = " + JSON.stringify(lab) + ";"), context);
         return /^\.\/\w+$/.test(specifier) ? at(specifier.slice(2)) : next(specifier, context);
     }
 });
@@ -38,30 +39,38 @@ export function electronFor(key) {
 
 // The plugin as an ordinary build with `origin` as its sign-in service. `pair`
 // stands in for the person: it gets what the dialog, clipboard and browser got.
-// `hold` leaves the dialog open until its signal closes it, as Electron does.
-// `windows` maps an IPC sender to its window.
-export async function releaseDesktop(origin, pair = () => {}) {
+// `hold` leaves the dialog open until its signal closes it, as Electron does, or
+// answers late with another button. `windows` maps an IPC sender to its window.
+// `lab` makes it the older guest-lab build instead.
+export async function releaseDesktop(origin, pair = () => {}, lab) {
     const key = randomUUID();
     const seen = { dialogs: [], parents: [], copied: [], opened: [] };
     const windows = new Map();
-    let press = 0, held = false;
-    desktops.set(key, { origin, electron: {
+    let press = 0, held, clipboard = "";
+    desktops.set(key, { origin, lab, electron: {
         BrowserWindow: { fromWebContents: sender => windows.get(sender) ?? null },
         dialog: { async showMessageBox(...args) {
             const options = args.pop();
             seen.dialogs.push(options);
             seen.parents.push(args[0]);
             if (held) await once(options.signal, "abort");
-            return { response: held ? options.cancelId : press };
+            return { response: held ? held.answer ?? options.cancelId : typeof press === "function" ? press(options) : press };
         } },
-        clipboard: { writeText(text) { seen.copied.push(text); } },
+        clipboard: {
+            readText: () => clipboard,
+            writeText(text) { seen.copied.push(clipboard = text); },
+            clear() { clipboard = ""; }
+        },
         shell: { async openExternal(url) {
             seen.opened.push(url);
             await pair(seen.copied.at(-1), url);
         } }
     } });
     const native = await import(directory + "native.ts?release=" + key);
-    return { native, seen, windows, press(button) { press = button; }, hold() { held = true; } };
+    return {
+        native, seen, windows, press(button) { press = button; }, hold(answer) { held = { answer }; },
+        copy(text) { clipboard = text; }, pasted: () => clipboard
+    };
 }
 
 const { connect } = tls, { lookup: resolve } = dns;

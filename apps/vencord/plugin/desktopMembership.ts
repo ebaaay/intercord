@@ -23,9 +23,15 @@ export type MembershipObservation =
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
+// The page behind a visit is gone: its window closed, it reloaded or went to
+// another document, or its process crashed. Discord's own routing stays in one
+// document and fires none of these.
+const pageEnds = ["destroyed", "did-navigate", "render-process-gone"] as const;
+type PageEnd = typeof pageEnds[number];
+
 export interface Sender {
-    once(event: "destroyed", listener: () => void): void;
-    removeListener(event: "destroyed", listener: () => void): void;
+    once(event: PageEnd, listener: () => void): void;
+    removeListener(event: PageEnd, listener: () => void): void;
 }
 
 type Chat = ReturnType<typeof createChat>;
@@ -206,7 +212,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         offer = undefined;
         state = { state: "pending" };
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
-            driver.identify(target, signal, sender).then(({ memberId, proof, format, discordId }) => {
+            driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
                 return exchange(memberId, "resume", { proof }, undefined, format, discordId);
             });
@@ -318,7 +324,7 @@ export function createDesktopMembership(driver: Driver) {
         function close() {
             if (owners.get(sender) !== owner) return;
             owners.delete(sender);
-            sender.removeListener("destroyed", close);
+            for (const event of pageEnds) sender.removeListener(event, close);
             owner.session?.stop("disconnected");
             controller.abort();
         }
@@ -330,7 +336,7 @@ export function createDesktopMembership(driver: Driver) {
             snowflake(accountId);
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
-            sender.once("destroyed", close);
+            for (const event of pageEnds) sender.once(event, close);
             const { origin, id, name, membership } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };

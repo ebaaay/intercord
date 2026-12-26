@@ -2,8 +2,8 @@
 // Vencord supplies the full types when it builds the plugin.
 declare module "electron" {
     export interface WebContents {
-        once(event: "destroyed", listener: () => void): this;
-        removeListener(event: "destroyed", listener: () => void): this;
+        once(event: "destroyed" | "did-navigate" | "render-process-gone", listener: () => void): this;
+        removeListener(event: "destroyed" | "did-navigate" | "render-process-gone", listener: () => void): this;
         isDestroyed(): boolean;
     }
     export class BrowserWindow {
@@ -14,7 +14,7 @@ declare module "electron" {
         title: string; message: string; detail: string; buttons: string[];
         defaultId: number; cancelId: number; noLink: boolean; signal: AbortSignal;
     }
-    export const clipboard: { writeText(text: string): void; };
+    export const clipboard: { readText(): string; writeText(text: string): void; clear(): void; };
     export const shell: { openExternal(url: string): Promise<void>; };
     export const dialog: {
         showMessageBox(options: MessageBoxOptions): Promise<{ response: number; }>;

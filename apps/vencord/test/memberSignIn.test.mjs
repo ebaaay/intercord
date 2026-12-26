@@ -7,6 +7,7 @@ import { createServer } from "node:https";
 import { json } from "node:stream/consumers";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { WebSocketServer } from "ws";
 
 import { ephemeralTls } from "../../../services/identity/test/ephemeralTls.mjs";
 import { publicNetwork, releaseDesktop } from "../fixtures/publicNetwork.mjs";
@@ -19,7 +20,7 @@ const random = () => randomBytes(32).toString("base64url");
 const discordId = "810000000000000001";
 let worlds = 0;
 
-async function serve(t, names, handler, redirect) {
+async function serve(t, names, handler, { redirect, upgrade } = {}) {
     const { ca, cert, key } = ephemeralTls(...names);
     const requests = [];
     const server = createServer({ cert, key }, async (req, res) => {
@@ -34,8 +35,9 @@ async function serve(t, names, handler, redirect) {
         res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(doc === undefined ? undefined : JSON.stringify(doc));
     });
-    server.on("upgrade", (req, socket) => {
+    server.on("upgrade", (req, socket, head) => {
         requests.push({ method: "UPGRADE", path: req.url, headers: req.headers });
+        if (upgrade) return upgrade(req, socket, head);
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
     });
     server.listen(0, "127.0.0.1");
@@ -77,7 +79,7 @@ async function world(t, options = {}) {
             sub: member, jti: random(), iat, exp: iat + 60_000, intent: "join"
         };
         return [200, { member_id: member, origin, community_id: id, proof: encodeProof("icp2", claims).proof }];
-    }, options.moveService);
+    }, { redirect: options.moveService });
 
     const host = await serve(t, options.hostNames?.(domain, login) ?? [domain], async ({ path, method, body, headers }, res) => {
         const custom = await options.host?.(path, res);
@@ -111,14 +113,14 @@ async function world(t, options = {}) {
             }];
         }
         assert.fail("Unexpected route " + path);
-    }, options.moveHost);
+    }, { redirect: options.moveHost, upgrade: options.upgrade });
 
     const hosts = { [login]: service, [domain]: host, ...options.hosts?.({ service, host, login, domain }) };
     const network = publicNetwork(t.mock, hosts);
     const desktop = await releaseDesktop(options.pin ? options.pin(issuer) : issuer, options.pair ?? (code => {
         const attempt = [...attempts.values()].find(entry => entry.code === code);
         attempt.approved = true;
-    }));
+    }), options.lab);
     const { native } = desktop;
     const event = { sender: new EventEmitter() }, visit = randomUUID();
     t.after(() => { event.sender.emit("destroyed"); });
@@ -131,9 +133,9 @@ async function world(t, options = {}) {
     }
     return {
         ...desktop, login, domain, issuer, origin, address, network, service, host, metadata, discovery, sessions, member, hosts, event, visit, settle,
-        observe: () => native.observe(event, visit, "101", address),
+        observe: () => native.observe(event, visit, options.accountId ?? discordId, address),
         async signIn() {
-            assert.equal((await native.observe(event, visit, "101", address)).state, "ready");
+            assert.equal((await native.observe(event, visit, options.accountId ?? discordId, address)).state, "ready");
             assert.deepEqual(await native.signIn(event, visit, origin, id), { state: "pending" });
             return settle();
         },
@@ -178,7 +180,9 @@ test("pairing shows the code natively, opens only the pinned page and keeps the 
     assert.ok(dialog.detail.includes(code) && dialog.detail.includes(issuer + "/pair"));
     // With several communities the page wants the code before Discord.
     assert.match(dialog.detail, /either before or after you sign in with Discord/);
-    assert.equal(dialog.buttons[dialog.cancelId], "Cancel");
+    // A page that shows one community while pairing another cannot change this.
+    assert.ok(dialog.detail.startsWith("Community operator: " + w.origin + "\n"));
+    assert.ok(dialog.buttons[dialog.cancelId] === "Cancel" && dialog.defaultId === dialog.cancelId);
     assert.ok(dialog.signal instanceof AbortSignal);
 });
 
@@ -226,14 +230,17 @@ test("on macOS a missing or destroyed window ends the attempt without a dialog",
 for (const [label, leave] of [
     ["leaving the community", w => w.native.close(w.event, w.visit)],
     ["cancelling", w => w.native.cancel(w.event, w.visit)],
-    ["closing the window", w => w.event.sender.emit("destroyed")]
+    ["closing the window", w => w.event.sender.emit("destroyed")],
+    ["reloading the page", w => w.event.sender.emit("did-navigate", {}, "https://discord.com/app", 200, "OK")],
+    ["a crashed page", w => w.event.sender.emit("render-process-gone", {}, { reason: "crashed" })]
 ]) {
     test(label + " closes an open pairing dialog and retires the attempt", async t => {
-        for (const name of ["darwin", "win32"]) {
+        // The answer can also be a click on "Copy" that arrives too late.
+        for (const [name, answer] of [["darwin"], ["darwin", 0], ["win32"], ["win32", 0]]) {
             platform(t, name);
             const w = await world(t);
             w.windows.set(w.event.sender, { isDestroyed: () => false });
-            w.hold();
+            w.hold(answer);
             assert.equal((await w.observe()).state, "ready");
             await w.native.signIn(w.event, w.visit, w.origin, id);
             while (!w.seen.dialogs.length) await delay(5);
@@ -247,6 +254,140 @@ for (const [label, leave] of [
         }
     });
 }
+
+test("the pairing code leaves the clipboard however pairing ends, but nothing else does", async t => {
+    let atPaste;
+    const done = await world(t);
+    await done.signIn();
+    assert.deepEqual([done.seen.copied.length, done.pasted()], [1, ""]);
+
+    const refused = await world(t, { service: path => path.endsWith("/redeem") ? [403, { state: "denied" }] : undefined });
+    assert.deepEqual(await refused.signIn(), { state: "failed" });
+    assert.deepEqual([refused.seen.copied.length, refused.pasted()], [1, ""]);
+
+    // Nobody approves, so the person leaves while the browser is open.
+    const left = await world(t, { pair() { atPaste = left.pasted(); } });
+    await left.observe();
+    await left.native.signIn(left.event, left.visit, left.origin, id);
+    while (!left.seen.opened.length) await delay(5);
+    assert.equal(atPaste, left.seen.copied[0], "the code stays until the person can paste it");
+    await left.native.close(left.event, left.visit);
+    while (left.pasted()) await delay(5);
+
+    const replaced = await world(t, { service(path) { if (path.endsWith("/redeem")) replaced.copy("something else"); } });
+    await replaced.signIn();
+    assert.equal(replaced.pasted(), "something else");
+});
+
+test("another Discord account in the browser needs a native confirmation before the operator learns it", async t => {
+    for (const accept of [true, false]) {
+        const w = await world(t, { accountId: "101" });
+        w.press(options => options.buttons[0].startsWith("Copy") || accept ? 0 : 1);
+        assert.deepEqual(await w.signIn(), accept ? { state: "inactive", memberId: w.member } : { state: "failed" });
+        const [, asked, ...more] = w.seen.dialogs;
+        assert.equal(more.length, 0);
+        for (const text of ["Signed in: Discord user ID " + discordId, "This app: Discord user ID 101", w.origin]) assert.ok(asked.detail.includes(text));
+        assert.equal(asked.defaultId, asked.cancelId);
+        assert.equal(w.host.requests.some(r => r.path.endsWith("/membership/resume")), accept);
+    }
+    const same = await world(t);
+    await same.signIn();
+    assert.equal(same.seen.dialogs.length, 1);
+
+    // Leaving while the question is open sends nothing, whatever is clicked.
+    const left = await world(t, { accountId: "101" });
+    left.press(() => {
+        if (left.seen.dialogs.length === 2) left.event.sender.emit("did-navigate");
+        return 0;
+    });
+    await left.observe();
+    await left.native.signIn(left.event, left.visit, left.origin, id);
+    while (left.seen.dialogs.length < 2) await delay(5);
+    await delay(50);
+    assert.ok(!left.host.requests.some(r => r.path.endsWith("/membership/resume")));
+});
+
+test("reloading the page ends an active session, moving inside Discord does not", async t => {
+    for (const event of ["did-navigate", "render-process-gone"]) {
+        const w = await world(t);
+        await w.signIn();
+        await w.join();
+        w.event.sender.emit("did-navigate-in-page", {}, "https://discord.com/channels/@me", true);
+        assert.equal((await w.native.status(w.event, w.visit)).state, "active");
+        const before = w.host.requests.length;
+        w.event.sender.emit(event);
+        assert.deepEqual(await w.native.status(w.event, w.visit), { state: "disconnected" });
+        await assert.rejects(w.native.community(w.event, w.address, w.visit));
+        assert.equal(w.host.requests.length, before);
+        for (const name of ["destroyed", "did-navigate", "render-process-gone"]) assert.equal(w.event.sender.listenerCount(name), 0);
+    }
+});
+
+test("one visit signs in once", async t => {
+    const w = await world(t);
+    await w.observe();
+    const again = () => w.native.signIn(w.event, w.visit, w.origin, id);
+    assert.deepEqual(await again(), { state: "pending" });
+    assert.deepEqual(await again(), { state: "failed" });
+    assert.equal((await w.settle()).state, "inactive");
+    assert.deepEqual(await again(), { state: "failed" });
+    assert.equal((await w.join()).state, "active");
+    assert.deepEqual(await again(), { state: "failed" });
+    assert.equal((await w.native.status(w.event, w.visit)).state, "active");
+    assert.deepEqual([w.service.requests.filter(r => r.path.endsWith("/attempts")).length, w.seen.dialogs.length], [1, 1]);
+});
+
+test("a guest-lab build has no member sign-in, even with a pinned service", async t => {
+    const lab = { ip: "192.0.2.42", ca: ephemeralTls("intercord.test").ca.toString() };
+    const w = await world(t, { lab });
+    assert.equal((await w.observe()).state, "unavailable");
+    assert.deepEqual(await w.native.signIn(w.event, w.visit, w.origin, id), { state: "failed" });
+    assert.deepEqual([w.service.requests, w.seen.dialogs], [[], []]);
+});
+
+test("a host that repeats the bearer in a reply cannot pass it to the page", async t => {
+    const w = await world(t, { host: path => path === base + "/channels" ? [200, {
+        channels: [{ id: "general", name: "general", category: "Text channels", topic: [...w.sessions][0], type: "text" }],
+        members: [{ id: w.member, name: "Member " + w.member.slice(2, 10), role: "Members", color: "#C0C5CE" }]
+    }] : undefined });
+    await w.signIn();
+    await w.join();
+    await assert.rejects(w.native.community(w.event, w.address, w.visit), error => !error.message.includes([...w.sessions][0]));
+});
+
+test("the member socket follows no redirect and drops a message over 1 KiB", async t => {
+    const target = await serve(t, ["elsewhere.unregisteredzone"], () => [200, {}]);
+    async function watch(upgrade) {
+        const w = await world(t, { upgrade, hosts: () => ({ "elsewhere.unregisteredzone": target }) });
+        await w.signIn();
+        await w.join();
+        const key = randomUUID();
+        t.after(() => w.native.unwatchDirectory(w.event, key));
+        void w.native.watchDirectory(w.event, key, w.visit, w.origin, id);
+        return w;
+    }
+    for (const status of [301, 302, 307, 308]) {
+        const w = await watch((_req, socket) => socket.end("HTTP/1.1 " + status +
+            " Moved\r\nLocation: https://elsewhere.unregisteredzone/v1\r\nConnection: close\r\n\r\n"));
+        while (!w.host.requests.some(r => r.method === "UPGRADE")) await delay(5);
+        await delay(50);
+        assert.ok(!w.network.lookups.includes("elsewhere.unregisteredzone"));
+    }
+    assert.equal(target.requests.length, 0);
+
+    for (const [size, expected] of [[1024, 1006], [1025, 1009]]) {
+        const sockets = new WebSocketServer({ noServer: true });
+        const closed = Promise.withResolvers();
+        await watch((req, socket, head) => sockets.handleUpgrade(req, socket, head, live => {
+            assert.equal(live.extensions, "");
+            live.on("close", closed.resolve);
+            live.send("x".repeat(size));
+        }));
+        // 1009 is the transport's own limit. At the limit the text still gets
+        // through and is dropped later because it is not a valid event.
+        assert.equal(await closed.promise, expected);
+    }
+});
 
 test("a build without a valid sign-in service has no sign-in, whatever the host says", async t => {
     for (const pin of [() => undefined, () => "", issuer => issuer.slice(8), issuer => issuer.replace("https", "http"),
@@ -521,7 +662,7 @@ test("an ordinary build treats the lab's names as public names and has no lab ro
     for (const addresses of [[], [["127.0.0.1"]]]) {
         const lab = { ca, port, addresses };
         const w = await world(t, { hosts: () => ({ "intercord.test": lab, "id.intercord.test": lab }) });
-        assert.deepEqual(await w.native.observe(w.event, w.visit, "101", "intercord.test/retro"), { state: "failed" });
+        assert.deepEqual(await w.native.observe(w.event, w.visit, discordId, "intercord.test/retro"), { state: "failed" });
         // A host cannot ask for the lab's sign-in service either.
         w.metadata.membership.issuer = "https://id.intercord.test";
         assert.equal((await w.observe()).state, "untrusted");

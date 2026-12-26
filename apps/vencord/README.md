@@ -37,8 +37,9 @@ The current owner can choose **Transfer ownership** only when the authenticated 
 A desktop build trusts one sign-in service, run by the Intercord project. Its address is the constant in [signInOrigin.ts](plugin/signInOrigin.ts), set before building. **The project has not chosen the address yet, so ordinary builds have no member sign-in and say so.** No setting, host, metadata or renderer can supply one, and an invalid value counts as none.
 
 1. The client looks up the domain you entered. The community's metadata must name the pinned service as `membership.issuer`. If it names another or none, the client stops before contacting any sign-in service.
-2. After you agree, a native dialog shows a one-time code. **Copy code and open browser** opens only the pinned service's `/pair` page. The page may ask for the code before or after you sign in with Discord.
-3. The client passes the signed proof to the community. Joining needs a separate confirmation.
+2. After you agree, a native dialog shows the community's operator and a one-time code. **Copy code and open browser** opens only the pinned service's `/pair` page. The page may ask for the code before or after you sign in with Discord.
+3. If the browser signed in with a different Discord account than the app, a second native dialog shows both user IDs and asks before the community learns anything.
+4. The client passes the signed proof to the community. Joining needs a separate confirmation.
 
 | Who | What they learn |
 | --- | --- |
@@ -47,9 +48,11 @@ A desktop build trusts one sign-in service, run by the Intercord project. Its ad
 
 Connections go to port 443 with ordinary public certificate checks. If any address for a name is private or reserved, the client refuses the name. It connects only to the addresses it checked, follows no redirects, sends no cookies and ignores proxy settings. Replies have a size limit and five seconds.
 
-After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. Everything about the session is kept in the memory of the native process only: the community's credential, the code, its verifier and the proof. After a restart you sign in again, but you do not join again.
+**Known limit:** on networks that offer only IPv6 with NAT64, hosts and sign-in services without an IPv6 address are refused, because the translated addresses can also stand for private ones.
 
-The separately staged lab build has its own loopback route and cannot use this one. An ordinary build has no lab route.
+After a restart the client still has your sidebar servers, joined-community bookmarks and local read state. The community's credential, the pairing verifier and the proof are kept only in the memory of the native process. The one-time code is also shown in the dialog and copied to the clipboard. When pairing ends, the client clears the clipboard if it still holds the code. A clipboard history or an app that quits during pairing can keep it, but the code works once and for two minutes at most. After a restart you sign in again, but you do not join again. Reloading Discord also ends the session on this device.
+
+The separately staged [membership lab](lab/labRoute.ts) has its own loopback route and cannot use this one. An ordinary build does not contain that route. The older guest lab is different: its branch for `intercord.test` in [native.ts](plugin/native.ts) is part of every build, but switched off. Only `tools/stage-lab.mjs` supplies the address and certificate it needs, and a build staged that way has no member sign-in.
 
 ### Vencord Web
 

@@ -11,7 +11,7 @@ import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
-import { pairInBrowser } from "./pairingBrowser";
+import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
 import { signInOrigin } from "./signInOrigin";
 import { record } from "./validation";
@@ -53,7 +53,7 @@ function connect(address: string): Connection {
 const chat = createChat(connect);
 // Decided once, when the module loads. A lab build never reaches the public
 // route, and an ordinary build does not contain the lab's route.
-const route = lab ? noMemberRoute : identityLab ? identityLab.route : createMemberRoute(signInOrigin, pairInBrowser);
+const route = lab ? noMemberRoute : identityLab ? identityLab.route : createMemberRoute(signInOrigin, pairingBrowser);
 const membership = createDesktopMembership({ anonymous: chat, connect, ...route });
 
 type Event = { sender: Sender; };

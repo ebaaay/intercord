@@ -18,6 +18,8 @@ import { createHostProxy, leaks } from "./hostProxy.mjs";
 
 const { origin, community_id: id } = scope;
 const domain = origin.slice(8), address = domain + "/retro", channel = "general";
+// The app and the browser use the same Discord account.
+const accounts = { alice: "810000000000000001", bob: "810000000000000002" };
 const cleanup = [];
 
 async function start() {
@@ -121,7 +123,7 @@ async function members({ network, traffic, services }) {
         network.hosts[login].port = port;
         const { native, seen } = await releaseDesktop(issuer, (code, url) =>
             approve({ peer, ca, port }, actor, code, url, codeFirst));
-        const person = await visitor(native, "101");
+        const person = await visitor(native, accounts[actor]);
         assert.deepEqual(person.observed, { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer });
         const status = await person.signIn();
         assert.deepEqual(seen.opened, [issuer + "/pair"]);

@@ -18,14 +18,15 @@ export interface MemberRoute {
     configured: (domain: string) => boolean;
     // Whether this host relies on the sign-in service this route uses.
     trusts: (origin: string, issuer: string | undefined) => boolean;
-    // `sender` is the window that asked, as Electron reported it.
-    identify: (target: { origin: string; id: string; }, signal: AbortSignal, sender: Sender) => Promise<Identity>;
+    // `sender` is the window that asked, as Electron reported it. `accountId` is
+    // the app's Discord account, as its page reported it.
+    identify: (target: { origin: string; id: string; }, signal: AbortSignal, by: { sender: Sender; accountId: string; }) => Promise<Identity>;
     request: (origin: string, request: MemberRequest) => Promise<unknown>;
     watch: (origin: string, path: string, credential: string, signal: AbortSignal,
         handlers: MemberLiveHandlers) => MemberLiveSocket;
 }
 
-type Pair = (issuer: string, code: string, signal: AbortSignal, sender: Sender) => Promise<void>;
+type PairingBrowser = Pick<typeof import("./pairingBrowser"), "openPairing" | "forgetCode" | "confirmAccount">;
 
 function unavailable(): never {
     throw new Error("No member route");
@@ -66,7 +67,7 @@ function pinned(value: unknown) {
     }
 }
 
-export function createMemberRoute(origin: string | undefined, pair: Pair): MemberRoute {
+export function createMemberRoute(origin: string | undefined, browser: PairingBrowser): MemberRoute {
     const issuer = pinned(origin);
     if (!issuer) return noMemberRoute;
     // The sign-in service must never double as a host. It would receive bearers.
@@ -75,9 +76,25 @@ export function createMemberRoute(origin: string | undefined, pair: Pair): Membe
         issuer,
         configured: () => true,
         trusts: (target, named) => named === issuer && target !== issuer,
-        async identify({ origin, id }, signal, sender) {
-            return identify({ origin: host(origin), id, issuer }, (path, body, signal) =>
-                publicRequest(issuer, { path, body, method: "POST", signal }), (code, signal) => pair(issuer, code, signal, sender), signal);
+        async identify({ origin, id }, signal, { sender, accountId }) {
+            const operator = host(origin);
+            let copied: string | undefined;
+            let person;
+            try {
+                person = await identify({ origin: operator, id, issuer }, (path, body, signal) =>
+                    publicRequest(issuer, { path, body, method: "POST", signal }), (code, signal) => {
+                    copied = code;
+                    return browser.openPairing({ issuer, operator, code }, signal, sender);
+                }, signal);
+            } finally {
+                // However it ended, the code is spent.
+                if (copied) await browser.forgetCode(copied).catch(() => {});
+            }
+            if (!person.discordId) throw new Error("Unknown account");
+            // The proof lasts a minute, so a later answer would not help.
+            await browser.confirmAccount({ operator, signedIn: person.discordId, current: accountId },
+                AbortSignal.any([signal, AbortSignal.timeout(60_000)]), sender);
+            return person;
         },
         request: async (target, options) => publicRequest(host(target), options),
         watch(target, path, credential, signal, handlers) {
