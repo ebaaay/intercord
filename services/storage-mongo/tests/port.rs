@@ -2637,10 +2637,24 @@ fn timeouts_survive_kick_and_rejoin() {
     assert_timed_out(&mut port, "direct", &thread, &attachment);
     port.reject(proof(&target, "direct-resume", None), "denied");
     port.reject(proof(&target, "direct-replay", Some(2)), "denied");
+    // Only the timeout may deny this transfer, so give the member a consent.
+    let consents = db.collection::<Document>("ownership_consents");
+    consents
+        .insert_one(doc! {"_id": member_key(&target), "generation": 3_i64, "revision": 0_i64})
+        .run()
+        .checked();
     port.reject(
         json!({"op":"transfer_ownership","session":hash("owner"),
             "target":&target,"target_generation":3,"revision":0}),
         "denied",
+    );
+    let kept = consents
+        .delete_one(doc! {"_id": member_key(&target)})
+        .run()
+        .checked();
+    assert_eq!(
+        kept.deleted_count, 1,
+        "a denied transfer must keep the consent"
     );
     assert_eq!(
         port.send(observe_timeouts("moderator"))["timeouts"],

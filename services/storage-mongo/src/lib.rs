@@ -504,8 +504,9 @@ impl<'a> Store<'a> {
             });
         }
 
-        // An active timeout for the target prevents a new transfer. Parse and check the authoritative row before consuming
-        // consent so a denied attempt cannot spend it.
+        // An active timeout for the target prevents a new transfer. Parse and
+        // check the authoritative row before consuming consent, so that a
+        // denied attempt cannot spend it.
         if active_timeout(&target_timeout, DateTime::now().timestamp_millis()) {
             return Ok(TransferOutcome::Denied);
         }
