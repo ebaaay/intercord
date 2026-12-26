@@ -1090,7 +1090,7 @@ fn timeouts_survive_kick_and_rejoin() {
 
     let roles = json!([
         {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
-         "permissions":(68_608_u64 | 1 << 20).to_string()},
+         "permissions":(68_608_u64 | 1 << 15 | 1 << 20).to_string()},
         {"id":"moderator","name":"Moderator","position":1,"color":null,"hoist":false,
          "permissions":(1_u64 << 40).to_string()},
         {"id":"kicker","name":"Kicker","position":2,"color":null,"hoist":false,"permissions":"2"},
