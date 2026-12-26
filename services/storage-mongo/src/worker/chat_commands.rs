@@ -1,4 +1,4 @@
-//! The text-channel commands. `chat.rs` holds the queries and writes.
+//! The text and announcement channel commands. `chat.rs` holds the queries and writes.
 use super::{
     access::{Access, Policy},
     attachment, chat, corrupt,
@@ -136,31 +136,18 @@ impl Policy for TextChannel {
         else {
             return Ok(Err(Failure::Denied));
         };
-        let (kind, action, required) = if self.write {
-            (
-                entry.kind == "text",
-                Action::Send,
-                roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES,
-            )
+        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
+        let allowed = if self.write {
+            roles::can_post(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
         } else {
-            (
-                !matches!(entry.kind.as_str(), "category" | "forum" | "voice"),
-                Action::History,
-                roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY,
-            )
+            let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
+            !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
+                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
+                    .map_err(|_| corrupt())?
+                    & required
+                    == required
         };
-        if !kind {
-            return Ok(Err(Failure::Denied));
-        }
-        let permissions = roles::permissions(
-            &config,
-            Some((&ctx.actor.member, ctx.actor.revision)),
-            Some(&owner),
-            &self.channel,
-            action,
-        )
-        .map_err(|_| corrupt())?;
-        if permissions & required != required {
+        if !allowed {
             return Ok(Err(Failure::Denied));
         }
         let slowmode_seconds = entry.slowmode_seconds;

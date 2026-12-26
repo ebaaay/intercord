@@ -9,7 +9,7 @@ use super::{
     access::{Access, Policy},
     attachment_objects::AttachmentObjects,
     config::AttachmentLimits,
-    denied, now,
+    denied, directory, now,
     ownership::TransferReceipt,
     schema::Collection,
     session::{establish, Admit, Grant, Grants},
@@ -107,7 +107,12 @@ pub(super) const fn public<C: PublicCommand>() -> Command {
 pub(super) const fn proof<C: ProofCommand>() -> Command {
     command::<C>(Access::Proof, |worker, store, body| {
         let request = parse::<C>(body)?.admit();
-        establish(store, &worker.grants, request)
+        let session = request.session();
+        let reply = establish(store, &worker.grants, request)?;
+        if let Some(grant) = worker.grants.lock().unwrap().get(&session.0) {
+            worker.directory_cache.lock().unwrap().bound(grant);
+        }
+        Ok(reply)
     })
 }
 
@@ -184,6 +189,7 @@ pub(super) struct Context<'a> {
     pub(super) attachment_limits: &'a AttachmentLimits,
     pub(super) attachment_objects: Option<&'a AttachmentObjects>,
     pub(super) completed_transfer: Option<&'a TransferReceipt>,
+    pub(super) directory_cache: &'a Mutex<directory::Cache>,
     /// What to do with the sessions once the transaction has committed.
     pub(super) after: After,
 }
@@ -195,6 +201,8 @@ pub(super) enum After {
     /// End the sessions of one exact generation. A newer one keeps its own.
     EndGeneration(String, i64),
     Transferred(TransferReceipt),
+    /// Remember what a directory read found.
+    KeepDirectory(directory::Cache),
 }
 
 pub(super) struct Worker<'a> {
@@ -204,6 +212,7 @@ pub(super) struct Worker<'a> {
     // Never persist sessions. A worker restart requires a fresh assertion.
     grants: Mutex<Grants>,
     completed_transfers: Mutex<HashMap<[u8; 32], TransferReceipt>>,
+    directory_cache: Mutex<directory::Cache>,
 }
 
 impl<'a> Worker<'a> {
@@ -218,6 +227,7 @@ impl<'a> Worker<'a> {
             attachment_objects,
             grants: Mutex::default(),
             completed_transfers: Mutex::default(),
+            directory_cache: Mutex::default(),
         }
     }
 }
@@ -278,6 +288,7 @@ impl Worker<'_> {
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
                 completed_transfer: completed.as_ref(),
+                directory_cache: &self.directory_cache,
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
@@ -317,6 +328,7 @@ impl Worker<'_> {
                 let mut transfers = self.completed_transfers.lock().unwrap();
                 transfers.insert(session.0, receipt);
             }
+            After::KeepDirectory(cache) => self.directory_cache.lock().unwrap().keep(cache),
         }
     }
 }
@@ -482,6 +494,7 @@ mod tests {
                 "auth",
                 "channels",
                 "consent_ownership",
+                "directory",
                 "leave",
                 "ownership"
             ]
