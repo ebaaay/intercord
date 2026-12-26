@@ -142,6 +142,48 @@ defmodule Intercord.Gateway.VoiceGrantTest do
     end
   end
 
+  test "never issues for an empty origin or community", %{config: config, lease: lease} do
+    for key <- [:origin, :community] do
+      assert VoiceGrant.issue(%{config | key => ""}, lease, 1_000) == {:error, :invalid}
+    end
+  end
+
+  test "rejects a signed payload with any second spelling", %{config: config, lease: lease} do
+    {public, private} = :crypto.generate_key(:eddsa, :ed25519)
+    {:ok, %{grant: grant}} = VoiceGrant.issue(config, lease, 1_000)
+    ["icvg2", payload, _] = String.split(grant, ".")
+    json = Base.url_decode64!(payload, padding: false)
+
+    sign = fn json ->
+      signed = "icvg2." <> Base.url_encode64(json, padding: false)
+      signature = :crypto.sign(:eddsa, :none, signed, [private, :ed25519])
+      signed <> "." <> Base.url_encode64(signature, padding: false)
+    end
+
+    assert {:ok, _} = VoiceGrant.verify(public, sign.(json), 1_001)
+    "{" <> rest = json
+    {seat, others} = json |> Jason.decode!() |> Map.pop!("seat")
+
+    for spelling <- [
+          # The last duplicate wins here. Another parser may take the first.
+          ~s({"seat":"publish",) <> rest,
+          "{ " <> rest,
+          json <> "\n",
+          String.replace(json, ~s("seat"), ~s("\\u0073eat")),
+          String.replace(json, "https://", "https:\\/\\/"),
+          String.trim_trailing(Jason.encode!(others), "}") <> ~s(,"seat":"#{seat}"})
+        ] do
+      assert spelling != json
+      assert map_size(Jason.decode!(spelling)) == 12
+      assert VoiceGrant.verify(public, sign.(spelling), 1_001) == {:error, :invalid}
+    end
+
+    for key <- ["origin", "community"] do
+      empty = json |> Jason.decode!() |> Map.put(key, "") |> Jason.encode!()
+      assert VoiceGrant.verify(public, sign.(empty), 1_001) == {:error, :invalid}
+    end
+  end
+
   test "rejects correctly signed claims that are not the exact format", %{
     config: config,
     lease: lease

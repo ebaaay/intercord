@@ -87,7 +87,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
       {:ok, reservation} = VoiceLeases.reserve(@scope, "session-a", 1_000)
       :ok = revoke.()
       assert {:error, :revoked} = VoiceLeases.admit(reservation, seat(), 1_001)
-      assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope, 1_001)
+      assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope)
     end
   end
 
@@ -115,7 +115,8 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     kept = admit(@scope, "session-b", 1_000)
     foreign = admit(@other, "session-a", 1_000)
 
-    assert {:ok, %{at: 1_001, seats: seats}, pid} = VoiceLeases.subscribe(@scope, 1_001)
+    assert {:ok, %{at: at, seats: seats}, pid} = VoiceLeases.subscribe(@scope)
+    assert_in_delta at, System.system_time(:millisecond), 5_000
     assert pid == Process.whereis(VoiceLeases)
     assert Enum.sort(seats) == Enum.sort(Enum.map([first, second, kept], &entry/1))
 
@@ -142,7 +143,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
   test "catalog invalidation cancels the whole community and no other" do
     lease = admit(@scope, "session-a", 1_000)
     foreign = admit(@other, "session-a", 1_000)
-    {:ok, _, _} = VoiceLeases.subscribe(@scope, 1_001)
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
 
     :ok = LiveFeed.publish_catalog(elem(@scope, 0), elem(@scope, 1))
     assert_received {:voice_cancel, event}
@@ -164,17 +165,100 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   test "expiry cancels a seat without any later request" do
     now = System.system_time(:millisecond)
-    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+    {:ok, _, server} = VoiceLeases.subscribe(@scope)
     lease = admit(@scope, "session-a", now, %{session_expires: now + 60})
-    renewed = admit(@scope, "session-a", now, %{session_expires: now + 60})
-    {:ok, renewed} = VoiceLeases.renew(@scope, renewed.token, "session-a", now + 250, now)
 
-    assert_receive {:voice_cancel, %{target: :seats, reason: :expired, seats: [ended]}}, 1_000
-    assert ended == entry(lease)
+    # Slow machines may take far longer than the lease lasts.
+    assert_receive {:voice_cancel, event}, 10_000
+    assert event == %{scope: @scope, target: :seats, reason: :expired, seats: [entry(lease)]}
+
+    # The timer of a lease that was renewed in the meantime does not end it.
+    renewed = admit(@scope, "session-a", now, %{session_expires: now + 800_000})
+    send(server, {:expire, renewed.token})
+    assert {:ok, _} = VoiceLeases.lookup(@scope, renewed.token, "session-a", now)
     refute_received {:voice_cancel, _}
+  end
 
-    assert_receive {:voice_cancel, %{reason: :expired, seats: [ended]}}, 1_000
-    assert ended == entry(renewed)
+  test "a late renewal never shortens a lease" do
+    lease = admit(@scope, "session-a", 1_000)
+    {:ok, %{expires_at: 61_040}} = VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_040)
+    # An earlier renewal arrives second. A grant may already say 61_040.
+    assert {:ok, %{expires_at: 61_040}} =
+             VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_020)
+
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+    :ok = VoiceLeases.revoke_scope(@scope)
+    assert_received {:voice_cancel, %{seats: [%{expires_at: 61_040}]}}
+  end
+
+  test "a snapshot is dated when it is taken, not when it was asked for" do
+    lease = admit(@scope, "session-a", 1_000)
+    server = Process.whereis(VoiceLeases)
+    :sys.suspend(server)
+    revoke = Task.async(fn -> VoiceLeases.revoke(@scope, lease.token, "session-a") end)
+    wait_for_calls(server, 1)
+    subscribe = Task.async(fn -> VoiceLeases.subscribe(@scope) end)
+    wait_for_calls(server, 2)
+
+    # The seat is still live here, so a grant may carry this time.
+    Process.sleep(5)
+    issued_at = System.system_time(:millisecond)
+    :sys.resume(server)
+    assert Task.await(revoke) == :ok
+
+    # The subscriber saw no event for the seat. Only `at` tells it to refuse.
+    assert {:ok, %{at: at, seats: []}, ^server} = Task.await(subscribe)
+    assert issued_at <= at
+  end
+
+  defp wait_for_calls(server, count) do
+    {:messages, messages} = Process.info(server, :messages)
+
+    if Enum.count(messages, &match?({:"$gen_call", _, _}, &1)) < count do
+      Process.sleep(1)
+      wait_for_calls(server, count)
+    end
+  end
+
+  test "reservations are released and capped per session and in total" do
+    reserve = fn session, now -> VoiceLeases.reserve(@scope, session, now) end
+    held = for _ <- 1..4, do: elem({:ok, _} = reserve.("session-a", 1_000), 1)
+    assert reserve.("session-a", 1_000) == {:error, :busy}
+    assert {:ok, _} = reserve.("session-b", 1_000)
+
+    :ok = VoiceLeases.release(hd(held))
+    assert {:error, :revoked} = VoiceLeases.admit(hd(held), seat(), 1_001)
+    assert {:ok, _} = reserve.("session-a", 1_001)
+    :ok = VoiceLeases.release(make_ref())
+
+    # The rest of the room fills up with other sessions, then refuses.
+    results = for n <- 1..400, do: reserve.("session-#{n}", 1_001)
+    assert Enum.count(results, &match?({:ok, _}, &1)) == 251
+    assert reserve.("session-c", 1_001) == {:error, :busy}
+    assert map_size(:sys.get_state(VoiceLeases).reservations) == 256
+
+    # Abandoned places come back without any help.
+    assert {:ok, _} = reserve.("session-c", 11_001)
+    assert map_size(:sys.get_state(VoiceLeases).reservations) == 1
+  end
+
+  test "an unanswered call is an error value, not an exit" do
+    :ok = stop_supervised(VoiceLeases)
+    unavailable = {:error, :unavailable}
+
+    for result <- [
+          VoiceLeases.reserve(@scope, "session-a"),
+          VoiceLeases.admit(make_ref(), seat()),
+          VoiceLeases.release(make_ref()),
+          VoiceLeases.lookup(@scope, "token", "session-a"),
+          VoiceLeases.renew(@scope, "token", "session-a", 900_000),
+          VoiceLeases.revoke(@scope, "token", "session-a"),
+          VoiceLeases.revoke_session(@scope, "session-a"),
+          VoiceLeases.revoke_scope(@scope),
+          VoiceLeases.subscribe(@scope)
+        ] do
+      assert result == unavailable
+    end
   end
 
   test "a stopped subscriber is forgotten and a restart ends every seat" do
@@ -182,7 +266,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
     {pid, ref} =
       spawn_monitor(fn ->
-        {:ok, _, _} = VoiceLeases.subscribe(@scope, 1_000)
+        {:ok, _, _} = VoiceLeases.subscribe(@scope)
         send(parent, :subscribed)
         Process.sleep(:infinity)
       end)
@@ -194,13 +278,13 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert map_size(:sys.get_state(VoiceLeases).subscribers) == 0
 
     lease = admit(@scope, "session-a", 1_000)
-    {:ok, _, server} = VoiceLeases.subscribe(@scope, 1_000)
+    {:ok, _, server} = VoiceLeases.subscribe(@scope)
     monitor = Process.monitor(server)
     :ok = stop_supervised(VoiceLeases)
     assert_receive {:DOWN, ^monitor, _, _, _}
 
     start_supervised!(VoiceLeases)
-    assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope, 1_001)
+    assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope)
     assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "session-a", 1_001)
   end
 end

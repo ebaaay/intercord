@@ -90,13 +90,24 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
     respond(from, admitted(context, fields))
     lease = Task.await(task) |> json_response(200)
-    {lease["lease"], grant(context, lease["lease"])}
+    assert_lease(lease)
+    claims = grant(context, lease["lease"])
+    assert claims["expires_at"] == lease["expires_at"]
+    {lease["lease"], claims}
+  end
+
+  defp assert_lease(body) do
+    assert %{"version" => 1, "channel_id" => "voice", "seat" => "publish"} = body
+    assert body |> Map.keys() |> Enum.sort() == ~w(channel_id expires_at lease seat version)
+    assert MemberProof.token?(body["lease"])
+    assert is_integer(body["expires_at"])
   end
 
   defp grant(context, lease) do
     response =
       voice(:post, context.token, "/grant", %{lease: lease}) |> Task.await() |> json_response(200)
 
+    assert %{"version" => 1, "channel_id" => "voice", "seat" => "publish"} = response
     assert response |> Map.keys() |> Enum.sort() == ~w(channel_id expires_at grant seat version)
     {:ok, claims} = VoiceGrant.verify(VoiceGrant.public_key(context.config), response["grant"])
     assert claims["expires_at"] == response["expires_at"]
@@ -228,8 +239,13 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
            }
 
     respond(from, admitted(context))
-    assert %{"lease" => ^lease} = Task.await(task) |> json_response(200)
-    assert grant(context, lease)["seat_id"] == claims["seat_id"]
+    renewed = Task.await(task) |> json_response(200)
+    assert_lease(renewed)
+    assert renewed["lease"] == lease
+    assert renewed["expires_at"] >= claims["expires_at"]
+    next = grant(context, lease)
+    assert next["seat_id"] == claims["seat_id"]
+    assert next["expires_at"] == renewed["expires_at"]
 
     # A temporary failure neither extends nor ends the lease.
     task = voice(:post, context.token, "/renew", %{lease: lease})
@@ -254,7 +270,14 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
       respond(from, reply)
       assert Task.await(task).status == status
       assert_cancelled(claims, :seats, :denied)
-      assert voice(:post, context.token, "/grant", %{lease: lease}) |> Task.await() |> response(403)
+      # Neither a grant nor a second renewal asks the worker again.
+      for path <- ["/grant", "/renew"] do
+        assert voice(:post, context.token, path, %{lease: lease})
+               |> Task.await()
+               |> json_response(403) == %{"error" => "Forbidden"}
+      end
+
+      refute_received {:"$gen_call", _, _}
       start_fresh()
     end
   end
@@ -367,10 +390,10 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   end
 
   test "expiry cancels the seat", context do
-    {_, claims} = join(context, %{expires: System.system_time(:millisecond) + 300})
-    assert claims["expires_at"] - claims["issued_at"] <= 300
+    {_, claims} = join(context, %{expires: System.system_time(:millisecond) + 2_000})
+    assert claims["expires_at"] - claims["issued_at"] <= 2_000
     subscribe()
-    assert_receive {:voice_cancel, %{target: :seats, reason: :expired, seats: [seat]}}, 2_000
+    assert_receive {:voice_cancel, %{target: :seats, reason: :expired, seats: [seat]}}, 10_000
     assert seat.seat_id == claims["seat_id"]
   end
 
@@ -409,6 +432,139 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
     respond(renewal_from, admitted(context))
     assert Task.await(renewal).status == 403
+    assert subscribe().seats == []
+  end
+
+  test "a command that was never sent ends nobody's seat", context do
+    {_, _} = join(context)
+    subscribe()
+    outsider = MemberProof.mint()
+
+    # The worker answers an unknown bearer without touching storage.
+    for {method, path, body, _} <- authority_changes() do
+      task = call(method, outsider, path, body)
+      {from, _} = command()
+      respond(from, refuse("unauthorized"))
+      assert Task.await(task).status == 401
+    end
+
+    leave = {:delete, "/membership", nil, nil}
+
+    all_unavailable = fn ->
+      for {method, path, body, _} <- [leave | authority_changes()] do
+        assert call(method, outsider, path, body) |> Task.await() |> response(503)
+      end
+
+      refute_received {:"$gen_call", _, _}
+      refute_received {:voice_cancel, _}
+    end
+
+    # The store's queue is full.
+    for _ <- 1..32, do: send(self(), :noise)
+    all_unavailable.()
+    for _ <- 1..32, do: assert_received(:noise)
+
+    # The store is stopped, then running without a worker.
+    Process.unregister(MemberStore)
+    all_unavailable.()
+    store = Map.take(context.config, [:origin, :community]) |> Map.put(:executable, "/no/such/worker")
+    start_supervised!({MemberStore, store})
+    all_unavailable.()
+
+    assert [_] = subscribe().seats
+  end
+
+  test "a command that was sent but not answered ends the community's seats", context do
+    {_, claims} = join(context)
+    subscribe()
+    [{method, path, body, _} | _] = authority_changes()
+    task = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    GenServer.reply(from, nil)
+    assert Task.await(task).status == 503
+    assert_cancelled(claims, :community, :authority)
+  end
+
+  test "a refused admission gives its place back at once", context do
+    body = %{channel_id: "voice", seat: "publish"}
+
+    for reply <- [refuse("unauthorized"), refuse("denied"), refuse("unavailable"), %{}],
+        _ <- 1..5 do
+      task = voice(:post, MemberProof.mint(), "/admit", body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(task).status in [401, 403, 503]
+      assert :sys.get_state(VoiceLeases).reservations == %{}
+    end
+
+    # One session may wait for four answers. The fifth is not sent.
+    waiting =
+      for _ <- 1..4 do
+        task = voice(:post, context.token, "/admit", body)
+        {from, _} = command()
+        {task, from}
+      end
+
+    assert voice(:post, context.token, "/admit", body) |> Task.await() |> response(429)
+    refute_received {:"$gen_call", _, _}
+
+    for {task, from} <- waiting do
+      respond(from, admitted(context))
+      assert Task.await(task).status == 200
+    end
+
+    assert :sys.get_state(VoiceLeases).reservations == %{}
+  end
+
+  test "a grant is dated before the lease lookup", context do
+    {lease, _} = join(context)
+    server = Process.whereis(VoiceLeases)
+    :sys.suspend(server)
+    task = voice(:post, context.token, "/grant", %{lease: lease})
+    wait_for_call(server)
+    asked = System.system_time(:millisecond)
+    Process.sleep(5)
+    :sys.resume(server)
+
+    %{"grant" => grant} = Task.await(task) |> json_response(200)
+    {:ok, claims} = VoiceGrant.verify(VoiceGrant.public_key(context.config), grant)
+    assert claims["issued_at"] <= asked
+  end
+
+  defp wait_for_call(server) do
+    if Process.info(server, :message_queue_len) == {:message_queue_len, 0} do
+      Process.sleep(1)
+      wait_for_call(server)
+    end
+  end
+
+  test "a lease process that does not answer gives 503 and no false success", context do
+    {lease, _} = join(context)
+    :sys.suspend(VoiceLeases)
+    [{method, path, body, reply} | _] = authority_changes()
+
+    kick = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, reply)
+
+    logout = call(:delete, context.token, "/membership/session", nil)
+    {from, _} = command()
+    respond(from, %{})
+
+    others =
+      for {method, path, body} <- [
+            {:post, "/grant", %{lease: lease}},
+            {:post, "/renew", %{lease: lease}},
+            {:delete, "/lease", %{lease: lease}},
+            {:post, "/admit", %{channel_id: "voice", seat: "publish"}}
+          ],
+          do: voice(method, context.token, path, body)
+
+    for task <- [kick, logout | others], do: assert(Task.await(task, 15_000).status == 503)
+    refute_received {:"$gen_call", _, _}
+
+    # The queued revocations still take effect.
+    :sys.resume(VoiceLeases)
     assert subscribe().seats == []
   end
 

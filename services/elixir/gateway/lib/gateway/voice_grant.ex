@@ -13,6 +13,9 @@ defmodule Intercord.Gateway.VoiceGrant do
   share a session, but nobody without the admission key can match it to a
   bearer or its digest, and the gateway accepts it nowhere. An SFU opens at
   most one transport per `seat_id` and cancels by the same ID.
+
+  The signature covers the ASCII bytes `icvg2.<payload>`, where the payload is
+  unpadded base64url of one JSON object with sorted keys and no whitespace.
   """
 
   alias Intercord.Gateway.MemberProof
@@ -30,6 +33,10 @@ defmodule Intercord.Gateway.VoiceGrant do
     public
   end
 
+  @doc """
+  `now` becomes `issued_at`. Read the clock before looking the lease up, so a
+  grant for a seat that has since ended is never dated after its cancellation.
+  """
   def issue(config, lease, now \\ System.system_time(:millisecond)) do
     with true <- valid_config?(config),
          true <- valid_lease?(lease),
@@ -59,7 +66,10 @@ defmodule Intercord.Gateway.VoiceGrant do
            :crypto.verify(:eddsa, :none, @prefix <> payload, signature, [public, :ed25519]),
          {:ok, json} <- decode(payload),
          {:ok, fields} <- Jason.decode(json),
-         true <- valid_fields?(fields, now) do
+         true <- valid_fields?(fields, now),
+         # One spelling only. Duplicate keys, whitespace and escapes would let
+         # another JSON parser read different claims.
+         true <- Jason.encode!(fields) == json do
       {:ok, fields}
     else
       _ -> {:error, :invalid}
@@ -99,7 +109,7 @@ defmodule Intercord.Gateway.VoiceGrant do
   end
 
   defp valid_config?(config) do
-    is_map(config) and is_binary(config.origin) and is_binary(config.community) and
+    is_map(config) and valid_name?(config.origin) and valid_name?(config.community) and
       is_binary(config.key) and byte_size(config.key) == 32
   end
 
@@ -113,7 +123,7 @@ defmodule Intercord.Gateway.VoiceGrant do
 
   defp valid_fields?(fields, now) when is_map(fields) and map_size(fields) == 12 do
     fields["version"] === @version and fields["audience"] == "intercord-sfu" and
-      is_binary(fields["origin"]) and is_binary(fields["community"]) and
+      valid_name?(fields["origin"]) and valid_name?(fields["community"]) and
       MemberProof.member?(fields["member"]) and valid_generation?(fields["generation"]) and
       MemberProof.token?(fields["session"]) and valid_seat_id?(fields["seat_id"]) and
       valid_channel?(fields["channel_id"]) and
@@ -124,6 +134,8 @@ defmodule Intercord.Gateway.VoiceGrant do
   end
 
   defp valid_fields?(_, _), do: false
+
+  defp valid_name?(value), do: is_binary(value) and value != ""
 
   defp valid_generation?(value), do: is_integer(value) and value in 1..@max_generation
 
