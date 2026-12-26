@@ -1,6 +1,7 @@
 name: Plugin types
 
-# Checks the plugin against the Vencord commit pinned in tools/plugin-types/check.mjs.
+# Checks the plugin against the Vencord commit pinned in tools/plugin-types/vencord.mjs,
+# and builds a test client with it.
 # Nothing is cached, so a pull request cannot leave files behind for a later run.
 on:
   workflow_dispatch:

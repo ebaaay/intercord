@@ -1,14 +1,15 @@
-// Needs one earlier `npm run typecheck:plugin`, like the tests beside it, and a committed plugin.
+// Downloads Vencord for each build and needs a committed plugin.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { signInOrigin } from "../../apps/vencord/plugin/signInOrigin.ts";
+import { checkedSums, files, newFolder } from "./checks.mjs";
 
 const script = fileURLToPath(new URL("build.mjs", import.meta.url));
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -43,6 +44,7 @@ test("a test build has the address once and the repository stays as it was", t =
     const text = readFileSync(join(out, name), "utf8");
     assert.equal(createHash("sha256").update(text).digest("hex"), digest);
     assert.ok(!/id\.intercord\.test|isolated-compose/.test(text), name);
+    if (name.endsWith(".js")) assert.match(text, /^\/\/ Updater Disabled: true$/m);
     named += text.split(origin).length - 1;
   }
   assert.equal(named, 1);
@@ -52,15 +54,46 @@ test("a test build has the address once and the repository stays as it was", t =
   assert.deepEqual(JSON.parse(readFileSync(join(again, "build.json"), "utf8")).sha256, sha256);
 });
 
-test("a wrong address, a used folder or one in the repository is refused before anything is built", t => {
+test("a build that is not what it should be is not written", () => {
+  const text = "// Vencord\n// Updater Disabled: true\n";
+  const plain = new Map(files.map(name => [name, text]));
+  const pinned = new Map(plain).set(files[0], text + JSON.stringify(origin));
+  assert.deepEqual(Object.keys(checkedSums(origin, { ordinary: plain, test: pinned })), files);
+  const changed = (map, name, value) => new Map(map).set(name, value);
+  for (const [builds, expected] of [
+    [{ ordinary: pinned, test: pinned }, /ordinary build names/],
+    [{ ordinary: plain, test: plain }, /exactly once/],
+    [{ ordinary: plain, test: changed(pinned, files[0], pinned.get(files[0]).repeat(2)) }, /exactly once/],
+    ...files.slice(1).map(name => [{ ordinary: plain, test: changed(pinned, name, text + "more") }, /differs from an ordinary build/]),
+    [{ ordinary: changed(plain, files[1], "x"), test: changed(pinned, files[1], "x") }, /updater/],
+    [{ ordinary: plain, test: changed(pinned, files[0], JSON.stringify(origin)) }, /updater/]
+  ]) assert.throws(() => checkedSums(origin, builds), expected);
+});
+
+test("only a new folder outside the repository is accepted, whatever it is called", t => {
+  const { folder, out } = setup(t);
+  assert.ok(newFolder(out, repository).endsWith("client"));
+  assert.throws(() => newFolder("client", repository), /absolute path/);
+  mkdirSync(join(folder, "used"));
+  assert.throws(() => newFolder(join(folder, "used"), repository), /Nothing is overwritten/);
+  // A link, a name that only looks like the parent folder, and a share of this computer.
+  symlinkSync(repository, join(folder, "link"), "junction");
+  for (const path of [join(folder, "link", "client"), join(repository, "..client"), join(repository, "apps/vencord/client")]) {
+    assert.throws(() => newFolder(path, repository), /outside the repository/, path);
+  }
+  if (process.platform === "win32") {
+    const share = "\\\\localhost\\" + repository.replace(":", "$") + "client";
+    assert.throws(() => newFolder(share, repository), /local drive|outside the repository|ENOENT|EPERM|UNKNOWN/);
+  }
+});
+
+test("a wrong address or wrong arguments are refused before anything is built", t => {
   const { run, folder, out } = setup(t);
   for (const address of ["http://sign-in.unregisteredzone", origin + "/", origin + "/pair", origin + ":443", "https://127.0.0.1", "sign-in.unregisteredzone"]) {
     const { status, stderr } = run(address, out);
     assert.ok(status !== 0 && /canonical HTTPS origin|Invalid domain|Expected a DNS domain/.test(stderr), address + stderr);
   }
-  mkdirSync(join(folder, "used"));
-  assert.match(run(origin, join(folder, "used")).stderr, /Nothing is overwritten/);
-  assert.match(run(origin, join(repository, "apps/vencord/client")).stderr, /outside the repository/);
+  assert.match(run(origin, join(repository, "client")).stderr, /outside the repository/);
   for (const args of [[], [origin], [origin, out, "more"]]) assert.match(run(...args).stderr, /Usage/);
-  assert.deepEqual(readdirSync(folder), ["used"]);
+  assert.deepEqual(readdirSync(folder), []);
 });
