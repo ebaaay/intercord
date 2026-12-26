@@ -5,42 +5,44 @@ defmodule Intercord.Gateway.Member.Moderation do
 
   alias Intercord.Gateway.{MemberGateway, MemberStore}
   alias Intercord.Gateway.Member.Fields
-  import MemberGateway, only: [authority_changed: 2, bearer: 1, body: 1]
+  import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
 
   @impl true
-  def dispatch(conn, config, "POST", {:community, "/moderation/timeouts"}) do
+  def dispatch(conn, _, "POST", {:community, "/moderation/timeouts"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- timeout_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_timeout_result?(response, command) do
-      authority_changed(config, %{
-        member_id: response["member"],
-        target_generation: response["generation"],
-        until: response["until"],
-        revision: response["revision"],
-        retry: response["retry"]
-      })
+      {:ok,
+       %{
+         member_id: response["member"],
+         target_generation: response["generation"],
+         until: response["until"],
+         revision: response["revision"],
+         retry: response["retry"]
+       }}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
     end
   end
 
-  def dispatch(conn, config, "POST", {:community, "/moderation/kicks"}) do
+  def dispatch(conn, _, "POST", {:community, "/moderation/kicks"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
          {:ok, command} <- kick_command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_kick_result?(response, command) do
-      authority_changed(config, %{
-        member_id: response["member"],
-        target_generation: response["generation"],
-        revision: response["revision"],
-        retry: response["retry"]
-      })
+      {:ok,
+       %{
+         member_id: response["member"],
+         target_generation: response["generation"],
+         revision: response["revision"],
+         retry: response["retry"]
+       }}
     else
       {:error, _} = error -> error
       _ -> {:error, 503}
