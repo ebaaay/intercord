@@ -1401,6 +1401,39 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "owner channel replacement accepts emoji newer than the OTP Unicode tables" do
+    token = random()
+
+    forum = %{
+      guidelines: "Be kind \u{1FAE0}",
+      tags: [%{id: "new", name: "\u{1F972} \u{1FAE9}", required: false, restricted: false}]
+    }
+
+    channel = %{
+      id: "help",
+      name: "help",
+      type: "forum",
+      parentId: nil,
+      position: 0,
+      topic: nil,
+      slowmode: 0,
+      forum: forum
+    }
+
+    task =
+      Task.async(fn ->
+        put(
+          auth(token),
+          @community <> "/channels",
+          Jason.encode!(%{revision: 0, channels: [channel]})
+        )
+      end)
+
+    {from, %{"op" => "replace_channels"}} = command()
+    respond(from, %{revision: 1})
+    assert json_response(Task.await(task), 200) == %{"revision" => 1}
+  end
+
   test "forum mutations publish catalog invalidation only after validated worker responses" do
     member = "m_" <> random()
     token = random()
