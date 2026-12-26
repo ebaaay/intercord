@@ -62,7 +62,8 @@ MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 # It only makes outgoing connections, so it never binds or listens.
-SystemCallFilter=~@privileged @resources bind listen accept accept4
+# io_uring, part of @aio, would do all of that without the calls checked here.
+SystemCallFilter=~@privileged @resources @aio bind listen accept accept4
 SystemCallErrorNumber=EPERM
 UMask=0777
 InaccessiblePaths=-/etc/intercord -/etc/ssh -/run/dbus -/var/lib -/var/log
