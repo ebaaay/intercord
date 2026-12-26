@@ -108,6 +108,10 @@ impl Fixture {
     }
 
     pub fn start(&mut self) {
+        self.start_with(&[]);
+    }
+
+    pub fn start_with(&mut self, extra: &[&str]) {
         assert!(self.server.is_none());
         let bin =
             PathBuf::from(env::var_os("INTERCORD_TEST_MONGOD").expect("pinned mongod required"));
@@ -136,6 +140,7 @@ impl Fixture {
                 "--unixSocketPrefix",
             ])
             .arg(&self.dir)
+            .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
