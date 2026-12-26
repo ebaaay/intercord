@@ -209,6 +209,12 @@
     overflow-wrap: anywhere;
 }
 
+/* Focus rests here only while a view loads. Neither is a control. */
+.ic-loading:focus,
+[data-ic-slot="page"]:focus {
+    outline: none;
+}
+
 .ic-loading {
     flex: 1;
     flex-direction: column;
