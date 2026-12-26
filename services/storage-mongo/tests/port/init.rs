@@ -29,7 +29,7 @@ const SEEDED: [&str; 4] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 20] = [
+const EXPECTED: [(&str, &[&str]); 21] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -61,6 +61,7 @@ const EXPECTED: [(&str, &[&str]); 20] = [
     ("ownership_consents", &[]),
     ("policies", &[]),
     ("proofs", &["expires_1 expiry"]),
+    ("read_states", &[]),
     ("role_config", &[]),
 ];
 
