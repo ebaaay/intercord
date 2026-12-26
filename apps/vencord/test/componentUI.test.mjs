@@ -231,7 +231,7 @@ test("a slow older thread read cannot replace a newer one", async () => {
 
 test("recorded ownership consent only hides the action for its own revision", async () => {
     const { ui, room, session } = setup();
-    const { Composer } = ui.load("Community.tsx", "Composer");
+    const { Composer } = ui.load("Composer.tsx", "Composer");
     session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
     const text = { id: "general", name: "general", type: "text", canSend: true };
     const show = revision => ui.render(Composer, {
