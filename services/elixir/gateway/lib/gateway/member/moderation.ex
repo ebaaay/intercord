@@ -8,18 +8,6 @@ defmodule Intercord.Gateway.Member.Moderation do
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
-  @max_reason 512
-
-  # The same rule as `moderation.rs` in services/storage. Both are tested with
-  # services/storage/fixtures/moderation-reasons.json.
-  @breaks_text ~r/[\p{Cc}\x{061C}\x{200E}\x{200F}\x{2028}-\x{202E}\x{2066}-\x{2069}]/u
-  @visible Regex.compile!(
-             "[^\\x{20}\\x{A0}\\x{AD}\\x{34F}\\x{115F}\\x{1160}\\x{1680}\\x{17B4}\\x{17B5}" <>
-               "\\x{180B}-\\x{180F}\\x{2000}-\\x{200D}\\x{202F}\\x{205F}-\\x{206F}\\x{2800}" <>
-               "\\x{3000}\\x{3164}\\x{FE00}-\\x{FE0F}\\x{FEFF}\\x{FFA0}\\x{E0000}-\\x{E0FFF}]",
-             "u"
-           )
-
   @impl true
   def dispatch(conn, _, "POST", {:community, "/moderation/timeouts"}) do
     with {:ok, session} <- bearer(conn),
@@ -118,7 +106,7 @@ defmodule Intercord.Gateway.Member.Moderation do
 
   # What every action on a member names. The reason may be left out.
   defp member_command(op, %{"reason" => reason} = fields, session) do
-    with true <- valid_reason?(reason),
+    with true <- Fields.valid_reason?(reason),
          {:ok, command} <- member_command(op, Map.delete(fields, "reason"), session) do
       {:ok, Map.put(command, :reason, reason)}
     else
@@ -148,13 +136,6 @@ defmodule Intercord.Gateway.Member.Moderation do
   end
 
   defp member_command(_, _, _), do: {:error, 422}
-
-  # One line of 1 to 512 characters, with something to see in it.
-  defp valid_reason?(reason) do
-    is_binary(reason) and String.valid?(reason) and byte_size(reason) <= 4 * @max_reason and
-      length(String.to_charlist(reason)) <= @max_reason and
-      not Regex.match?(@breaks_text, reason) and Regex.match?(@visible, reason)
-  end
 
   defp valid_timeout_result?(
          %{

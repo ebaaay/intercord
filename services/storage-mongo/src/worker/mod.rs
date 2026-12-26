@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod bans;
 mod catalog;
 mod chat;
 mod chat_commands;
@@ -52,6 +53,7 @@ const MAX_MEMBERS: u64 = 256;
 #[serde(rename_all = "snake_case")]
 enum Failure {
     Denied,
+    Banned,
     NotFound,
     Unauthorized,
     Conflict,
@@ -81,6 +83,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Banned => Self::Banned,
             StoreError::Conflict => Self::Conflict,
             StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
@@ -124,6 +127,7 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    bans::FEATURE,
     catalog::FEATURE,
     chat_commands::FEATURE,
     departure::FEATURE,

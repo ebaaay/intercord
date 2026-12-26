@@ -41,6 +41,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
     Directory,
     Fields,
     Forum,
@@ -72,7 +73,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Errors that mean nothing changed. `:not_sent` never reached the worker. The
   # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :banned, :bad_request, :not_sent]
 
   @impl true
   def init(opts), do: opts
@@ -116,6 +117,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -143,6 +149,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels" | _] -> {:ok, Directory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}

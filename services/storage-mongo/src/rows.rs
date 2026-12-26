@@ -60,6 +60,8 @@ pub(super) struct TimeoutReceipt {
 pub(super) enum ActionEvent {
     Kicked,
     TimeoutRemoved,
+    Banned,
+    Unbanned,
 }
 
 impl ActionEvent {
@@ -67,6 +69,8 @@ impl ActionEvent {
         match self {
             Self::Kicked => "member_kicked",
             Self::TimeoutRemoved => "timeout_removed",
+            Self::Banned => "member_banned",
+            Self::Unbanned => "member_unbanned",
         }
     }
 }
@@ -78,8 +82,8 @@ pub(super) struct ActionReceipt {
     pub actor_generation: i64,
     pub target: String,
     pub target_generation: i64,
-    /// The target's next generation for a kick, the timeout's revision for a
-    /// removed timeout.
+    /// The timeout's revision for a removed timeout, otherwise the target's
+    /// generation afterwards: the next one if the action ended a membership.
     pub revision: i64,
     pub reason: Option<String>,
     pub request_id: String,
@@ -639,6 +643,10 @@ pub(super) fn action_receipt(
         }
         // The first timeout has revision zero, so its removal has at least one.
         ActionEvent::TimeoutRemoved => (1..=MAX_MEMBER_VALUE).contains(&revision),
+        ActionEvent::Banned => {
+            (target_generation..=target_generation.saturating_add(1)).contains(&revision)
+        }
+        ActionEvent::Unbanned => revision == target_generation,
     };
     if !valid_pairwise_member(actor)
         || !valid_pairwise_member(target)
@@ -672,6 +680,60 @@ pub(super) fn action_receipt_row(scope: Scope, receipt: &ActionReceipt) -> Docum
         "revision": receipt.revision
     };
     with_reason(row, receipt.reason.as_ref())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Ban {
+    pub member: String,
+    /// Missing only for someone who never signed in with a proof that has it.
+    pub discord_id: Option<String>,
+    pub actor: String,
+    pub created_at: i64,
+    pub reason: Option<String>,
+}
+
+pub(super) fn ban(scope: Scope, row: &Document) -> Result<Ban, StoreError> {
+    let key = row.get_document("_id").map_err(|_| Corrupt)?;
+    let member = key.get_str("member").map_err(|_| Corrupt)?;
+    let expected = member_key(Member { scope, id: member });
+    let text = |field: &str, valid: fn(&str) -> bool| match row.get(field) {
+        None => Ok(None),
+        Some(Bson::String(value)) if valid(value) => Ok(Some(value.clone())),
+        Some(_) => Err(Corrupt),
+    };
+    let discord_id = text("discord_id", valid_discord_id)?;
+    let reason = text("reason", valid_reason)?;
+    let actor = row.get_str("actor").map_err(|_| Corrupt)?;
+    let created_at = row.get_i64("createdAt").map_err(|_| Corrupt)?;
+    let optional = usize::from(discord_id.is_some()) + usize::from(reason.is_some());
+    if row.len() != 3 + optional
+        || !key.iter().eq(expected.iter())
+        || !valid_pairwise_member(member)
+        || !valid_pairwise_member(actor)
+        || actor == member
+        || !(1..=MAX_MEMBER_VALUE).contains(&created_at)
+    {
+        return Err(Corrupt);
+    }
+    Ok(Ban {
+        member: member.to_owned(),
+        discord_id,
+        actor: actor.to_owned(),
+        created_at,
+        reason,
+    })
+}
+
+pub(super) fn ban_row(scope: Scope, ban: &Ban) -> Document {
+    let mut row = doc! {
+        "_id": member_key(Member { scope, id: &ban.member }),
+        "actor": &ban.actor,
+        "createdAt": ban.created_at
+    };
+    if let Some(discord_id) = &ban.discord_id {
+        row.insert("discord_id", discord_id);
+    }
+    with_reason(row, ban.reason.as_ref())
 }
 
 pub(super) fn member_from_row(scope: Scope, row: &Document) -> Result<(String, i64), StoreError> {

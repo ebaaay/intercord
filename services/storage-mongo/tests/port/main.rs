@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 mod access;
 mod attachments;
+mod bans;
 mod catalog;
 mod consent_race;
 mod desktop;

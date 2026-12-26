@@ -124,19 +124,19 @@ impl MemberCommand for ApplyTimeout {
         ActOnMember {
             action: MemberAction::TimeOut,
             target: input.target.clone(),
-            target_generation: input.target_generation,
+            target_generation: Some(input.target_generation),
         }
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
         let outcome = ctx.store.apply_timeout_in_transaction(
             ctx.session,
+            &moderator,
             &moderation::ActionRequest {
-                moderator: &moderator,
                 actor: &ctx.actor.member,
                 actor_generation: ctx.actor.revision,
                 target: &input.target,
-                target_generation: input.target_generation,
+                target_generation: Some(input.target_generation),
                 reason: input.reason.as_deref(),
                 request_id: &input.request_id,
             },
@@ -191,19 +191,19 @@ impl MemberCommand for RemoveTimeout {
         ActOnMember {
             action: MemberAction::TimeOut,
             target: input.target.clone(),
-            target_generation: input.target_generation,
+            target_generation: Some(input.target_generation),
         }
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
         let outcome = ctx.store.remove_timeout_in_transaction(
             ctx.session,
+            &moderator,
             &moderation::ActionRequest {
-                moderator: &moderator,
                 actor: &ctx.actor.member,
                 actor_generation: ctx.actor.revision,
                 target: &input.target,
-                target_generation: input.target_generation,
+                target_generation: Some(input.target_generation),
                 reason: input.reason.as_deref(),
                 request_id: &input.request_id,
             },
@@ -240,19 +240,19 @@ impl MemberCommand for Kick {
         ActOnMember {
             action: MemberAction::Kick,
             target: input.target.clone(),
-            target_generation: input.target_generation,
+            target_generation: Some(input.target_generation),
         }
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, moderator: Moderator) -> MongoResult<Reply> {
         let outcome = ctx.store.kick_in_transaction(
             ctx.session,
+            &moderator,
             &moderation::ActionRequest {
-                moderator: &moderator,
                 actor: &ctx.actor.member,
                 actor_generation: ctx.actor.revision,
                 target: &input.target,
-                target_generation: input.target_generation,
+                target_generation: Some(input.target_generation),
                 reason: input.reason.as_deref(),
                 request_id: &input.request_id,
             },

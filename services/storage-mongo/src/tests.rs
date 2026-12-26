@@ -737,3 +737,50 @@ fn kick_receipts_round_trip_and_reject_malformed_state() {
         Err(StoreError::Corrupt)
     ));
 }
+
+#[test]
+fn bans_round_trip_and_reject_malformed_state() {
+    let scope = ALICE.scope;
+    let member = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let actor = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let full = rows::Ban {
+        member: member.into(),
+        discord_id: Some("175928847299117063".into()),
+        actor: actor.into(),
+        created_at: 1_800_000_000_000,
+        reason: Some("spam".into()),
+    };
+    let bare = rows::Ban {
+        discord_id: None,
+        reason: None,
+        ..full.clone()
+    };
+    for (ban, fields) in [(&full, 5), (&bare, 3)] {
+        let row = rows::ban_row(scope, ban);
+        assert_eq!(row.len(), fields);
+        assert_eq!(&rows::ban(scope, &row).unwrap(), ban);
+    }
+    let row = rows::ban_row(scope, &full);
+    for (field, bad) in [
+        ("_id", Bson::String("x".into())),
+        ("actor", Bson::String(member.into())),
+        ("actor", Bson::String("guest".into())),
+        ("createdAt", Bson::Int32(1)),
+        ("createdAt", Bson::Int64(0)),
+        ("discord_id", Bson::Null),
+        ("discord_id", Bson::String("0".into())),
+        ("discord_id", Bson::Int64(5)),
+        ("reason", Bson::Null),
+        ("reason", Bson::String("a\nb".into())),
+        ("extra", Bson::Boolean(true)),
+    ] {
+        let mut doc = row.clone();
+        doc.insert(field, bad);
+        assert!(rows::ban(scope, &doc).is_err(), "accepted a bad {field}");
+    }
+    for field in ["actor", "createdAt"] {
+        let mut doc = row.clone();
+        doc.remove(field);
+        assert!(rows::ban(scope, &doc).is_err(), "accepted no {field}");
+    }
+}

@@ -46,34 +46,52 @@ fn duplicate_key(error: &Error) -> bool {
 }
 
 /// One request to act on a member. The policy has already checked the actor's
-/// permission and passes its decision about the target along.
+/// permission.
 pub(super) struct ActionRequest<'a> {
-    pub(super) moderator: &'a Moderator,
     pub(super) actor: &'a str,
     pub(super) actor_generation: i64,
     pub(super) target: &'a str,
-    pub(super) target_generation: i64,
+    /// Missing for an action on the person and not on one membership.
+    pub(super) target_generation: Option<i64>,
     pub(super) reason: Option<&'a str>,
     pub(super) request_id: &'a str,
 }
 
 impl ActionRequest<'_> {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         pairwise(self.actor)
             && (1..=MAX_GENERATION).contains(&self.actor_generation)
             && pairwise(self.target)
-            && (1..=MAX_GENERATION).contains(&self.target_generation)
+            && self
+                .target_generation
+                .is_none_or(|generation| (1..=MAX_GENERATION).contains(&generation))
             && self.reason.is_none_or(valid_reason)
             && valid_request_id(self.request_id)
     }
 
-    fn receipt(&self, event: rows::ActionEvent, revision: i64) -> rows::ActionReceipt {
+    /// Whether this is an exact repeat of the request that left the receipt.
+    fn repeats(&self, receipt: &rows::ActionReceipt) -> bool {
+        receipt.actor == self.actor
+            && receipt.actor_generation == self.actor_generation
+            && receipt.target == self.target
+            && self
+                .target_generation
+                .is_none_or(|generation| generation == receipt.target_generation)
+            && receipt.reason.as_deref() == self.reason
+    }
+
+    pub(super) fn receipt(
+        &self,
+        event: rows::ActionEvent,
+        target_generation: i64,
+        revision: i64,
+    ) -> rows::ActionReceipt {
         rows::ActionReceipt {
             event,
             actor: self.actor.to_owned(),
             actor_generation: self.actor_generation,
             target: self.target.to_owned(),
-            target_generation: self.target_generation,
+            target_generation,
             revision,
             reason: self.reason.map(str::to_owned),
             request_id: self.request_id.to_owned(),
@@ -93,20 +111,23 @@ impl Store<'_> {
     pub(super) fn apply_timeout_in_transaction(
         &self,
         session: &mut ClientSession,
+        moderator: &Moderator,
         request: &ActionRequest<'_>,
         duration_seconds: i64,
     ) -> MongoResult<TimeoutOutcome> {
+        let Some(target_generation) = request.target_generation else {
+            return Err(Error::custom(StoreError::Invalid));
+        };
         if !request.valid() || !(1..=rows::MAX_TIMEOUT_SECONDS).contains(&duration_seconds) {
             return Err(Error::custom(StoreError::Invalid));
         }
         let &ActionRequest {
-            moderator,
             actor,
             actor_generation,
             target,
-            target_generation,
             reason,
             request_id,
+            ..
         } = request;
 
         if moderator.decision == MemberDecision::Denied {
@@ -301,7 +322,7 @@ impl Store<'_> {
     /// writes nothing. Any other use of the same request ID conflicts. Ask for
     /// it before the hierarchy, because a departed target has no roles left to
     /// compare and a later role change must not hide an accepted result.
-    fn action_receipt(
+    pub(super) fn action_receipt(
         &self,
         session: &mut ClientSession,
         event: rows::ActionEvent,
@@ -317,19 +338,17 @@ impl Store<'_> {
         };
         let receipt = rows::action_receipt(self.scope, event, request.request_id, &row)
             .map_err(Error::custom)?;
-        Ok(Some(
-            if receipt == request.receipt(event, receipt.revision) {
-                ActionOutcome::Committed {
-                    revision: receipt.revision,
-                    retry: true,
-                }
-            } else {
-                ActionOutcome::Conflict
-            },
-        ))
+        Ok(Some(if request.repeats(&receipt) {
+            ActionOutcome::Committed {
+                revision: receipt.revision,
+                retry: true,
+            }
+        } else {
+            ActionOutcome::Conflict
+        }))
     }
 
-    fn commit_action(
+    pub(super) fn commit_action(
         &self,
         session: &mut ClientSession,
         receipt: &rows::ActionReceipt,
@@ -358,19 +377,23 @@ impl Store<'_> {
     pub(super) fn kick_in_transaction(
         &self,
         session: &mut ClientSession,
+        moderator: &Moderator,
         request: &ActionRequest<'_>,
     ) -> MongoResult<ActionOutcome> {
+        let Some(target_generation) = request.target_generation else {
+            return Err(Error::custom(StoreError::Invalid));
+        };
         if !request.valid() {
             return Err(Error::custom(StoreError::Invalid));
         }
-        if request.moderator.decision == MemberDecision::Denied {
+        if moderator.decision == MemberDecision::Denied {
             return Ok(ActionOutcome::Denied);
         }
         let event = rows::ActionEvent::Kicked;
         if let Some(outcome) = self.action_receipt(session, event, request)? {
             return Ok(outcome);
         }
-        if request.moderator.decision != MemberDecision::Allowed {
+        if moderator.decision != MemberDecision::Allowed {
             return Ok(ActionOutcome::Denied);
         }
         let member = Member {
@@ -382,15 +405,18 @@ impl Store<'_> {
         };
         if !matches!(
             rows::membership(member, Some(&row)).map_err(Error::custom)?,
-            Membership::Active { generation, .. } if generation == request.target_generation
+            Membership::Active { generation, .. } if generation == target_generation
         ) {
             return Ok(ActionOutcome::Conflict);
         }
 
         // The timeout row is left alone. It keeps binding this member until its
         // original expiry, whatever generation a rejoin starts.
-        let revision = self.depart(session, member, request.target_generation, "kicked")?;
-        self.commit_action(session, &request.receipt(event, revision))
+        let revision = self.depart(session, member, target_generation, "kicked")?;
+        self.commit_action(
+            session,
+            &request.receipt(event, target_generation, revision),
+        )
     }
 
     /// End the running timeout of one active, exact-generation member at once.
@@ -399,19 +425,23 @@ impl Store<'_> {
     pub(super) fn remove_timeout_in_transaction(
         &self,
         session: &mut ClientSession,
+        moderator: &Moderator,
         request: &ActionRequest<'_>,
     ) -> MongoResult<ActionOutcome> {
+        let Some(target_generation) = request.target_generation else {
+            return Err(Error::custom(StoreError::Invalid));
+        };
         if !request.valid() {
             return Err(Error::custom(StoreError::Invalid));
         }
-        if request.moderator.decision == MemberDecision::Denied {
+        if moderator.decision == MemberDecision::Denied {
             return Ok(ActionOutcome::Denied);
         }
         let event = rows::ActionEvent::TimeoutRemoved;
         if let Some(outcome) = self.action_receipt(session, event, request)? {
             return Ok(outcome);
         }
-        if request.moderator.decision == MemberDecision::TargetProtected {
+        if moderator.decision == MemberDecision::TargetProtected {
             return Ok(ActionOutcome::Denied);
         }
         let member = Member {
@@ -426,7 +456,7 @@ impl Store<'_> {
         // list learns that it is old.
         if !matches!(
             membership,
-            Membership::Active { generation, .. } if generation == request.target_generation
+            Membership::Active { generation, .. } if generation == target_generation
         ) || !self.timeout_is_running(session, member, membership)?
         {
             return Ok(ActionOutcome::Conflict);
@@ -447,7 +477,7 @@ impl Store<'_> {
         self.departure_fence(session)?;
         let record = rows::TimeoutRecord {
             member: request.target.to_owned(),
-            generation: request.target_generation,
+            generation: target_generation,
             until: DateTime::now().timestamp_millis(),
             revision,
             request_id: request.request_id.to_owned(),
@@ -462,7 +492,10 @@ impl Store<'_> {
             .session(&mut *session)
             .run()?;
         changed(stored)?;
-        self.commit_action(session, &request.receipt(event, revision))
+        self.commit_action(
+            session,
+            &request.receipt(event, target_generation, revision),
+        )
     }
 
     /// Whether the owner's position or a current administrator role exempts
