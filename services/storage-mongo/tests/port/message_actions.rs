@@ -809,6 +809,30 @@ fn a_lost_permission_stops_a_deletion_on_the_other_worker() {
         other.send(delete("bob-2", "general", "msg-1", "d1"))["ok"],
         true
     );
+
+    // Each change writes the counter that kicks and role changes also write, so
+    // that two of them at once conflict and one checks again. A repeated or
+    // refused request writes nothing.
+    let mut fence = counter_next(&db);
+    let mut moves = |port: &mut Port, request: Value, by: i64| {
+        port.send(request);
+        fence += by;
+        assert_eq!(counter_next(&db), fence);
+    };
+    sent(&mut port, say("ann", "general", "p3", "three"));
+    moves(&mut port, page("ann", "general"), 1);
+    let change = edit("ann", "general", "msg-3", "e1", "changed");
+    moves(&mut port, change.clone(), 1);
+    moves(&mut port, change, 0);
+    moves(
+        &mut port,
+        edit("bob", "general", "msg-3", "e1", "forged"),
+        0,
+    );
+    let removal = delete("ann", "general", "msg-3", "d3");
+    moves(&mut port, removal.clone(), 1);
+    moves(&mut port, removal, 0);
+
     let removed = moderators("owner", 2, &[], manage, json!([]));
     assert_eq!(port.send(removed)["ok"], true);
     other.reject(delete("bob-2", "general", "msg-2", "d2"), "denied");
