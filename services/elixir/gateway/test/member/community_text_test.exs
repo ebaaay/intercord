@@ -26,7 +26,10 @@ defmodule Intercord.Gateway.Member.CommunityTextTest do
   end
 
   test "a stored value may be older than the rules for saving, but clients must accept it" do
-    for value <- [" Retro ", "Re\u200Btro", String.duplicate("😀", 100)], do: assert(CommunityText.showable?(value, 100))
+    for value <- @vectors["stored"]["names"] ++ [String.duplicate("😀", 100)] do
+      assert CommunityText.showable?(value, 100)
+      refute CommunityText.displayable?(value, 100)
+    end
 
     for value <- ["", " ", "\uFEFF", "\u3164", "\u200D", "a\nb", "a\u202Eb", "a\u2028b", String.duplicate("e\u0301", 51), nil, 1, <<255>>],
         do: refute(CommunityText.showable?(value, 100), inspect(value))

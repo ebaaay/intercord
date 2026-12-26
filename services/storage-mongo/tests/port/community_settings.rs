@@ -247,7 +247,8 @@ fn two_workers_cannot_both_save_the_same_revision() {
     let ann = member("ann");
     assert_eq!(one.send(proof(&ann, "ann-1", Some(0)))["revision"], 1);
     assert_eq!(two.send(proof(&ann, "ann-2", None))["active"], true);
-    for revision in 0..10 {
+    // Eight saves by one member stay under the limit of ten in ten seconds.
+    for revision in 0..4 {
         // Two people, two names: one wins and the other hears of it.
         let requests = ["one", "two"].map(|side| {
             let seed = if side == "one" { "ann-1" } else { "ann-2" };
@@ -285,6 +286,89 @@ fn two_workers_cannot_both_save_the_same_revision() {
         assert_eq!(retries, [false, true]);
         assert_eq!(receipts(&db).len() as i64, revision * 2 + 2);
     }
+}
+
+/// An operator can write anything into the database. A value that clients refuse
+/// must neither sign everyone out nor keep the owner from repairing it.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_owner_can_repair_values_that_clients_refuse() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let rows = db.collection::<Document>("community_settings");
+    check(&fixture, true);
+    let set = |change: Document| {
+        rows.update_one(doc! {"_id":key()}, doc! {"$set":change})
+            .run()
+            .checked();
+    };
+    set(doc! {"name":"Re\u{202e}tro","description":"two\nlines",
+    "icon":"http://intercord.test/icon.png","revision":0_i32});
+    check(&fixture, false);
+
+    let mut port = renamed_worker(&fixture);
+    assert_eq!(
+        port.send(json!({"op":"settings"})),
+        json!({"ok":true,"name":"Re tro","branding":{"version":1}})
+    );
+    let ann = member("ann");
+    assert_eq!(port.send(proof(&ann, "ann", Some(0)))["revision"], 1);
+    let shown = json!({"ok":true,"revision":0,"name":"Re tro","description":null,"direct":true});
+    assert_eq!(port.send(read("ann")), shown);
+
+    // Saving exactly what is shown still replaces what is stored.
+    let mut repair = save("ann", 0, "Re tro", true, "repair");
+    repair["description"] = json!(null);
+    assert_eq!(port.send(repair), saved(1, false));
+    check(&fixture, true);
+    assert_eq!(
+        rows.find_one(doc! {"_id":key()}).run().checked().unwrap(),
+        doc! {"_id":key(),"name":"Re tro","description":null,"icon":null,"revision":1_i64}
+    );
+
+    // A good icon is not touched by a save.
+    let icon = "https://intercord.test/icon.png";
+    set(doc! {"icon":icon});
+    assert_eq!(
+        port.send(save("ann", 1, "Arcade", true, "next")),
+        saved(2, false)
+    );
+    let row = rows.find_one(doc! {"_id":key()}).run().checked().unwrap();
+    assert_eq!(row.get_str("icon"), Ok(icon));
+}
+
+/// Every save makes each connected client read again.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn one_member_can_save_ten_times_in_ten_seconds() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let mut other = Port::start(&fixture);
+    assert_eq!(
+        port.send(proof(&member("ann"), "ann", Some(0)))["revision"],
+        1
+    );
+    assert_eq!(
+        other.send(proof(&member("ann"), "ann-2", None))["active"],
+        true
+    );
+    let step = |seed: &str, n: i64| save(seed, n, &format!("Name {n}"), true, &format!("save-{n}"));
+    for n in 0..10 {
+        assert_eq!(port.send(step("ann", n)), saved(n + 1, false));
+    }
+    // The other worker counts them too.
+    let refused = other.send(step("ann-2", 10));
+    assert_eq!(refused["error"], "rate_limited", "{refused}");
+    let wait = refused["retryAfterMs"].as_u64().unwrap();
+    assert!((1..=10_000).contains(&wait));
+    // A repeated request and a save without a change write nothing.
+    assert_eq!(port.send(step("ann", 9)), saved(10, true));
+    assert_eq!(
+        port.send(save("ann", 10, "Name 9", true, "same")),
+        saved(10, false)
+    );
+    thread::sleep(Duration::from_millis(wait + 50));
+    assert_eq!(other.send(step("ann-2", 10)), saved(11, false));
 }
 
 /// Holds one matching command back, so that something else can commit after its

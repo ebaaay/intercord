@@ -34,13 +34,12 @@ defmodule Intercord.Gateway.Member.SettingsTest do
       "request_id" => "req-1"
     }
 
-    # The repeated request tells them again, in case the first answer was lost
-    # before the notice went out.
+    # A repeated request wrote nothing, so there is nothing to tell again.
     for retry <- [false, true] do
       task = save(token, @change)
       answer(sent, %{revision: 5, retry: retry})
       assert json_response(Task.await(task), 200) == %{"revision" => 5, "retry" => retry}
-      assert told?()
+      assert told?() == not retry
     end
 
     # Nothing changed, so there is nothing to tell.
@@ -57,8 +56,7 @@ defmodule Intercord.Gateway.Member.SettingsTest do
           {"unauthorized", 401},
           {"denied", 403},
           {"conflict", 409},
-          {"invalid", 422},
-          {"unknown", 503}
+          {"invalid", 422}
         ] do
       for start <- [&save(&1, @change), &read/1] do
         task = start.(random())
@@ -69,6 +67,64 @@ defmodule Intercord.Gateway.Member.SettingsTest do
     end
 
     refute told?()
+  end
+
+  test "when the answer to a save is lost, members reload in case it was saved" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
+
+    for lost <- [%{ok: false, error: "unknown"}, %{revision: 9, retry: false}] do
+      task = save(random(), @change)
+      {from, _} = command()
+      respond(from, lost)
+      assert Task.await(task).status == 503
+      assert told?()
+    end
+
+    # Reading changes nothing, and a command that was never sent did not either.
+    task = read(random())
+    {from, _} = command()
+    respond(from, %{ok: false, error: "unknown"})
+    assert Task.await(task).status == 503
+    task = save(random(), @change)
+    {from, _} = command()
+    GenServer.reply(from, :not_sent)
+    assert Task.await(task).status == 503
+    refute told?()
+  end
+
+  test "too many saves pass on the wait" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
+    task = save(random(), @change)
+    {from, _} = command()
+    respond(from, %{ok: false, error: "rate_limited", retryAfterMs: 1500, slowmode: false})
+    assert %{"retryAfterMs" => 1500} = json_response(Task.await(task), 429)
+    refute told?()
+  end
+
+  test "the limits of a save and of a stored value differ" do
+    for {field, longest} <- [name: 100, description: 160] do
+      task = save(random(), Map.put(@change, field, String.duplicate("a", longest)))
+      {from, _} = command()
+      respond(from, %{revision: 5, retry: false})
+      assert Task.await(task).status == 200
+      assert put(auth(random()), community() <> "/settings", Jason.encode!(Map.put(@change, field, String.duplicate("a", longest + 1)))).status == 422
+    end
+
+    stored = %{revision: 0, name: "Retro", description: nil, direct: true}
+
+    for {field, value, status} <- [
+          # 100 emoji are 200 units, too long to save but still shown.
+          {:name, String.duplicate("😀", 100), 200},
+          {:name, "Re\u200Btro", 200},
+          {:name, String.duplicate("a", 101), 503},
+          {:description, String.duplicate("😀", 160), 200},
+          {:description, String.duplicate("😀", 161), 503}
+        ] do
+      task = read(random())
+      {from, _} = command()
+      respond(from, Map.put(stored, field, value))
+      assert Task.await(task).status == status, "#{field} #{value}"
+    end
   end
 
   test "a request without a session, or with a bad field, never reaches the worker" do

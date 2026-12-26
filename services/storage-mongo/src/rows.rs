@@ -19,6 +19,9 @@ pub(super) struct CommunitySettings {
     pub description: Option<String>,
     pub icon: Option<String>,
     pub revision: i64,
+    /// Whether the stored values are exactly these. Otherwise some of them
+    /// cannot be shown: `--check` fails, and the next save replaces them.
+    pub sound: bool,
 }
 
 /// While a community has one, it admits nobody else and names the owner.
@@ -80,13 +83,6 @@ fn valid_request_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn valid_text(value: &str, max: usize) -> bool {
-    let trimmed = value.trim();
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= max
-        && !value.chars().any(|character| character.is_control())
-}
-
 fn valid_icon(value: &str) -> bool {
     if value.len() > 2048 || !value.starts_with("https://") {
         return false;
@@ -103,35 +99,43 @@ fn valid_icon(value: &str) -> bool {
             .any(|character| character.is_whitespace() || character.is_control())
 }
 
+/// What the community shows of itself. An operator may have written these
+/// values by hand. One that clients refuse must not close the community, because
+/// then its owner could not repair it either.
 pub(super) fn settings(scope: Scope, row: &Document) -> Result<CommunitySettings, StoreError> {
     if row.len() != 5 || !row.get_document("_id").is_ok_and(|id| id == &key(scope)) {
         return Err(Corrupt);
     }
-    let name = row.get_str("name").map_err(|_| Corrupt)?;
-    // Every client would refuse the community with such a name.
-    if !display::showable(name, display::MAX_NAME) {
-        return Err(Corrupt);
-    }
-    let description = match row.get("description") {
-        Some(Bson::Null) => None,
-        Some(Bson::String(value)) if valid_text(value, display::MAX_DESCRIPTION) => {
-            Some(value.trim().to_owned())
-        }
+    let text = |field: &str| match row.get(field) {
+        Some(Bson::Null) => Ok(None),
+        Some(Bson::String(value)) => Ok(Some(value.as_str())),
+        _ => Err(Corrupt),
+    };
+    let stored = row.get_str("name").map_err(|_| Corrupt)?;
+    let name = display::shown_name(stored);
+    let description = text("description")?;
+    let icon = text("icon")?;
+    let shown = description
+        .filter(|value| display::showable(value, display::MAX_DESCRIPTION))
+        .map(|value| value.trim().to_owned());
+    let safe = icon.filter(|value| valid_icon(value)).map(str::to_owned);
+    let (revision, exact) = match row.get("revision") {
+        Some(Bson::Int64(revision)) => (*revision, true),
+        // What the MongoDB shell writes for a plain number.
+        Some(Bson::Int32(revision)) => (i64::from(*revision), false),
         _ => return Err(Corrupt),
     };
-    let icon = match row.get("icon") {
-        Some(Bson::Null) => None,
-        Some(Bson::String(value)) if valid_icon(value) => Some(value.clone()),
-        _ => return Err(Corrupt),
-    };
-    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
     if !(0..=MAX_MEMBER_VALUE).contains(&revision) {
         return Err(Corrupt);
     }
     Ok(CommunitySettings {
-        name: name.to_owned(),
-        description,
-        icon,
+        sound: exact
+            && name == stored
+            && shown.is_some() == description.is_some()
+            && safe.is_some() == icon.is_some(),
+        name,
+        description: shown,
+        icon: safe,
         revision,
     })
 }

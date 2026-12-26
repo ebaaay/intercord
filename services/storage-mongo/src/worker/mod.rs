@@ -145,8 +145,10 @@ const FEATURES: &[Feature] = &[
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
     configured(|host| {
         let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
-        worker.ready()
-            && (check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok())
+        if check {
+            return worker.ready() && worker.sound();
+        }
+        worker.ready() && wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok()
     })
     .unwrap_or(false)
 }

@@ -215,6 +215,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    pub(super) fn sound(&self) -> bool {
+        self.store.settings_are_sound()
+    }
+
     pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         (command.ok_or(Failure::Invalid)?.run)(self, body)

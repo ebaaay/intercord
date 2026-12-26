@@ -32,14 +32,22 @@ defmodule Intercord.Gateway.Member.Settings do
          {:ok, command} <- command(fields, session),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_result?(response, command) do
-      # Connected members reload the name now. Nobody's session or call ends.
-      if response["revision"] > command.revision,
-        do: LiveFeed.publish_catalog(config.origin, config.community)
-
+      # Connected members reload the name now. Nobody's session or call ends. A
+      # repeated request wrote nothing, and its first answer told them already.
+      if response["revision"] > command.revision and not response["retry"], do: tell(config)
       {:ok, response}
     else
-      {:error, _} = error -> error
-      _ -> {:error, 503}
+      # The answer was lost, but the change may have been saved.
+      {:error, 503} = error ->
+        tell(config)
+        error
+
+      {:error, _} = error ->
+        error
+
+      _ ->
+        tell(config)
+        {:error, 503}
     end
   end
 
@@ -50,6 +58,8 @@ defmodule Intercord.Gateway.Member.Settings do
 
   @impl true
   def changes, do: [{"PUT", {:community, "/settings"}, :keeps_voice}]
+
+  defp tell(config), do: LiveFeed.publish_catalog(config.origin, config.community)
 
   defp command(
          %{

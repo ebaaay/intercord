@@ -405,6 +405,14 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
       assert json_response(Task.await(task), 200)["branding"] == Map.put(shown, "version", 1)
     end
 
+    # Older names stay visible, although they could not be saved today.
+    for name <- ["Re\u200Btro", String.duplicate("😀", 100)] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: name, branding: %{version: 1}})
+      assert json_response(Task.await(task), 200)["name"] == name
+    end
+
     # Without a name there is nothing to show.
     for name <- ["Re\u202Etro", "\uFEFF", String.duplicate("e\u0301", 51)] do
       task = Task.async(fn -> get(request(), community()) end)

@@ -214,6 +214,44 @@ test("the open view shows a new name, and never an invalid one", async t => {
     assert.deepEqual([...new Set(shown)].filter(name => name !== address), [first.name, "Renamed Games"]);
 });
 
+test("each change is read once, over one live socket", async () => {
+    const reads = { directory: 0, ownership: 0, sockets: 0 };
+    let name = "Retro Games", closed = 0;
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const ui = createRuntime();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: {
+            community: async () => {
+                reads.directory++;
+                return {
+                    id, origin, name, domain: first.domain, memberId: alice, ownerId: alice, membership: { version: 1, direct: true },
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member", role: "Members", color: "#C0C5CE" }]
+                };
+            },
+            history: async () => []
+        },
+        directoryLive: {
+            watchDirectory() { reads.sockets++; return notice(); }, nextDirectoryUpdate: notice, unwatchDirectory() { closed++; }
+        },
+        Conversation: () => null
+    });
+    const ownership = async () => { reads.ownership++; return { owner: alice, revision: 0, targets: [] }; };
+    ui.render(Session, { reads: new Map(), address, accountId: "101", sidebar: {}, session: {
+        visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: assert.fail, ownership
+    } });
+    await ui.settle();
+    assert.deepEqual(reads, { directory: 1, ownership: 1, sockets: 1 });
+    for (let n = 1; n <= 20; n++) {
+        name = "Name " + n;
+        notices.pop()("refresh");
+        await ui.settle();
+        assert.deepEqual(reads, { directory: 1 + n, ownership: 1 + n, sockets: 1 });
+    }
+    assert.equal(closed, 0);
+});
+
 test("an expired directory is reloaded after an edit, but not from another community", async t => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);

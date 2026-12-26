@@ -106,6 +106,13 @@ test("the worker, the gateway and the client agree on names, descriptions and ic
     assert.equal(textProblem("a\ud800", 100), "characters");
 });
 
+test("an older name that could not be saved today signs nobody out", () => {
+    for (const name of [...vectors.stored.names, "\u{1f600}".repeat(100)]) {
+        assert.notEqual(textProblem(name, MAX_NAME), undefined);
+        assert.equal(parseMetadata({ id: "id", name }, "id"), name.trim());
+    }
+});
+
 test("a name that shows nothing is refused", () => {
     for (const name of ["\u200b", "\u3164", "\ufeff", "\u2800", "\u{e0041}"]) {
         assert.throws(() => parseMetadata({ id: "id", name }, "id"), /Invalid community name/);

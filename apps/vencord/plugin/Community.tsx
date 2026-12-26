@@ -129,14 +129,18 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [address, source, session]);
 
+    // One socket for the whole visit. Opening it again after each new directory
+    // would read the directory a second time.
+    const origin = source?.origin;
+    const communityId = source?.id;
     useEffect(() => {
         const live = directoryLive;
-        if (!source || !session || !live) return;
+        if (origin === undefined || communityId === undefined || !session || !live) return;
         const key = crypto.randomUUID();
         let stopped = false;
         const next = async () => {
             try {
-                let notice = await live.watchDirectory(key, session.visit, source.origin, source.id);
+                let notice = await live.watchDirectory(key, session.visit, origin, communityId);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     if (notice !== "idle") {
                         // The directory does not say who owns the community.
@@ -157,7 +161,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             stopped = true;
             live.unwatchDirectory(key);
         };
-    }, [source, session]);
+    }, [origin, communityId, session]);
 
     useEffect(() => {
         let stopped = false;
@@ -192,17 +196,21 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
     }, [server, channel]);
 
+    // A live notice reads the ownership too. Without the socket, a directory with
+    // another owner does.
+    const loaded = !!server;
+    const ownerId = server?.ownerId;
     useEffect(() => {
         let stopped = false;
         const generation = ++ownershipGeneration.current;
         setOwnership(undefined);
-        if (!sessionOwnership || !server) return;
+        if (!sessionOwnership || !loaded) return;
         sessionOwnership().then(state => {
             const view = ownershipView(state, sessionMember);
             if (!stopped && generation === ownershipGeneration.current && view) setOwnership(view);
         }).catch(() => {});
         return () => { stopped = true; };
-    }, [sessionOwnership, sessionMember, server]);
+    }, [sessionOwnership, sessionMember, loaded, ownerId]);
 
     function refreshOwnership() {
         setOwnership(undefined);

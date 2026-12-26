@@ -117,6 +117,14 @@ fn nullable_text(value: &Option<String>) -> Bson {
     value.clone().map_or(Bson::Null, Bson::String)
 }
 
+/// What the database holds, as clients can show it.
+struct Stored {
+    settings: Settings,
+    revision: i64,
+    sound: bool,
+    icon: bool,
+}
+
 pub(super) struct Change {
     revision: i64,
     settings: Settings,
@@ -164,7 +172,7 @@ fn receipt_key(store: &Store<'_>, request_id: &str) -> Document {
 }
 
 impl Store<'_> {
-    fn editable_settings(&self, session: &mut ClientSession) -> MongoResult<(Settings, i64)> {
+    fn stored_settings(&self, session: &mut ClientSession) -> MongoResult<Stored> {
         let row = self
             .read(session, "community_settings", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
@@ -173,18 +181,22 @@ impl Store<'_> {
             .read(session, "policies", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
         let (policy, _) = rows::policy(self.scope, &row).map_err(Error::custom)?;
-        let settings = Settings {
-            name: stored.name,
-            description: stored.description,
-            direct: policy.allow_direct,
-        };
-        Ok((settings, stored.revision))
+        Ok(Stored {
+            settings: Settings {
+                name: stored.name,
+                description: stored.description,
+                direct: policy.allow_direct,
+            },
+            revision: stored.revision,
+            sound: stored.sound,
+            icon: stored.icon.is_some(),
+        })
     }
 
     fn save_settings(
         &self,
         session: &mut ClientSession,
-        before: &Settings,
+        before: &Stored,
         after: &Settings,
         revision: i64,
     ) -> MongoResult<()> {
@@ -192,23 +204,31 @@ impl Store<'_> {
         // it, this could commit from a snapshot in which the member still had
         // the right.
         self.departure_fence(session)?;
+        let mut change = doc! {
+            "name": &after.name,
+            "description": nullable_text(&after.description),
+            "revision": revision,
+        };
+        // Either there is none, or clients refuse the stored one.
+        if !before.icon {
+            change.insert("icon", Bson::Null);
+        }
         changed(
             self.db
                 .collection::<Document>("community_settings")
                 .update_one(
                     doc! { "_id": rows::key(self.scope), "revision": revision - 1 },
-                    doc! { "$set": { "name": &after.name,
-                    "description": nullable_text(&after.description), "revision": revision } },
+                    doc! { "$set": change },
                 )
                 .session(&mut *session)
                 .run()?,
         )?;
-        if before.direct != after.direct {
+        if before.settings.direct != after.direct {
             changed(
                 self.db
                     .collection::<Document>("policies")
                     .update_one(
-                        doc! { "_id": rows::key(self.scope), "direct": before.direct },
+                        doc! { "_id": rows::key(self.scope), "direct": before.settings.direct },
                         doc! { "$set": { "direct": after.direct } },
                     )
                     .session(&mut *session)
@@ -232,7 +252,9 @@ impl MemberCommand for EditableSettings {
     }
 
     fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        let (settings, revision) = ctx.store.editable_settings(ctx.session)?;
+        let Stored {
+            settings, revision, ..
+        } = ctx.store.stored_settings(ctx.session)?;
         Ok(Ok(json!({
             "ok": true,
             "revision": revision,
@@ -287,12 +309,29 @@ impl MemberCommand for UpdateSettings {
                 None => Err(Failure::Conflict),
             });
         }
-        let (before, revision) = ctx.store.editable_settings(ctx.session)?;
+        let before = ctx.store.stored_settings(ctx.session)?;
+        let revision = before.revision;
         if revision != change.revision {
             return Ok(Err(Failure::Conflict));
         }
-        if before == change.settings {
+        // Without this, saving what is shown would keep a bad stored value.
+        if before.settings == change.settings && before.sound {
             return Ok(saved(revision, false));
+        }
+        // Each save makes every connected client read again.
+        let written = doc! {
+            "_id.origin": ctx.store.scope.origin,
+            "_id.community": ctx.store.scope.community_id,
+            "channel": Bson::Null,
+            "actor": &ctx.actor.member,
+            "event": EVENT,
+        };
+        let now = DateTime::now();
+        if let Some(limit) = ctx
+            .store
+            .write_limited(ctx.session, "audit", &written, 0, now)?
+        {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         let next = revision + 1;
         ctx.store
@@ -300,7 +339,7 @@ impl MemberCommand for UpdateSettings {
         ctx.store
             .db
             .collection::<Document>("audit")
-            .insert_one(change.receipt(ctx, &before, next))
+            .insert_one(change.receipt(ctx, &before.settings, next))
             .session(&mut *ctx.session)
             .run()
             .map_err(|error| {

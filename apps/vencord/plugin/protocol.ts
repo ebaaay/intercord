@@ -62,7 +62,8 @@ const refused = /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
 const hidden = /[\u{ad}\u{115f}\u{1160}\u{200b}\u{2060}-\u{206f}\u{3164}\u{feff}\u{ffa0}\u{fff0}-\u{fffb}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
 // These need a visible character beside them, as in emoji and some scripts.
 const beside = /\u{34f}|\u{200d}|[\p{Z}\u{17b4}\u{17b5}\u{180b}-\u{180f}\u{200c}\u{2800}]|[\u{fe00}-\u{fe0f}]/u;
-const iconPattern = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$/;
+// No punycode: a broken name in it would be an invalid URL.
+const iconPattern = /^https:\/\/(?!(?:[^/?:]*\.)?xn--)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$/;
 
 export type TextProblem = "empty" | "spaces" | "long" | "characters";
 

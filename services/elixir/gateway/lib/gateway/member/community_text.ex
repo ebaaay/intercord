@@ -15,7 +15,8 @@ defmodule Intercord.Gateway.Member.CommunityText do
   # Everything but the hidden ones and those that need a visible one beside them.
   @visible ~r/[^\p{Z}\p{Cc}\x{AD}\x{61C}\x{115F}\x{1160}\x{200B}\x{200E}\x{200F}\x{2060}-\x{206F}\x{3164}\x{FEFF}\x{FFA0}\x{FFF0}-\x{FFFB}\x{1BCA0}-\x{1BCA3}\x{1D173}-\x{1D17A}\x{E0000}-\x{E0FFF}\x{34F}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{200C}\x{200D}\x{2800}\x{FE00}-\x{FE0F}]/u
 
-  @icon ~r<\Ahttps://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?\z>
+  # No punycode: what is valid in it differs between the clients.
+  @icon ~r<\Ahttps://(?!(?:[^/?:]*\.)?xn--)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?\z>
 
   def max_name, do: 100
   def max_description, do: 160

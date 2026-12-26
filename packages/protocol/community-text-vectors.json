@@ -1,4 +1,8 @@
 {
+  "stored": {
+    "why": "Older or hand-written names that may not be saved any more, but must still be shown",
+    "names": [" Retro ", "Re\u200btro", "Re\u3164tro"]
+  },
   "note": "Community names and descriptions that the worker, the gateway and the client accept or refuse. Repeat a value as often as `times` says. Limits count UTF-16 code units. The icon list is for the gateway and the client.",
   "any": {
     "accepted": [
@@ -8,6 +12,7 @@
       {"why": "right-to-left script without controls", "value": "\u05de\u05e9\u05d7\u05e7\u05d9\u05dd"},
       {"why": "Persian with a non-joiner", "value": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
       {"why": "Mongolian with a vowel separator", "value": "\u182a\u180e\u1820"},
+      {"why": "Mongolian with a variation selector", "value": "\u182a\u180f"},
       {"why": "other spaces inside", "value": "A\u3000B"},
       {"why": "markup is text", "value": "<b>&\"'"}
     ],
@@ -47,6 +52,10 @@
       {"why": "language tag", "value": "Re\udb40\udc01tro"},
       {"why": "tag letter", "value": "Re\udb40\udc41tro"},
       {"why": "supplementary variation selector", "value": "Re\udb40\udd00tro"},
+      {"why": "right-to-left embedding", "value": "Re\u202btro"},
+      {"why": "right-to-left isolate", "value": "Re\u2067tro"},
+      {"why": "unassigned ignorable in the format block", "value": "Re\u2065tro"},
+      {"why": "last tag character", "value": "Re\udb43\udffftro"},
       {"why": "only a byte order mark", "value": "\ufeff"},
       {"why": "only a Hangul filler", "value": "\u3164"},
       {"why": "only a joiner", "value": "\u200d"},
@@ -55,6 +64,7 @@
       {"why": "only a variation selector", "value": "\ufe0f"},
       {"why": "only a grapheme joiner", "value": "\u034f"},
       {"why": "only a Khmer inherent vowel", "value": "\u17b4"},
+      {"why": "only the fourth Mongolian variation selector", "value": "\u180f"},
       {"why": "only a Mongolian vowel separator", "value": "\u180e"},
       {"why": "only a Mongolian variation selector", "value": "\u180b"}
     ]
@@ -87,10 +97,13 @@
       "https://intercord.test/icon.png",
       "https://intercord.test",
       "https://cdn.intercord.test:8443/a/b.webp?v=1&x=%20",
-      "https://1.example/a%C3%A9.png"
+      "https://1.example/a%C3%A9.png",
+      "https://xn.test/icon.png"
     ],
     "refused": [
       "",
+      "https://xn--a.test/icon.png",
+      "https://cdn.xn--mnchen-3ya.test/icon.png",
       "http://intercord.test/icon.png",
       "https://",
       "https:///icon.png",

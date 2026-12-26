@@ -35,6 +35,23 @@ pub(crate) fn showable(value: &str, max: usize) -> bool {
         && value.chars().any(|c| !blank(c) && !hidden(c))
 }
 
+/// A stored name as clients can show it, without what they refuse.
+pub(crate) fn shown_name(stored: &str) -> String {
+    if showable(stored, MAX_NAME) {
+        return stored.to_owned();
+    }
+    let clean = stored
+        .chars()
+        .map(|c| if refused_by_clients(c) { ' ' } else { c })
+        .collect::<String>();
+    let clean = clean.trim().chars().take(MAX_NAME).collect::<String>();
+    if showable(&clean, MAX_NAME) {
+        clean.trim().to_owned()
+    } else {
+        "Unnamed community".to_owned()
+    }
+}
+
 /// Shows nothing and has no use in a name. Two names could look the same.
 fn hidden(c: char) -> bool {
     matches!(
@@ -99,8 +116,33 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_clients_refuse_is_shown_without_what_they_refuse() {
+        for (stored, shown) in [
+            ("Retro", "Retro"),
+            (" Re\u{200b}tro ", " Re\u{200b}tro "),
+            ("Re\u{202e}tro\n", "Re tro"),
+            ("\u{202e}\u{3164}", "Unnamed community"),
+            ("", "Unnamed community"),
+            (&"a".repeat(101), &"a".repeat(100)),
+        ] {
+            assert_eq!(shown_name(stored), shown, "{stored:?}");
+            assert!(showable(&shown_name(stored), MAX_NAME));
+        }
+    }
+
+    #[test]
     fn stored_names_may_be_older_than_the_rules_for_saving() {
-        for name in [" Retro ", "Re\u{200b}tro", &"\u{1f600}".repeat(100)] {
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../packages/protocol/community-text-vectors.json"
+        ))
+        .unwrap();
+        let long = "\u{1f600}".repeat(100);
+        let names = vectors["stored"]["names"].as_array().unwrap();
+        for name in names
+            .iter()
+            .filter_map(Value::as_str)
+            .chain([long.as_str()])
+        {
             assert!(
                 showable(name, MAX_NAME) && !displayable(name, MAX_NAME),
                 "{name:?}"

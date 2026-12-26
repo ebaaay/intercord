@@ -257,8 +257,8 @@ backfill a consent because it records a recipient decision.
 The `community_settings` collection holds what a community shows of itself. Each
 scope has one exact row with `_id` containing `origin` and `community`, a
 `name`, a nullable `description`, a nullable HTTPS `icon` and a nonnegative
-`revision`. The worker rejects a missing, cross-scoped, extra-field or malformed
-row instead of inventing defaults. The public `settings` command returns only
+`revision`. The worker rejects a missing, cross-scoped or extra-field row and
+wrong types instead of inventing defaults. The public `settings` command returns only
 the name and versioned branding fields. Existing databases require an operator
 backfill after verifying the scope and chosen values in a backup.
 
@@ -287,10 +287,15 @@ with `ADMINISTRATOR` or `MANAGE_GUILD`, as in Discord. Before this command,
   client signs a member out when it cannot show the name. `--init` and the
   worker use one function, and the gateway and the client share its
   [test vectors](../../packages/protocol/community-text-vectors.json).
-- **Stored by an operator.** A name that clients refuse makes `--check` fail. The
-  gateway leaves out a description or icon that they refuse.
+- **Limit.** Ten saves in ten seconds for each member, because each one makes
+  every connected client read again. The answer is 429 with the wait.
+- **Stored by an operator.** A value that clients refuse does not close the
+  community. The worker shows the name without the refused characters and leaves
+  out a bad description or icon. `--check` fails then, and the next save through
+  the settings replaces the bad values.
 
-The gateway tells connected members to reload after a save. Their sessions and
+The gateway tells connected members to reload after a save, and when the answer
+to one was lost. Their sessions and
 calls continue. The icon cannot be changed yet, and no client shows it.
 
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
