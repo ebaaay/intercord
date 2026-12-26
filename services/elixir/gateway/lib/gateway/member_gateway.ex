@@ -20,8 +20,9 @@ defmodule Intercord.Gateway.MemberGateway do
     4. In `changes/0`, list every route with a method other than GET. A route
        that is not listed answers 404. Mark it `:ends_voice` if it can take
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
-       seats and tells connected clients. Add the route to the tables in
-       `test/member/changes_test.exs`.
+       seats and tells connected clients to reload. A `:keeps_voice` route can
+       tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
     6. Put tests in `test/member/<name>_test.exs`, with a denied case.
 
@@ -243,9 +244,12 @@ defmodule Intercord.Gateway.MemberGateway do
   # is published. Voice seats must still not outlive a kick or timeout.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
-  # An error here means that seats may still be live, so it is not a success.
+  # Seats end first, whatever happens to the notice. An error from that means
+  # they may still be live, so it is not a success.
   defp authority_changed(config, data) do
-    with :ok <- LiveFeed.publish_catalog(config.origin, config.community), do: {:ok, data}
+    ended = end_voice(config)
+    LiveFeed.publish_catalog(config.origin, config.community)
+    with :ok <- ended, do: {:ok, data}
   end
 
   defp dispatch(conn, config, "POST", {:community, "/membership/resume"}) do

@@ -156,46 +156,198 @@ test("changing the computer's clock neither locks the box nor opens it early", a
     }
 });
 
-test("a refused forum reply keeps its text, and the wait also holds back new posts", async t => {
+// One forum with two threads. `answers` are the host's replies to writes, in order.
+async function openForum(t, answers) {
     const time = clock();
     mockNow(t, time);
     const ui = createRuntime({ globals: time.globals });
-    const thread = { id: "thread-1", channelId: "help", title: "One", authorId: alice, tags: [], starterId: "fmsg-10", pinned: false,
-        locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at };
-    const starter = { id: "fmsg-10", authorId: alice, content: "Details", createdAt: at };
-    const replies = [{ rateLimited: { retryAfterMs: 2_000, slowmode: true } },
-        { thread, message: { id: "fmsg-11", authorId: alice, content: "Hello", createdAt: at } }];
+    const thread = number => ({ id: "thread-" + number, channelId: "help", title: "Thread " + number, authorId: alice, tags: [],
+        starterId: "fmsg-" + number + "0", pinned: false, locked: false, archived: false, visibility: "public", createdAt: at, activityAt: at });
+    const starter = number => ({ id: "fmsg-" + number + "0", authorId: alice, content: "Details", createdAt: at });
     const calls = [];
+    const write = make => async (...args) => {
+        const input = args.find(value => value?.nonce);
+        calls.push(input);
+        const answer = answers.shift();
+        return answer ? answer() : make(input);
+    };
     const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum: {
-        forumList: async () => ({ threads: [{ thread, starter }], nextCursor: null }),
-        forumThread: async () => ({ thread, messages: [starter] }),
-        forumReply: async (...args) => { calls.push(args[5]); return replies.shift(); }
+        forumList: async () => ({ threads: [1, 2].map(number => ({ thread: thread(number), starter: starter(number) })), nextCursor: null }),
+        forumThread: async (...args) => ({ thread: thread(args[4].slice(7)), messages: [starter(args[4].slice(7))] }),
+        forumReply: write(({ content }) => ({ thread: thread(1), message: { id: "fmsg-11", authorId: alice, content, createdAt: at } })),
+        forumPost: write(({ title, content }) => ({ thread: { ...thread(3), title }, starter: { ...starter(3), content } }))
     } });
     const channel = { id: "help", name: "Help", type: "forum", canPost: true, canModerate: false, forum: { guidelines: "Hi.", tags: [] } };
-    ui.render(ForumConversation, { room: { ids: {}, address: "host.test", server, channel, session, revoked() {} }, expanded: false, toggle() {} });
+    const ended = [];
+    const show = room => ui.render(ForumConversation, { room: { ids: {}, address: "host.test", server, channel, session,
+        revoked: () => ended.push(true), ...room }, expanded: false, toggle() {} });
+    show();
     await ui.settle();
     const press = async node => { node.props.onClick(); await ui.settle(); };
-    const submit = async () => { await ui.all(({ type }) => type === "form")[0].props.onSubmit(event); await ui.settle(); };
-    const open = () => press(ui.all(({ props }) => props.className === "ic-forum-thread")[0]);
-    await open();
-    ui.find("Reply to thread").props.onChange({ target: { value: "Hello" } });
-    await ui.settle();
+    return {
+        ui, time, calls, ended, press,
+        async show(room) { show(room); await ui.settle(); },
+        submit: async () => { await ui.all(({ type }) => type === "form")[0].props.onSubmit(event); await ui.settle(); },
+        open: index => press(ui.all(({ props }) => props.className === "ic-forum-thread")[index]),
+        back: () => press(ui.button("Back to threads")),
+        async type(label, value) { ui.find(label).props.onChange({ target: { value } }); await ui.settle(); }
+    };
+}
+const limited = (retryAfterMs, slowmode = true) => () => ({ rateLimited: { retryAfterMs, slowmode } });
+
+test("a refused reply keeps its text and nonce, also after going back, and holds back posts too", async t => {
+    const { ui, time, calls, ended, submit, open, back, type } = await openForum(t, [limited(2_000)]);
+    await open(0);
+    await type("Reply to thread", "Hello");
     await submit();
     assert.equal(ui.find("Reply to thread").props.value, "Hello");
-    assert.equal(timer(ui), "0:02");
+    assert.match(ui.text(), /Your message was kept/);
     assert.equal(ui.button("Reply").props.disabled, true);
     await submit();
     assert.equal(calls.length, 1);
-    await press(ui.button("Back to threads"));
+
+    await back();
     assert.equal(ui.button("Create post").props.disabled, true);
     assert.equal(timer(ui), "0:02");
+    await type("New thread title", "Title");
+    await type("Starter message", "Text");
+    await submit();
+    assert.equal(calls.length, 1, "no post during the wait");
+
+    await open(1);
+    assert.equal(ui.find("Reply to thread").props.value, "", "the text belongs to its thread");
+    await back();
     await time.pass(ui, 2_010);
     assert.equal(ui.button("Create post").props.disabled, false);
-    await open();
-    ui.find("Reply to thread").props.onChange({ target: { value: "Hello" } });
-    await ui.settle();
+    await open(0);
+    assert.equal(ui.find("Reply to thread").props.value, "Hello");
     await submit();
-    assert.equal(calls.length, 2);
+    assert.deepEqual([calls.length, calls[1]], [2, calls[0]], "the same reply with the same nonce");
     assert.equal(ui.find("Reply to thread").props.value, "");
     assert.doesNotMatch(ui.text(), /You can send again/);
+    assert.deepEqual(ended, []);
+});
+
+test("a refused post keeps its text and nonce and does not end the visit", async t => {
+    const { ui, time, calls, ended, submit, type } = await openForum(t, [limited(1_000, false)]);
+    await type("New thread title", "Title");
+    await type("Starter message", "Text");
+    await submit();
+    assert.deepEqual(["New thread title", "Starter message"].map(label => ui.find(label).props.value), ["Title", "Text"]);
+    assert.match(ui.text(), /sending messages too quickly/);
+    await submit();
+    assert.equal(calls.length, 1);
+    await time.pass(ui, 1_010);
+    await submit();
+    assert.deepEqual([calls.length, calls[1]], [2, calls[0]]);
+    assert.deepEqual(ended, []);
+});
+
+test("a reply that is accepted after going back clears only the text that was sent", async t => {
+    for (const later of [undefined, "Something else"]) {
+        const pending = Promise.withResolvers();
+        const { ui, submit, open, back, type } = await openForum(t, [() => pending.promise]);
+        await open(0);
+        await type("Reply to thread", "Hello");
+        const sending = submit();
+        await ui.settle();
+        await back();
+        await open(0);
+        if (later) await type("Reply to thread", later);
+        pending.resolve({ thread: { id: "thread-1" }, message: { authorId: alice } });
+        await sending;
+        assert.equal(ui.find("Reply to thread").props.value, later ?? "");
+        t.mock.restoreAll();
+    }
+});
+
+test("a change of the host's rules ends a long wait in a forum", async t => {
+    const forum = await openForum(t, [limited(21_600_000), limited(4_000)]);
+    const { ui, calls, submit, type } = forum;
+    await type("New thread title", "Title");
+    await type("Starter message", "Text");
+    await submit();
+    assert.equal(timer(ui), "6:00:00");
+    await forum.show({ server: { ...server, name: "Renamed" } });
+    assert.equal(timer(ui), "6:00:00", "another change of the community is not a change of the rules");
+    await forum.show({ server: { ...server, catalogRevision: 2 } });
+    assert.equal(timer(ui), undefined);
+    assert.match(ui.text(), /You can send again/);
+    await submit();
+    assert.equal(calls.length, 2);
+    assert.equal(timer(ui), "0:04", "the host still decides");
+});
+
+test("a change of the host's rules ends the composer's wait, also while the channel was closed", async t => {
+    const time = clock();
+    mockNow(t, time);
+    const channel = { id: "general", name: "general", type: "text", canSend: true };
+    let draft = { text: "Hello", plain: true };
+    const mount = () => {
+        const ui = createRuntime({ globals: time.globals });
+        const { Composer } = ui.load("Composer.tsx", "Composer", { Tooltip: ({ children }) => children[0]({}) });
+        let room = { channel, session, server: { ...server, catalogRevision: 4 }, ownership: { owner: "someone", revision: 1 } };
+        const update = change => { draft = typeof change === "function" ? change(draft) : change; show(); };
+        const show = () => ui.render(Composer, { room, people: [], draft, update, send: async () => { throw refusal(3_600_000); }, sent() {} });
+        show();
+        return { ui, locked: () => ui.find("Send message").props.disabled, change(next) { room = { ...room, ...next }; show(); },
+            async send() { ui.find("Send message").props.onClick(); await ui.settle(); } };
+    };
+    const first = mount();
+    await first.send();
+    assert.equal(first.locked(), true);
+    first.change({ ownership: { owner: "someone else", revision: 2 } });
+    assert.equal(first.locked(), true);
+    first.change({ ownership: { owner: alice, revision: 3 } });
+    assert.equal(first.locked(), false, "an owner has no slowmode");
+
+    const second = mount();
+    assert.equal(second.locked(), true);
+    second.change({ server: { ...server, catalogRevision: 5 } });
+    assert.equal(second.locked(), false);
+    assert.equal(draft.text, "Hello");
+});
+
+test("screen readers hear the reason and the end, not the seconds", async t => {
+    const { ui, time, submit, type } = await openForum(t, [limited(3_000)]);
+    const status = () => ui.all(({ props }) => props.role === "status").map(node => ui.text(node));
+    assert.deepEqual(status(), [""], "the element is there before its text");
+    await type("New thread title", "Title");
+    await type("Starter message", "Text");
+    await submit();
+    const said = status();
+    assert.equal(said.length, 1);
+    assert.doesNotMatch(said[0], /\d/);
+    const clockNode = ui.all(({ props }) => props.role === "timer")[0];
+    assert.equal(clockNode.props["aria-live"], undefined);
+    assert.equal(ui.all(({ props }) => props.role === "timer", ui.all(({ props }) => props.role === "status")).length, 0);
+    await time.pass(ui, 1_010);
+    assert.equal(timer(ui), "0:02");
+    assert.deepEqual(status(), said, "nothing new to read out");
+    await time.pass(ui, 2_000);
+    assert.deepEqual(status(), ["You can send again."]);
+});
+
+test("a refused text or attachment message stays refused in the channel view", async () => {
+    const file = { file: new File(["hello"], "hello.txt"), nonce: "upload-1" };
+    const refused = { rateLimited: { retryAfterMs: 5_000, slowmode: true } };
+    for (const attachments of [undefined, [file]]) {
+        const ui = createRuntime(), ended = [];
+        let history;
+        const page = { messages: [], authors: [], nextCursor: null };
+        const { useHistory } = ui.load("history.ts", "useHistory", {
+            api: { history: async () => page, send: async () => refused },
+            attachmentApi: { attachmentUpload: async () => ({ id: "att-" + "a".repeat(64) }), send: async () => refused }
+        });
+        const room = { address: "host.test", server, channel: { id: "general", name: "general", type: "text" }, revoked() {},
+            session: { ...session, disconnect: () => ended.push(true) }, refreshDirectory: { current() {} },
+            attachmentReceipts: new WeakMap(), beginDelete() {} };
+        ui.render(function Probe() { history = useHistory(room); return null; }, {});
+        await ui.settle();
+        let draft = { text: "Hello", ...attachments && { attachments } };
+        const update = change => { draft = typeof change === "function" ? change(draft) : change; };
+        assert.equal(await deliverDraft(draft, update, history.send, "rules"), false);
+        assert.deepEqual([draft.text, draft.attachments, draft.limited.retryAfterMs, draft.limited.rules], ["Hello", attachments, 5_000, "rules"]);
+        assert.deepEqual(ended, [], "a refusal is not another member's message");
+    }
 });

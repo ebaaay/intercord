@@ -1,4 +1,4 @@
-import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -142,7 +142,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
                         }
-                        if (error instanceof NonceConflict || error instanceof RateLimitedResponse) throw error;
+                        if (error instanceof NonceConflict || error instanceof BadRequestResponse ||
+                            error instanceof RateLimitedResponse) throw error;
                     }
                     throw new Error("Member request failed");
                 }

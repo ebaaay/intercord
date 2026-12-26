@@ -494,6 +494,7 @@ export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
+export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 
 // Only what identifies the host and the member. The owner can edit the name,
@@ -795,6 +796,12 @@ export function createChat(connect: (address: string) => Connection) {
             }
             return parse(doc);
         }
+        function bound<T extends { thread: { id: string; channelId: string; }; }>(result: T | "revoked", threadId: string) {
+            if (result !== "revoked" && (result.thread.channelId !== channel!.id || result.thread.id !== threadId)) {
+                throw new Error("Invalid forum thread page");
+            }
+            return result;
+        }
         async function write<T>(path: string, method: "POST" | "PATCH", body: object, parse: (doc: unknown) => T) {
             if (connection.canSend !== true) throw new Error("Read-only community");
             const doc = await connection.request(host, path, 64 * 1024, { method, body } as Write);
@@ -822,14 +829,17 @@ export function createChat(connect: (address: string) => Connection) {
                 const before = cursor === undefined ? undefined : parseForumThreadCursor(cursor);
                 if (before !== undefined && !directory.forumPagination) throw new Error("Forum pages unavailable");
                 const path = `${base}/threads/${threadId}`;
-                const result = directory.forumPagination
-                    ? await read(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`),
-                        doc => parseForumThreadPage(doc, before), "Forum request failed")
-                    : await read(path, parseForumThreadDetail, "Forum request failed");
-                if (result !== "revoked" && (result.thread.channelId !== channel.id || result.thread.id !== threadId)) {
-                    throw new Error("Invalid forum thread page");
+                if (!directory.forumPagination) return bound(await read(path, parseForumThreadDetail, "Forum request failed"), threadId);
+                try {
+                    return bound(await read(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`),
+                        doc => parseForumThreadPage(doc, before), "Forum request failed"), threadId);
+                } catch (error) {
+                    // The host signs its cursors, and stops accepting them once its key changes.
+                    if (before !== undefined && error instanceof Error && error.cause instanceof BadRequestResponse) {
+                        return "expired" as const;
+                    }
+                    throw error;
                 }
-                return result;
             },
             post(input: unknown) {
                 const body = parseForumPostBody(input);

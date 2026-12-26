@@ -206,25 +206,35 @@ fn every_reply_of_a_long_thread_is_readable() {
         port.reject(request, "invalid");
     }
 
-    // Pages read index entries, not the collection.
-    let plan = db
-        .run_command(doc! {"explain": {"find": "forum_messages",
-        "filter": {"_id": {
-            "$gt": {"origin":ORIGIN,"community":COMMUNITY,"thread":&thread,"seq":1_i64},
-            "$lte": {"origin":ORIGIN,"community":COMMUNITY,"thread":&thread,"seq":i64::MAX}}},
-        "sort": {"_id": -1}, "limit": 51_i64}, "verbosity": "executionStats"})
-        .run()
-        .checked();
-    let stats = plan.get_document("executionStats").unwrap();
-    let examined = |name: &str| {
-        stats
-            .get_i32(name)
-            .map(i64::from)
-            .or_else(|_| stats.get_i64(name))
-            .unwrap()
-    };
-    assert_eq!(examined("nReturned"), 51);
-    assert!(examined("totalKeysExamined") <= 52 && examined("totalDocsExamined") <= 51);
+    // The worker's own queries touch only the page they return, in this thread
+    // of 209 replies and next to others. The starter is a read of its own.
+    let position = page(&mut port, "other", &thread, None)["nextBefore"].as_i64();
+    let reads = fixture.profiled_reads("forum_messages", || {
+        page(&mut port, "other", &thread, None);
+        page(&mut port, "other", &thread, position);
+    });
+    let mut examined: Vec<_> = reads
+        .iter()
+        .map(|read| {
+            let count = |name: &str| {
+                let value = read.get(name).unwrap();
+                value
+                    .as_i64()
+                    .or_else(|| value.as_i32().map(i64::from))
+                    .unwrap()
+            };
+            let (keys, docs, returned) = (
+                count("keysExamined"),
+                count("docsExamined"),
+                count("nreturned"),
+            );
+            assert_eq!(docs, returned, "{keys} keys");
+            assert!(keys <= returned + 1, "{keys} keys for {returned} rows");
+            returned
+        })
+        .collect();
+    examined.sort_unstable();
+    assert_eq!(examined, [1, 1, 51, 51]);
 
     // A crash, a new worker and a new session continue from the same position.
     let first = page(&mut port, "other", &thread, None);

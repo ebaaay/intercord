@@ -5,7 +5,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
 
@@ -86,7 +86,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                     response.statusCode === 403 ? ForbiddenResponse :
                         member && response.statusCode === 413 ? TooLargeResponse :
                             member && response.statusCode === 422 ? InvalidResponse :
-                                member && response.statusCode === 409 ? NonceConflict : Error;
+                                member && response.statusCode === 409 ? NonceConflict :
+                                    member && response.statusCode === 400 ? BadRequestResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }

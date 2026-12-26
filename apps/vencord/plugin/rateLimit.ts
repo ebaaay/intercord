@@ -14,8 +14,19 @@ export interface RateLimited {
 
 // A wait that began when the refusal arrived, so it never ends before the host's.
 // `until` is on performance.now(), because anyone can change the date meanwhile.
+// The host may lift or change its rules before then. `rules` says which it had.
 export interface ActiveLimit extends RateLimit {
     until: number;
+    rules?: string;
+}
+
+// Changes with every edit of a channel or role, and when this member becomes
+// the owner. Each can shorten or end a wait. The host has the last word, so a
+// wait that ends here too early only means one more refusal, with the new wait.
+export function limitRules({ server, session, ownership }: {
+    server: { catalogRevision?: number; }; session?: { memberId: string; }; ownership?: { owner: string; };
+}) {
+    return `${server.catalogRevision}:${!!session && ownership?.owner === session.memberId}`;
 }
 
 export class RateLimitedResponse extends Error {

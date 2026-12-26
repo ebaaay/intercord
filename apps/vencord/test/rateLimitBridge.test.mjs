@@ -42,3 +42,14 @@ test("the desktop bridge returns the host's wait as data and keeps the session",
     assert.equal((await writes[2]()).message.content, "c");
     assert.ok(state.requests.some(({ method, path }) => method === "POST" && path === base + "/threads/thread-1/messages"));
 });
+
+test("a refusal is read up to 1 KiB and no further", async t => {
+    const padded = size => Buffer.from(JSON.stringify(body(5)).padEnd(size));
+    let answer;
+    const { event } = await signedIn(t, { forum: true, refuse: () => [429, answer] });
+    const write = () => native.send(event, address, origin, id, "general", "Hi", "n", undefined, undefined, aliceVisit);
+    answer = padded(1024);
+    assert.deepEqual(await write(), { rateLimited: { retryAfterMs: 5, slowmode: true } });
+    answer = padded(1025);
+    await assert.rejects(write(), /Member request failed/);
+});

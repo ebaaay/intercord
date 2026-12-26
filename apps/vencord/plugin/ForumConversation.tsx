@@ -8,11 +8,13 @@ import { forum as ForumApi } from "./api";
 import type { ForumThread, ForumVisibility } from "./forum";
 import { UnauthorizedResponse } from "./chat";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
-import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName, useForum } from "./forumList";
-import { ForumThreadView } from "./ForumThreadView";
+import { ForumThreadView, type ReplyDraft } from "./ForumThreadView";
+
+const emptyReply: ReplyDraft = { text: "" };
 
 export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
     room: Room; expanded: boolean; toggle: () => void; restoreAdmissionFocus?: (title: HTMLElement | null) => void;
@@ -32,7 +34,10 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     const [error, setError] = useState<string>();
     // Posts and replies in one forum share the host's allowance.
     const [limited, setLimited] = useState<ActiveLimit>();
-    const waitSeconds = useSecondsLeft(limited);
+    const rules = limitRules(room);
+    const waitSeconds = useSecondsLeft(limited, rules);
+    // Kept here, so that going back to the thread list loses no reply.
+    const [replies, setReplies] = useState<Record<string, ReplyDraft>>({});
     const postAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
     const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
     const config = channel.forum;
@@ -93,7 +98,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
             setOpenThread(result.thread);
         } catch (err) {
             if (err instanceof UnauthorizedResponse) return room.revoked();
-            if (err instanceof RateLimitedResponse) { setLimited(err.limited); return; }
+            if (err instanceof RateLimitedResponse) { setLimited({ ...err.limited, rules }); return; }
             session?.check();
             setError(err instanceof Error ? err.message : "Post failed");
             reloadRef.current.current();
@@ -139,7 +144,9 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     if (openThread) return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<ForumThreadView key={openThread.id} room={room} thread={openThread} tags={config?.tags ?? []} threadReload={threadReload}
-            limited={limited} waitSeconds={waitSeconds} setLimited={setLimited}
+            limited={limited} waitSeconds={waitSeconds} setLimited={limit => setLimited(limit && { ...limit, rules })}
+            draft={replies[openThread.id] ?? emptyReply}
+            update={change => setReplies(old => ({ ...old, [openThread.id]: change(old[openThread.id] ?? emptyReply) }))}
             onBack={() => { setOpenThread(undefined); reloadRef.current.current(); }}
             onUpdated={updated => setOpenThread(current => current?.id === updated.id ? updated : current)} />} />;
     return <ChannelView record={record} header={header}

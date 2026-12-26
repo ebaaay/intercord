@@ -102,7 +102,7 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
 
 // Settle only this attempt, even if the channel is removed and reopened.
 // The current draft may have switched to the textarea while we waited.
-export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft) {
+export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: string) {
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
@@ -112,7 +112,7 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...limited && { limited } } : current);
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }
     update(current => current.sending === attempt ? clearSentDraft(current) : current);

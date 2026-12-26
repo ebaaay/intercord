@@ -12,6 +12,7 @@ import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import { limitRules } from "./rateLimit";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
 
@@ -48,7 +49,8 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, reply, limited } = draft;
-    const waitSeconds = useSecondsLeft(limited);
+    const rules = limitRules(room);
+    const waitSeconds = useSecondsLeft(limited, rules);
     const sending = !!draft.sending;
     const [consentPanel, setConsentPanel] = useState(false);
     const [consentState, setConsentState] = useState<"confirm" | "submitting" | "failed" | "recorded">("confirm");
@@ -108,7 +110,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         busy.current = true;
         setFileError(false);
         try {
-            if (!await deliverDraft(draft, update, send)) return false;
+            if (!await deliverDraft(draft, update, send, rules)) return false;
             sent();
             // The native Slate instance retains its internal document after an external send.
             setSentCount(count => count + 1);
@@ -247,7 +249,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         {canSend && reply && <ErrorBoundary fallback={fallback}>
             {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
-        {canSend && !sending && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
+        {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
             Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
