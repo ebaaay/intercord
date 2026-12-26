@@ -803,3 +803,26 @@ test("a restart keeps no session: the person must sign in again, without joining
     assert.deepEqual(await w.signIn(), { state: "active", memberId: w.member });
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
 });
+
+test("an answered question clears an earlier outage, so a later refusal is one", async t => {
+    let asked = 0;
+    const w = await world(t, { service: path => path.endsWith("/redeem")
+        ? [[503, {}], [200, { state: "pending" }], [403, { state: "denied" }]][asked++] : undefined });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "refused" });
+    assert.equal(asked, 3);
+});
+
+test("the two minutes also cut off a question that is still open", async t => {
+    const timeout = AbortSignal.timeout, cut = Promise.withResolvers();
+    t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 120_000 ? 1000 : ms));
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem")) return undefined;
+        res.on("close", cut.resolve);
+        return null;
+    } });
+    const started = performance.now();
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "timeout" });
+    await cut.promise;
+    // The question's own limit would take five seconds.
+    assert.ok(performance.now() - started < 4000);
+});
