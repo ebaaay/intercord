@@ -445,6 +445,9 @@ impl MemberAction {
 #[must_use]
 pub enum MemberDecision {
     Allowed,
+    /// The actor may act on this target, but the target is an administrator.
+    /// A running timeout may be shortened or ended, never set or extended.
+    OnlyShortenTimeout,
     /// The actor holds the permission, but not over this target. The only
     /// thing they may still get is the stored result of an exact retry.
     TargetProtected,
@@ -452,8 +455,8 @@ pub enum MemberDecision {
     Denied,
 }
 
-/// Whether a running timeout has no effect on this member, and nobody can give
-/// them one. As in Discord, that is the owner and anyone with `ADMINISTRATOR`.
+/// Whether a running timeout has no effect on this member. As in Discord, that
+/// is the owner and anyone with `ADMINISTRATOR`, also through `@everyone`.
 /// It depends on the current roles, so losing the role ends the exemption.
 pub fn exempt_from_timeouts(config: &Config, member: (&str, i64), owner: (&str, i64)) -> bool {
     member == owner || administrator(config, Some(member))
@@ -466,6 +469,7 @@ pub fn exempt_from_timeouts(config: &Config, member: (&str, i64), owner: (&str, 
 ///   `ADMINISTRATOR` or the permission for this action.
 /// - Nobody can act on themselves or on the owner.
 /// - Nobody can time out a member with `ADMINISTRATOR`, not even the owner.
+///   Whoever could otherwise act on them can still shorten a running timeout.
 /// - Unless the actor is the owner, their highest assigned role must be
 ///   strictly above the target's. `ADMINISTRATOR` does not bypass this.
 ///
@@ -484,14 +488,17 @@ pub fn decide_member_action(
     if !permitted || actor.0 == target.0 {
         return MemberDecision::Denied;
     }
-    let immune = target.0 == owner.0
-        || action == MemberAction::TimeOut && exempt_from_timeouts(config, target, owner);
     let above =
         is_owner || highest_role_position(config, actor) > highest_role_position(config, target);
-    if immune || !above {
+    if target.0 == owner.0 || !above {
         return MemberDecision::TargetProtected;
     }
-    MemberDecision::Allowed
+    match action {
+        MemberAction::TimeOut if administrator(config, Some(target)) => {
+            MemberDecision::OnlyShortenTimeout
+        }
+        MemberAction::Kick | MemberAction::TimeOut => MemberDecision::Allowed,
+    }
 }
 
 #[cfg(test)]
@@ -1115,7 +1122,7 @@ mod tests {
 
     #[test]
     fn administrators_can_be_kicked_by_rank_but_never_timed_out() {
-        use MemberDecision::{Allowed, TargetProtected};
+        use MemberDecision::{Allowed, OnlyShortenTimeout, TargetProtected};
         const TARGET: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         let owner = ("m_owner", 1);
         let target = (TARGET, 1);
@@ -1142,9 +1149,24 @@ mod tests {
             assert_eq!(decide(&config, MemberAction::Kick, actor), Allowed);
             assert_eq!(
                 decide(&config, MemberAction::TimeOut, actor),
-                TargetProtected
+                OnlyShortenTimeout
             );
         }
+        // An administrator is still protected from a lower or equal rank.
+        for held in ["member", "above"] {
+            config.assignments[1].role_ids = vec!["member".into(), held.into()];
+            config.assignments[1].role_ids.dedup();
+            let expected = if held == "above" {
+                TargetProtected
+            } else {
+                OnlyShortenTimeout
+            };
+            assert_eq!(
+                decide(&config, MemberAction::TimeOut, (MEMBER, 1)),
+                expected
+            );
+        }
+        config.assignments[1].role_ids = vec!["member".into()];
         assert!(exempt_from_timeouts(&config, target, owner));
         // The exemption follows the current role, generation and ownership.
         assert!(!exempt_from_timeouts(&config, (TARGET, 2), owner));
@@ -1160,7 +1182,7 @@ mod tests {
         config.roles[0].permissions |= ADMINISTRATOR;
         assert_eq!(
             decide(&config, MemberAction::TimeOut, owner),
-            TargetProtected
+            OnlyShortenTimeout
         );
     }
 

@@ -177,13 +177,14 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     let fixture = Fixture::create();
     let mut port = Port::start(&fixture);
     let mut second = Port::start(&fixture);
-    join(&mut port, &["owner", "staff", "target"]);
+    join(&mut port, &["owner", "staff", "peer", "target"]);
     let target = member("target");
     assert_eq!(
         second.send(proof(&target, "target-2", None))["active"],
         true
     );
     let staff: (&str, i64, &[&str]) = ("staff", 1, &["staff", "top"]);
+    let peer: (&str, i64, &[&str]) = ("peer", 1, &["staff", "admin"]);
     assign(&mut port, "owner", &[staff]);
     let request = test_nonce();
     let applied = port.send(apply_timeout("staff", &target, 1, 600, &request));
@@ -192,24 +193,26 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     port.reject(proof(&target, "too-early", None), "denied");
 
     // The role frees them at once, on an old session and on a new one.
-    assign(&mut port, "owner", &[staff, ("target", 1, &["admin"])]);
+    assign(
+        &mut port,
+        "owner",
+        &[staff, peer, ("target", 1, &["admin"])],
+    );
     let mut message = post("target-2", "allowed as an administrator");
     message["nonce"] = json!(test_nonce());
     assert_eq!(second.send(message)["ok"], true);
     assert_eq!(port.send(proof(&target, "target-3", None))["active"], true);
 
-    // The timeout keeps running and stays listed. Nobody can change or end it
-    // now. A retry of the original returns its receipt and ends no session.
+    // The timeout keeps running and stays listed, and nobody can extend it. A
+    // retry of the original returns its receipt and ends no session.
     let listed = json!([{"member": &target, "generation": 1,
         "until": applied["until"], "revision": 0}]);
     for actor in ["owner", "staff"] {
         assert_eq!(port.send(observe_timeouts(actor))["timeouts"], listed);
-        for seconds in [1, 900] {
-            port.reject(
-                apply_timeout(actor, &target, 1, seconds, &test_nonce()),
-                "denied",
-            );
-        }
+        port.reject(
+            apply_timeout(actor, &target, 1, 900, &test_nonce()),
+            "denied",
+        );
     }
     let mut retried = applied.clone();
     retried["retry"] = json!(true);
@@ -217,6 +220,17 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
         port.send(apply_timeout("staff", &target, 1, 600, &request)),
         retried
     );
+    assert_eq!(port.send(history("target-3"))["ok"], true);
+
+    // Immunity does not lock the timeout in: whoever outranks the member can
+    // shorten it, which ends no session either. An equal rank cannot.
+    port.reject(
+        apply_timeout("peer", &target, 1, 300, &test_nonce()),
+        "denied",
+    );
+    let shorter = port.send(apply_timeout("staff", &target, 1, 300, &test_nonce()));
+    assert_eq!(shorter["revision"], 1, "{shorter}");
+    assert!(shorter["until"].as_i64() < applied["until"].as_i64());
     assert_eq!(port.send(history("target-3"))["ok"], true);
 
     // Ownership does not go to someone with a running timeout.
@@ -234,9 +248,22 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     port.reject(history("target-3"), "unauthorized");
     second.reject(history("target-2"), "unauthorized");
     port.reject(proof(&target, "too-late", None), "denied");
+
+    // An administrator's timeout can be ended for good. After that there is
+    // nothing left to shorten, so every timeout is refused again.
+    assign(&mut port, "owner", &[staff, ("target", 1, &["admin"])]);
     let ended = port.send(apply_timeout("staff", &target, 1, 1, &test_nonce()));
-    assert_eq!(ended["revision"], 1, "{ended}");
+    assert_eq!(ended["revision"], 2, "{ended}");
     std::thread::sleep(Duration::from_millis(1_300));
+    for actor in ["owner", "staff"] {
+        for seconds in [1, 60] {
+            port.reject(
+                apply_timeout(actor, &target, 1, seconds, &test_nonce()),
+                "denied",
+            );
+        }
+    }
+    assign(&mut port, "owner", &[staff]);
     assert_eq!(port.send(proof(&target, "target-4", None))["active"], true);
 }
 
@@ -314,17 +341,27 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
     let target = member("target");
     assert_eq!(second.send(proof(&staff, "staff-2", None))["active"], true);
 
-    for (held_by_staff, held_by_target) in [
+    type Held<'a> = &'a [&'a str];
+    let changes: [(Held, Held, Held, Held); 5] = [
         // The target was promoted, to an equal and to a higher role.
-        (&["staff", "senior"][..], &["senior"][..]),
-        (&["staff"][..], &["top"][..]),
-        // The actor lost the role that put them above the target.
-        (&["staff"][..], &["senior"][..]),
-    ] {
+        (&["staff"], &["helper"], &["staff"], &["staff"]),
+        (&["staff"], &["helper"], &["staff"], &["top"]),
+        // Only the actor changed: demoted to an equal rank, to a lower rank,
+        // and left without the permission.
+        (
+            &["staff", "top"],
+            &["senior"],
+            &["staff", "senior"],
+            &["senior"],
+        ),
+        (&["staff", "top"], &["senior"], &["staff"], &["senior"]),
+        (&["staff", "top"], &["senior"], &["top"], &["senior"]),
+    ];
+    for (staff_before, target_before, held_by_staff, held_by_target) in changes {
         assign(
             &mut port,
             "owner",
-            &[("staff", 1, &["staff", "top"]), ("target", 1, &["helper"])],
+            &[("staff", 1, staff_before), ("target", 1, target_before)],
         );
         assert_eq!(
             second.send(json!({"op":"auth","session":hash("staff-2")}))["active"],
@@ -343,18 +380,22 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
     }
     assert_eq!(written(&db), (0, 0, 0));
 
-    // Now commit the promotion while the action is running. The test holds a
+    // Now commit the change while the action is running. The test holds a
     // role change open, so the action reads the old roles, meets the shared
     // fence, and must decide again from the new ones.
     let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
     let client = Client::with_uri_str(uri).checked();
     let raw = client.database("intercord");
-    for (action, staff_roles, promotion) in [
-        ("timeout", &["staff"][..], "top"),
-        ("kick", &["staff"][..], "top"),
+    let changes: [(&str, Held, &str, &str); 5] = [
+        ("timeout", &["staff"], "target", "top"),
+        ("kick", &["staff"], "target", "top"),
         // Rank still allows this one, but the target became an administrator.
-        ("timeout", &["staff", "top"][..], "admin"),
-    ] {
+        ("timeout", &["staff", "top"], "target", "admin"),
+        // The actor lost the role that put them above the target.
+        ("timeout", &["staff"], "staff", "helper"),
+        ("kick", &["staff"], "staff", "helper"),
+    ];
+    for (action, staff_roles, who, role) in changes {
         assign(
             &mut port,
             "owner",
@@ -370,8 +411,8 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
         let changed = raw
             .collection::<Document>("role_config")
             .update_one(
-                doc! {"_id": key(), "assignments.member": &target},
-                doc! {"$set": {"assignments.$.roleIds": [promotion]}, "$inc": {"revision": 1_i64}},
+                doc! {"_id": key(), "assignments.member": member(who)},
+                doc! {"$set": {"assignments.$.roleIds": [role]}, "$inc": {"revision": 1_i64}},
             )
             .session(&mut session)
             .run()
@@ -393,7 +434,7 @@ fn a_role_change_applies_to_the_next_kick_or_timeout() {
         assert_eq!(
             reply,
             json!({"ok": false, "error": "denied"}),
-            "{action} used the roles from before {promotion}"
+            "{action} used the roles from before {who} got {role}"
         );
     }
     assert_eq!(written(&db), (0, 0, 0));

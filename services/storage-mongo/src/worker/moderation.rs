@@ -135,7 +135,10 @@ impl Store<'_> {
         // A new timeout and a change to a running one follow the same rule.
         // The shared fence below serializes this decision with role changes
         // and ownership transfers.
-        if decision != MemberDecision::Allowed {
+        if !matches!(
+            decision,
+            MemberDecision::Allowed | MemberDecision::OnlyShortenTimeout
+        ) {
             return Ok(TimeoutOutcome::Denied);
         }
         let target_member = Member {
@@ -167,6 +170,15 @@ impl Store<'_> {
             .checked_add(duration_ms)
             .filter(|value| (1..=rows::MAX_MEMBER_VALUE).contains(value))
             .ok_or_else(corrupt)?;
+        // An administrator cannot be given a timeout, but immunity must not
+        // keep a running one from being shortened or ended.
+        if decision == MemberDecision::OnlyShortenTimeout
+            && !current
+                .as_ref()
+                .is_some_and(|entry| now < entry.until && until < entry.until)
+        {
+            return Ok(TimeoutOutcome::Denied);
+        }
         // A carried-over timeout is observed under the new generation, so its
         // revision must keep advancing when that generation is changed.
         let revision = match current.as_ref() {
@@ -247,7 +259,7 @@ impl Store<'_> {
             until,
             revision,
             retry: false,
-            active_generation: true,
+            active_generation: decision == MemberDecision::Allowed,
         })
     }
 
