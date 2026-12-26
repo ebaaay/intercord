@@ -1,0 +1,53 @@
+name: Link previews
+
+# Run only for the isolated link preview process and its systemd unit.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/unfurl.yml
+      - deploy/intercord-unfurl*
+      - services/unfurl/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/unfurl.yml
+      - deploy/intercord-unfurl*
+      - services/unfurl/**
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.96.0'
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/unfurl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/unfurl
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Check that the test network and trust root are not in the release program
+        run: bash tests/release.sh
+      - name: Run the real systemd unit on this disposable machine
+        run: sudo python3 tests/unit.py --disposable-machine target/release/intercord-unfurl
