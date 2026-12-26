@@ -1,8 +1,8 @@
 //! One channel, append-only. The message, durable nonce receipt, and
 //! sequence number commit together. A retry never advances the counter.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, Channel, ClientSession, DateTime, Document,
-    Failure, Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
+    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::Serialize;
@@ -171,38 +171,6 @@ impl Store<'_> {
             .collect())
     }
 
-    pub(super) fn members_for_channels(
-        &self,
-        session: &mut ClientSession,
-        channels: &[&Channel],
-    ) -> MongoResult<Vec<String>> {
-        let mut members = self
-            .active_members(session)?
-            .into_iter()
-            .collect::<BTreeSet<_>>();
-        for channel in channels
-            .iter()
-            .copied()
-            .filter(|channel| matches!(channel.kind.as_str(), "text" | "announcement"))
-        {
-            let history = self.history(session, &channel.id)?;
-            let history_members = history
-                .get("members")
-                .and_then(Value::as_array)
-                .ok_or_else(corrupt)?;
-            for value in history_members {
-                let member = value.as_str().ok_or_else(corrupt)?;
-                if !pairwise(member)
-                    || (!members.contains(member) && members.len() >= MAX_MEMBERS as usize)
-                {
-                    return Err(corrupt());
-                }
-                members.insert(member.to_owned());
-            }
-        }
-        Ok(members.into_iter().collect())
-    }
-
     pub(super) fn latest_message_id(
         &self,
         session: &mut ClientSession,
@@ -243,21 +211,29 @@ impl Store<'_> {
     }
 
     pub(super) fn counter(&self, session: &mut ClientSession) -> MongoResult<i64> {
+        Ok(self.counters(session)?.0)
+    }
+
+    /// The write fence of accepted messages, and how often the active members,
+    /// roles or owner changed other than by a join.
+    pub(super) fn counters(&self, session: &mut ClientSession) -> MongoResult<(i64, i64)> {
         let counter = self
             .read(session, "chat_counters", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
         let next = counter.get_i64("next").map_err(|_| corrupt())?;
-        let valid = match counter.len() {
-            2 => true,
+        let departures = match counter.len() {
+            2 => 0,
             3 => counter
                 .get_i64("departures")
-                .is_ok_and(|n| (1..i64::MAX).contains(&n)),
-            _ => false,
+                .ok()
+                .filter(|n| (1..i64::MAX).contains(n))
+                .ok_or_else(corrupt)?,
+            _ => return Err(corrupt()),
         };
-        if !valid || next < 0 {
+        if next < 0 {
             return Err(corrupt());
         }
-        Ok(next)
+        Ok((next, departures))
     }
 
     pub(super) fn advance(
@@ -301,7 +277,11 @@ impl Store<'_> {
 
     /// The highest persisted sequence in this channel. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
-    fn channel_latest(&self, session: &mut ClientSession, channel: &str) -> MongoResult<i64> {
+    pub(super) fn channel_latest(
+        &self,
+        session: &mut ClientSession,
+        channel: &str,
+    ) -> MongoResult<i64> {
         let mut cursor = self
             .db
             .collection::<Document>("messages")

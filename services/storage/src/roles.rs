@@ -14,6 +14,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // they grant nothing. Naming a bit does not change that.
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
+pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
@@ -23,7 +24,6 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 
 // Named for later features. Nothing checks these yet.
 pub const BAN_MEMBERS: u64 = 1 << 2;
-pub const MANAGE_CHANNELS: u64 = 1 << 4;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
@@ -434,6 +434,15 @@ pub fn can_moderate(
     assigned_role_bits(config, Some((id, generation))) & (ADMINISTRATOR | MODERATE_MEMBERS) != 0
 }
 
+/// Whether an exact-generation member holds a server-wide permission, as the
+/// owner, through `ADMINISTRATOR` or directly.
+///
+/// This decides what a member is shown. It does not permit a change: use
+/// [`decide_member_action`] before acting on a member.
+pub fn holds(config: &Config, member: (&str, i64), owner: (&str, i64), permission: u64) -> bool {
+    member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | permission) != 0
+}
+
 /// Position of the highest role assigned at the exact generation, or zero.
 fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
     config
@@ -583,6 +592,22 @@ mod tests {
                 forum: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_held_permission_is_exact_and_bound_to_the_generation() {
+        let mut config = config();
+        let member = (MEMBER, 1);
+        let owner = ("m_owner", 1);
+        assert!(!holds(&config, member, owner, MANAGE_CHANNELS));
+        config.roles[1].permissions = MANAGE_CHANNELS;
+        assert!(holds(&config, member, owner, MANAGE_CHANNELS));
+        assert!(!holds(&config, member, owner, KICK_MEMBERS));
+        assert!(!holds(&config, (MEMBER, 2), owner, MANAGE_CHANNELS));
+        config.roles[1].permissions = ADMINISTRATOR;
+        assert!(holds(&config, member, owner, KICK_MEMBERS));
+        assert!(holds(&config, owner, owner, KICK_MEMBERS));
+        assert!(!holds(&config, ("m_owner", 2), owner, KICK_MEMBERS));
     }
 
     #[test]
