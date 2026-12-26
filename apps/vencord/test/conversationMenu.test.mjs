@@ -6,6 +6,7 @@ import ts from "typescript";
 
 import { changeDraft, changeDraftAttachments, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
+import { matchesSearch } from "../plugin/transcriptSearch.ts";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
@@ -25,7 +26,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
         changeDraftAttachments, attachmentApi: {},
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
-        useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey,
+        useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
         ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {
@@ -136,6 +137,18 @@ test("Messages by selects one member, not namesakes, partial names or mentions",
     assert.ok(prevented);
     assert.equal(view().input.value, "");
     assert.deepEqual(view().rows, messages.map(m => m.id));
+});
+
+test("transcript search finds dotted and dotless i in text and author names", () => {
+    const members = [{ id: "a", name: "Ada" }, { id: "b", name: "\u0130zmir" }];
+    const messages = [["m0", "a", "\u0130zmir"], ["m1", "b", "merhaba"], ["m2", "a", "izmir"], ["m3", "a", "ankara"]]
+        .map(([id, authorId, content]) => ({ id, authorId, content, createdAt: "2026-01-01T00:00:00Z" }));
+    const render = fixture(messages);
+    const view = () => render(members);
+    for (const value of ["izmir", " \u0130ZM\u0130R "]) {
+        view().input.onChange({ target: { value } });
+        assert.deepEqual(view().rows, ["m0", "m1", "m2"], value);
+    }
 });
 
 test("choosing Reply from an open menu uses the draft at selection time", async () => {
