@@ -78,14 +78,14 @@ test("an ordinary build cannot select a test issuer or fall back from required m
     assert.deepEqual(await ordinary.signIn(e, aliceVisit, origin, id), { state: "failed" });
     await assert.rejects(ordinary.community(e, address), /Membership required/);
     for (const invalid of [null, { version: 2, direct: true }, { version: 1, direct: 1 },
-        { version: 1, direct: true, issuer: "http://operator.example" }, { version: 1, direct: true, issuer: "https://operator.example/" },
-        { version: 1, direct: true, issuer: null }, { version: 1, direct: true, signIn: "https://operator.example" }]) {
+        { version: 1, direct: true, issuer: "https://operator.example" }]) {
         metadata.membership = invalid;
         assert.deepEqual(await lookup(), { state: "failed" });
     }
     // Naming a sign-in service does not give a build one, not even the lab's.
     for (const issuer of ["https://operator.example", "https://id.intercord.test"]) {
-        metadata.membership = { version: 1, direct: true, issuer };
+        metadata.membership = { version: 1, direct: true };
+        metadata.signIn = { version: 1, issuer };
         assert.equal((await lookup()).state, "unavailable");
         assert.deepEqual(await ordinary.signIn(e, aliceVisit, origin, id), { state: "failed" });
     }
@@ -98,9 +98,9 @@ test("an ordinary build cannot select a test issuer or fall back from required m
 test("the lab build accepts only its own issuer and requires membership", async t => {
     const { requests, metadata } = fixture(t);
     const e = { sender: new EventEmitter() };
-    metadata.membership.issuer = "https://id.intercord.test";
+    metadata.signIn = { version: 1, issuer: "https://id.intercord.test" };
     assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
-    metadata.membership.issuer = "https://signin.example";
+    metadata.signIn.issuer = "https://signin.example";
     assert.equal((await native.observe(e, aliceVisit, "101", address)).state, "untrusted");
     assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "failed" });
     assert.ok(requests.every(r => r.method === "GET"));

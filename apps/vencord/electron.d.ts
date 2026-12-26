@@ -11,8 +11,8 @@ declare module "electron" {
         isDestroyed(): boolean;
     }
     export interface MessageBoxOptions {
-        title: string; message: string; detail: string; buttons: string[];
-        defaultId: number; cancelId: number; noLink: boolean; signal: AbortSignal;
+        message: string; title?: string; detail?: string; buttons?: string[];
+        defaultId?: number; cancelId?: number; noLink?: boolean; signal?: AbortSignal;
     }
     export const clipboard: { readText(): string; writeText(text: string): void; clear(): void; };
     export const shell: { openExternal(url: string): Promise<void>; };

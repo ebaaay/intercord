@@ -56,7 +56,7 @@ async function world(t, options = {}) {
     const attempts = new Map(), sessions = new Set();
     const member = "m_" + random();
     let joined = false;
-    const metadata = { id, name: "Retro Games", membership: { version: 1, direct: true, issuer } };
+    const metadata = { id, name: "Retro Games", membership: { version: 1, direct: true }, signIn: { version: 1, issuer } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
 
     const service = await serve(t, options.serviceNames ?? [login], async ({ path, body }, res) => {
@@ -189,7 +189,7 @@ test("pairing shows the code natively, opens only the pinned page and keeps the 
 test("cancelling the pairing dialog copies nothing, opens nothing and retires the attempt", async t => {
     const w = await world(t);
     w.press(1);
-    assert.deepEqual(await w.signIn(), { state: "failed" });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "cancelled" });
     assert.deepEqual([w.seen.copied, w.seen.opened], [[], []]);
     while (w.service.requests.length < 2) await delay(5);
     assert.deepEqual(w.service.requests.map(r => r.path), ["/v1/native/attempts", "/v1/native/cancel"]);
@@ -220,7 +220,7 @@ test("on macOS a missing or destroyed window ends the attempt without a dialog",
     for (const window of [undefined, { isDestroyed: () => true }]) {
         const w = await world(t);
         if (window) w.windows.set(w.event.sender, window);
-        assert.deepEqual(await w.signIn(), { state: "failed" });
+        assert.deepEqual(await w.signIn(), { state: "failed", reason: "cancelled" });
         assert.deepEqual([w.seen.dialogs, w.seen.copied, w.seen.opened], [[], [], []]);
         while (w.service.requests.length < 2) await delay(5);
         assert.equal(w.service.requests.at(-1).path, "/v1/native/cancel");
@@ -262,7 +262,7 @@ test("the pairing code leaves the clipboard however pairing ends, but nothing el
     assert.deepEqual([done.seen.copied.length, done.pasted()], [1, ""]);
 
     const refused = await world(t, { service: path => path.endsWith("/redeem") ? [403, { state: "denied" }] : undefined });
-    assert.deepEqual(await refused.signIn(), { state: "failed" });
+    assert.deepEqual(await refused.signIn(), { state: "failed", reason: "refused" });
     assert.deepEqual([refused.seen.copied.length, refused.pasted()], [1, ""]);
 
     // Nobody approves, so the person leaves while the browser is open.
@@ -283,7 +283,7 @@ test("another Discord account in the browser needs a native confirmation before 
     for (const accept of [true, false]) {
         const w = await world(t, { accountId: "101" });
         w.press(options => options.buttons[0].startsWith("Copy") || accept ? 0 : 1);
-        assert.deepEqual(await w.signIn(), accept ? { state: "inactive", memberId: w.member } : { state: "failed" });
+        assert.deepEqual(await w.signIn(), accept ? { state: "inactive", memberId: w.member } : { state: "failed", reason: "account" });
         const [, asked, ...more] = w.seen.dialogs;
         assert.equal(more.length, 0);
         for (const text of ["Signed in: Discord user ID " + discordId, "This app: Discord user ID 101", w.origin]) assert.ok(asked.detail.includes(text));
@@ -321,6 +321,53 @@ test("reloading the page ends an active session, moving inside Discord does not"
         assert.equal(w.host.requests.length, before);
         for (const name of ["destroyed", "did-navigate", "render-process-gone"]) assert.equal(w.event.sender.listenerCount(name), 0);
     }
+});
+
+test("each way a sign-in can end has its own reason", async t => {
+    const answer = (path, reply) => ({ service: asked => asked.endsWith(path) ? reply : undefined });
+    for (const [reason, options] of [
+        ["unlisted", answer("/attempts", [403, { state: "denied" }])],
+        ["unreachable", answer("/attempts", [503, { state: "denied" }])],
+        ["unreachable", { hosts: ({ service, login }) => ({ [login]: { ...service, addresses: [[]] } }) }],
+        ["refused", answer("/redeem", [403, { state: "denied" }])],
+        ["browser", { pair() { throw new Error("no handler"); } }],
+        ["community", { host: path => path.endsWith("/resume") ? [403, {}] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [503, {}] : undefined }],
+        [undefined, answer("/attempts", [200, { unexpected: true }])],
+        [undefined, answer("/redeem", [200, { unexpected: true }])]
+    ]) {
+        const w = await world(t, options);
+        assert.deepEqual(await w.signIn(), { state: "failed", ...reason && { reason } }, reason);
+        assert.equal(w.pasted(), "");
+    }
+});
+
+test("a short outage while the person approves in the browser does not end the sign-in", async t => {
+    let asked = 0;
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem") || ++asked > 3) return undefined;
+        if (asked === 1) return [503, {}];
+        if (asked === 2) return [429, {}];
+        res.destroy();
+        return null;
+    } });
+    assert.deepEqual(await w.signIn(), { state: "inactive", memberId: w.member });
+    assert.equal(asked, 4);
+    assert.ok(!w.service.requests.some(r => r.path.endsWith("/cancel")));
+});
+
+test("the deadline ends a sign-in as too long, or as unreachable if the service was silent", async t => {
+    const timeout = AbortSignal.timeout;
+    t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 120_000 ? 1500 : ms));
+    for (const [reason, reply] of [["timeout", [200, { state: "pending" }]], ["unreachable", [502, {}]]]) {
+        const w = await world(t, { service: path => path.endsWith("/redeem") ? reply : undefined });
+        assert.deepEqual(await w.signIn(), { state: "failed", reason });
+        assert.equal(w.pasted(), "");
+    }
+    // Nobody answers the dialog.
+    const open = await world(t);
+    open.hold();
+    assert.deepEqual(await open.signIn(), { state: "failed", reason: "timeout" });
 });
 
 test("one visit signs in once", async t => {
@@ -414,17 +461,22 @@ test("a host that names no sign-in service, another one or itself is refused bef
     const w = await world(t), { login, domain, issuer, origin } = w;
     const location = { domain, origin, id, name: "Retro Games" };
     for (const named of [undefined, "https://signin.other", "https://" + login + ".other", origin]) {
-        if (named) w.metadata.membership.issuer = named;
-        else delete w.metadata.membership.issuer;
+        if (named) w.metadata.signIn = { version: 1, issuer: named };
+        else delete w.metadata.signIn;
         assert.deepEqual(await w.observe(), { state: "untrusted", ...location }, named);
         assert.deepEqual(await w.native.signIn(w.event, w.visit, origin, id), { state: "failed" });
     }
     for (const named of [null, 1, "", login, issuer + "/", "http://" + login, issuer + ":8443", [issuer]]) {
-        w.metadata.membership.issuer = named;
+        w.metadata.signIn = { version: 1, issuer: named };
         assert.deepEqual(await w.observe(), { state: "failed" }, String(named));
     }
-    w.metadata.membership = { version: 1, direct: true, issuer, other: true };
-    assert.deepEqual(await w.observe(), { state: "failed" });
+    for (const signIn of [null, issuer, [], { issuer }, { version: "1", issuer }, { version: 1 }, { version: 1, issuer, other: true }]) {
+        w.metadata.signIn = signIn;
+        assert.deepEqual(await w.observe(), { state: "failed" }, JSON.stringify(signIn));
+    }
+    // A later form is not an error. This client only can't sign in with it.
+    w.metadata.signIn = { version: 2, issuers: [issuer] };
+    assert.deepEqual(await w.observe(), { state: "untrusted", ...location });
     assert.deepEqual([w.service.requests, w.seen.opened], [[], []]);
 
     // A host without members still opens as a public community.
@@ -441,15 +493,15 @@ test("the sign-in service cannot also be the community's host", async t => {
 
 test("a host that switches to another sign-in service during pairing or a session gets no proof and no bearer", async t => {
     let w;
-    const change = () => { w.metadata.membership.issuer = "https://signin.other"; };
+    const change = () => { w.metadata.signIn.issuer = "https://signin.other"; };
     w = await world(t, { host: (path) => { if (path === base && w?.service.requests.length) change(); } });
-    assert.deepEqual(await w.signIn(), { state: "failed" });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "community" });
     assert.ok(!w.host.requests.some(r => r.path.includes("/membership/")));
 
     const other = await world(t);
     await other.signIn();
     await other.join();
-    other.metadata.membership.issuer = "https://signin.other";
+    other.metadata.signIn.issuer = "https://signin.other";
     const before = other.host.requests.length;
     await assert.rejects(other.native.community(other.event, other.address, other.visit));
     assert.deepEqual(await other.native.status(other.event, other.visit), { state: "disconnected" });
@@ -476,7 +528,7 @@ for (const [label, answer] of [
 
         w.hosts[domain].addresses = [["1.1.1.1"]];
         w.hosts[login].addresses = [answer];
-        assert.deepEqual(await w.signIn(), { state: "failed" });
+        assert.deepEqual(await w.signIn(), { state: "failed", reason: "unreachable" });
         assert.deepEqual([w.service.requests, w.seen.opened], [[], []]);
         assert.ok(!w.network.connections.some(([name]) => name === login));
     });
@@ -520,7 +572,7 @@ test("certificates must be publicly trusted and match the name, for both servers
         await t.test(label, async t => {
             const w = await world(t, options);
             if (label.startsWith("host")) assert.deepEqual(await w.observe(), { state: "failed" });
-            else assert.deepEqual(await w.signIn(), { state: "failed" });
+            else assert.deepEqual(await w.signIn(), { state: "failed", reason: "unreachable" });
             assert.deepEqual([label.startsWith("host") ? w.host.requests : w.service.requests, w.seen.opened], [[], []]);
         });
     }
@@ -573,7 +625,7 @@ test("a silent or trickling server is dropped after five seconds", async t => {
         cases.push([await world(t, { host: reply }), "observe"], [await world(t, { service: reply }), "signIn"]);
     }
     const started = performance.now();
-    await Promise.all(cases.map(async ([w, step]) => assert.deepEqual(await w[step](), { state: "failed" })));
+    await Promise.all(cases.map(async ([w, step]) => assert.deepEqual(await w[step](), { state: "failed", ...step === "signIn" && { reason: "unreachable" } })));
     const elapsed = performance.now() - started;
     assert.ok(elapsed > 4500 && elapsed < 8000, "took " + elapsed);
 });
@@ -664,7 +716,7 @@ test("an ordinary build treats the lab's names as public names and has no lab ro
         const w = await world(t, { hosts: () => ({ "intercord.test": lab, "id.intercord.test": lab }) });
         assert.deepEqual(await w.native.observe(w.event, w.visit, discordId, "intercord.test/retro"), { state: "failed" });
         // A host cannot ask for the lab's sign-in service either.
-        w.metadata.membership.issuer = "https://id.intercord.test";
+        w.metadata.signIn.issuer = "https://id.intercord.test";
         assert.equal((await w.observe()).state, "untrusted");
         assert.ok(!w.network.connections.some(([name]) => name.endsWith(".test")));
     }

@@ -159,6 +159,7 @@ for (const [label, change] of [
     ["community ID", ({ discovery }) => { discovery.communities.retro = "other"; }],
     ["metadata ID", ({ metadata }) => { metadata.id = "other"; }],
     ["issuer", ({ metadata }) => { metadata.membership.issuer = "https://id.other.test"; }],
+    ["sign-in service", ({ metadata }) => { metadata.signIn = { version: 1, issuer: "https://id.other.test" }; }],
     ["membership version", ({ metadata }) => { metadata.membership.version = 2; }],
     ["missing membership", ({ metadata }) => { delete metadata.membership; }],
     ["empty name", ({ metadata }) => { metadata.name = " "; }],

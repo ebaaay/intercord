@@ -8,6 +8,7 @@ import {
     type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 
@@ -427,8 +428,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 ready(host, status);
             } else if (joining) {
                 ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
+            } else if (status.state === "failed" && status.reason) {
+                ended(...failureText[status.reason]);
             } else {
-                ended("Couldn't sign in", "Check the destination and try again.");
+                ended("Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over.");
             }
         }
         const status = await (joining
@@ -453,7 +456,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (host?.state === "untrusted") {
             required.current = true;
             destination = host;
-            return ended("Can't sign in here", "This community doesn't use the sign-in service that this build of Intercord trusts. Nothing was sent to a sign-in service.");
+            return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
         }
         if (host?.state !== "ready") {
             return ended("Couldn't verify this community", "Check the address or try again.");
@@ -462,7 +465,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         destination = host;
         const joining = host.direct ? "If you're new, you'll confirm before joining." : "If you're new, you'll need an invite code to join.";
         prompt(host.issuer ? "Sign in with Discord" : "Intercord ID test sign-in", host.issuer
-            ? "You sign in with Discord in your browser. The sign-in service sees your Discord sign-in and basic profile. The " +
+            ? "You sign in with Discord in your browser and enter your password at Discord only. The sign-in service, run by the Intercord " +
+                "project, sees your Discord sign-in and basic profile. The " +
                 "community's operator receives your Discord user ID and a member ID for this community, never a Discord password or " +
                 "token, and can read ordinary messages. " + joining
             : "This test uses simulated identities, not your Discord account. The operator gets a community-specific " +

@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { ForbiddenResponse, UnavailableResponse } from "./chat";
 import { opaque, parseProof } from "./identityWire";
+import { SignInFailure } from "./signInFailure";
 import { record } from "./validation";
 
 type Post = (path: string, body: Record<string, string>, signal: AbortSignal) => Promise<unknown>;
@@ -25,12 +27,17 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
     // Both admission methods need join intent for an inactive offer. Resume alone never joins.
     const begin = await post("/v1/native/attempts", {
         origin, community_id: id, challenge, intent: "join"
-    }, signal);
+    }, signal).catch(error => {
+        if (error instanceof UnavailableResponse) throw new SignInFailure("unreachable");
+        throw error instanceof ForbiddenResponse ? new SignInFailure("unlisted") : error;
+    });
     if (!record(begin) || Object.keys(begin).length !== 2) throw new Error("Invalid pairing");
     const requestId = opaque(begin.request_id, 32);
     const pairingHandle = opaque(begin.pairing_handle, 32);
     if (requestId === pairingHandle) throw new Error("Invalid pairing");
     const proofOfPossession = { request_id: requestId, verifier };
+    // Whether the last question to the service went unanswered.
+    let silent = false;
     try {
         check();
         // Closing the visit must retire the issuer attempt even if the
@@ -43,8 +50,18 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
         }
         while (true) {
             check();
-            const result = await post("/v1/native/redeem", proofOfPossession, signal);
+            // The person may still be approving in the browser, so a failed
+            // question is asked again. A refusal is final.
+            const result = await post("/v1/native/redeem", proofOfPossession, signal).catch(error => {
+                if (!(error instanceof UnavailableResponse)) throw error;
+                return undefined;
+            });
             check();
+            silent = result === undefined;
+            if (silent) {
+                await delay(2000, undefined, { signal });
+                continue;
+            }
             if (record(result) && Object.keys(result).length === 1 && result.state === "pending") {
                 await delay(1000, undefined, { signal });
                 continue;
@@ -58,9 +75,11 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
             const parsed = parseProof(result.proof, result.member_id, { origin, id, issuer });
             return { memberId: result.member_id, proof: result.proof, ...parsed };
         }
-    } catch {
+    } catch (error) {
         // Cancellation is best effort; no proof can be installed afterwards.
         void post("/v1/native/cancel", proofOfPossession, AbortSignal.timeout(5000)).catch(() => {});
-        throw new Error("Sign-in ended");
+        if (signal.aborted && !cancelled.aborted) throw new SignInFailure(silent ? "unreachable" : "timeout");
+        if (error instanceof SignInFailure) throw error;
+        throw error instanceof ForbiddenResponse ? new SignInFailure("refused") : new Error("Sign-in ended");
     }
 }

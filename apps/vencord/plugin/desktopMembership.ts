@@ -11,6 +11,7 @@ import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
@@ -21,7 +22,7 @@ export type MembershipObservation =
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
-    { state: "pending" | "failed" | "expired" | "disconnected"; };
+    { state: "pending" | "expired" | "disconnected"; } | { state: "failed"; reason?: FailureReason; };
 
 // The page behind a visit is gone: its window closed, it reloaded or went to
 // another document, or its process crashed. Discord's own routing stays in one
@@ -83,13 +84,14 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const liveSockets = new Set<MemberLiveSocket>();
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
-    function stop(reason: "expired" | "failed" | "disconnected") {
+    function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
         for (const socket of liveSockets) socket.close();
         liveSockets.clear();
         active?.logout();
         active = undefined;
         offer = undefined;
-        state = { state: reason };
+        // Only the public route explains itself. The lab has its own operator.
+        state = reason === "failed" && why && driver.issuer ? { state: reason, reason: why } : { state: reason };
         controller.abort();
     }
 
@@ -166,7 +168,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         if (valid && !valid()) return stop("expired");
         if (current.domain !== domain || current.origin !== origin || current.id !== id ||
             current.name !== name || current.membership?.direct !== direct ||
-            !driver.trusts(origin, current.membership.issuer)) throw new Error("Destination changed");
+            !driver.trusts(origin, current.signIn?.issuer)) throw new Error("Destination changed");
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
@@ -201,7 +203,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else if (next) {
             offer = next;
             state = { state: "inactive", memberId };
-        } else stop("failed");
+        } else stop("failed", "community");
     }
 
     function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
@@ -214,9 +216,11 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
             driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
-                return exchange(memberId, "resume", { proof }, undefined, format, discordId);
+                // From here on the community decides, not the sign-in service.
+                return exchange(memberId, "resume", { proof }, undefined, format, discordId)
+                    .catch(() => { throw new SignInFailure("community"); });
             });
-        void work.catch(() => { if (!signal.aborted) stop("failed"); });
+        void work.catch(error => { if (!signal.aborted) stop("failed", error instanceof SignInFailure ? error.reason : undefined); });
         return state;
     }
 
@@ -337,7 +341,7 @@ export function createDesktopMembership(driver: Driver) {
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
             for (const event of pageEnds) sender.once(event, close);
-            const { origin, id, name, membership } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             const configured = driver.configured(domain);
@@ -348,7 +352,7 @@ export function createDesktopMembership(driver: Driver) {
             }
             if (!membership) throw new Error("Membership unavailable");
             // Refuse before anything reaches a sign-in service.
-            if (!driver.trusts(origin, membership.issuer)) {
+            if (!driver.trusts(origin, signIn?.issuer)) {
                 close();
                 return { state: "untrusted", ...location };
             }

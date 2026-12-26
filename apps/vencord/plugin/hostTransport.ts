@@ -5,7 +5,7 @@ import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import WebSocket from "ws";
 
-import { ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 
 export const TIMEOUT_MS = 5000;
@@ -48,7 +48,7 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
 
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
     return new Promise<unknown>((resolve, reject) => {
-        const fail = () => reject(new Error(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
+        const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
@@ -62,7 +62,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                     response.statusCode === 403 ? ForbiddenResponse :
                         member && response.statusCode === 413 ? TooLargeResponse :
                             member && response.statusCode === 422 ? InvalidResponse :
-                                member && response.statusCode === 409 ? NonceConflict : Error;
+                                member && response.statusCode === 409 ? NonceConflict :
+                                    response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }

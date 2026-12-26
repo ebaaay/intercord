@@ -79,21 +79,26 @@ export function parseVoiceChatCapability(doc: unknown): VoiceChatCapability | un
     return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
 }
 
-export interface MembershipCapability { version: 1; direct: boolean; issuer?: string; }
+export interface MembershipCapability { version: 1; direct: boolean; }
 
-// `issuer` is the sign-in service the host accepts proofs from. Hosts from
-// before it was added omit it, and no public sign-in starts without it.
 export function parseMembership(doc: unknown): MembershipCapability | undefined {
     if (!record(doc) || !("membership" in doc)) return undefined;
     const capability = doc.membership;
     if (!record(capability) || capability.version !== 1 || typeof capability.direct !== "boolean" ||
-        Object.keys(capability).some(key => !["version", "direct", "issuer"].includes(key))) {
-        throw new Error("Unsupported membership");
-    }
-    return {
-        version: 1, direct: capability.direct,
-        ..."issuer" in capability && { issuer: httpsOrigin(capability.issuer) }
-    };
+        Object.keys(capability).length !== 2) throw new Error("Unsupported membership");
+    return { version: 1, direct: capability.direct };
+}
+
+// The sign-in service whose proofs the host accepts. Hosts from before it was
+// added omit it. A later form counts as unknown, so the person is told that
+// they can't sign in here instead of that the community is broken.
+export function parseSignIn(doc: unknown): { version: 1; issuer: string; } | undefined {
+    if (!record(doc) || !("signIn" in doc)) return undefined;
+    const service = doc.signIn;
+    if (!record(service) || !Number.isSafeInteger(service.version)) throw new Error("Unsupported sign-in service");
+    if (service.version !== 1) return undefined;
+    if (Object.keys(service).length !== 2) throw new Error("Unsupported sign-in service");
+    return { version: 1, issuer: httpsOrigin(service.issuer) };
 }
 
 export interface CommunityBranding { version: 1; description?: string; icon?: string; }

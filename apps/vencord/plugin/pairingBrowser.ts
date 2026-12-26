@@ -1,10 +1,11 @@
 import type { MessageBoxOptions, WebContents } from "electron";
 
 import type { Sender } from "./desktopMembership";
+import { SignInFailure } from "./signInFailure";
 
 // What the person sees and does outside Discord's page while signing in. A
-// compromised page can neither change these texts nor read the pairing code
-// here. The system browser opens at the pinned service's /pair page only.
+// compromised page cannot change these texts. The system browser opens at the
+// pinned service's /pair page only.
 export interface Pairing {
     issuer: string;
     operator: string;
@@ -16,7 +17,7 @@ const electron = () => import("electron");
 
 // True if the person pressed the first button. "Cancel" is the default, so that
 // Enter meant for Discord's composer never opens a browser or shares an account.
-async function ask(sender: Sender, options: Pick<MessageBoxOptions, "message" | "detail" | "signal"> & { accept: string; }) {
+async function ask(sender: Sender, options: { message: string; detail: string; accept: string; signal: AbortSignal; }) {
     const { accept, signal, ...text } = options;
     const { BrowserWindow, dialog } = await electron();
     const box: MessageBoxOptions = {
@@ -48,11 +49,15 @@ export async function openPairing({ issuer, operator, code }: Pairing, signal: A
             "share it. It works once and expires two minutes after you started.",
         accept: "Copy code and open browser", signal
     });
-    if (!accepted) throw new Error("Pairing cancelled");
+    if (!accepted) throw new SignInFailure("cancelled");
     const { clipboard, shell } = await electron();
     signal.throwIfAborted();
     clipboard.writeText(code);
-    await shell.openExternal(page);
+    try {
+        await shell.openExternal(page);
+    } catch {
+        throw new SignInFailure("browser");
+    }
 }
 
 // Leaves anything the person has copied since then alone.
@@ -72,5 +77,5 @@ export async function confirmAccount({ operator, signedIn, current }: { operator
             "\n\nIf you continue, the operator learns the first ID, and you take part in this community with that account.",
         accept: "Use the other account", signal
     });
-    if (!accepted) throw new Error("Account not confirmed");
+    if (!accepted) throw new SignInFailure(signal.aborted ? "timeout" : "account");
 }

@@ -1,5 +1,5 @@
 import { parseAttachmentLimits } from "./attachment";
-import { parseAddress, parseBranding, parseDiscovery, parseMembership, parseMetadata, parseVoiceChatCapability } from "./protocol";
+import { parseAddress, parseBranding, parseDiscovery, parseMembership, parseMetadata, parseSignIn, parseVoiceChatCapability } from "./protocol";
 import { parseSnapshotMetadata } from "./snapshot";
 import { record } from "./validation";
 
@@ -28,6 +28,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     }
     const membership = parseMembership(metadata);
     if (membership && (guildSnapshot || messageActions || liveDelivery)) throw new Error("Unsupported membership");
+    const signIn = membership && parseSignIn(metadata);
     let historyPagination: { version: 1; } | undefined;
     if (record(metadata) && "historyPagination" in metadata) {
         const capability = metadata.historyPagination;
@@ -50,7 +51,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         attachmentLimits = parseAttachmentLimits(metadata.attachmentLimits);
     }
     return {
-        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...guildSnapshot && { guildSnapshot },
+        domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...voiceChat && { voiceChat },
