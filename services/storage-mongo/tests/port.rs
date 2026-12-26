@@ -2900,7 +2900,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "general",
-            "wrong-channel",
+            &test_nonce(),
             "Title",
             &[],
             "body",
@@ -3042,7 +3042,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_update(
             "forum-member",
             "thread-1",
-            "member-pin",
+            &test_nonce(),
             Some(true),
             None,
             None,
@@ -3064,14 +3064,14 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let archived = port.send(forum_update(
         "forum-admin",
         "thread-1",
-        "admin-archive",
+        &test_nonce(),
         None,
         None,
         Some(true),
     ));
     assert_eq!(archived["thread"]["archived"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", "reply-archive", "Denied."),
+        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
         "denied",
     );
     let archived_replay = port.send(forum_reply(
@@ -3091,7 +3091,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let locked = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-unarchive-lock",
+        &test_nonce(),
         None,
         Some(true),
         Some(false),
@@ -3099,13 +3099,13 @@ fn durable_forum_posts_replies_and_lifecycle() {
     assert_eq!(locked["thread"]["archived"], false);
     assert_eq!(locked["thread"]["locked"], true);
     port.reject(
-        forum_reply("forum-member", "thread-1", "reply-locked", "Denied."),
+        forum_reply("forum-member", "thread-1", &test_nonce(), "Denied."),
         "denied",
     );
     let unlocked = port.send(forum_update(
         "forum-owner",
         "thread-1",
-        "owner-unlock",
+        &test_nonce(),
         None,
         Some(false),
         None,
@@ -3115,7 +3115,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let second_reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "reply-2",
+        &test_nonce(),
         "Second reply.",
     ));
     assert_eq!(second_reply["message"]["id"], "fmsg-8");
@@ -3140,7 +3140,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "missing-required",
+            &test_nonce(),
             "No tag",
             &[],
             "Body.",
@@ -3151,7 +3151,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "restricted-tag",
+            &test_nonce(),
             "Restricted",
             &["bug", "verified"],
             "Body.",
@@ -3162,7 +3162,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
         forum_post(
             "forum-member",
             "help",
-            "unknown-tag",
+            &test_nonce(),
             "Unknown",
             &["nope"],
             "Body.",
@@ -3172,7 +3172,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let second = port.send(forum_post(
         "forum-member",
         "help",
-        "second-post",
+        &test_nonce(),
         "Second post",
         &["bug"],
         "Second body.",
@@ -3182,7 +3182,7 @@ fn durable_forum_posts_replies_and_lifecycle() {
     let admin_post = port.send(forum_post(
         "forum-admin",
         "help",
-        "admin-post",
+        &test_nonce(),
         "Admin post",
         &["bug", "verified"],
         "Admin body.",
@@ -4181,7 +4181,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_update(
             "forum-owner",
             &t2,
-            "pin-bravo",
+            &test_nonce(),
             Some(true),
             None,
             None,
@@ -4198,7 +4198,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_update(
             "forum-owner",
             &t3,
-            "archive-charlie",
+            &test_nonce(),
             None,
             None,
             Some(true),
@@ -4215,7 +4215,7 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
         port.send(forum_reply(
             "forum-member",
             &t1,
-            "bump-alpha",
+            &test_nonce(),
             "Latest activity."
         ))["message"]["id"],
         "fmsg-15"
@@ -4485,6 +4485,8 @@ fn forum_listing_filters_sorts_and_binds_cursors() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn forum_restart_generation_and_binding_enforcement() {
+    // These requests are repeated exactly later, so each keeps one nonce.
+    let (restart_post, restart_reply, restart_pin) = (test_nonce(), test_nonce(), test_nonce());
     let mut fixture = Fixture::create();
     let owner = format!("m_{}", "a".repeat(43));
     let member = format!("m_{}", "b".repeat(43));
@@ -4526,7 +4528,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let created = port.send(forum_post(
         "forum-member",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4536,14 +4538,14 @@ fn forum_restart_generation_and_binding_enforcement() {
     let reply = port.send(forum_reply(
         "forum-member",
         "thread-1",
-        "restart-reply",
+        &restart_reply,
         "Persisted reply body.",
     ));
     assert_eq!(reply["message"]["id"], "fmsg-3");
     let pinned = port.send(forum_update(
         "forum-member",
         "thread-1",
-        "restart-pin",
+        &restart_pin,
         Some(true),
         None,
         None,
@@ -4571,7 +4573,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let post_replay = port.send(forum_post(
         "forum-member-restart",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4582,7 +4584,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let reply_replay = port.send(forum_reply(
         "forum-member-restart",
         "thread-1",
-        "restart-reply",
+        &restart_reply,
         "Persisted reply body.",
     ));
     assert_eq!(reply_replay["replay"], true);
@@ -4590,7 +4592,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let pin_replay = port.send(forum_update(
         "forum-member-restart",
         "thread-1",
-        "restart-pin",
+        &restart_pin,
         Some(true),
         None,
         None,
@@ -4601,7 +4603,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let fresh_reply = port.send(forum_reply(
         "forum-member-restart",
         "thread-1",
-        "after-worker-restart",
+        &test_nonce(),
         "After worker restart.",
     ));
     assert_eq!(fresh_reply["message"]["id"], "fmsg-5");
@@ -4633,7 +4635,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let crash_replay = port.send(forum_post(
         "forum-member-crash",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4666,14 +4668,14 @@ fn forum_restart_generation_and_binding_enforcement() {
         "unauthorized",
     );
     port.reject(
-        forum_reply("forum-member-crash", "thread-1", "departed", "Denied."),
+        forum_reply("forum-member-crash", "thread-1", &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-crash",
             "thread-1",
-            "departed-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4689,7 +4691,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         forum_update(
             "forum-member-rejoin",
             "thread-1",
-            "ordinary-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4703,7 +4705,7 @@ fn forum_restart_generation_and_binding_enforcement() {
     let rejoin_replay = port.send(forum_post(
         "forum-member-rejoin",
         "help",
-        "restart-post",
+        &restart_post,
         "Persisted post",
         &["bug"],
         "Persisted starter body.",
@@ -4727,14 +4729,14 @@ fn forum_restart_generation_and_binding_enforcement() {
         "unauthorized",
     );
     port.reject(
-        forum_reply("forum-member-rejoin", "thread-1", "unbound", "Denied."),
+        forum_reply("forum-member-rejoin", "thread-1", &test_nonce(), "Denied."),
         "unauthorized",
     );
     port.reject(
         forum_update(
             "forum-member-rejoin",
             "thread-1",
-            "unbound-pin",
+            &test_nonce(),
             Some(false),
             None,
             None,
@@ -4745,7 +4747,7 @@ fn forum_restart_generation_and_binding_enforcement() {
         forum_post(
             "forum-member-rejoin",
             "help",
-            "restart-post",
+            &restart_post,
             "Persisted post",
             &["bug"],
             "Persisted starter body.",
