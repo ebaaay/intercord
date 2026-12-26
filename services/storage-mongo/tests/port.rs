@@ -7,6 +7,8 @@ mod fixture;
 mod forum_limits;
 #[path = "port/hierarchy.rs"]
 mod hierarchy;
+#[path = "port/schema.rs"]
+mod schema;
 #[path = "port/two_communities.rs"]
 mod two_communities;
 
