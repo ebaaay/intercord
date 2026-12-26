@@ -61,9 +61,12 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 ## Create a community
 
-`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. Start MongoDB as a replica set named `intercord`, create the `intercord_app` user, and set the same variables as for [the worker](#running-the-private-port). `INTERCORD_COMMUNITY_ID` is a new lower-case UUID that you choose, for example from `uuidgen`. Then run:
+`intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. Start MongoDB as a replica set named `intercord`, create the `intercord_app` user, and set the same variables as for [the worker](#running-the-private-port).
+
+`INTERCORD_COMMUNITY_ID` must be a new lower-case UUID for each community. It never changes: every stored row, member ID and session depends on it, and there is no way to rename it. On Linux, `uuidgen` makes one. Save it in the gateway's configuration, then run `--init`:
 
 ```sh
+uuidgen
 intercord-mongo --init --name "Retro Games" --join open --description "Classic games and high scores."
 intercord-mongo --check
 ```
@@ -80,7 +83,7 @@ The command creates every collection and index that is missing, then writes the 
 
 It refuses, with a reason on stderr and exit code 1, when:
 
-- a setting or argument is missing or not valid, or stdout is not a terminal,
+- a setting or argument is missing or not valid, MongoDB is not running, or stdout is not a terminal,
 - any collection holds a row of this community, or the attachment directory holds one of its files,
 - a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index.
 

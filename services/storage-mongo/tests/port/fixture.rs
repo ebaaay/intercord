@@ -198,7 +198,7 @@ impl Fixture {
         fixture
     }
 
-    fn socket(&self) -> PathBuf {
+    pub fn socket(&self) -> PathBuf {
         self.dir.join(format!("mongodb-{}.sock", self.port))
     }
 

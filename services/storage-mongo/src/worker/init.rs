@@ -5,6 +5,7 @@
 //! The community's own rows are written last, in one transaction, so `--check`
 //! finds either all of them or none.
 use super::{
+    config::Problem,
     configured,
     owner_invite::{needs_terminal, Fresh},
     rows::{self, OwnerInvite},
@@ -26,6 +27,7 @@ use std::{
     ffi::OsString,
     fmt,
     io::{IsTerminal, Write},
+    path::PathBuf,
 };
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
@@ -46,6 +48,7 @@ const DUPLICATE_KEY: i32 = 11000;
 pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
+    NoSocket(PathBuf),
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
@@ -73,6 +76,12 @@ impl fmt::Display for Refusal {
             Self::Config(setting) => write!(
                 out,
                 "{setting} is missing or not valid. Use the same settings as for the worker."
+            ),
+            Self::NoSocket(path) => write!(
+                out,
+                "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
+                 changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
+                path.display()
             ),
             Self::Exists(collection) => write!(
                 out,
@@ -130,6 +139,15 @@ impl fmt::Display for Refusal {
                 "The connection was lost while saving. Older invites may no longer work. Run \
                  --owner-invite again."
             ),
+        }
+    }
+}
+
+impl From<Problem> for Refusal {
+    fn from(problem: Problem) -> Self {
+        match problem {
+            Problem::Setting(name) => Self::Config(name),
+            Problem::NoSocket(path) => Self::NoSocket(path),
         }
     }
 }
@@ -486,8 +504,7 @@ pub fn run_init(
                 }
             }
             worker.store.create_community(&community, invite.stored)
-        })
-        .map_err(Refusal::Config)??;
+        })??;
         writeln!(output, "Created the community {}.\n", community.name)
             .map_err(|_| Refusal::NotShown)?;
         invite.show(&mut output)

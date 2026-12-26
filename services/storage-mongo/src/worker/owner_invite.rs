@@ -125,8 +125,7 @@ pub fn run_owner_invite(
         }
         needs_terminal(&output)?;
         let invite = Fresh::new()?;
-        configured(|worker| worker.store.replace_owner_invite(invite.stored))
-            .map_err(Refusal::Config)??;
+        configured(|worker| worker.store.replace_owner_invite(invite.stored))??;
         invite.show(&mut output)
     };
     report(run(), errors)

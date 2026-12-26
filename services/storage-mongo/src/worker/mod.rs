@@ -122,25 +122,28 @@ pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bo
     .unwrap_or(false)
 }
 
-/// Run with the operator's configuration, or name the setting that is missing
-/// or not valid. Nothing is sent to the database before every setting is valid.
-fn configured<T>(run: impl FnOnce(Worker<'_>) -> T) -> Result<T, &'static str> {
-    let origin = env::var("INTERCORD_ORIGIN").map_err(|_| "INTERCORD_ORIGIN")?;
-    let community = env::var("INTERCORD_COMMUNITY_ID").map_err(|_| "INTERCORD_COMMUNITY_ID")?;
+/// Run with the operator's configuration, or say what is wrong with it. Nothing
+/// is sent to the database before every setting is valid.
+fn configured<T>(run: impl FnOnce(Worker<'_>) -> T) -> Result<T, config::Problem> {
+    use config::Problem::Setting;
+    let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
+    let community =
+        env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
     let scope = Scope {
         origin: &origin,
         community_id: &community,
     };
     if !valid_member(Member { scope, id: "check" }) {
-        return Err("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID");
+        return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));
     }
-    let attachment_limits = config::AttachmentLimits::load()
-        .ok_or("INTERCORD_ATTACHMENT_MAX_BYTES or INTERCORD_ATTACHMENT_MAX_FILES")?;
+    let attachment_limits = config::AttachmentLimits::load().ok_or(Setting(
+        "INTERCORD_ATTACHMENT_MAX_BYTES or INTERCORD_ATTACHMENT_MAX_FILES",
+    ))?;
     let attachment_objects = env::var_os("INTERCORD_ATTACHMENT_OBJECT_DIR")
         .map(|root| attachment_objects::AttachmentObjects::open(root.into(), scope))
         .transpose()
-        .map_err(|_| "INTERCORD_ATTACHMENT_OBJECT_DIR")?;
-    let client = config::connect().ok_or("INTERCORD_MONGO_URI_FILE")?;
+        .map_err(|_| Setting("INTERCORD_ATTACHMENT_OBJECT_DIR"))?;
+    let client = config::connect()?;
     Ok(run(Worker {
         store: Store::new(&client, "intercord", scope),
         attachment_limits,
