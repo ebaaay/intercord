@@ -113,7 +113,7 @@ test("rejects every malformed or repeated part", async () => {
     const member = change => ({ ...good, buckets: [{ ...first, members: [{ ...first.members[0], ...change }] }, second] });
     const { canSend: _canSend, ...silent } = text("general");
     const cases = {
-        "not an object": null, "a list": [], "another version": { ...good, version: 2 }, "an extra field": { ...good, extra: 1 },
+        "not an object": null, "a list": [], "another version": { ...good, version: 2 },
         "nothing held": { version: 1, unchanged: true }, "a short digest list": { ...good, digests: good.digests.slice(1) },
         "no head": { ...good, head: undefined }, "a missing section": (({ latest: _latest, ...rest }) => rest)(good),
         "no progress": { ...good, digests: nothing.repeat(65) + "b".repeat(16), head: undefined },
@@ -123,16 +123,14 @@ test("rejects every malformed or repeated part", async () => {
         "a member twice": { ...good, buckets: [{ ...first, members: [first.members[0], first.members[0]] }] },
         "a guest": member({ id: "guest" }), "a zero Discord ID": member({ discordId: "0" }), "a null Discord ID": member({ discordId: null }),
         "a role twice": member({ roleIds: ["red", "red"] }), "a generation of zero": member({ generation: 0 }),
-        "a display name from nowhere": member({ name: "Ann" }),
         "no everyone role": head({ roles: [red] }), "two roles in one place": head({ roles: [everyone, red, { ...blue, position: 1 }] }),
         "a bad colour": head({ roles: [everyone, { ...red, color: "red" }] }),
         "text direction characters": head({ roles: [everyone, { ...red, name: "a\u202eb" }] }),
-        "permissions for someone who may not manage roles": head({ roles: [{ ...everyone, permissions: "8" }] }),
-        "a revision for someone who may not manage anything": head({ revision: 3 }),
+        "a role manager without permissions": head({ can: { ...rights, manageRoles: true }, revision: 3 }),
         "a manager without a revision": head({ can: { ...rights, manageChannels: true } }),
         "a missing right": head({ can: { manageRoles: false } }), "a missing category": channel({ categoryId: "hidden" }),
-        "overwrites": channel({ overwrites: [] }), "a missing right to send": head({ channels: [silent] }),
-        "a stage channel": channel({ type: "stage" }), "a repeated channel": head({ channels: [text("general"), text("general")] }),
+        "a missing right to send": head({ channels: [silent] }),
+        "a right that is not a boolean": head({ can: { ...rights, kick: "yes" } }), "a repeated channel": head({ channels: [text("general"), text("general")] }),
         "a forum without settings": head({ channels: [{ ...forum, forum: undefined }] }),
         "a bad latest message": { ...good, latest: { general: "7" } }
     };
@@ -156,6 +154,29 @@ test("spaces around a name do not count towards its limit", async () => {
     assert.deepEqual([directory.members[1].role, directory.channels[0].name, directory.channels[0].topic.length], [longest, longest, 1024]);
     host.head = { ...host.head, channels: [{ ...text("general"), name: longest + "x" }] };
     await assert.rejects(read(), /text/);
+});
+
+test("what a newer host adds is ignored and never shown, granted or stored", async () => {
+    const { host, read } = sample();
+    const forum = {
+        id: "help", name: "Help", type: "forum", categoryId: null, topic: null, slowmode: 0, canPost: true, canModerate: false,
+        forum: { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug", required: false, restricted: false }] }
+    };
+    host.head.channels = [{ id: "games", name: "Games", type: "category" }, text("general", "games"), forum];
+    const plain = (await read()).directory;
+    const extra = { future: "leak" };
+    const add = value => Array.isArray(value) ? value.map(add) : value && typeof value === "object"
+        ? { ...Object.fromEntries(Object.entries(value).map(([key, item]) => [key, add(item)])), ...extra } : value;
+    host.head = add(host.head);
+    // These fields are known, but this member has no right that comes with them.
+    host.head.revision = 9;
+    host.head.roles[0].permissions = "8";
+    host.head.channels.push({ id: "stage", name: "Stage", type: "stage", categoryId: "games", ...extra });
+    host.members = add(host.members);
+    const { directory, state } = await readMemberDirectory(undefined, query => ({ ...host.answer(query ? query.slice(7) : undefined), ...extra }));
+    assert.deepEqual(directory, plain);
+    assert.ok(!JSON.stringify([directory, state.head, [...state.members]]).includes("leak"));
+    assert.equal((await readMemberDirectory(state, () => ({ version: 1, unchanged: true, ...extra }))).state, state);
 });
 
 test("a role whose name looks empty shows its ID instead of hiding the community", async () => {

@@ -57,6 +57,19 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
 
+## Adding to version 1
+
+Hosts and clients update at different times. A host may add to version 1 what an older client can ignore:
+
+- A field in the answer, `head`, `can`, a role, a channel, a forum, a tag or a member. A client reads only the fields it knows and passes on none of the others.
+- A kind of channel. A client leaves out kinds that it does not know.
+
+A field listed above keeps its name, type and limits, and stays present. A client refuses an answer without it. A right that was added to `can` later counts as not given where it is missing.
+
+Anything else needs version 2: a changed meaning, a removed field, another way to divide the sections, or something that a client must understand to stay correct. A client that does not know the version uses the older route.
+
+The gateway checks every field that the worker sends and refuses unknown ones, so that nothing reaches a member without a check. Update the worker and gateway together.
+
 ## Limits
 
 The directory holds up to 5,000 active members, 250 roles and 200 channels, and one answer is at most 5 MiB. Joining is still limited to 256 members per community, because the lists for ownership transfer and timeouts are not paged yet.

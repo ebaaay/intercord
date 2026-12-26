@@ -60,10 +60,11 @@ function invalid(what: string): never {
     throw new Error("Invalid member directory: " + what);
 }
 
-function exact(value: unknown, required: string[], optional: string[] = []) {
-    if (!record(value) || !required.every(key => Object.hasOwn(value, key)) ||
-        !Object.keys(value).every(key => required.includes(key) || optional.includes(key))) return invalid("fields");
-    return value;
+// Hosts and clients update at different times, so a host may add fields. They are
+// ignored: only the fields named in this file are ever read. A field that a
+// client must understand needs a new version of the directory.
+function object(value: unknown, ...required: string[]) {
+    return record(value) && required.every(key => Object.hasOwn(value, key)) ? value : invalid("fields");
 }
 
 function rows(value: unknown, max: number) {
@@ -105,7 +106,7 @@ function permissionBits(value: unknown) {
 }
 
 function parseRole(value: unknown, managed: boolean): Role {
-    const doc = exact(value, ["id", "name", "position", "color", "hoist", ...managed ? ["permissions"] : []]);
+    const doc = object(value);
     const id = identifier(doc.id);
     const position = whole(doc.position, 0, 249);
     if ((id === "everyone") !== (position === 0)) invalid("role");
@@ -115,8 +116,20 @@ function parseRole(value: unknown, managed: boolean): Role {
     };
 }
 
+function forumConfig(value: unknown) {
+    const { guidelines, tags } = object(value, "guidelines", "tags");
+    return parseForumConfig({
+        guidelines, tags: rows(tags, 20).map(tag => {
+            const { id, name, required, restricted } = object(tag);
+            return { id, name, required, restricted };
+        })
+    });
+}
+
+// Kinds that a newer host may add have no view here, so they are left out.
+const kinds = new Set<unknown>(["category", "text", "announcement", "forum", "voice"]);
+
 function parseChannel(doc: Record<string, unknown>, categories: Map<string, string>): Channel {
-    const shared = ["id", "name", "type", "categoryId", "topic", "slowmode"];
     const id = identifier(doc.id);
     const categoryId = doc.categoryId === null ? undefined : identifier(doc.categoryId);
     const category = categoryId === undefined ? "Text channels" : categories.get(categoryId) ?? invalid("category");
@@ -128,16 +141,13 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
     switch (doc.type) {
         case "text":
         case "announcement":
-            exact(doc, [...shared, "canSend"]);
             return { ...base, type: doc.type, canSend: flag(doc.canSend) };
         case "forum":
-            exact(doc, [...shared, "canPost", "canModerate", "forum"]);
             return {
                 ...base, type: doc.type, canSend: false, canPost: flag(doc.canPost), canModerate: flag(doc.canModerate),
-                forum: parseForumConfig(doc.forum)
+                forum: forumConfig(doc.forum)
             };
         case "voice":
-            exact(doc, [...shared, "canConnect", "canSpeak"]);
             return { ...base, type: doc.type, canSend: false, canConnect: flag(doc.canConnect), canSpeak: flag(doc.canSpeak) };
         default:
             return invalid("channel type");
@@ -145,28 +155,28 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
 }
 
 function parseHead(value: unknown): Head {
-    const doc = exact(value, ["owner", "can", "roles", "channels"], ["revision"]);
-    const rights = exact(doc.can, ["manageRoles", "manageChannels", "moderate", "kick"]);
+    const doc = object(value);
+    const rights = object(doc.can);
     const can = {
         manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
         moderate: flag(rights.moderate), kick: flag(rights.kick)
     };
-    if (("revision" in doc) !== (can.manageRoles || can.manageChannels)) invalid("revision");
+    // Needed to save a change.
+    const managed = can.manageRoles || can.manageChannels;
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
     if (!roles.some(role => role.id === "everyone")) invalid("roles");
     const listed = unique(rows(doc.channels, 200).map(item => record(item) ? item : invalid("channel")), item => item.id);
     const categories = listed.filter(item => item.type === "category").map(item => {
-        exact(item, ["id", "name", "type"]);
         const id = identifier(item.id);
         return { id, name: named(item.name, id) };
     });
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
-        ..."revision" in doc && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
-        channels: listed.filter(item => item.type !== "category").map(item => parseChannel(item, names))
+        ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
+        channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
     };
 }
 
@@ -179,7 +189,7 @@ function parseLatest(value: unknown) {
 }
 
 function parseRow(value: unknown, letter: string): Row {
-    const doc = exact(value, ["id", "roleIds"], ["discordId", "generation"]);
+    const doc = object(value);
     const id = memberId(doc.id);
     if (id[2] !== letter) invalid("member group");
     return {
@@ -192,11 +202,10 @@ function parseRow(value: unknown, letter: string): Row {
 // Add one answer to what is held. Everything in it must have been missing.
 export function applyDirectory(state: DirectoryState, value: unknown): { state: DirectoryState; complete: boolean; } {
     if (record(value) && "unchanged" in value) {
-        const doc = exact(value, ["version", "unchanged"]);
-        if (doc.version !== 1 || doc.unchanged !== true || !state.head) invalid("answer");
+        if (value.version !== 1 || value.unchanged !== true || !state.head) invalid("answer");
         return { state, complete: true };
     }
-    const doc = exact(value, ["version", "digests", "buckets"], ["head", "latest"]);
+    const doc = object(value);
     if (doc.version !== 1 || typeof doc.digests !== "string" || !/^[A-Za-z0-9_-]{1056}$/.test(doc.digests)) invalid("answer");
     const target = Array.from({ length: SECTIONS }, (_, n) => (doc.digests as string).slice(n * DIGEST, (n + 1) * DIGEST));
     const differs = (section: number) => target[section] !== state.digests[section];
@@ -217,7 +226,7 @@ export function applyDirectory(state: DirectoryState, value: unknown): { state: 
         progress = true;
     }
     for (const page of rows(doc.buckets, 64)) {
-        const { index: raw, members: list } = exact(page, ["index", "members"]);
+        const { index: raw, members: list } = object(page);
         const index = whole(raw, 0, 63);
         if (digests[index + 2] === target[index + 2]) invalid("repeated members");
         const group = unique(rows(list, MAX_MEMBERS).map(row => parseRow(row, ALPHABET[index])), row => row.id);
