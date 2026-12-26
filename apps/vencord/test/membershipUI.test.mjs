@@ -1097,6 +1097,21 @@ test("member visit reads timeout state, rejects stale visits and validates the I
     malformed.close();
 });
 
+test("a failed background ownership read keeps a visit that is still active", async t => {
+    let status = { state: "active", memberId: alice };
+    const ui = await activeVisit(t, { ownership: async () => { throw new Error("offline"); }, status: () => status });
+    const { ownership } = ui.screen.session;
+    await assert.rejects(ownership(true), /offline/);
+    assert.equal(ui.screen.state, "active");
+    status = { state: "disconnected" };
+    await assert.rejects(ownership(true), /offline/);
+    assert.equal(ui.screen.title, "Disconnected on this device");
+
+    const first = await activeVisit(t, { ownership: async () => { throw new Error("offline"); } });
+    await assert.rejects(first.screen.session.ownership(), /offline/);
+    assert.equal(first.screen.title, "Couldn't check ownership");
+});
+
 test("member visit validates timeout results and reconciles revoked or expired sessions", async t => {
     const valid = { memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false };
     const accepted = await activeVisit(t, { applyTimeout: () => valid });

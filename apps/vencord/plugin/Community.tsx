@@ -518,7 +518,7 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
     const sending = !!draft.sending;
     const [consentPanel, setConsentPanel] = useState(false);
     const [consentState, setConsentState] = useState<"confirm" | "submitting" | "failed" | "recorded">("confirm");
-    const [consentRecorded, setConsentRecorded] = useState(false);
+    const [consentRevision, setConsentRevision] = useState(-1);
     const consentBusy = useRef(false);
     const consentMounted = useRef(true);
     const consentAvailable = !!session && !!ownership && ownership.owner !== session.memberId;
@@ -645,9 +645,9 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         consentBusy.current = true;
         setConsentState("submitting");
         try {
-            await session.consentOwnership();
+            const { revision } = await session.consentOwnership();
             if (!consentMounted.current) return;
-            setConsentRecorded(true);
+            setConsentRevision(revision);
             setConsentState("recorded");
         } catch {
             // A stale or denied response is terminal for this confirmation.
@@ -814,7 +814,7 @@ function Composer({ room, people, draft, update, send, sent, clearSearch }: {
         {(canSend || session) && <div className="ic-identity">
             <span>{sending ? "Sending" : session ? "Signed in" : "Posting"}{!session && " publicly"} as <strong><bdi>{sender}</bdi></strong> · <bdi>{server.origin}</bdi></span>
             {remaining < 100 && <span role="status">{remaining}</span>}
-            {session && consentAvailable && !consentRecorded && <Button size="small" variant="secondary" disabled={sending}
+            {session && consentAvailable && ownership.revision > consentRevision && <Button size="small" variant="secondary" disabled={sending}
                 onClick={openConsent}>Consent to ownership</Button>}
             {session?.transfer && ownership?.owner === ownerId && <Button size="small" variant="secondary" disabled={sending || !transferable.length}
                 onClick={openTransfer}>Transfer ownership</Button>}
@@ -1424,6 +1424,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 let notice = await directoryLive.watchDirectory(key, session.visit, source.origin, source.id);
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     if (notice !== "idle") {
+                        // The directory does not say who owns the community.
+                        readOwnership(true);
                         refreshDirectory.current();
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
@@ -1488,10 +1490,15 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [sessionOwnership, sessionMember, server]);
 
     function refreshOwnership() {
-        const generation = ++ownershipGeneration.current;
         setOwnership(undefined);
-        if (!sessionOwnership || !server) return;
-        sessionOwnership().then(state => {
+        if (server) readOwnership();
+    }
+
+    // Keeps the current view, so a live notice does not close an open panel.
+    function readOwnership(background = false) {
+        const generation = ++ownershipGeneration.current;
+        if (!sessionOwnership) return;
+        sessionOwnership(background).then(state => {
             const view = ownershipView(state, sessionMember);
             if (generation === ownershipGeneration.current && view) setOwnership(view);
         }).catch(() => {});

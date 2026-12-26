@@ -143,7 +143,8 @@ export function createRuntime() {
             const exports = {};
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             runInNewContext(code, {
-                exports, document, crypto, Error, window: { innerWidth: 500 }, setInterval: stub, clearInterval: stub,
+                exports, document, crypto, Error, window: { innerWidth: 500 },
+                setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 require: name => modules[name] ?? host, React: { createElement, Fragment: children }
             });
             return exports;

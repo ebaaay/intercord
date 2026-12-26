@@ -228,3 +228,51 @@ test("a slow older thread read cannot replace a newer one", async () => {
         assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
     }
 });
+
+test("recorded ownership consent only hides the action for its own revision", async () => {
+    const { ui, room, session } = setup();
+    const { Composer } = ui.load("Community.tsx", "Composer");
+    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
+    const text = { id: "general", name: "general", type: "text", canSend: true };
+    const show = revision => ui.render(Composer, {
+        room: { ...room(text), ownership: { owner: bob, revision } }, people: [], draft: { text: "" }, update() {}, send() {}, sent() {}
+    });
+    show(3);
+    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
+        ui.button(label).props.onClick();
+        await ui.settle();
+    }
+    assert.equal(ui.button("Consent to ownership"), undefined);
+    show(4);
+    assert.ok(ui.button("Consent to ownership"));
+    show(2); // The consent can be newer than the view that offered it.
+    assert.equal(ui.button("Consent to ownership"), undefined);
+});
+
+test("a live notice offers consent again after someone else becomes the owner", async () => {
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const { ui, session, directory } = setup();
+    let owner = { owner: bob, revision: 3, targets: [] };
+    const reads = [];
+    session.ownership = async background => { reads.push(!!background); return owner; };
+    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
+    const text = { id: "general", name: "general", category: "Text", topic: "", type: "text", canSend: true };
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => directory(text), history: () => new Promise(() => {}) },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
+        ui.button(label).props.onClick();
+        await ui.settle();
+    }
+    assert.equal(ui.button("Consent to ownership"), undefined);
+    owner = { owner: "m_" + "C".repeat(43), revision: 4, targets: [] };
+    reads.length = 0;
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.deepEqual(reads, [true]);
+    assert.ok(ui.button("Consent to ownership"));
+});
