@@ -469,7 +469,7 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     const heading = useRef<HTMLHeadingElement>(null);
     useLayoutEffect(() => {
         const focus = document.activeElement;
-        if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"]')) heading.current?.focus();
+        if (focus === document.body || focus?.matches('.ic-rail-icon[aria-pressed="true"],[data-ic-slot="page"]')) heading.current?.focus();
     }, [screen]);
     const { destination } = screen;
     return <main className="ic-membership" ref={bindRegion}>
