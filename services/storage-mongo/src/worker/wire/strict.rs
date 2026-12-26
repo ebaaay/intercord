@@ -8,7 +8,7 @@ const TARGET: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 /// The operation, its fields and the fields that may be left out. Give every
 /// field a value, including the optional ones.
-pub(super) fn samples() -> Vec<(&'static str, Value, &'static [&'static str])> {
+fn samples() -> Vec<(&'static str, Value, &'static [&'static str])> {
     let digest = "b".repeat(64);
     let channels = json!([{"id":"help","name":"Help","type":"forum","parentId":"top","position":1,
         "topic":"Questions","slowmode":5,"permissionsMode":"custom",
@@ -154,7 +154,7 @@ fn accepted(body: &str) -> bool {
 }
 
 /// The JSON pointer of every object in a command, the command itself first.
-pub(super) fn objects(value: &Value, at: String, found: &mut Vec<String>) {
+fn objects(value: &Value, at: String, found: &mut Vec<String>) {
     match value {
         Value::Object(fields) => {
             found.push(at.clone());

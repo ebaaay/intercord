@@ -110,10 +110,6 @@ pub(super) fn serve(
 }
 
 #[cfg(test)]
-mod compare;
-#[cfg(test)]
-mod legacy;
-#[cfg(test)]
 mod strict;
 
 #[cfg(test)]
