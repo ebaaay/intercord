@@ -3,6 +3,8 @@
 mod desktop;
 #[path = "port/fixture.rs"]
 mod fixture;
+#[path = "port/two_communities.rs"]
+mod two_communities;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
