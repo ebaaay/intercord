@@ -1,39 +1,29 @@
 //! One thread in pages, newest replies first. The starter comes with every
 //! page, so a reader always sees what the replies answer.
-use super::{
-    corrupt, doc, json, Access, ClientSession, Document, MongoResult, Reply, Store, ThreadRow,
-};
+use super::{corrupt, doc, json, ClientSession, Document, MongoResult, Reply, Store, ThreadRow};
 
 const PAGE: usize = 50;
 
 impl Store<'_> {
     /// Replies strictly older than `before`, or the newest ones without it.
     /// The caller gets `before` from an earlier page. It only marks a position,
-    /// so the thread and channel are checked again for every page.
+    /// and the policy checks the thread and channel again for every page.
     pub(in super::super) fn forum_thread_page(
         &self,
         session: &mut ClientSession,
-        access: &Access<'_>,
-        thread_id: &str,
+        thread: &ThreadRow,
         before: Option<i64>,
     ) -> MongoResult<Reply> {
-        let thread = match self.visible_thread(session, access, thread_id)? {
-            Ok(thread) => thread,
-            Err(error) => return Ok(Err(error)),
-        };
-        if let Err(error) = self.found_channel(access.config, &thread.channel, access, false)? {
-            return Ok(Err(error));
-        }
         let _ = self.counter(session)?;
-        let starter = self.starter(session, &thread)?;
-        let mut replies = self.newest_replies(session, &thread, before)?;
+        let starter = self.starter(session, thread)?;
+        let mut replies = self.newest_replies(session, thread, before)?;
         let more = replies.len() > PAGE;
         replies.truncate(PAGE);
         let next_before = replies.last().filter(|_| more).map(|(seq, _)| *seq);
         let messages: Vec<_> = replies.into_iter().rev().map(|(_, value)| value).collect();
         Ok(Ok(json!({
             "ok": true,
-            "thread": self.thread_value(&thread)?,
+            "thread": self.thread_value(thread)?,
             "starter": self.message_value(&starter)?,
             "messages": messages,
             "nextBefore": next_before

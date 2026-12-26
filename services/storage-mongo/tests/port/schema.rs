@@ -1,6 +1,6 @@
 //! Readiness against the schema table, with a real server's collections.
 use super::*;
-use intercord_storage_mongo::schema::COLLECTIONS;
+use intercord_storage_mongo::schema::collections;
 use mongodb::IndexModel;
 
 /// The same index with its keys in the opposite order.
@@ -17,7 +17,7 @@ fn readiness_requires_every_listed_collection_and_index() {
     let fixture = Fixture::create();
     let db = fixture.database();
     check(&fixture, true);
-    for entry in COLLECTIONS {
+    for entry in collections() {
         fixture.rename(entry.name, "elsewhere");
         check(&fixture, !entry.required);
         fixture.rename("elsewhere", entry.name);
@@ -40,7 +40,10 @@ fn readiness_requires_index_keys_in_order() {
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     for name in ["audit", "members"] {
-        let entry = COLLECTIONS.iter().find(|entry| entry.name == name).unwrap();
+        let entry = collections()
+            .into_iter()
+            .find(|entry| entry.name == name)
+            .unwrap();
         let index = &entry.indexes[0];
         let rows = db.collection::<Document>(name);
         let create = |model| rows.create_index(model).run().checked().index_name;

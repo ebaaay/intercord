@@ -4,7 +4,7 @@ use super::fixture::OnTerminal;
 use super::{
     check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
 };
-use intercord_storage_mongo::schema::COLLECTIONS;
+use intercord_storage_mongo::schema::collections;
 use mongodb::{
     bson::{doc, Bson, Document},
     sync::Database,
@@ -209,7 +209,7 @@ fn clear(db: &Database) {
 
 /// The collections that hold a row of the fixture's community.
 fn seeded(db: &Database) -> Vec<&'static str> {
-    COLLECTIONS
+    collections()
         .iter()
         .map(|collection| collection.name)
         .filter(|name| {
@@ -570,10 +570,10 @@ fn interrupted_at_every_step() {
             admin = fixture.admin();
         }
     }
-    let indexes: usize = COLLECTIONS.iter().map(|entry| entry.indexes.len()).sum();
+    let indexes: usize = collections().iter().map(|entry| entry.indexes.len()).sum();
     assert_eq!(
         steps as usize,
-        COLLECTIONS.len() + indexes + SEEDED.len() + 1
+        collections().len() + indexes + SEEDED.len() + 1
     );
 }
 

@@ -19,7 +19,8 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
     const deadline = Date.now() + 120_000;
     const check = () => {
         signal.throwIfAborted();
-        if (Date.now() >= deadline) throw new Error("Expired sign-in");
+        // The timer stands still while the computer sleeps. The clock does not.
+        if (Date.now() >= deadline) throw new SignInFailure("timeout");
     };
     check();
     const verifier = randomBytes(32).toString("base64url");
@@ -80,6 +81,8 @@ export async function identify({ origin, id, issuer }: Destination, post: Post, 
         void post("/v1/native/cancel", proofOfPossession, AbortSignal.timeout(5000)).catch(() => {});
         if (signal.aborted && !cancelled.aborted) throw new SignInFailure(silent ? "unreachable" : "timeout");
         if (error instanceof SignInFailure) throw error;
-        throw error instanceof ForbiddenResponse ? new SignInFailure("refused") : new Error("Sign-in ended");
+        // After a lost answer the refusal may only mean that the service restarted
+        // or already gave its one answer, so don't blame the person's approval.
+        throw error instanceof ForbiddenResponse ? new SignInFailure(silent ? "unreachable" : "refused") : new Error("Sign-in ended");
     }
 }

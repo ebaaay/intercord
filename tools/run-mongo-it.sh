@@ -32,7 +32,7 @@ trap 'exit 143' TERM
 # https://downloads.mongodb.org/current.json; never resolve "latest" at runtime.
 archive=mongodb-linux-x86_64-ubuntu2404-8.0.40
 sha256=edaa3ca6b02ee9f48b980fbd435b463701dc24a881bd071739241d4aadafa9fa
-curl --fail --silent --show-error --retry 2 --max-time 120 \
+curl --fail --silent --show-error --retry 6 --retry-delay 10 --retry-all-errors --max-time 120 \
     "https://fastdl.mongodb.org/linux/$archive.tgz" --output "$work/mongo.tgz"
 echo "$sha256  $work/mongo.tgz" | sha256sum --check
 tar -xzf "$work/mongo.tgz" -C "$work" --strip-components=2 "$archive/bin/mongod"
@@ -91,20 +91,14 @@ grep -Fxq 'test adapter::canonical_discord_binding ... ok' "$work/binding.result
 # from a clean process, so role and channel regressions cannot hide behind a
 # previous test's state.
 #
-# tests.txt must name exactly the ignored tests, so a test that is missing,
-# renamed, no longer ignored or not listed fails here. The gateway supervisor
-# is not a test: desktop::two_members starts it.
-port_tests=services/storage-mongo/tests/port/tests.txt
-LC_ALL=C sort --check --unique "$port_tests"
-cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \
-    --test port -- --ignored --list >"$work/port-tests.list"
-sed -n 's/: test$//p' "$work/port-tests.list" | grep -Fxv desktop::supervisor::gateway |
-    LC_ALL=C sort >"$work/port-tests.found"
-if ! diff -u "$port_tests" "$work/port-tests.found" >&2; then
-    echo "Update $port_tests to match the ignored tests." >&2
-    exit 1
-fi
-mapfile -t port_test_names <"$port_tests"
+# The compiled tests name themselves. CI passes the commit that this change is
+# compared with; without it, use the default branch.
+base=${PORT_TESTS_BASE:-}
+[[ -n $base ]] || base=refs/heads/main
+git fetch --quiet --depth=1 origin "$base"
+mkdir "$work/port-tests"
+bash tools/port-tests.sh FETCH_HEAD "$work/port-tests" >"$work/port-tests.names"
+mapfile -t port_test_names <"$work/port-tests.names"
 
 for test_name in "${port_test_names[@]}"; do
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
