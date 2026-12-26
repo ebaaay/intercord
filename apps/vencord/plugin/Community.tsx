@@ -5,9 +5,7 @@ import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useSt
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
-import { ChannelView, useChannelRecord } from "./ChannelView";
 import { trackLastChannel, useReadState } from "./readState";
-import { MemberList } from "./MemberList";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
@@ -17,9 +15,9 @@ import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { ChannelSettings } from "./ChannelSettings";
-import { Header, TextIcon, MembersIcon, chat } from "./discordParts";
-import type { Directory, OwnershipSummary, OwnershipView, Room } from "./room";
+import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
+import { VoiceConversation } from "./VoiceConversation";
 import { ForumConversation } from "./ForumConversation";
 
 interface Props {
@@ -70,33 +68,6 @@ function navigateChannels(event: KeyboardEvent<HTMLElement>) {
     event.preventDefault();
     event.stopPropagation();
     items.at(next % items.length)?.focus();
-}
-
-function VoiceConversation({ room, expanded, toggle, restoreAdmissionFocus }: {
-    room: Room;
-    expanded: boolean;
-    toggle: () => void;
-    restoreAdmissionFocus?: (title: HTMLElement | null) => void;
-}) {
-    const { channel, server, ids } = room;
-    const record = useChannelRecord(channel, ids);
-    const titleText = useRef<HTMLElement>(null);
-    useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
-    const header = <Header className={chat.title} aria-label={channel.name} toolbar={
-        <Header.Icon icon={MembersIcon} selected={expanded} onClick={toggle}
-            aria-expanded={expanded} tooltip={expanded ? "Hide Member List" : "Show Member List"} />
-    }>
-        <Header.ChannelIcon icon={TextIcon} />
-        <Header.Title wrapperClassName="ic-channel-title"><bdi ref={titleText} className="ic-ellipsis">{channel.name}</bdi></Header.Title>
-        {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
-    </Header>;
-    const admission = channel.canConnect === true
-        ? channel.canSpeak === true ? "You can join and publish audio when voice transport is available."
-            : "You can join and listen when voice transport is available."
-        : "You do not have permission to join this voice room.";
-    return <ChannelView record={record} header={header}
-        members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={server.members} />}
-        chat={<main className={chat.chatContent}><div className="ic-status" role="status">{admission} Voice transport is not connected in this client yet.</div></main>} />;
 }
 
 function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite }: Props) {
