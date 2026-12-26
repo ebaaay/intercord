@@ -62,6 +62,12 @@ export async function runScenario(scenario, {assets, build, transport}) {
       client = desktop.client;
       await scenario.run({
         ...desktop, bridge, operators,
+        // Another desktop client of the same operators, with its own browser.
+        openSecond: async () => {
+          const second = createBridge(transport, operators, "second desktop");
+          stops.unshift(() => second.stop());
+          return {...await open({bridge: second}), bridge: second};
+        },
         // Vencord Web: no desktop helpers, and the browser reaches the operator over TLS.
         openWeb: async () => open({webPort: await operators[0].listen()})
       });
