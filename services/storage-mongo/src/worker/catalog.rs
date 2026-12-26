@@ -104,7 +104,7 @@ fn nullable_forum<'de, D: Deserializer<'de>>(
     Ok(Some(Option::<ForumInput>::deserialize(input)?))
 }
 
-fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+pub(super) fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),

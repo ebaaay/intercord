@@ -47,7 +47,7 @@ fn departures(db: &Database) -> i64 {
 
 /// The worker's own account may not pause commits or read server counters.
 /// Sign in with the fixture's replica set key instead.
-fn server_admin(fixture: &Fixture) -> Database {
+pub(super) fn server_admin(fixture: &Fixture) -> Database {
     let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
     let key = fs::read_to_string(fixture.dir.join("key")).unwrap();
     let (_, host) = uri.split_once('@').unwrap();
@@ -65,9 +65,10 @@ fn aborted_transactions(admin: &Database) -> i64 {
     transactions.get_i64("totalAborted").unwrap()
 }
 
-/// Hold the next commit open, let `first` reach it, then send a consent.
-/// Returns both replies and whether the consent met the open transaction.
-fn consent_during(
+/// Hold the next commit open, let `first` reach it, then send a consent, or
+/// whatever else should meet it. Returns both replies and whether the second
+/// met the open transaction.
+pub(super) fn consent_during(
     admin: &Database,
     (left, first): (&mut Port, Value),
     (right, consent): (&mut Port, Value),

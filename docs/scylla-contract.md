@@ -65,6 +65,34 @@ transaction. The adapter needs a replacement, such as a conditional update on
 one row per partition, so that two concurrent writes cannot both pass. An exact
 retry must still return its receipt without counting.
 
+## Read state
+
+MongoDB keeps one row per member with a map of channels. That row is one
+partition here:
+
+```sql
+CREATE TABLE read_states (
+    origin text,
+    community text,
+    member text,
+    channel text,
+    generation bigint STATIC,
+    revision bigint STATIC,
+    window_at timestamp STATIC,
+    writes int STATIC,
+    last_read bigint,
+    manual_revision bigint,
+    PRIMARY KEY ((origin, community, member), channel)
+);
+```
+
+Read the partition, then write all changed channels in one batch that is
+conditional on `revision`. The batch stays in one partition, so it needs one
+lightweight transaction. A departure deletes the channels and raises
+`generation` in the same kind of batch. Without a transaction over the
+membership row, a mark can still land just after a departure, so readers must
+compare `generation` with the membership.
+
 ## Durable events
 
 Every committed message, channel, role, membership and moderation change gets

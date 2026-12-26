@@ -379,7 +379,9 @@ mod tests {
                 "channels",
                 "consent_ownership",
                 "leave",
-                "ownership"
+                "mark_read",
+                "ownership",
+                "read_state"
             ]
         );
         // Every other command needs a permission or the owner. Moving one of

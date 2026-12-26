@@ -113,6 +113,7 @@ impl Store<'_> {
                     .run()?,
             )?;
         }
+        self.forget_reads(session, member, next)?;
         // A departure revokes any pending offer to receive ownership.
         self.db
             .collection::<Document>("ownership_consents")

@@ -287,6 +287,12 @@ The `kick` command removes one active member at the exact generation observed by
 
 A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one seven-field `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a ban, so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
 
+## Read state
+
+`read_states` has one row per member: the last read message sequence of each channel, at most 200. `read_state` returns it and `mark_read` changes it, both for the signed-in member only. [The read state document](../../docs/read-state.md) has the rules. Existing deployments must create the empty `read_states` collection before upgrading, because readiness fails closed without it. A worker from before this version ignores the collection, so old and new workers can run together.
+
+A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving and kicks replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next mark, and are never returned before that.
+
 ## Public and private forum projection
 
 The forum slice projects configured forum channels, public and private threads, starter posts, replies, pagination and moderator lifecycle controls; it does not implement direct messages, message editing, deletion or automatic pruning. A forum channel must have validated guidelines and one to twenty uniquely named tags; pinned, locked and archived are moderator-controlled booleans. The directory reports `canPost` and `canModerate` explicitly, with moderation matching owner, `ADMINISTRATOR` and `MODERATE_MEMBERS` authority.
@@ -343,6 +349,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
+| read_states | origin, community, member | Generation, revision, start and count of the current write window, and the last read sequence of each channel |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |

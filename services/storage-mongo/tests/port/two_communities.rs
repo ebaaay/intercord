@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 20] = [
+const COLLECTIONS: [&str; 21] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -53,6 +53,7 @@ const COLLECTIONS: [&str; 20] = [
     "ownership_consents",
     "policies",
     "proofs",
+    "read_states",
     "role_config",
 ];
 
@@ -215,6 +216,11 @@ fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
 
+fn mark(seed: &str, revision: i64, message: &str) -> Value {
+    json!({"op":"mark_read","session":hash(seed),"revision":revision,
+        "marks":[{"channel":"news","message":message,"unread":false}]})
+}
+
 fn owned(op: &str, seed: &str) -> Value {
     json!({"op":op,"session":hash(seed)})
 }
@@ -303,6 +309,8 @@ fn foreign_session(port: &mut Port, seed: &str) {
     for request in [
         read(seed, "general"),
         say(seed, "general", &test_nonce(), "foreign"),
+        mark(seed, 0, "msg-1"),
+        owned("read_state", seed),
         owned("auth", seed),
         owned("channels", seed),
         owned("ownership", seed),
@@ -537,6 +545,9 @@ fn communities_sharing_a_database_stay_separate() {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
+    // Bob reads the same channel in both.
+    assert_eq!(two.send(mark("bob-2", 0, "msg-2"))["revision"], 1);
+
     keep_proofs(&db);
     let second = snapshot(&fixture, &db, SECOND);
     for name in COLLECTIONS {
@@ -572,6 +583,20 @@ fn communities_sharing_a_database_stay_separate() {
     assert_eq!(
         moderated(&mut two, "ann-2"),
         [everyone.to_vec(), vec![dan.clone()]]
+    );
+
+    // His marks in the first do not count in the second, nor the other way.
+    assert_eq!(
+        one.send(owned("read_state", "bob-1"))["positions"],
+        json!([])
+    );
+    for (revision, message) in [(0, "msg-1"), (1, "msg-10")] {
+        let reply = one.send(mark("bob-1", revision, message));
+        assert_eq!(reply["revision"], revision + 1, "{reply}");
+    }
+    assert_eq!(
+        two.send(owned("read_state", "bob-2")),
+        json!({"ok":true,"revision":1,"positions":[{"channel":"news","message":"msg-2"}]})
     );
 
     // Ownership of the first community moves from Ann to Bob.
