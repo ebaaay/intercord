@@ -58,7 +58,7 @@ TasksMax=64
 # 800 relays use up to 1600 files. The rest is for connections that have not
 # signed in, 64 for each address. With 800 relays and 7000 TLS connections that
 # each sent an unfinished message, coturn needed 867 MB. Calls went on. With less
-# it would be killed on a host without swap, and every call would end.
+# it could be killed on a host without swap, and every call would end.
 LimitNOFILE=8192
 MemoryMax=1G
 # A crash must not write the shared secret to disk.
