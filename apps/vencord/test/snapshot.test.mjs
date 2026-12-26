@@ -212,7 +212,9 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     // Invoke the plugin's list and popout callbacks, stopping at the props supplied to Discord.
     const host = {
         findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}), findCssClassesLazy: () => ({}),
-        classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false
+        classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false,
+        // These members are from a Discord server, not from a community.
+        claimedAccount: () => undefined
     };
     const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
     function load(file, modules = {}) {
