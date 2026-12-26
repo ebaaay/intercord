@@ -31,6 +31,7 @@ pub(super) const FEATURE: Feature = Feature {
         member::<MessagePage>(),
         member::<MessageEdit>(),
         member::<MessageDelete>(),
+        member::<ChannelRead>(),
     ],
     collections: &[collection("message_changes"), collection("message_limits")],
 };
@@ -88,6 +89,42 @@ request!(
     optional: [],
     example: { "session": "b".repeat(64), "channel": "general", "message": "msg-1", "nonce": "n1" }
 );
+
+/// Whether the member may read the channel now. The gateway asks before each
+/// live notice about its messages.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChannelRead {
+    pub session: Digest,
+    pub channel: String,
+}
+
+request!(
+    ChannelRead,
+    "channel_read",
+    optional: [],
+    example: { "session": "b".repeat(64), "channel": "general" }
+);
+
+impl MemberCommand for ChannelRead {
+    type Input = String;
+    type Policy = TextChannel;
+
+    fn prepare(self) -> Result<(Digest, String), Failure> {
+        if !valid_id(&self.channel) {
+            return Err(Failure::Invalid);
+        }
+        Ok((self.session, self.channel))
+    }
+
+    fn policy(channel: &String) -> TextChannel {
+        TextChannel::read(channel)
+    }
+
+    fn run(_: &String, _: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
+        Ok(Ok(json!({"ok":true})))
+    }
+}
 
 impl MemberCommand for MessagePage {
     type Input = Self;

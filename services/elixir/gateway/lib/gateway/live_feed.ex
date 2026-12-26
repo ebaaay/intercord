@@ -23,6 +23,13 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.cast(__MODULE__, {:publish, {:catalog, {origin, community}}, :update})
   end
 
+  # Only sockets that watch this channel pass it on. Nothing is kept for later: a
+  # client that was away reads the channel's changes from the database.
+  def publish_message(origin, community, channel, kind)
+      when is_binary(channel) and kind in [:create, :update, :delete] do
+    GenServer.cast(__MODULE__, {:message, {origin, community}, channel, kind})
+  end
+
   def subscribe(channel, cursor) do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
   end
@@ -81,6 +88,15 @@ defmodule Intercord.Gateway.LiveFeed do
     for {_, pid} <- current.listeners, do: send(pid, {:live, event})
     next = %{current | seq: seq, recent: Enum.take([event | current.recent], @window)}
     {:noreply, Map.put(state, channel, next)}
+  end
+
+  def handle_cast({:message, scope, channel, kind}, state) do
+    listeners = stream(state, {:catalog, scope}).listeners
+
+    for {_, pid} <- listeners,
+        do: send(pid, {:message, channel, Atom.to_string(kind), map_size(listeners)})
+
+    {:noreply, state}
   end
 
   @impl true

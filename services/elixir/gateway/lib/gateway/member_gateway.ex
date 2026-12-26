@@ -37,6 +37,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    ChannelMessages,
     Directory,
     Fields,
     Forum,
@@ -124,7 +125,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
-      ["", "channels" | _] -> {:ok, Directory}
+      ["", "channels", rest] -> {:ok, if(rest =~ "/", do: ChannelMessages, else: Directory)}
+      ["", "channels"] -> {:ok, Directory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
@@ -392,6 +394,9 @@ defmodule Intercord.Gateway.MemberGateway do
   defp normalize_error_code(code) when is_integer(code), do: code
   defp normalize_error_code(:bad_request), do: 400
   defp normalize_error_code(_), do: 503
+
+  @doc "Whether an error means that the worker changed nothing."
+  def refusal?(code), do: code in @refusals
 
   @doc "The digest of the session token, never the token itself."
   def bearer(conn) do

@@ -1,8 +1,12 @@
 defmodule Intercord.Gateway.ChannelLiveSocket do
-  @moduledoc "Authenticated, content-free channel catalog invalidations."
+  @moduledoc """
+  Authenticated, content-free notices: the channel catalog changed, or messages
+  changed in the one channel that the client watches (`MessageWatch`).
+  """
   @behaviour WebSock
 
-  alias Intercord.Gateway.{LiveFeed, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberStore, MessageWatch}
+  alias Intercord.Gateway.Member.Fields
 
   @max_frame 256
   @max_retries 5
@@ -22,7 +26,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
         session: session,
         epoch: ready.epoch,
         seq: ready.seq,
-        monitor: Process.monitor(feed)
+        monitor: Process.monitor(feed),
+        watch: MessageWatch.new()
       }
 
       {:push, Enum.map(frames, &encode/1), state}
@@ -38,6 +43,11 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
       {:ok, %{"op" => "ping"} = ping} when map_size(ping) == 1 ->
         deliver(%{op: "pong", epoch: state.epoch, seq: state.seq}, state)
 
+      {:ok, %{"op" => "watch", "channel" => channel} = watch} when map_size(watch) == 2 ->
+        if is_nil(channel) or Fields.valid_id?(channel),
+          do: {:ok, %{state | watch: MessageWatch.watch(state.watch, channel)}},
+          else: {:stop, :normal, 1008, state}
+
       _ ->
         {:stop, :normal, 1008, state}
     end
@@ -48,6 +58,17 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   @impl true
   def handle_info({:live, event}, state) do
     deliver(event, %{state | seq: event.seq})
+  end
+
+  def handle_info({:message, channel, kind, clients}, %{watch: watch} = state),
+    do: {:ok, %{state | watch: MessageWatch.message(watch, channel, kind, clients)}}
+
+  def handle_info(:watched_messages, state) do
+    case MessageWatch.flush(state.watch, state.session) do
+      {:ok, [], watch} -> {:ok, %{state | watch: watch}}
+      {:ok, frames, watch} -> {:push, Enum.map(frames, &encode/1), %{state | watch: watch}}
+      :revoked -> {:stop, :normal, 1008, state}
+    end
   end
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
