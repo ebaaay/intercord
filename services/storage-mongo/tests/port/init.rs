@@ -355,15 +355,15 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn the_worker_requires_all_but_three_entries() {
+fn the_worker_requires_all_but_five_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection.
+        // The first join creates the ownership collection, the first ban its own.
         fixture.rename(name, "elsewhere");
-        check(&fixture, name == "ownership");
+        check(&fixture, ["ownership", "bans"].contains(&name));
         fixture.rename("elsewhere", name);
-        // Without the two on messages, queries are only slower.
+        // Without the two on messages and the one on bans, reads are only slower.
         for index in indexes {
             let index = index.split(' ').next().unwrap();
             let rows = db.collection::<Document>(name);
@@ -375,7 +375,7 @@ fn the_worker_requires_all_but_three_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, name == "messages");
+            check(&fixture, ["messages", "bans"].contains(&name));
             rows.create_index(model).run().checked();
         }
     }
