@@ -1,7 +1,7 @@
 // Runs outside the sandbox and trusts nothing but the result lines, so a run that dies early cannot pass.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS } from "./checks.mjs";
+import { IMPLEMENTED, NOT_IMPLEMENTED, PARTS, realPart } from "./checks.mjs";
 
 export const EXIT = { ok: 0, failed: 1, notImplemented: 3 };
 
@@ -44,20 +44,19 @@ export function judge(lines, { allowNotImplemented = false, implemented = IMPLEM
         if (!implemented.includes(name) && !notImplemented.includes(name)) problems.push(`${name}: unknown check`);
     }
     const known = parts.length === 1 && validParts(parts[0]) ? parts[0] : null;
-    const stubs = known ? PARTS.filter(kind => known[kind].stub) : PARTS;
+    const stubs = known ? PARTS.filter(kind => known[kind].stub || known[kind].path !== realPart(kind)) : PARTS;
     const accepted = problems.length === 0 && notImplemented.length === 0 && stubs.length === 0;
     const code = problems.length ? EXIT.failed : accepted || allowNotImplemented ? EXIT.ok : EXIT.notImplemented;
     return { code, problems, parts: known, stubs, accepted, passed: implemented.length, open: notImplemented.length };
 }
 
 export function describe({ problems, parts, stubs, accepted, passed, open }) {
-    // "Not a stub" is only what a part says about itself, so name the file for a person to check.
-    const lines = parts ? PARTS.map(kind => `${kind.padEnd(10)} ${parts[kind].stub ? "stub           " : "says it is real"} ${parts[kind].path}`) : [];
+    const lines = parts ? PARTS.map(kind => `${kind.padEnd(10)} ${stubs.includes(kind) ? "stub" : "real"} ${parts[kind].path}`) : [];
     if (problems.length) return [...lines, ...problems.map(problem => `FAILED  ${problem}`)];
     return [
         ...lines,
         `All ${passed} implemented checks passed.`,
-        accepted ? "Every check is implemented and every part says that it is real."
+        accepted ? "Every check is implemented and every part is real."
             : `Milestone 15 is NOT accepted: ${open} checks not implemented, stub parts: ${stubs.join(", ") || "none"}.`
     ];
 }

@@ -1,9 +1,12 @@
 // Starts coturn with test settings. The stub TURN part uses it, and so do the proofs that need a misconfigured relay.
 import { spawn } from "node:child_process";
 import { connect } from "node:net";
+import { DENY_ALL } from "./policy.mjs";
 import { until } from "./util.mjs";
 
-export const RELAY_ONLY_TO = address => ["--denied-peer-ip=0.0.0.0-255.255.255.255", `--allowed-peer-ip=${address}`];
+export const relayOnlyTo = (...allowed) => [
+    ...DENY_ALL.map(range => `--denied-peer-ip=${range}`), ...allowed.map(range => `--allowed-peer-ip=${range}`)
+];
 
 export async function startCoturn({ program, listen, relay, ports, secret, work, output, peers }) {
     const child = spawn(program, [

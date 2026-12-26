@@ -1,7 +1,6 @@
 name: Voice integration
 
-# When a real part replaces a stub, add its source to both path lists: services/sfu, the gateway's voice files,
-# the plugin's voice files, and deploy/coturn.
+# The paths also name the real parts, so that a change to one of them runs the harness that will use it.
 on:
   workflow_dispatch:
   pull_request:
@@ -9,12 +8,24 @@ on:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
       - packages/protocol/voice.ts
+      - services/sfu/**
+      - services/elixir/gateway/lib/gateway/**/voice*
+      - services/elixir/gateway/lib/gateway/voice*/**
+      - deploy/coturn/**
+      - deploy/intercord-turn*
+      - apps/vencord/plugin/**/*[Vv]oice*
   push:
     branches: [main]
     paths:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
       - packages/protocol/voice.ts
+      - services/sfu/**
+      - services/elixir/gateway/lib/gateway/**/voice*
+      - services/elixir/gateway/lib/gateway/voice*/**
+      - deploy/coturn/**
+      - deploy/intercord-turn*
+      - apps/vencord/plugin/**/*[Vv]oice*
 
 permissions:
   contents: read

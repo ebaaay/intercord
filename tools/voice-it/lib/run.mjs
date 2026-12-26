@@ -6,8 +6,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 import { IMPLEMENTED, NOT_IMPLEMENTED } from "./checks.mjs";
 import { Browser } from "./browser.mjs";
-import { startCoturn } from "./coturn.mjs";
+import { relayOnlyTo, startCoturn } from "./coturn.mjs";
 import { PLACES, TURN_ADDRESS, addCable, blockUdp, createHost, kill, spawnIn } from "./net.mjs";
+import { RANGES, randomAddress, runningPolicyProblems } from "./policy.mjs";
 import { deadline, readJson, sleep, until } from "./util.mjs";
 
 const [mode, work] = process.argv.slice(2);
@@ -21,6 +22,9 @@ const log = name => openSync(`${work}/${name}.log`, "a");
 
 const AUDIBLE = -50;
 const SILENT = -70;
+// A tone counts only without a gap for this long, and only if any other sound is this many dB weaker.
+const SUSTAINED = 1000;
+const PURE = 20;
 const REMOVAL_LIMIT = 1000;
 const PROBE_PORT = 40999;
 const CHANNEL = "voice-it";
@@ -63,16 +67,47 @@ const lastSamples = async (browser, count = 4) =>
     (await browser.run("return window.voiceProbe.samples(Date.now() - 1000)")).map(samples => samples.slice(-count));
 const close = (hz, wanted) => Math.abs(hz - wanted) <= 15;
 
-// True once the client hears this tone and nothing else, otherwise a description of what it hears.
+const isTone = (sample, wanted) => sample.db > AUDIBLE && close(sample.hz, wanted) && sample.below >= PURE;
+const MAX_GAP = 200;
+
+// True once the client has heard this tone and nothing else for the whole time, otherwise a description of what it hears.
 async function hearsOnly(browser, wanted) {
-    const tracks = (await lastSamples(browser)).filter(samples => samples.some(sample => sample.db > SILENT));
-    const exact = tracks.length === 1 && tracks[0].length === 4 &&
-        tracks[0].every(sample => sample.db > AUDIBLE && close(sample.hz, wanted));
-    if (exact) return true;
-    return tracks.length === 0 ? "silence" : tracks.map(samples => `${samples.at(-1).hz} Hz at ${samples.at(-1).db} dB`).join(" and ");
+    const { now, tracks } = await browser.run(
+        `const now = Date.now(); return { now, tracks: window.voiceProbe.samples(now - ${SUSTAINED + 250}) }`);
+    const sounding = tracks.filter(samples => samples.some(sample => sample.db > SILENT));
+    if (sounding.length === 1) {
+        const [samples] = sounding;
+        const steady = samples.every((sample, index) => isTone(sample, wanted) && (samples[index + 1]?.at ?? now) - sample.at <= MAX_GAP);
+        if (steady && samples.at(-1).at - samples[0].at >= SUSTAINED) return true;
+    }
+    return sounding.map(samples => samples.at(-1)).filter(sample => sample.db > SILENT)
+        .map(({ hz, db, below }) => `${hz} Hz at ${db} dB${below < PURE ? ` with another sound ${below} dB below` : ""}`).join(" and ") || "silence";
 }
-const waitForTone = (name, wanted, ms = PATIENCE.tone) =>
-    until(`${name} hearing only ${wanted} Hz`, ms, () => hearsOnly(browsers[name], wanted));
+
+// The longest time in which one track played this tone without a gap.
+function longestTone(tracks, wanted) {
+    let longest = 0;
+    for (const samples of tracks) {
+        let start = null;
+        for (const [index, sample] of samples.entries()) {
+            if (!isTone(sample, wanted)) start = null;
+            else if (start === null || sample.at - samples[index - 1].at > MAX_GAP) start = sample.at;
+            if (start !== null) longest = Math.max(longest, sample.at - start);
+        }
+    }
+    return longest;
+}
+
+// Resolves to the time until the tone began.
+async function waitForTone(name, wanted, ms = PATIENCE.tone) {
+    const start = Date.now();
+    try {
+        return Math.max(0, await until(`${name} hearing only ${wanted} Hz for ${SUSTAINED} ms`, ms, () => hearsOnly(browsers[name], wanted)) - SUSTAINED);
+    } catch (error) {
+        const tracks = await browsers[name].run(`return window.voiceProbe.samples(${start})`);
+        throw new Error(`${error.message}, heard for at most ${longestTone(tracks, wanted)} ms at a time`, { cause: error });
+    }
+}
 const waitForSilence = (name, ms = 4000) => until(`silence at ${name}`, ms, async () => {
     // A client that closed its connection hears nothing either.
     if ((await transport(name)).state === "none") return true;
@@ -130,20 +165,27 @@ const checks = {
     },
 
     async relay_to_another_peer_is_refused() {
-        const refused = [
+        const known = [
             ...Object.values(PLACES).flatMap(place => [place.address, place.host]), TURN_ADDRESS, turn.sfu.host, "127.0.0.1",
             unusedNeighbor(turn.sfu.address), "192.168.1.1", "172.16.0.1", "1.1.1.1", "169.254.169.254"
         ];
-        await Promise.all(Object.values(PLACES).map(async ({ network }) => {
+        // The settings are what rules out every address. The requests show that coturn acts on them.
+        const problems = runningPolicyProblems(turn.sfu.address);
+        const drawn = await Promise.all(Object.values(PLACES).map(async ({ network }) => {
+            const random = Object.keys(RANGES).flatMap(range => [randomAddress(range), randomAddress(range)])
+                .filter(address => address !== turn.sfu.address);
+            const refused = [...new Set([...known, ...random])];
             const username = `${Math.floor(Date.now() / 1000) + 60}:probe-${network}`;
             const password = createHmac("sha1", turnSecret).update(username).digest("base64");
             const answers = await runNode(network, "turn-probe.mjs", [TURN_ADDRESS, username, password, PROBE_PORT, turn.sfu.address, ...refused]);
             const allowed = answers[turn.sfu.address];
             if (allowed.permission !== 0 || allowed.channel !== 0 || !allowed.echoed) fail(`relay to the SFU does not work: ${JSON.stringify(allowed)}`);
             const open = refused.filter(peer => answers[peer].permission !== 403 || answers[peer].channel !== 403 || answers[peer].echoed);
-            if (open.length) fail(`coturn did not refuse client ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
+            if (open.length) problems.push(`coturn did not refuse client ${network} a relay to ${open.join(", ")}: ${JSON.stringify(answers[open[0]])}`);
+            return `${network} ${random.join(" ")}`;
         }));
-        return `403 for ${refused.length} addresses: both clients, the TURN host, loopback, an unused neighbor of the SFU, other private networks, a public address and 169.254.169.254. The SFU is relayed`;
+        if (problems.length) fail(problems.join("; "));
+        return `the running coturn denies every address and allows only ${turn.sfu.address}. 403 for ${known.length} fixed addresses and for random ones: ${drawn.join(", ")}`;
     },
 
     async offers_contain_only_relay_candidates() {
@@ -246,8 +288,8 @@ async function hearsOver(name, tone, protocol) {
     await until("the expected path", 2000, async () => (await transport(name)).protocol === protocol).catch(() => {});
     const { type, protocol: used } = await transport(name);
     if (type !== "relay" || used !== protocol) fail(`${name} is connected through ${type} over ${used}, not relay over ${protocol}`);
-    const { hz, db } = (await lastSamples(browsers[name])).flat().findLast(sample => sample.db > AUDIBLE);
-    return `heard ${hz} Hz (${tone} sent) at ${db} dB, relay over ${used}, ${wait} ms after the check began`;
+    const { hz, db, below } = (await lastSamples(browsers[name])).flat().findLast(sample => sample.db > AUDIBLE);
+    return `heard ${hz} Hz (${tone} sent) at ${db} dB for ${SUSTAINED} ms, any other sound ${below} dB below, relay over ${used}, ${wait} ms after the check began`;
 }
 
 async function survives(what, service) {
@@ -262,14 +304,16 @@ async function survives(what, service) {
     if (!faults.keepDown && (!service.pid || service.pid === oldPid)) fail(`${what} was not restarted`);
     const rejoined = Date.now();
     await joinBoth().catch(error => fail(`could not rejoin: ${error.message.split("\n")[0]}`));
-    await Promise.all([waitForTone("a", TONE.b), waitForTone("b", TONE.a)]);
-    const heard = Date.now();
+    const listening = Date.now();
+    const waits = await Promise.all([waitForTone("a", TONE.b), waitForTone("b", TONE.a)]);
+    const heard = listening + Math.max(...waits);
     if ((await transport("a")).peers <= before.peers) fail("the old connection was reused");
     return `silent ${silent} ms after the kill, both tones back ${heard - rejoined} ms after rejoining`;
 }
 
 // ---- proofs: break one thing, and the check must fail for that reason ----
 
+// What a client sends instead of its tone: a list of { hz, gain }, or null for the normal tone.
 const mic = (name, microphone) => browsers[name].run(`window.voiceProbe.microphone = ${JSON.stringify(microphone)}`);
 const policy = value => browsers.a.run(`window.voiceProbe.policy = ${JSON.stringify(value)}`);
 const replaceMute = body => browsers.a.run(`window.realMute = window.voiceClient.setMuted; window.voiceClient.setMuted = ${body}`);
@@ -300,6 +344,7 @@ const staysDown = service => () => {
     return async () => { faults.keepDown = false; await service.start(); };
 };
 
+const TONE_A = "a_hears_b_over_turn_udp";
 const RELAY = "relay_to_another_peer_is_refused";
 const MUTE = "mute_silences_and_unmute_restores";
 const REMOVAL = "removal_stops_media_at_the_sfu_and_only_for_that_seat";
@@ -309,23 +354,47 @@ const proofs = () => [
         () => addCable(PLACES.a, PLACES.b), /reached . directly over udp and tcp/],
     ["clients_cannot_reach_the_sfu_directly", "a cable from client b to the SFU",
         () => addCable(PLACES.b, turn.sfu), /b reached \S+ directly over udp and tcp/],
-    [RELAY, "coturn also allows the clients", () => misconfigureRelay([
-        "--denied-peer-ip=0.0.0.0-255.255.255.255", ...[turn.sfu, PLACES.a, PLACES.b].map(place => `--allowed-peer-ip=${place.address}`)
-    ]), /did not refuse client . a relay to 10\.77\.1\.2, 10\.77\.2\.2:/],
+    [RELAY, "coturn also allows the clients", () => misconfigureRelay(relayOnlyTo(turn.sfu.address, PLACES.a.address, PLACES.b.address)),
+        /^the configuration allows .*did not refuse client . a relay to 10\.77\.1\.2, 10\.77\.2\.2:/],
+    [RELAY, "coturn also allows one whole range, 100.64.0.0/10", () => misconfigureRelay(relayOnlyTo(turn.sfu.address, "100.64.0.0-100.127.255.255")),
+        /^the configuration allows .*did not refuse client . a relay to 100\.\d+\.\d+\.\d+, 100\.\d+\.\d+\.\d+:/],
     [RELAY, "coturn denies only the clients and itself, and relays to the rest of the world", () => misconfigureRelay([
         `--denied-peer-ip=10.77.0.0-10.77.2.255`, `--denied-peer-ip=${turn.sfu.host}`
         // coturn 4.19.2 always refuses 169.254.0.0/16, so no setting can open that one.
-    ]), new RegExp(`a relay to ${unusedNeighbor(turn.sfu.address)}, 192.168.1.1, 172.16.0.1, 1.1.1.1:`)],
+    ]), new RegExp(`^the configuration does not deny every address.* a relay to ${unusedNeighbor(turn.sfu.address)}, 192.168.1.1, 172.16.0.1, 1.1.1.1, `)],
     ["offers_contain_only_relay_candidates", "a client that ignores the relay-only setting", async () => {
         await policy("all");
         await joinBoth();
         return () => policy(null);
     }, /contains host/],
-    ["a_hears_b_over_turn_udp", "b sends 660 Hz", async () => {
-        await mic("b", { hz: 660, gain: 0.3 });
+    [TONE_A, "b sends 660 Hz", async () => {
+        await mic("b", [{ hz: 660, gain: 0.3 }]);
         await joinBoth();
         return () => mic("b", null);
     }, /last: 6[56]\d Hz/],
+    [TONE_A, "b's tone plays for 0.7 s and then stops", async () => {
+        await mic("b", [{ hz: TONE.b, gain: 0 }]);
+        await joinBoth();
+        await browsers.b.run(`const [{ gain }] = window.voiceProbe.tones;
+            setTimeout(() => { gain.value = 0.3; }, 200);
+            setTimeout(() => { gain.value = 0; }, 900);`);
+        return () => mic("b", null);
+    }, /last: silence\), heard for at most [4-9]\d\d ms/],
+    [TONE_A, "another tone replaces b's for 0.2 s in every 0.9 s", async () => {
+        await mic("b", [{ hz: TONE.b, gain: 0.3 }]);
+        await joinBoth();
+        await browsers.b.run(`const [{ hz }] = window.voiceProbe.tones;
+            window.interruption = setInterval(() => {
+                hz.value = 660;
+                setTimeout(() => { hz.value = ${TONE.b}; }, 200);
+            }, 900);`);
+        return async () => { await browsers.b.run("clearInterval(window.interruption)"); await mic("b", null); };
+    }, /heard for at most [4-9]\d\d ms/],
+    [TONE_A, "a's own tone is mixed quietly into b's", async () => {
+        await mic("b", [{ hz: TONE.b, gain: 0.3 }, { hz: TONE.a, gain: 0.1 }]);
+        await joinBoth();
+        return () => mic("b", null);
+    }, /last: 88\d Hz at \S+ dB with another sound (9|10) dB below/],
     [FALLBACK, "UDP is not blocked, so there is nothing to fall back from", async () => {
         allowUdp();
         allowUdp = null;
@@ -335,7 +404,7 @@ const proofs = () => [
     [FALLBACK, "the gateway names only the UDP address", () => nameOnly("udp"), /last: silence/],
     [FALLBACK, "the gateway names only the TCP address", () => nameOnly("tcp"), /no UDP address to fall back from/],
     [FALLBACK, "a sends silence, although packets still flow", async () => {
-        await mic("a", { hz: 440, gain: 0 });
+        await mic("a", [{ hz: 440, gain: 0 }]);
         await joinBoth();
         return () => mic("a", null);
     }, /last: silence/],
@@ -350,7 +419,7 @@ const proofs = () => [
         return restoreMute;
     }, /unmute did not restore a/],
     [MUTE, "a is silent before muting (the audit's false pass)", async () => {
-        await mic("a", { hz: 440, gain: 0 });
+        await mic("a", [{ hz: 440, gain: 0 }]);
         await joinBoth();
         return () => mic("a", null);
     }, /no level to mute/],
@@ -414,7 +483,7 @@ async function prove() {
     }
     // Checks must pass again once everything is repaired.
     await joinWithoutUdp();
-    for (const name of ["a_hears_b_over_turn_udp", FALLBACK]) say(`repaired    ${name}: ${await checks[name]()}`);
+    for (const name of [TONE_A, FALLBACK]) say(`repaired    ${name}: ${await checks[name]()}`);
     for (const name of unproven) say(`NOT PROVEN  ${name}`);
     if (bad || unproven.size) process.exitCode = 1;
     else say(`All ${faultList.length} breaks were caught, covering all ${IMPLEMENTED.length} implemented checks.`);

@@ -11,13 +11,17 @@ export function installProbe() {
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async constraints => {
         if (!state.microphone) return capture(constraints);
-        const tone = context.createOscillator();
-        const volume = context.createGain();
         const output = context.createMediaStreamDestination();
-        tone.frequency.value = state.microphone.hz;
-        volume.gain.value = state.microphone.gain;
-        tone.connect(volume).connect(output);
-        tone.start();
+        // The proofs change these while the call runs.
+        state.tones = state.microphone.map(({ hz, gain }) => {
+            const tone = context.createOscillator();
+            const volume = context.createGain();
+            tone.frequency.value = hz;
+            volume.gain.value = gain;
+            tone.connect(volume).connect(output);
+            tone.start();
+            return { hz: tone.frequency, gain: volume.gain };
+        });
         return output.stream;
     };
 
@@ -62,7 +66,11 @@ export function installProbe() {
                 analyser.getFloatFrequencyData(spectrum);
                 const power = wave.reduce((sum, value) => sum + value * value, 0) / wave.length;
                 const loudest = spectrum.reduce((best, value, index) => value > spectrum[best] ? index : best, 0);
+                // The loudest sound that is not the tone itself, in dB below it.
+                const rest = spectrum.reduce((best, value, index) => Math.abs(index - loudest) > 6 ? Math.max(best, value) : best, -Infinity);
+                const below = Math.round(spectrum[loudest] - rest);
                 samples.push({
+                    below: Number.isFinite(below) ? below : 120,
                     at: Date.now(),
                     db: Math.max(-120, Math.round(100 * Math.log10(power)) / 10),
                     hz: Math.round(loudest * context.sampleRate / analyser.fftSize),

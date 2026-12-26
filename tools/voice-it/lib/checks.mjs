@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 // The exact names a run must report. A name that is missing, repeated or unknown fails the run.
 export const IMPLEMENTED = [
     "clients_cannot_reach_each_other_directly",
@@ -24,6 +26,7 @@ export const NOT_IMPLEMENTED = [
     "push_to_talk_sends_only_while_held",
     "speaking_indicators_follow_the_audio",
     "a_freed_slot_never_plays_another_speaker",
+    "a_full_room_reuses_slots_correctly",
     // Who may join, and as what
     "join_is_denied_after_role_loss",
     "join_is_denied_after_channel_deny",
@@ -52,6 +55,10 @@ export const NOT_IMPLEMENTED = [
     "a_renewed_session_keeps_the_call",
     "unrelated_community_changes_keep_the_call",
     "a_network_change_keeps_the_call",
+    "packet_loss_and_jitter_leave_the_call_audible",
+    "a_long_call_stays_up",
+    "a_call_works_over_turn_with_tls_on_tcp",
+    "clock_skew_neither_breaks_nor_extends_a_call",
     // Recovery without help from the harness
     "client_reconnects_by_itself_after_an_sfu_restart",
     "client_reconnects_by_itself_after_a_coturn_restart",
@@ -63,3 +70,6 @@ export const NOT_IMPLEMENTED = [
 
 // The replaceable parts. A run names each one exactly once.
 export const PARTS = ["sfu", "signaling", "page", "turn"];
+
+// Where the real part of each kind has to live. A module elsewhere cannot declare itself real.
+export const realPart = kind => fileURLToPath(new URL(`../parts/${kind}.mjs`, import.meta.url));

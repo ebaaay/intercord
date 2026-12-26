@@ -1,6 +1,6 @@
 // TEST ONLY. A real coturn with settings made up for the test. The deployed configuration (15D) replaces this part.
 import { createNetwork, kill } from "../lib/net.mjs";
-import { RELAY_ONLY_TO, startCoturn } from "../lib/coturn.mjs";
+import { relayOnlyTo, startCoturn } from "../lib/coturn.mjs";
 
 export const stub = true;
 
@@ -15,7 +15,7 @@ export default function createTurn({ program, listen, secret, work, log }) {
         async createSfuNetwork() { createNetwork(sfu); },
         async start() {
             child = await startCoturn({
-                program, listen, relay: sfu.host, ports, secret, work, output: log("coturn"), peers: RELAY_ONLY_TO(sfu.address)
+                program, listen, relay: sfu.host, ports, secret, work, output: log("coturn"), peers: relayOnlyTo(sfu.address)
             });
         },
         async kill() { if (child) await kill(child); },
