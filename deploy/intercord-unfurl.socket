@@ -1,0 +1,16 @@
+# Off by default. Enable only if members may see link previews.
+[Unit]
+Description=Intercord link preview requests
+
+[Socket]
+ListenStream=/run/intercord-unfurl.sock
+SocketUser=root
+SocketGroup=intercord
+SocketMode=0660
+# One process for each request, four at most. systemd closes further connections.
+Accept=yes
+MaxConnections=4
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

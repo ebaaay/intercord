@@ -21,8 +21,10 @@ const loadChannelMenu = menuLoader(() => !!renderMenu, () => extractAndLoadChunk
 
 // Capture the channel list menu's JSX separately from its activity, experiment
 // and permission hooks. Keep the original renderer intact for Discord channels.
+// Vencord spends a patch on the first matching module that runs. Voice, thread, report and overlay
+// menus share the group keys, so name the text channel menu, which is the one loadChannelMenu loads.
 export const channelMenuPatch: Omit<Patch, "plugin"> = {
-    find: '"mark-as-read-or-favorite"',
+    find: '"ChannelListTextChannelContextMenu"',
     replacement: {
         match: /;return(\(0,\i\.jsxs\)\(\i\.\i,\{"data-menu-migrated":!0,.{0,160}?navId:"channel-context",onClose:\i\.\i,"aria-label":\i\.intl\.string\(\i\.t\.\i\),)onSelect:\i,children:\[(.{1,1400}?"developer-actions"\))\]\}\)\}/,
         replace(original, shell, children) {
