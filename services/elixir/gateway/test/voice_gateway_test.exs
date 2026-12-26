@@ -582,6 +582,137 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert subscribe().seats == []
   end
 
+  test "a change of rights waits for a slow lease process, then reports success", context do
+    {lease, claims} = join(context)
+    subscribe()
+    :sys.suspend(VoiceLeases)
+
+    changes =
+      for {method, path, body, reply} <- authority_changes() do
+        task = call(method, MemberProof.mint(), path, body)
+        {from, _} = command()
+        respond(from, reply)
+        task
+      end
+
+    # The seat may still be live, so nothing says that the change is done.
+    assert Enum.all?(Task.yield_many(changes, 200), fn {_, result} -> result == nil end)
+    refute_received {:voice_cancel, _}
+
+    :sys.resume(VoiceLeases)
+    for task <- changes, do: assert(Task.await(task).status == 200)
+    assert_cancelled(claims, :community, :authority)
+    refuse_lease(context, lease)
+  end
+
+  test "a dead lease process leaves no seat open after rights were taken away", context do
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
+
+    for {method, path, body, reply} <- authority_changes() do
+      {lease, _} = join(context)
+      # The worker has allowed another seat, but its answer is still on the way.
+      admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
+      {admission_from, %{"op" => "voice_admit"}} = command()
+
+      # An SFU sees the process stop and closes every seat it holds.
+      {:ok, _, server} = VoiceLeases.subscribe(scope())
+      monitor = Process.monitor(server)
+      :ok = stop_supervised(VoiceLeases)
+      assert_receive {:DOWN, ^monitor, :process, _, _}
+
+      change = call(method, MemberProof.mint(), path, body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(change).status == 503
+      # The change was saved, so clients still reload.
+      assert_receive {:live, %{kind: "update"}}
+
+      start_supervised!(VoiceLeases)
+      respond(admission_from, admitted(context))
+      assert Task.await(admission).status == 409
+      refuse_lease(context, lease)
+      assert subscribe().seats == []
+      start_fresh()
+    end
+  end
+
+  test "a lease process that dies during a change leaves no seat open", context do
+    {lease, _} = join(context)
+    server = Process.whereis(VoiceLeases)
+    :sys.suspend(server)
+    [{method, path, body, reply} | _] = authority_changes()
+    change = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, reply)
+    assert Task.yield(change, 200) == nil
+
+    monitor = Process.monitor(server)
+    Process.exit(server, :kill)
+    assert_receive {:DOWN, ^monitor, :process, _, :killed}
+    assert Task.await(change).status == 503
+
+    # Its supervisor starts it again without any lease.
+    wait_until(fn -> is_pid(Process.whereis(VoiceLeases)) end)
+    refuse_lease(context, lease)
+    assert subscribe().seats == []
+  end
+
+  test "of two changes at once, the later one ends a seat that was opened in between", context do
+    [{method, path, body, reply}, {method2, path2, body2, reply2} | _] = authority_changes()
+    {_, claims} = join(context)
+    subscribe()
+    first = call(method, MemberProof.mint(), path, body)
+    {first_from, _} = command()
+    second = call(method2, MemberProof.mint(), path2, body2)
+    {second_from, _} = command()
+
+    respond(second_from, reply2)
+    assert Task.await(second).status == 200
+    assert_cancelled(claims, :community, :authority)
+
+    # The first change is still open. One seat is admitted, another is on its way.
+    {lease, claims} = join(context)
+    admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
+    {admission_from, _} = command()
+
+    respond(first_from, reply)
+    assert Task.await(first).status == 200
+    assert_cancelled(claims, :community, :authority)
+    respond(admission_from, admitted(context))
+    assert Task.await(admission).status == 409
+    refuse_lease(context, lease)
+
+    # Both answers at the same moment.
+    {_, _} = join(context)
+    tasks = for _ <- 1..2, do: call(method, MemberProof.mint(), path, body)
+    froms = for _ <- tasks, do: elem(command(), 0)
+    for from <- froms, do: respond(from, reply)
+    for task <- tasks, do: assert(Task.await(task).status == 200)
+    assert subscribe().seats == []
+  end
+
+  # Neither a new grant nor a renewal, and the worker is not even asked.
+  defp refuse_lease(context, lease) do
+    for path <- ["/grant", "/renew"],
+        do: assert(voice(:post, context.token, path, %{lease: lease}) |> Task.await() |> response(403))
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  defp wait_until(done?, attempts \\ 100) do
+    cond do
+      done?.() ->
+        :ok
+
+      attempts > 0 ->
+        Process.sleep(20)
+        wait_until(done?, attempts - 1)
+
+      true ->
+        flunk("timed out")
+    end
+  end
+
   # Drop subscriptions and leases between loop iterations.
   defp start_fresh do
     :ok = stop_supervised(VoiceLeases)

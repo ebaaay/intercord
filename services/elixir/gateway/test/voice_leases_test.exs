@@ -81,8 +81,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
   test "a revocation during an admission in flight refuses the lease" do
     for revoke <- [
           fn -> VoiceLeases.revoke_scope(@scope) end,
-          fn -> VoiceLeases.revoke_session(@scope, "session-a") end,
-          fn -> LiveFeed.publish_catalog(elem(@scope, 0), elem(@scope, 1)) end
+          fn -> VoiceLeases.revoke_session(@scope, "session-a") end
         ] do
       {:ok, reservation} = VoiceLeases.reserve(@scope, "session-a", 1_000)
       :ok = revoke.()
@@ -140,12 +139,17 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     refute_received {:voice_cancel, _}
   end
 
-  test "catalog invalidation cancels the whole community and no other" do
+  test "a change of rights cancels the whole community and no other, a catalog notice nobody" do
     lease = admit(@scope, "session-a", 1_000)
     foreign = admit(@other, "session-a", 1_000)
     {:ok, _, _} = VoiceLeases.subscribe(@scope)
 
     :ok = LiveFeed.publish_catalog(elem(@scope, 0), elem(@scope, 1))
+    :sys.get_state(LiveFeed)
+    assert {:ok, _} = VoiceLeases.lookup(@scope, lease.token, "session-a", 1_001)
+    refute_received {:voice_cancel, _}
+
+    :ok = VoiceLeases.revoke_scope(@scope)
     assert_received {:voice_cancel, event}
 
     assert event == %{
