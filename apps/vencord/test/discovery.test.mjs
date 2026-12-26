@@ -1,8 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { selectCommunity } from "../src/discovery.ts";
-import { parseAddress, parseBranding, parseMetadata } from "../plugin/protocol.ts";
+import {
+    MAX_DESCRIPTION, MAX_NAME, parseAddress, parseBranding, parseMetadata, showable, showableIcon, textProblem
+} from "../plugin/protocol.ts";
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
+import vectors from "../../../packages/protocol/community-text-vectors.json" with { type: "json" };
 
 test("selects the advertised default or an explicit community", () => {
     assert.deepEqual(selectCommunity(example), {
@@ -69,10 +72,44 @@ test("community name limits count whole code points and reject unpaired surrogat
     }
 });
 
-test("branding metadata is optional and strict", () => {
-    assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon: "https://cdn.example/icon.png" } }), { version: 1, description: "Classic games", icon: "https://cdn.example/icon.png" });
+test("branding metadata is optional, and a bad part is left out", () => {
+    const icon = "https://cdn.example/icon.png";
+    assert.deepEqual(parseBranding({ branding: { version: 1, description: "  Classic games  ", icon } }),
+        { version: 1, description: "Classic games", icon });
     assert.equal(parseBranding({ id: "community", name: "Retro Games" }), undefined);
-    assert.throws(() => parseBranding({ branding: { version: 1, icon: "http://cdn.example/icon.png" } }));
+    for (const branding of [null, [], "x", { version: 2, icon }, { icon }]) assert.equal(parseBranding({ branding }), undefined);
+    for (const description of [null, 1, "", " ", "a\nb", "a\u202eb", "a\ud800", "x".repeat(161)]) {
+        assert.deepEqual(parseBranding({ branding: { version: 1, description, icon } }), { version: 1, icon });
+    }
+    for (const bad of [null, 1, ...vectors.icon.refused]) {
+        assert.deepEqual(parseBranding({ branding: { version: 1, description: "Games", icon: bad, new: 1 } }),
+            { version: 1, description: "Games" });
+    }
+});
+
+test("the worker, the gateway and the client agree on names, descriptions and icons", () => {
+    for (const [field, max] of [["name", MAX_NAME], ["description", MAX_DESCRIPTION]]) {
+        assert.equal(vectors[field].max, max);
+        for (const list of ["accepted", "refused"]) {
+            for (const { why, value, times = 1 } of [...vectors.any[list], ...vectors[field][list]]) {
+                const text = value.repeat(times);
+                assert.equal(textProblem(text, max) === undefined, list === "accepted", field + ": " + why);
+                // Whatever may be saved can also be shown, and signs nobody out.
+                if (list === "accepted") assert.ok(showable(text, max), field + ": " + why);
+                if (list === "accepted" && field === "name") assert.equal(parseMetadata({ id: "id", name: text }, "id"), text);
+            }
+        }
+    }
+    for (const icon of vectors.icon.accepted) assert.ok(showableIcon(icon), icon);
+    for (const icon of vectors.icon.refused) assert.ok(!showableIcon(icon), icon);
+    assert.ok(!showableIcon("https://intercord.test/" + "a".repeat(2048)));
+    assert.equal(textProblem("a\ud800", 100), "characters");
+});
+
+test("a name that shows nothing is refused", () => {
+    for (const name of ["\u200b", "\u3164", "\ufeff", "\u2800", "\u{e0041}"]) {
+        assert.throws(() => parseMetadata({ id: "id", name }, "id"), /Invalid community name/);
+    }
 });
 
 test("only the exact voice chat capability counts as voice", async () => {

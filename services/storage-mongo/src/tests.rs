@@ -323,6 +323,9 @@ fn community_settings_rows_are_scoped_and_strict() {
 
     for malformed in [
         doc! { "_id": rows::key(scope), "name": "   ", "description": null, "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Re\u{202e}tro", "description": null, "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "\u{feff}", "description": null, "icon": null, "revision": 0_i64 },
+        doc! { "_id": rows::key(scope), "name": "Re\u{2028}tro", "description": null, "icon": null, "revision": 0_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": 1, "icon": null, "revision": 0_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": "   ", "icon": null, "revision": 0_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": "https://user:pass@intercord.test/icon.png", "revision": 0_i64 },

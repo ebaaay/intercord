@@ -412,6 +412,7 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "editable_settings",
                 "forum_list",
                 "forum_post",
                 "forum_reply",
@@ -423,6 +424,7 @@ mod tests {
                 "kick",
                 "post",
                 "timeouts",
+                "update_settings",
                 "voice_admit"
             ]
         );

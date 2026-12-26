@@ -254,17 +254,44 @@ treated as unavailable and never inferred from an arbitrary member. The
 `ownership_consents` collection must also exist, but starts empty; never
 backfill a consent because it records a recipient decision.
 
-The `community_settings` collection stores read-only member metadata. Each
-scope has one exact row with `_id` containing
-`origin` and `community`, a validated `name`, nullable `description` and
-nullable HTTPS `icon`, plus a nonnegative `revision`. The worker must reject a
-missing, cross-scoped, extra-field or malformed row instead of inventing
-defaults. Its read command projects only the public name and versioned
-branding fields. It never returns the revision, owner, session or database
-keys. Existing databases require an operator backfill after verifying the
-scope and chosen values in a backup. No consent, ownership, member or audit
-row is inferred during that backfill. Mutating settings will require a later
-owner-authorized compare-and-swap transaction.
+The `community_settings` collection holds what a community shows of itself. Each
+scope has one exact row with `_id` containing `origin` and `community`, a
+`name`, a nullable `description`, a nullable HTTPS `icon` and a nonnegative
+`revision`. The worker rejects a missing, cross-scoped, extra-field or malformed
+row instead of inventing defaults. The public `settings` command returns only
+the name and versioned branding fields. Existing databases require an operator
+backfill after verifying the scope and chosen values in a backup.
+
+### Changing the settings
+
+`GET /v1/communities/{id}/settings` returns `revision`, `name`, `description` and
+`direct` (whether people can join without an invite). `PUT` takes the same four
+fields and a `request_id`. The current owner may use both, and so may a member
+with `ADMINISTRATOR` or `MANAGE_GUILD`, as in Discord. Before this command,
+`MANAGE_GUILD` did nothing, so look for roles that already have it (bit 5).
+
+- **Conflicts.** A save names the revision that was read. If somebody else saved
+  in the meantime, the answer is 409 and nothing changes. One revision covers
+  the name, the description and the join policy, which is stored in `policies`.
+- **Retries.** Each save that changes something writes one `settings_changed`
+  audit row with the member, the time and all three values `before` and `after`.
+  The same request from the same membership finds that row and gets the first
+  answer again. The same `request_id` for anything else is a conflict.
+- **Joining.** Every join writes the `policies` row. A join that began under the
+  old policy meets the change there and is decided again under the new one.
+- **Lost rights.** The save takes the shared write fence, so it cannot commit
+  after a transfer, departure, timeout or role change that took the right away.
+- **Text.** A name has at most 100 and a description at most 160 UTF-16 code
+  units, without spaces at the ends. Both need a visible character. Control,
+  direction and invisible characters and line separators are refused, because a
+  client signs a member out when it cannot show the name. `--init` and the
+  worker use one function, and the gateway and the client share its
+  [test vectors](../../packages/protocol/community-text-vectors.json).
+- **Stored by an operator.** A name that clients refuse makes `--check` fail. The
+  gateway leaves out a description or icon that they refuse.
+
+The gateway tells connected members to reload after a save. Their sessions and
+calls continue. The icon cannot be changed yet, and no client shows it.
 
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
@@ -346,13 +373,13 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
-| community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
+| community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout, kick or settings request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, settings_changed, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |

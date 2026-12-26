@@ -374,12 +374,9 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let bound = (owner.as_str(), owner_generation);
     let viewer = Some((grant.member.as_str(), grant.revision));
     let moderate = roles::can_moderate(&config, viewer, Some(bound));
-    let kick = roles::holds(
-        &config,
-        (&grant.member, grant.revision),
-        bound,
-        roles::KICK_MEMBERS,
-    );
+    let holds =
+        |permission| roles::holds(&config, (&grant.member, grant.revision), bound, permission);
+    let kick = holds(roles::KICK_MEMBERS);
     // The worker accepts role and channel changes from the owner only. Widen
     // these two together with that rule, never before it.
     let owns = viewer == Some(bound);
@@ -403,7 +400,8 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     channels.sort_by_key(|channel| channel.position);
     let mut head = json!({
         "owner": owner,
-        "can": {"manageRoles": owns, "manageChannels": owns, "moderate": moderate, "kick": kick},
+        "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
+            "manageChannels": owns, "moderate": moderate, "kick": kick},
         "roles": config.roles.iter().map(|role| {
             let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
                 "color": role.color, "hoist": role.hoist});

@@ -2,7 +2,7 @@
 //! a malformed document as an absent one or default an unknown method to direct.
 
 use super::{
-    valid_discord_id,
+    display, valid_discord_id,
     StoreError::{self, Corrupt},
 };
 use intercord_storage::admission::{
@@ -18,6 +18,7 @@ pub(super) struct CommunitySettings {
     pub name: String,
     pub description: Option<String>,
     pub icon: Option<String>,
+    pub revision: i64,
 }
 
 /// While a community has one, it admits nobody else and names the owner.
@@ -107,12 +108,15 @@ pub(super) fn settings(scope: Scope, row: &Document) -> Result<CommunitySettings
         return Err(Corrupt);
     }
     let name = row.get_str("name").map_err(|_| Corrupt)?;
-    if name.trim().chars().count() > 100 || !valid_text(name, 100) {
+    // Every client would refuse the community with such a name.
+    if !display::showable(name, display::MAX_NAME) {
         return Err(Corrupt);
     }
     let description = match row.get("description") {
         Some(Bson::Null) => None,
-        Some(Bson::String(value)) if valid_text(value, 160) => Some(value.trim().to_owned()),
+        Some(Bson::String(value)) if valid_text(value, display::MAX_DESCRIPTION) => {
+            Some(value.trim().to_owned())
+        }
         _ => return Err(Corrupt),
     };
     let icon = match row.get("icon") {
@@ -120,13 +124,15 @@ pub(super) fn settings(scope: Scope, row: &Document) -> Result<CommunitySettings
         Some(Bson::String(value)) if valid_icon(value) => Some(value.clone()),
         _ => return Err(Corrupt),
     };
-    if row.get_i64("revision").map_err(|_| Corrupt)? < 0 {
+    let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    if !(0..=MAX_MEMBER_VALUE).contains(&revision) {
         return Err(Corrupt);
     }
     Ok(CommunitySettings {
         name: name.to_owned(),
         description,
         icon,
+        revision,
     })
 }
 

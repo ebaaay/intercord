@@ -244,6 +244,57 @@ test("an expired directory is reloaded after an edit, but not from another commu
     assert.deepEqual(invalidated, [true]);
 });
 
+test("a changed origin ends the visit, in a fresh directory and in an expired one", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    for (const expired of [false, true]) {
+        const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
+        const invalidated = [], asked = [];
+        const chat = createChat(() => ({
+            canSend: true,
+            member: { domain: first.domain, origin, id, memberId: alice, trusts: () => true, current: () => true, invalidate: () => invalidated.push(true) },
+            async request(host, path) {
+                asked.push(host + path);
+                if (path === "/.well-known/communities") return structuredClone(discovery);
+                if (path === messages) return [];
+                if (path !== channels) return { id, name: first.name, membership: { version: 1, direct: true } };
+                return {
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }]
+                };
+            }
+        }));
+        await chat.community(address);
+        discovery.origin = "https://other.test";
+        asked.length = 0;
+        if (expired) now += 5 * 60_000;
+        await assert.rejects(expired ? chat.history(...room) : chat.community(address), /Membership changed/);
+        assert.deepEqual(invalidated, [true]);
+        assert.deepEqual(asked, [first.domain + "/.well-known/communities", "other.test" + base]);
+    }
+});
+
+test("a guest view closes when nothing but the membership requirement appears", async () => {
+    let metadata = { id, name: first.name };
+    const chat = createChat(() => ({
+        canSend: true,
+        async request(_host, path) {
+            if (path === "/.well-known/communities") return { version: 1, default: "retro", communities: { retro: id }, origin };
+            if (path === messages) return [];
+            if (path !== channels) return metadata;
+            return {
+                channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                members: [{ id: "guest", name: "Guest", role: "Members", color: "#C0C5CE" }]
+            };
+        }
+    }));
+    await chat.community(address);
+    assert.deepEqual(await chat.history(...room), []);
+    metadata = { ...metadata, membership: { version: 1, direct: true } };
+    await chat.discover(address);
+    await assert.rejects(chat.history(...room), /Unverified community/);
+});
+
 test("an unknown voice capability means no voice and keeps the member signed in", async () => {
     const known = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
     for (const [voiceChat, expected] of [

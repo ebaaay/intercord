@@ -51,14 +51,52 @@ export function parseDiscovery(doc: unknown, slug?: string) {
     return { origin, communityId: communities[selected] as string };
 }
 
+// Which community names, descriptions and icon addresses may be saved or shown.
+// The worker and the gateway apply the same rules, and the vectors in
+// packages/protocol/community-text-vectors.json test all three.
+export const MAX_NAME = 100;
+export const MAX_DESCRIPTION = 160;
+
+const refused = /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u;
+// These show nothing and have no use in a name.
+const hidden = /[\u{ad}\u{115f}\u{1160}\u{200b}\u{2060}-\u{206f}\u{3164}\u{feff}\u{ffa0}\u{fff0}-\u{fffb}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
+// These need a visible character beside them, as in emoji and some scripts.
+const beside = /\u{34f}|\u{200d}|[\p{Z}\u{17b4}\u{17b5}\u{180b}-\u{180f}\u{200c}\u{2800}]|[\u{fe00}-\u{fe0f}]/u;
+const iconPattern = /^https:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?(?::([1-9][0-9]{0,4}))?(?:[/?](?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*)?$/;
+
+export type TextProblem = "empty" | "spaces" | "long" | "characters";
+
+function visible(value: string) {
+    return Array.from(value).some(char => !refused.test(char) && !hidden.test(char) && !beside.test(char));
+}
+
+// What stops a new value from being saved. The limit counts UTF-16 code units.
+export function textProblem(value: string, max: number): TextProblem | undefined {
+    if (refused.test(value) || hidden.test(value)) return "characters";
+    if (!visible(value)) return "empty";
+    if (value !== value.trim()) return "spaces";
+    if (value.length > max) return "long";
+    return undefined;
+}
+
+// Whether a value from a host can be shown. An operator may have written it, so
+// this is less strict than textProblem.
+export function showable(value: unknown, max: number): value is string {
+    return typeof value === "string" && Array.from(value.trim()).length <= max && !refused.test(value) && visible(value);
+}
+
+export function showableIcon(value: unknown): value is string {
+    if (typeof value !== "string" || value.length > 2048) return false;
+    const match = iconPattern.exec(value);
+    return !!match && (match[1] === undefined || Number(match[1]) <= 65_535);
+}
+
 export function parseMetadata(doc: unknown, id: string) {
-    if (!record(doc) || doc.id !== id || typeof doc.name !== "string" ||
-        /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(doc.name)) {
+    if (!record(doc) || doc.id !== id || typeof doc.name !== "string" || refused.test(doc.name)) {
         throw new Error("Invalid community metadata");
     }
-    const name = doc.name.trim();
-    if (!name || Array.from(name).length > 100) throw new Error("Invalid community name");
-    return name;
+    if (!showable(doc.name, MAX_NAME)) throw new Error("Invalid community name");
+    return doc.name.trim();
 }
 
 export interface VoiceChatCapability {
@@ -103,18 +141,16 @@ export function parseSignIn(doc: unknown): { version: 1; issuer: string; } | und
 
 export interface CommunityBranding { version: 1; description?: string; icon?: string; }
 
+// The community works without a description or icon. Refusing the document over
+// one of them would sign every member out, so only that value is left out.
 export function parseBranding(doc: unknown): CommunityBranding | undefined {
     if (!record(doc) || !("branding" in doc)) return undefined;
-    const branding = doc.branding;
-    if (!record(branding) || branding.version !== 1 || Object.keys(branding).some(key => !["version", "description", "icon"].includes(key)) ||
-        ("description" in branding && (typeof branding.description !== "string" || /[\p{Cc}\p{Cs}\p{Bidi_Control}\p{Zl}\p{Zp}]/u.test(branding.description) || Array.from(branding.description.trim()).length > 160)) ||
-        ("icon" in branding && branding.icon !== null && typeof branding.icon !== "string")) throw new Error("Invalid community branding");
-    const description = typeof branding.description === "string" ? branding.description.trim() : undefined;
-    if ("description" in branding && !description) throw new Error("Invalid community branding");
-    let icon: string | undefined;
-    if (typeof branding.icon === "string") {
-        try { const url = new URL(branding.icon); if (url.protocol !== "https:" || url.username || url.password || url.hash) throw new Error(); icon = url.toString(); }
-        catch { throw new Error("Invalid community branding"); }
-    }
-    return { version: 1, ...description && { description }, ...icon && { icon } };
+    const { branding } = doc;
+    if (!record(branding) || branding.version !== 1) return undefined;
+    const { description, icon } = branding;
+    return {
+        version: 1,
+        ...showable(description, MAX_DESCRIPTION) && { description: description.trim() },
+        ...showableIcon(icon) && { icon }
+    };
 }

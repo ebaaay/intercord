@@ -14,6 +14,7 @@ on:
       - services/storage-mongo/**
       - services/identity/**
       - services/elixir/**
+      - packages/protocol/community-text-vectors.json
       - apps/vencord/plugin/*.ts
       - apps/vencord/fixtures/**
       - apps/vencord/lab/**
@@ -33,6 +34,7 @@ on:
       - services/storage-mongo/**
       - services/identity/**
       - services/elixir/**
+      - packages/protocol/community-text-vectors.json
       - apps/vencord/plugin/*.ts
       - apps/vencord/fixtures/**
       - apps/vencord/lab/**

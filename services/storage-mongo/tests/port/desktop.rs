@@ -1,6 +1,10 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Fixture, ORIGIN};
+use super::{persisted, Checked, Fixture, ORIGIN};
+use mongodb::{
+    bson::{doc, Document},
+    sync::Database,
+};
 use std::{
     env,
     io::{Read, Write},
@@ -190,6 +194,32 @@ fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, iss
     gateway.finish();
 }
 
+/// The one rename in the second phase, saved with the member who made it. The
+/// counts that follow are about joins and messages, so take its row away.
+fn renamed(db: &Database) {
+    let settings = db
+        .collection::<Document>("community_settings")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(settings.get_str("name"), Ok("Arcade \u{1f3ae}"));
+    assert_eq!(settings.get_i64("revision"), Ok(1));
+    let audit = db.collection::<Document>("audit");
+    let row = audit
+        .find_one_and_delete(doc! {"event":"settings_changed"})
+        .run()
+        .checked()
+        .unwrap();
+    let owner = db
+        .collection::<Document>("ownership")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_str("actor"), owner.get_str("member"));
+}
+
 #[test]
 #[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
 fn two_members() {
@@ -206,6 +236,7 @@ fn two_members() {
     host.start();
     persisted(&host.database(), 2); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
+    renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
     desktop.finish();

@@ -362,13 +362,13 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
     for view in [&b, &c] {
         assert_eq!(view.head["can"], none);
         assert_eq!(view.latest, json!({}));
@@ -608,6 +608,7 @@ fn members_who_may_act_on_others_receive_generations() {
         ("1099511627776", true, true, false),
         ("8", true, true, true),
         ("16", false, false, false),
+        ("32", false, false, false),
         ("8192", false, false, false),
     ];
     for (revision, (bits, generations, moderate, kick)) in (0..).zip(cases) {
@@ -621,9 +622,11 @@ fn members_who_may_act_on_others_receive_generations() {
             general,
         );
         view.sync(&mut port);
+        // The community's settings need one of these two.
+        let community = ["8", "32"].contains(&bits);
         assert_eq!(
             view.head["can"],
-            json!({"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
             "{bits}"
         );
         for person in view.members() {

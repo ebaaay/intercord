@@ -15,6 +15,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
+pub const MANAGE_GUILD: u64 = 1 << 5;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
@@ -668,7 +669,8 @@ mod tests {
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
-            | MODERATE_MEMBERS;
+            | MODERATE_MEMBERS
+            | MANAGE_GUILD;
         let mut config = config();
         for role in &mut config.roles {
             role.permissions = !checked;

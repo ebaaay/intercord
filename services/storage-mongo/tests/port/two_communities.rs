@@ -233,6 +233,11 @@ fn invited(mut join: Value, code: &str) -> Value {
     join
 }
 
+fn settings(seed: &str, revision: i64, name: &str, direct: bool, request: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":revision,"name":name,
+        "description":null,"direct":direct,"request_id":request})
+}
+
 /// The same channel IDs for both communities.
 fn catalog(slowmode: u32, extra: &[&str]) -> Value {
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
@@ -287,6 +292,8 @@ fn not_owner(
         apply_timeout(seed, target, 1, 60, "not-owner"),
         kick(seed, target, 1, "not-owner"),
         owned("timeouts", seed),
+        owned("editable_settings", seed),
+        settings(seed, 0, "Not owner", true, "not-owner"),
     ] {
         let op = request["op"].clone();
         assert_eq!(
@@ -307,6 +314,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("channels", seed),
         owned("ownership", seed),
         owned("roles", seed),
+        owned("editable_settings", seed),
         owned("leave", seed),
         forum_list(seed, "help"),
     ] {
@@ -615,6 +623,11 @@ fn communities_sharing_a_database_stay_separate() {
         forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
+        settings("bob-1", 0, "First", false, "request"),
+        // Back to what every worker of this community expects at its start.
+        json!({"op":"update_settings","session":hash("bob-1"),"revision":1,"name":"Retro Games",
+            "description":"A community for classic games, hardware and high scores.",
+            "direct":true,"request_id":"request-2"}),
     ] {
         let reply = one.send(request);
         assert_eq!(reply["ok"], true, "{reply}");
@@ -691,6 +704,9 @@ fn communities_sharing_a_database_stay_separate() {
     for request in [
         apply_timeout("ann-4", &eve, 1, 60, "eve"),
         kick("ann-4", &eve, 1, "request"),
+        settings("ann-4", 0, "Second again", false, "request"),
+        // Back to the name that every worker of this community expects.
+        settings("ann-4", 1, "Second", true, "request-2"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

@@ -180,7 +180,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
         },
-        async afterRestart({ gatewayCA: renewed, checkSessions }) {
+        async afterRestart({ gatewayCA: renewed, checkSessions, rename }) {
             assert.ok(renewed);
             assert.equal(clients.length, 2);
             gateway.ca = renewed;
@@ -190,6 +190,22 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             }
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
+            await checkHistories();
+
+            // Both members are connected when the owner renames the community.
+            // They hear of it and stay signed in.
+            // Rename only once both have an open socket and have seen the old name.
+            const opened = clients.map(() => Promise.withResolvers());
+            const watches = clients.map((c, slot) => c.watch(({ name }) => {
+                opened[slot].resolve(name);
+                return name === "Arcade \u{1f3ae}";
+            }));
+            assert.deepEqual(await Promise.all(opened.map(({ promise }) => promise)), ["Retro Games", "Retro Games"]);
+            await rename("Arcade \u{1f3ae}");
+            await Promise.all(watches);
+            for (const [slot, c] of clients.entries()) {
+                assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });
+            }
             await checkHistories();
             assert.equal(await clients[0].signOut(), true);
             await checkSessions();

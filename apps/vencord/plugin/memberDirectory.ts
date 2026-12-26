@@ -24,6 +24,7 @@ export interface Category {
 }
 
 export interface DirectoryRights {
+    manageCommunity: boolean;
     manageRoles: boolean;
     manageChannels: boolean;
     moderate: boolean;
@@ -158,6 +159,8 @@ function parseHead(value: unknown): Head {
     const doc = object(value);
     const rights = object(doc.can);
     const can = {
+        // Hosts without community settings do not send it.
+        manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
         manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
         moderate: flag(rights.moderate), kick: flag(rights.kick)
     };

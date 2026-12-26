@@ -161,10 +161,16 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_head?(_), do: false
 
   defp valid_can?(
-         %{"manageRoles" => roles, "manageChannels" => channels, "moderate" => moderate, "kick" => kick} =
+         %{
+           "manageCommunity" => community,
+           "manageRoles" => roles,
+           "manageChannels" => channels,
+           "moderate" => moderate,
+           "kick" => kick
+         } =
            can
        ),
-       do: map_size(can) == 4 and Enum.all?([roles, channels, moderate, kick], &is_boolean/1)
+       do: map_size(can) == 5 and Enum.all?([community, roles, channels, moderate, kick], &is_boolean/1)
 
   defp valid_can?(_), do: false
 

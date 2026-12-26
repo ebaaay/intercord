@@ -1,0 +1,123 @@
+{
+  "note": "Community names and descriptions that the worker, the gateway and the client accept or refuse. Repeat a value as often as `times` says. Limits count UTF-16 code units. The icon list is for the gateway and the client.",
+  "any": {
+    "accepted": [
+      {"why": "plain", "value": "Retro Games"},
+      {"why": "one character", "value": "R"},
+      {"why": "emoji with a joiner and a variation selector", "value": "\ud83d\udc69\u200d\ud83d\udcbb\ufe0f"},
+      {"why": "right-to-left script without controls", "value": "\u05de\u05e9\u05d7\u05e7\u05d9\u05dd"},
+      {"why": "Persian with a non-joiner", "value": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+      {"why": "Mongolian with a vowel separator", "value": "\u182a\u180e\u1820"},
+      {"why": "other spaces inside", "value": "A\u3000B"},
+      {"why": "markup is text", "value": "<b>&\"'"}
+    ],
+    "refused": [
+      {"why": "empty", "value": ""},
+      {"why": "only a space", "value": " "},
+      {"why": "space before", "value": " Retro"},
+      {"why": "space after", "value": "Retro "},
+      {"why": "wide space after", "value": "Retro\u3000"},
+      {"why": "null", "value": "Re\u0000tro"},
+      {"why": "line break", "value": "Re\ntro"},
+      {"why": "tab", "value": "Re\ttro"},
+      {"why": "delete", "value": "Re\u007ftro"},
+      {"why": "C1 control", "value": "Re\u0085tro"},
+      {"why": "Arabic letter mark", "value": "Re\u061ctro"},
+      {"why": "left-to-right mark", "value": "Re\u200etro"},
+      {"why": "right-to-left mark", "value": "Re\u200ftro"},
+      {"why": "embedding", "value": "Re\u202atro"},
+      {"why": "right-to-left override", "value": "Re\u202etro"},
+      {"why": "isolate", "value": "Re\u2066tro"},
+      {"why": "pop isolate", "value": "Re\u2069tro"},
+      {"why": "line separator", "value": "Re\u2028tro"},
+      {"why": "paragraph separator", "value": "Re\u2029tro"},
+      {"why": "soft hyphen", "value": "Re\u00adtro"},
+      {"why": "Hangul choseong filler", "value": "Re\u115ftro"},
+      {"why": "Hangul jungseong filler", "value": "Re\u1160tro"},
+      {"why": "zero width space", "value": "Re\u200btro"},
+      {"why": "word joiner", "value": "Re\u2060tro"},
+      {"why": "deprecated format character", "value": "Re\u206ftro"},
+      {"why": "Hangul filler", "value": "Re\u3164tro"},
+      {"why": "byte order mark", "value": "Re\ufefftro"},
+      {"why": "half width Hangul filler", "value": "Re\uffa0tro"},
+      {"why": "unassigned ignorable", "value": "Re\ufff0tro"},
+      {"why": "interlinear annotation", "value": "Re\ufffbtro"},
+      {"why": "shorthand format control", "value": "Re\ud82f\udca0tro"},
+      {"why": "musical format control", "value": "Re\ud834\udd73tro"},
+      {"why": "language tag", "value": "Re\udb40\udc01tro"},
+      {"why": "tag letter", "value": "Re\udb40\udc41tro"},
+      {"why": "supplementary variation selector", "value": "Re\udb40\udd00tro"},
+      {"why": "only a byte order mark", "value": "\ufeff"},
+      {"why": "only a Hangul filler", "value": "\u3164"},
+      {"why": "only a joiner", "value": "\u200d"},
+      {"why": "only a non-joiner", "value": "\u200c"},
+      {"why": "only a blank braille", "value": "\u2800"},
+      {"why": "only a variation selector", "value": "\ufe0f"},
+      {"why": "only a grapheme joiner", "value": "\u034f"},
+      {"why": "only a Khmer inherent vowel", "value": "\u17b4"},
+      {"why": "only a Mongolian vowel separator", "value": "\u180e"},
+      {"why": "only a Mongolian variation selector", "value": "\u180b"}
+    ]
+  },
+  "name": {
+    "max": 100,
+    "accepted": [
+      {"why": "100 letters", "value": "a", "times": 100},
+      {"why": "50 emoji are 100 units", "value": "\ud83d\ude00", "times": 50}
+    ],
+    "refused": [
+      {"why": "101 letters", "value": "a", "times": 101},
+      {"why": "51 emoji are 102 units", "value": "\ud83d\ude00", "times": 51}
+    ]
+  },
+  "description": {
+    "max": 160,
+    "accepted": [
+      {"why": "160 letters", "value": "a", "times": 160},
+      {"why": "80 emoji are 160 units", "value": "\ud83d\ude00", "times": 80}
+    ],
+    "refused": [
+      {"why": "161 letters", "value": "a", "times": 161},
+      {"why": "81 emoji are 162 units", "value": "\ud83d\ude00", "times": 81}
+    ]
+  },
+  "icon": {
+    "max": 2048,
+    "accepted": [
+      "https://intercord.test/icon.png",
+      "https://intercord.test",
+      "https://cdn.intercord.test:8443/a/b.webp?v=1&x=%20",
+      "https://1.example/a%C3%A9.png"
+    ],
+    "refused": [
+      "",
+      "http://intercord.test/icon.png",
+      "https://",
+      "https:///icon.png",
+      "https://user@intercord.test/icon.png",
+      "https://user:pass@intercord.test/icon.png",
+      "https://intercord.test/icon.png#part",
+      "https://intercord.test:99999/icon.png",
+      "https://intercord.test:/icon.png",
+      "https://intercord.test:0/icon.png",
+      "https://intercord.test:x/icon.png",
+      "https://inter cord.test/icon.png",
+      "https://intercord.test/a b.png",
+      "https://intercord.test/a\nb.png",
+      "https://intercord.test/%zz.png",
+      "https://intercord.test/%2",
+      "https://[::1/icon.png",
+      "https://[::1]/icon.png",
+      "https://intercord..test/icon.png",
+      "https://-a.test/icon.png",
+      "https://intercord.test\\icon.png",
+      "https://%69ntercord.test/icon.png",
+      "https://intercord.test/\u202eicon.png",
+      "https://INTERCORD.test/icon.png",
+      "https://intercord.test/\u00e9.png",
+      "https://127.0.0.1/icon.png",
+      "https://localhost/icon.png",
+      "data:image/png;base64,AAAA"
+    ]
+  }
+}

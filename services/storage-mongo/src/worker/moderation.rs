@@ -34,7 +34,7 @@ pub(super) enum KickOutcome {
     Conflict,
 }
 
-fn duplicate_key(error: &Error) -> bool {
+pub(super) fn duplicate_key(error: &Error) -> bool {
     matches!(
         error.kind.as_ref(),
         ErrorKind::Write(WriteFailure::WriteError(write)) if write.code == 11000

@@ -2,6 +2,7 @@
 //! database and scope, verifies identity, eligibility and consent, and hashes
 //! encoded invites. No Store result is itself proof of authorization.
 
+mod display;
 mod rows;
 mod worker;
 

@@ -10,6 +10,7 @@ mod attachment_objects;
 mod catalog;
 mod chat;
 mod chat_commands;
+mod community_settings;
 mod config;
 mod departure;
 mod directory;
@@ -127,6 +128,7 @@ const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     catalog::FEATURE,
     chat_commands::FEATURE,
+    community_settings::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
