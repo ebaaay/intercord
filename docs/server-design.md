@@ -67,9 +67,10 @@ role and permission aggregate. Categories, text channels and announcement
 channels have stable IDs, explicit positions, optional category parents,
  bounded topics, slowmode and explicit permission mode. Owner-only replacement
 uses the same Mongo transaction fence as role changes. Member history and post
-commands now resolve this aggregate by channel ID, while permission-filtered
-directory projection, slowmode enforcement and live invalidation remain
-follow-up work in this increment.
+commands now resolve this aggregate by channel ID. The directory is filtered by
+permission, catalog changes are announced live, and the worker enforces
+slowmode for text messages, forum posts and forum replies inside the write
+transaction.
 
 | Type | Behavior |
 |---|---|
