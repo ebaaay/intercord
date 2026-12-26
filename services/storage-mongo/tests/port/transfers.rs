@@ -142,3 +142,27 @@ fn the_same_transfer_at_once_happens_once() {
     assert_ne!(one["retry"], two["retry"]);
     assert_eq!(transfers(&fixture), 1);
 }
+
+/// The first attempt does all its writes and then fails to commit. A receipt
+/// that was not part of it would now report a transfer that never happened.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_receipt_exists_only_together_with_its_transfer() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["commitTransaction"], "errorCode": 251,
+            "errorLabels": ["TransientTransactionError"]
+        },
+    );
+    let reply = port.send(transfer("owner", NEXT, 0, "move-1"));
+    assert_eq!(
+        reply,
+        json!({"ok":true,"member":NEXT,"revision":1,"retry":false})
+    );
+    let state = port.send(json!({"op":"ownership","session":hash("next")}));
+    assert_eq!(state["owner"], NEXT);
+    assert_eq!(transfers(&fixture), 1);
+}
