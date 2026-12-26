@@ -170,6 +170,29 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {status, map_size(:sys.get_state(VoiceLeases).leases)}
   end
 
+  test "clients are told to reload only after the voice seats have ended" do
+    scope = {"https://intercord.test", id()}
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+
+    for {method, route, body, reply} <- samples() do
+      :sys.suspend(VoiceLeases)
+
+      task =
+        Task.async(fn ->
+          dispatch(auth(random()), @endpoint, method, url(route), body && Jason.encode!(body))
+        end)
+
+      {from, _} = command()
+      respond(from, reply)
+      # The seats may still be live, so a client that reloads now is too early.
+      refute_receive {:live, _}, 100
+      :sys.resume(VoiceLeases)
+      assert Task.await(task).status in [200, 204]
+      assert_receive {:live, %{kind: "update"}}
+      assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(scope)
+    end
+  end
+
   test "a malformed request ends nobody's voice seat, whoever sends it" do
     for {method, route, body, _} <- samples(), body != nil do
       valid = Jason.encode!(body)
