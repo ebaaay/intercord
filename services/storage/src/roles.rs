@@ -391,7 +391,8 @@ pub fn administrator(config: &Config, member: Option<(&str, i64)>) -> bool {
 /// The current owner is authorized only at the exact ownership generation.
 /// Other members need `ADMINISTRATOR` or `MODERATE_MEMBERS` from `@everyone`
 /// or an assigned role bound to their exact active generation. Role names are
-/// never consulted.
+/// never consulted. This does not compare the member with any target; use
+/// [`can_time_out`] for a new timeout.
 pub fn can_moderate(
     config: &Config,
     member: Option<(&str, i64)>,
@@ -438,27 +439,49 @@ fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
         .unwrap_or(0)
 }
 
-/// Whether an exact-generation actor may kick one target.
+/// Whether an exact-generation actor stands above one target.
 ///
-/// Nobody may kick themselves or the current owner. The exact-generation
-/// owner may kick anyone else. Other actors need kick authority and a highest
-/// assigned role strictly above the target's. `ADMINISTRATOR` does not bypass
-/// this hierarchy.
+/// Nobody may act on themselves or on the current owner. The exact-generation
+/// owner may act on anyone else. Other actors need a highest assigned role
+/// strictly above the target's. `ADMINISTRATOR` does not bypass this
+/// hierarchy. This is not authority on its own: every caller also checks the
+/// permission for its action.
+fn outranks(
+    config: &Config,
+    actor: (&str, i64),
+    target: (&str, i64),
+    owner: Option<(&str, i64)>,
+) -> bool {
+    if actor.0 == target.0 || owner.is_some_and(|(id, _)| id == target.0) {
+        return false;
+    }
+    owner == Some(actor)
+        || highest_role_position(config, actor) > highest_role_position(config, target)
+}
+
+/// Whether an exact-generation actor may kick one target: kick authority and
+/// a higher rank than the target.
 pub fn can_kick(
     config: &Config,
     actor: Option<(&str, i64)>,
     target: (&str, i64),
     owner: Option<(&str, i64)>,
 ) -> bool {
-    let Some(member) = actor else {
-        return false;
-    };
-    if member.0 == target.0 || owner.is_some_and(|(id, _)| id == target.0) {
-        return false;
-    }
     can_kick_members(config, actor, owner)
-        && (actor == owner
-            || highest_role_position(config, member) > highest_role_position(config, target))
+        && actor.is_some_and(|actor| outranks(config, actor, target, owner))
+}
+
+/// Whether an exact-generation actor may time out one target, or change a
+/// timeout that is already running: moderation authority and a higher rank
+/// than the target, by the same rule as [`can_kick`].
+pub fn can_time_out(
+    config: &Config,
+    actor: Option<(&str, i64)>,
+    target: (&str, i64),
+    owner: Option<(&str, i64)>,
+) -> bool {
+    can_moderate(config, actor, owner)
+        && actor.is_some_and(|actor| outranks(config, actor, target, owner))
 }
 
 #[cfg(test)]
@@ -997,6 +1020,86 @@ mod tests {
             owner
         ));
         assert_eq!(KICK_MEMBERS, 1_u64 << 1);
+    }
+
+    #[test]
+    fn kicks_and_timeouts_share_one_rank_rule() {
+        const TARGET: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        type Check = fn(&Config, Option<(&str, i64)>, (&str, i64), Option<(&str, i64)>) -> bool;
+        let owner = Some(("m_owner", 2));
+        let actor = Some((MEMBER, 1));
+        let target = (TARGET, 1);
+        let checks: [(Check, u64, u64); 2] = [
+            (can_kick, KICK_MEMBERS, MODERATE_MEMBERS),
+            (can_time_out, MODERATE_MEMBERS, KICK_MEMBERS),
+        ];
+        for (allowed, permission, other) in checks {
+            let mut config = config();
+            config.roles[1].permissions = 0;
+            for (id, position) in [("low", 2), ("middle", 3), ("high", 4)] {
+                config.roles.push(Role {
+                    id: id.into(),
+                    name: id.into(),
+                    position,
+                    color: None,
+                    hoist: false,
+                    permissions: 0,
+                });
+            }
+            config.assignments.push(Assignment {
+                member: TARGET.into(),
+                generation: 1,
+                role_ids: vec![],
+            });
+
+            // The permission may come from a lower role than the one that
+            // decides the rank. The other action's permission is no authority.
+            config.assignments[0].role_ids = vec!["low".into(), "middle".into()];
+            assert!(!allowed(&config, actor, target, owner));
+            config.roles[2].permissions = other;
+            assert!(!allowed(&config, actor, target, owner));
+            for bit in [permission, ADMINISTRATOR] {
+                config.roles[2].permissions = bit;
+                for (held, expected) in [
+                    (vec![], true),
+                    (vec!["member"], true),
+                    (vec!["member", "low"], true),
+                    (vec!["middle"], false),
+                    (vec!["member", "middle"], false),
+                    (vec!["high"], false),
+                    (vec!["high", "member"], false),
+                ] {
+                    config.assignments[1].role_ids =
+                        held.iter().map(|id| (*id).to_owned()).collect();
+                    assert_eq!(
+                        allowed(&config, actor, target, owner),
+                        expected,
+                        "target holds {held:?}"
+                    );
+                    // The owner outranks everyone at the exact generation only.
+                    assert!(allowed(&config, owner, target, owner));
+                    assert!(!allowed(&config, Some(("m_owner", 1)), target, owner));
+                }
+                // Nobody acts on themselves or the owner, at any generation.
+                for generation in [1, 2] {
+                    assert!(!allowed(&config, actor, (MEMBER, generation), owner));
+                    assert!(!allowed(&config, actor, ("m_owner", generation), owner));
+                    assert!(!allowed(&config, owner, ("m_owner", generation), owner));
+                }
+                assert!(!allowed(&config, None, target, owner));
+                assert!(!allowed(&config, None, target, None));
+                assert!(!allowed(&config, Some((MEMBER, 2)), ("m_other", 1), owner));
+            }
+
+            // Authority received only through @everyone stays at position zero.
+            config.roles[0].permissions |= permission;
+            assert!(!allowed(
+                &config,
+                Some(("m_roleless", 1)),
+                ("m_other", 1),
+                owner
+            ));
+        }
     }
 
     #[test]

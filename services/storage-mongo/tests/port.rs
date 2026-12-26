@@ -5,6 +5,8 @@ mod desktop;
 mod fixture;
 #[path = "port/forum_limits.rs"]
 mod forum_limits;
+#[path = "port/hierarchy.rs"]
+mod hierarchy;
 #[path = "port/two_communities.rs"]
 mod two_communities;
 

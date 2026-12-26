@@ -73,14 +73,9 @@ impl Store<'_> {
 
         let (owner, owner_generation) = self.ownership_binding(session)?;
         let config = self.roles(session)?;
-        if !roles::can_moderate(
-            &config,
-            Some((actor, actor_generation)),
-            Some((&owner, owner_generation)),
-        ) {
-            return Ok(TimeoutOutcome::Denied);
-        }
-        if target == actor || target == owner {
+        let owner = Some((owner.as_str(), owner_generation));
+        let moderator = Some((actor, actor_generation));
+        if target == actor || !roles::can_moderate(&config, moderator, owner) {
             return Ok(TimeoutOutcome::Denied);
         }
 
@@ -100,6 +95,8 @@ impl Store<'_> {
 
         // An exact committed request is idempotent and writes nothing. Any
         // reuse of the same scoped request ID with different intent conflicts.
+        // Check it before the hierarchy, as kicks do, so that a later role
+        // change cannot hide the result of a request that was accepted.
         let receipt_row = self.read(
             session,
             "audit",
@@ -128,6 +125,12 @@ impl Store<'_> {
             });
         }
 
+        // A new timeout and a change to a running one follow the same rank
+        // rule as a kick. The shared fence below serializes this check with
+        // role changes and ownership transfers.
+        if !roles::can_time_out(&config, moderator, (target, target_generation), owner) {
+            return Ok(TimeoutOutcome::Denied);
+        }
         let target_member = Member {
             scope: self.scope,
             id: target,
@@ -344,6 +347,9 @@ impl Store<'_> {
     /// moderator. Every scoped timeout row is parsed, including expired and
     /// older-generation rows. An unexpired timeout is returned under the
     /// member's current active generation, which is the one to change it for.
+    /// The list is the same for every moderator. It includes members the actor
+    /// does not outrank, because hiding a running timeout would show that
+    /// member as free. The rank rule applies when the actor changes one.
     pub(super) fn observe_timeouts(
         &self,
         session: &mut ClientSession,

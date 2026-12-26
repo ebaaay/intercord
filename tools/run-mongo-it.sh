@@ -106,6 +106,7 @@ for test_name in \
     durable_member_timeouts \
     durable_member_kicks \
     timeouts_survive_kick_and_rejoin \
+    hierarchy::kicks_and_timeouts_require_a_higher_role hierarchy::a_running_timeout_is_changed_only_from_above hierarchy::a_role_change_applies_to_the_next_kick_or_timeout hierarchy::exact_retries_keep_their_receipt_after_ranks_change \
     durable_forum_posts_replies_and_lifecycle \
     forum_listing_filters_sorts_and_binds_cursors \
     forum_restart_generation_and_binding_enforcement \
