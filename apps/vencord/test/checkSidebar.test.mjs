@@ -36,3 +36,31 @@ for (const [label, lists, matches] of [
         assert.equal(result.status, matches === 1 ? 0 : 1);
     });
 }
+
+const marker = "sidebar.setGuildsTree(tree.getRoots());";
+for (const [label, bundle, status] of [
+    ["one arrow module", `{10:(e,t,n)=>{${marker}${bare}},11:(e,t,n)=>{}}`, 0],
+    ["one module that holds an unrelated numeric table", `{10(e,t,n){${marker}let x={1:"a",2:"b"};${bare}}}`, 0],
+    ["one module that holds a numeric function table", `{10(e,t,n){function f(){${marker}}let x={1:(e)=>{a()},2:(e)=>{b()}};${bare}}}`, 0],
+    ["one module with braces in text and patterns", `{10(e,t,n){${marker}let y="}}",z=/}}/,w=\`don't }}\`,x={1:(e)=>{a()}};${bare}}}`, 0],
+    ["modules apart from the marker by several blocks", `{10:(e,t,n)=>{function f(){if(e){${marker}}}},11:(e,t,n)=>{${bare}}}`, 2],
+    ["modules apart after a pattern with a brace", `{10(e,t,n){${marker}let z=/\\{/,w=\`don't\`},11(e,t,n){${bare}}}`, 2],
+    ["adjacent arrow modules", `{10:(e,t,n)=>{${marker}},11:(e,t,n)=>{${bare}}}`, 2],
+    ["adjacent function modules", `{10:function(e,t,n){${marker}},11:function(e){${bare}}}`, 2],
+    ["adjacent method modules in the opposite order", `{10(e,t,n){${bare}},"11"(e,t,n){${marker}}}`, 2],
+    ["a missing list", `{10:(e,t,n)=>{${marker}},11:(e,t,n)=>{}}`, 1]
+]) {
+    test("the static sidebar check reports " + (status === 2 ? "an inconclusive match" : status ? "no match" : "a match") + " for " + label, t => {
+        const directory = mkdtempSync(join(tmpdir(), "intercord-sidebar-"));
+        t.after(() => rmSync(directory, { recursive: true, force: true }));
+        const file = join(directory, "web.js");
+        // Real bundles place the marker far beyond the inspected window.
+        writeFileSync(file, " ".repeat(20000) + "chunks.push([[1]," + bundle + "]);");
+
+        const result = spawnSync(process.execPath, [checker, file], { encoding: "utf8" });
+        assert.ifError(result.error);
+        assert.equal(result.status, status, result.stderr);
+        assert.equal(JSON.parse(result.stdout).crossModule, status === 2);
+        assert.equal(result.stderr.startsWith("Inconclusive."), status === 2);
+    });
+}
