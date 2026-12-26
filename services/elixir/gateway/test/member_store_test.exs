@@ -131,6 +131,37 @@ defmodule Intercord.Gateway.MemberStoreTest do
     assert within in 3_000..4_800
   end
 
+  test "a worker that misses its deadline is given up and cannot answer later" do
+    pid = store()
+    fake(pid, true)
+    port = :sys.get_state(pid).port
+    started = System.monotonic_time(:millisecond)
+    frame = Jason.encode!(%{op: "never"})
+    waiting = Task.async(fn -> GenServer.call(pid, {started + 60_000, frame, 1_024}) end)
+    # Shorten the running timer instead of waiting for the real five seconds.
+    assert %{id: id} = eventually(fn -> :sys.get_state(pid).current end)
+    send(pid, {:expired, make_ref()})
+    assert :sys.get_state(pid).current.id == id
+    send(pid, {:expired, id})
+    assert Task.await(waiting) == nil
+    assert Port.info(port) == nil and :sys.get_state(pid).port == nil
+
+    # The timer itself: 300 ms plus the time allowed for the pipe.
+    fake(pid, true)
+    started = System.monotonic_time(:millisecond)
+    assert GenServer.call(pid, {started + 300, frame, 1_024}) == nil
+    assert (System.monotonic_time(:millisecond) - started) in 500..1_500
+    assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
+  end
+
+  defp eventually(fun, tries \\ 100) do
+    fun.() ||
+      if tries > 0 do
+        Process.sleep(10)
+        eventually(fun, tries - 1)
+      end
+  end
+
   test "an older worker gets the bare command" do
     pid = store()
     fake(pid, false)

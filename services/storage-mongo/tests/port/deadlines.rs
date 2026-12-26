@@ -6,6 +6,7 @@ use std::{
 };
 
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MEMBER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
     let started = Instant::now();
@@ -38,8 +39,51 @@ fn slow(fixture: &Fixture, command: &str, ms: i64) {
 
 fn start(fixture: &Fixture) -> Port {
     let mut port = Port::start(fixture);
-    assert_eq!(port.send(proof(OWNER, "owner", Some(0)))["revision"], 1);
+    for (member, seed) in [(OWNER, "owner"), (MEMBER, "member")] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
     port
+}
+
+fn kick_member() -> Value {
+    kick("owner", MEMBER, 1, "kick-1")
+}
+
+fn kicked(fixture: &Fixture) -> bool {
+    let db = fixture.database();
+    let rows = db.collection::<Document>("members");
+    let row = rows
+        .find_one(doc! {"_id": member_key(MEMBER)})
+        .run()
+        .checked()
+        .unwrap();
+    !row.get_bool("active").unwrap()
+}
+
+/// The next commit takes effect, but its answer says that the server is
+/// shutting down. The driver looks for the server again for some seconds, and
+/// `later` applies to the commits that it then repeats.
+fn lost_commit(fixture: &Fixture, port: &mut Port, later: Document, mode: Document) -> Value {
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["commitTransaction"],
+            "writeConcernError": {"code": 91, "errmsg": "shutting down"}
+        },
+    );
+    let reply = thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !kicked(fixture) {
+                assert!(Instant::now() < deadline, "the first commit never came");
+                thread::sleep(Duration::from_millis(20));
+            }
+            fixture.fail_commands(mode, later);
+        });
+        within(port, 40_000, kick_member()).0
+    });
+    fixture.fail_commands("off", doc! {});
+    reply
 }
 
 fn refused(error: &str) -> Value {
@@ -138,4 +182,131 @@ fn stuck_commands_do_not_pile_up() {
     let (reply, _) = within(&mut port, 4_000, message("five"));
     assert_eq!(reply["replay"], false);
     assert_eq!(messages(&fixture), 1);
+}
+
+/// Any error to a repeated commit says nothing about the first one.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_failed_repeat_of_a_commit_is_unknown_not_unchanged() {
+    for code in [13, 11_601] {
+        let fixture = Fixture::create();
+        let mut port = start(&fixture);
+        let later = doc! {"failCommands": ["commitTransaction"], "errorCode": code};
+        let reply = lost_commit(&fixture, &mut port, later, doc! {"times": 1_000});
+        assert!(kicked(&fixture));
+        assert_eq!(reply, refused("unknown"), "code {code}");
+        assert_eq!(port.send(kick_member())["retry"], true);
+    }
+}
+
+/// The driver's rules allow running the transaction again after an unclear
+/// commit. The receipt then answers, and nothing happens twice.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_transaction_that_runs_again_after_an_unclear_commit_happens_once() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let later = doc! {
+        "failCommands": ["commitTransaction"], "errorCode": 251,
+        "errorLabels": ["TransientTransactionError"]
+    };
+    let reply = lost_commit(&fixture, &mut port, later, doc! {"times": 1});
+    assert_eq!(
+        (&reply["ok"], &reply["retry"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(reply["revision"], 2);
+    assert_counts(&fixture.database(), &[("members", 2)]);
+}
+
+/// The last write of the transaction is the slow one, so only the commit is
+/// left when the server answers.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_command_whose_last_write_is_late_does_not_commit() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["insert"], "namespace": "intercord.nonces",
+            "blockConnection": true, "blockTimeMS": 1_500
+        },
+    );
+    let (reply, took) = within(&mut port, 500, message("late"));
+    assert_eq!(reply, refused("unavailable"));
+    assert!(took < Duration::from_millis(1_300), "took {took:?}");
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(messages(&fixture), 0);
+    let (reply, _) = within(&mut port, 4_000, message("late"));
+    assert_eq!(reply["replay"], false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn signing_out_works_while_four_commands_are_stuck() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    slow(&fixture, "find", 2_000);
+    for nonce in ["one", "two", "three", "four"] {
+        assert_eq!(
+            within(&mut port, 100, message(nonce)).0,
+            refused("unavailable")
+        );
+    }
+    let sign_out = json!({"op":"revoke","session":hash("member")});
+    let (reply, took) = within(&mut port, 1_000, sign_out);
+    assert_eq!(reply, json!({"ok":true}));
+    assert!(took < Duration::from_millis(100), "took {took:?}");
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(3));
+    port.reject(
+        json!({"op":"auth","session":hash("member")}),
+        "unauthorized",
+    );
+}
+
+/// A seat outlives the check that granted it. While the commit of a kick is
+/// open, that check would still find an active member.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn no_voice_seat_while_a_kick_is_undecided() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let channels = json!([
+        {"id":"general","name":"general","type":"text","position":0},
+        {"id":"voice","name":"voice","type":"voice","position":1}
+    ]);
+    assert_eq!(
+        port.send(replace_channels("owner", 0, channels))["ok"],
+        true
+    );
+    let everyone = json!({"op":"replace_roles","session":hash("owner"),"revision":1,
+        "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+            "permissions":(1_u64 << 10 | 1 << 20).to_string()}],
+        "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
+    assert_eq!(port.send(everyone)["ok"], true);
+    let seat = |seed: &str| json!({"op":"voice_admit","session":hash(seed),"channel":"voice","seat":"listen"});
+    assert_eq!(port.send(seat("member"))["ok"], true);
+
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["commitTransaction"], "blockConnection": true,
+            "blockTimeMS": 1_500
+        },
+    );
+    assert_eq!(within(&mut port, 300, kick_member()).0, refused("unknown"));
+    assert_eq!(
+        within(&mut port, 1_000, seat("member")).0,
+        refused("unavailable")
+    );
+    // Commands whose answer does not outlive the check go on.
+    let auth = json!({"op":"auth","session":hash("owner")});
+    assert_eq!(within(&mut port, 1_000, auth).0["ok"], true);
+
+    thread::sleep(Duration::from_millis(2_500));
+    assert!(kicked(&fixture));
+    port.reject(seat("member"), "unauthorized");
+    assert_eq!(port.send(seat("owner"))["ok"], true);
 }

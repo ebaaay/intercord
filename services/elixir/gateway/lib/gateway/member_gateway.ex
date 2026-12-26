@@ -66,9 +66,23 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
 
-  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
-  # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  # Errors that mean nothing changed. `:not_sent` never reached the worker, and
+  # `:not_committed` means that the worker gave up before its commit. The caller
+  # of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [
+    400,
+    401,
+    403,
+    404,
+    409,
+    413,
+    415,
+    422,
+    429,
+    :bad_request,
+    :not_sent,
+    :not_committed
+  ]
 
   @impl true
   def init(opts), do: opts

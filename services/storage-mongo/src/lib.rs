@@ -159,6 +159,8 @@ fn run_transaction<T>(
     mut operation: impl FnMut(&mut ClientSession) -> MongoResult<T>,
 ) -> MongoResult<T> {
     let mut pause = Duration::from_millis(2);
+    // Set once the server may have committed without telling us.
+    let mut uncertain = false;
     'transaction: loop {
         session
             .start_transaction()
@@ -170,17 +172,22 @@ fn run_transaction<T>(
             Ok(value) if deadline.begin_commit() => loop {
                 match session.commit_transaction().run() {
                     Ok(()) => return Ok(value),
-                    Err(error)
-                        if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT)
-                            && deadline.live() => {}
-                    Err(error)
-                        if error.contains_label(TRANSIENT_TRANSACTION_ERROR)
-                            && !error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) =>
-                    {
-                        deadline.commit_failed();
+                    Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {
+                        uncertain = true;
+                        if !deadline.live() {
+                            return Err(error);
+                        }
+                    }
+                    Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
+                        if !uncertain {
+                            deadline.commit_failed();
+                        }
                         break error;
                     }
-                    Err(error) => return Err(error),
+                    // Any other error answers only the last attempt. An earlier
+                    // one, also one that the driver repeated by itself, may
+                    // have committed.
+                    Err(_) => return Err(Error::custom(StoreError::CommitUnknown)),
                 }
             },
             Ok(_) => {
@@ -196,7 +203,11 @@ fn run_transaction<T>(
             }
         };
         if deadline.remaining() <= pause || !deadline.live() {
-            return Err(error);
+            return Err(if uncertain {
+                Error::custom(StoreError::CommitUnknown)
+            } else {
+                error
+            });
         }
         thread::sleep(pause);
         pause = (pause * 3 / 2).min(Duration::from_millis(250));

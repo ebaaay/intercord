@@ -26,7 +26,7 @@ use std::{
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
         mpsc::{sync_channel, RecvTimeoutError},
-        Arc, Mutex,
+        Arc, Mutex, Weak,
     },
     thread,
     time::Duration,
@@ -46,6 +46,8 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
+    /// Refuse while an earlier commit has no known outcome.
+    settled: bool,
     run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
     #[cfg(test)]
     pub(super) accepts: fn(&[u8]) -> bool,
@@ -76,6 +78,10 @@ pub(super) trait MemberCommand: Request {
     /// The request after `prepare`.
     type Input;
     type Policy: Policy;
+    /// Refuse the command while an earlier commit is still open. Set this for
+    /// an answer that outlives the check, such as a seat in a call: the open
+    /// commit may be a kick or timeout of this member.
+    const NEEDS_SETTLED: bool = false;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -114,12 +120,14 @@ pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
 }
 
 pub(super) const fn member<C: MemberCommand>() -> Command {
-    command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
+    let mut registered = command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
         let (reply, after) = worker.authorized::<C>(store, session, &input)?;
         worker.finish(session, after);
         Ok(reply)
-    })
+    });
+    registered.settled = C::NEEDS_SETTLED;
+    registered
 }
 
 const fn command<C: Request>(
@@ -131,6 +139,7 @@ const fn command<C: Request>(
         access,
         example: C::example,
         optional: C::OPTIONAL,
+        settled: false,
         run,
         #[cfg(test)]
         accepts: |body| C::parse(body).is_some(),
@@ -183,8 +192,6 @@ pub(super) struct Context<'a> {
 pub(super) enum After {
     #[default]
     Nothing,
-    /// End every session of this member.
-    EndMember(String),
     /// End the sessions of one exact generation. A newer one keeps its own.
     EndGeneration(String, i64),
     Transferred(TransferReceipt),
@@ -303,7 +310,6 @@ impl Worker<'_> {
         let mut grants = self.grants.lock().unwrap();
         match after {
             After::Nothing => {}
-            After::EndMember(member) => grants.retain(|_, grant| grant.member != member),
             After::EndGeneration(member, generation) => {
                 grants.retain(|_, grant| grant.member != member || grant.revision != generation)
             }
@@ -323,6 +329,17 @@ pub(super) const MAX_RUNNING: usize = 4;
 pub(super) struct Runner {
     worker: Arc<Worker<'static>>,
     running: Arc<AtomicUsize>,
+    /// Commands that were answered with `Unknown` and have not ended yet.
+    undecided: Mutex<Vec<Weak<Running>>>,
+}
+
+/// Held by a command's thread until it ends.
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
 }
 
 impl Runner {
@@ -330,36 +347,48 @@ impl Runner {
         Self {
             worker: Arc::new(worker),
             running: Arc::default(),
+            undecided: Mutex::default(),
         }
     }
 
     /// `Unavailable` means that nothing was committed. `Unknown` means that the
     /// commit was under way.
     pub(super) fn run(&self, within: Duration, op: &str, body: &[u8]) -> Reply {
-        struct Running(Arc<AtomicUsize>);
-        impl Drop for Running {
-            fn drop(&mut self) {
-                self.0.fetch_sub(1, SeqCst);
+        let command = commands().find(|command| command.op == op);
+        let command = command.ok_or(Failure::Invalid)?;
+        // Signing out needs no database. It must work while others are stuck.
+        if command.access == Access::SignOut {
+            return self.worker.dispatch(&Attempt::within(within), op, body);
+        }
+        if command.settled {
+            let mut undecided = self.undecided.lock().unwrap();
+            undecided.retain(|earlier| earlier.strong_count() > 0);
+            if !undecided.is_empty() {
+                return Err(Failure::Unavailable);
             }
         }
         if self.running.load(SeqCst) >= MAX_RUNNING {
             return Err(Failure::Unavailable);
         }
         self.running.fetch_add(1, SeqCst);
-        let running = Running(self.running.clone());
+        let running = Arc::new(Running(self.running.clone()));
+        let ours = Arc::downgrade(&running);
         let attempt = Attempt::within(within);
         let (sender, answer) = sync_channel(1);
-        let (worker, ours) = (self.worker.clone(), attempt.clone());
+        let (worker, shared) = (self.worker.clone(), attempt.clone());
         let (op, body) = (op.to_owned(), body.to_owned());
         thread::spawn(move || {
             let _running = running;
             // Nobody listens after the deadline.
-            let _ = sender.send(worker.dispatch(&ours, &op, &body));
+            let _ = sender.send(worker.dispatch(&shared, &op, &body));
         });
         match answer.recv_timeout(attempt.remaining()) {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) if attempt.abandon() => Err(Failure::Unavailable),
-            Err(RecvTimeoutError::Timeout) => Err(Failure::Unknown),
+            Err(RecvTimeoutError::Timeout) => {
+                self.undecided.lock().unwrap().push(ours);
+                Err(Failure::Unknown)
+            }
             // The command panicked. End the process, as a panic always has.
             Err(RecvTimeoutError::Disconnected) => panic!("a command panicked"),
         }
@@ -391,7 +420,7 @@ pub(super) fn offline(test: impl FnOnce(&Worker<'_>)) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::session::Deadline, *};
     use serde_json::json;
     use std::collections::HashSet;
 
@@ -499,5 +528,29 @@ mod tests {
                 command.op
             );
         }
+    }
+
+    /// A leave or kick can finish late, when the member has already joined
+    /// again with a new generation.
+    #[test]
+    fn a_departure_ends_only_the_sessions_of_its_generation() {
+        offline(|worker| {
+            let grant = |member: &str, revision| Grant {
+                member: member.into(),
+                discord_id: None,
+                revision,
+                deadline: Deadline::new(now() + 60_000, 60_000).ok().unwrap(),
+            };
+            let sessions = [("a", 1), ("a", 1), ("a", 3), ("b", 1)];
+            for (key, (member, revision)) in sessions.into_iter().enumerate() {
+                let mut grants = worker.grants.lock().unwrap();
+                grants.insert([key as u8; 32], grant(member, revision));
+            }
+            worker.finish(Digest([0; 32]), After::EndGeneration("a".into(), 1));
+            let grants = worker.grants.lock().unwrap();
+            let mut left = grants.keys().map(|key| key[0]).collect::<Vec<_>>();
+            left.sort_unstable();
+            assert_eq!(left, [2, 3]);
+        });
     }
 }

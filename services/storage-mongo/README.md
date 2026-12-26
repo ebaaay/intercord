@@ -331,7 +331,9 @@ The worker answers by that deadline, even if MongoDB does not. It keeps running,
 | `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
 | `unknown` | The commit was under way. Repeat the exact request to learn the result. |
 
-A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`.
+A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
+
+After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
 
 ## Changing the worker
 

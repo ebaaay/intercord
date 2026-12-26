@@ -126,7 +126,7 @@ pub(super) struct Deadline {
 }
 
 impl Deadline {
-    fn new(expires: i64, max_ms: i64) -> Result<Self, Failure> {
+    pub(super) fn new(expires: i64, max_ms: i64) -> Result<Self, Failure> {
         let start = Instant::now();
         let ms = expires.checked_sub(now()).ok_or(Failure::Denied)?;
         if !(1..=max_ms).contains(&ms) {
