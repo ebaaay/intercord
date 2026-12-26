@@ -321,7 +321,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
 fn communities_sharing_a_database_stay_separate() {
     let fixture = Fixture::create();
     let db = fixture.database();
-    assert!(fixture.init(SECOND, "Second").status.success());
+    assert!(fixture.open(SECOND, "Second"));
     // Everything below needs no more than the README says the worker needs.
     fixture.grant(Some(WORKER_RIGHTS));
     fill_third(&db);
@@ -741,7 +741,7 @@ fn communities_sharing_a_database_stay_separate() {
     let without_files = || {
         let mut cmd = fixture.init_command(SECOND, "Again");
         cmd.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
-        cmd.output().unwrap()
+        fixture.show(cmd)
     };
     for name in COLLECTIONS {
         let rows = db.collection::<RawDocumentBuf>(name);

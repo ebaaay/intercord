@@ -21,6 +21,8 @@ mod init;
 mod messages;
 #[path = "port/moderation.rs"]
 mod moderation;
+#[path = "port/owner_invite.rs"]
+mod owner_invite;
 #[path = "port/roles.rs"]
 mod roles;
 #[path = "port/schema.rs"]

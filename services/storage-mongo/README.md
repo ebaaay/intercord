@@ -71,20 +71,31 @@ intercord-mongo --check
 | Argument | Value |
 | --- | --- |
 | `--name` | 1 to 100 characters |
-| `--join` | `open` lets anyone join. `invite` requires an invite, and nothing in the product creates invites yet. |
+| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
 | `--description` | Optional, 1 to 160 characters |
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
 
-The command creates every collection and index that is missing, then writes the community's `policies`, `community_settings`, `chat_counters` and `role_config` rows in one transaction. The community starts with the channel `general`, which every member can read and post in. Nothing else needs to be done by hand. **The first person to join becomes the owner.** Join before you give anyone else the address.
+The command creates every collection and index that is missing, then writes the community's `policies`, `community_settings`, `chat_counters` and `role_config` rows in one transaction. The community starts with the channel `general`, which every member can read and post in. Nothing else needs to be done by hand. Then the [owner joins](#the-owner-invite).
 
 It refuses, with a reason on stderr and exit code 1, when:
 
-- a setting or argument is missing or not valid,
+- a setting or argument is missing or not valid, or stdout is not a terminal,
 - any collection holds a row of this community, or the attachment directory holds one of its files,
 - a needed collection exists as a view or with options such as a validator or collation, has a wrong index, or already holds rows without a required index.
 
-Those refusals come before the first write. Rows of other communities are never read into the new one or changed. If the command is interrupted, run it again. What remains is at most empty collections, and `--check` fails until the community is complete. An interrupted run can leave a transaction open, which MongoDB ends after 60 seconds, so the next run may wait that long. When two runs create the same community at once, one succeeds and the other refuses.
+Those refusals come before the first write. Rows of other communities are never read into the new one or changed. If the command is interrupted, run it again. What remains is at most empty collections, and `--check` fails until the community is complete. An interrupted run can leave a transaction open, which MongoDB ends after 60 seconds, so the next run may wait that long. When two runs create the same community at once, one succeeds and the other refuses. If a run was interrupted after it created the community but before it showed the owner invite, `--check` passes and `--owner-invite` makes a new one.
+
+### The owner invite
+
+The new community is closed, whatever `--join` says, so that a stranger cannot become the owner by joining first. `--init` shows one owner invite, a 43-character code. Start the worker and gateway, sign in from Discord as the future owner and enter the code. That person becomes the owner, the code stops working and the `--join` setting takes effect.
+
+- The code is shown only on a terminal, once. Over SSH use `ssh -t`. The command refuses to write it to a pipe, a file or the service journal, before it changes anything.
+- The database holds only its SHA-256 digest, in the `policies` row.
+- It expires after 24 hours. The community stays closed until someone uses a valid one.
+- If it is lost or expired, run `intercord-mongo --owner-invite` on a terminal with the same settings. It shows a new code, and the old one stops working. It refuses once anyone has joined.
+
+Communities made before this command keep their owner. In one that nobody has joined yet, the first person to join still becomes the owner. Run `intercord-mongo --owner-invite` to close it and choose the owner instead. Upgrade the worker first: an older worker refuses a community that has an owner invite.
 
 ### Database rights
 
@@ -107,7 +118,7 @@ db.createRole({ role: "intercord_worker", roles: [], privileges: [{
 db.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-Give the user `readWrite` again before the next `--init`, or before you create an index for an upgrade.
+`--owner-invite` needs no more than the worker. Give the user `readWrite` again before the next `--init`, or before you create an index for an upgrade.
 
 ## Running the private port
 
@@ -136,7 +147,7 @@ The gateway verifies a versioned Intercord ID proof and the matching host-signed
 
 For a canonical proof the gateway submits the verified `discord_id`, the pairwise member pseudonym, the version-separated replay digest `SHA256([op, 0, "icp2", 0, jti])`, the verified expiry (at most 120 seconds remaining) and a fresh bearer digest. For a legacy proof it omits `discord_id` and sends the original digest `SHA256([op, 0, jti])`. The selected version and digest stay fixed across retries. An absent `discord_id` selects the legacy `recover`/`admit` paths, while a present value selects `recover_bound`/`admit_bound`; explicit `null`, malformed values and duplicate fields are rejected before dispatch. Legacy commands never invent or clear a canonical mapping, and legacy grants do not require one. Canonical commands bind a legacy row atomically on first verified use or verify the existing mapping, failing closed on conflict, cross-scope ownership or corruption. A proof is spent even when admission later fails. Resume never joins and, for a confirmed-absent member, does not insert a row. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, retains the canonical mapping, records the event and fences concurrent posts. Every authorized operation rechecks the current revision; a canonical grant also rechecks the persisted one-to-one canonical binding in its transaction.
 
-The first admitted member creates the scoped ownership record. Before an owner
+The first admitted member creates the scoped ownership record. While the community has an [owner invite](#the-owner-invite), only its holder can be that member. Before an owner
 can call `POST /v1/communities/{id}/ownership/transfer`, the authenticated
 recipient must call `POST /v1/communities/{id}/ownership/consent` with the
 current ownership `revision`. The worker binds that consent to the recipient's
@@ -246,7 +257,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 
 | Collection | Key, in order | Other fields |
 | --- | --- | --- |
-| policies | origin, community | Boolean direct; nonnegative int32 or int64 joins |
+| policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |

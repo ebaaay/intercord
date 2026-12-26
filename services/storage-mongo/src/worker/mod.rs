@@ -16,6 +16,7 @@ mod forum_commands;
 mod init;
 mod moderation;
 mod moderation_commands;
+mod owner_invite;
 mod ownership;
 mod roles_ops;
 pub mod schema;
@@ -24,6 +25,7 @@ mod voice;
 mod wire;
 
 pub use init::run_init;
+pub use owner_invite::run_owner_invite;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};

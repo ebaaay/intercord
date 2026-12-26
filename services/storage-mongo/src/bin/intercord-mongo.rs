@@ -8,6 +8,11 @@ fn main() -> ExitCode {
         Some(flag) if flag == "--init" => {
             intercord_storage_mongo::run_init(args, io::stdout().lock(), io::stderr().lock())
         }
+        Some(flag) if flag == "--owner-invite" => intercord_storage_mongo::run_owner_invite(
+            args,
+            io::stdout().lock(),
+            io::stderr().lock(),
+        ),
         flag => {
             let check = match (flag, args.next()) {
                 (None, None) => false,

@@ -5,7 +5,9 @@
 //! The community's own rows are written last, in one transaction, so `--check`
 //! finds either all of them or none.
 use super::{
-    configured, rows,
+    configured,
+    owner_invite::{needs_terminal, Fresh},
+    rows::{self, OwnerInvite},
     schema::{Collection, Index, IndexState, COLLECTIONS},
 };
 use crate::Store;
@@ -19,10 +21,15 @@ use mongodb::{
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     sync::ClientSession,
 };
-use std::{collections::HashMap, ffi::OsString, fmt, io::Write};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fmt,
+    io::{IsTerminal, Write},
+};
 
 const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
-[--description <text>]";
+[--description <text>]\n       intercord-mongo --owner-invite";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -33,10 +40,10 @@ const INDEX_OPTIONS_CONFLICT: i32 = 85;
 const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
 const DUPLICATE_KEY: i32 = 11000;
 
-/// Why no community was created. Never holds a driver error, because those can
-/// contain key material.
+/// Why a command for the operator stopped. Never holds a driver error, because
+/// those can contain key material.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Refusal {
+pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
     /// Rows of this community exist in the named collection.
@@ -50,6 +57,13 @@ enum Refusal {
     Unknown,
     /// The rows were committed, but the final check failed.
     Unchecked,
+    NoTerminal,
+    /// The invite was stored, but could not be printed.
+    NotShown,
+    NoCommunity,
+    /// Someone has joined, so the community has an owner.
+    Joined,
+    InviteUnknown,
 }
 
 impl fmt::Display for Refusal {
@@ -77,21 +91,43 @@ impl fmt::Display for Refusal {
             ),
             Self::Unauthorized => write!(
                 out,
-                "The database user lacks a right that --init needs. No community was created."
+                "The database user lacks a right that this command needs. No community was changed."
             ),
             Self::Unavailable => write!(
                 out,
                 "MongoDB is not available as a writable primary of the replica set intercord, or \
-                 a request failed. No community was created. It is safe to run --init again."
+                 a request failed. No community was changed. It is safe to run the command again."
             ),
             Self::Unknown => write!(
                 out,
                 "The connection was lost while saving. Run --check: if it passes, the community \
-                 was created. If it fails, run --init again."
+                 was created, and --owner-invite makes a new invite for it. If it fails, run \
+                 --init again."
             ),
             Self::Unchecked => write!(
                 out,
-                "The community was created, but the final check failed. Run --check."
+                "The community was created, but the final check failed. Run --check. When it \
+                 passes, run --owner-invite."
+            ),
+            Self::NoTerminal => write!(
+                out,
+                "The owner invite is shown only on a terminal, so that it does not end up in a \
+                 file or a log. Run this command in a terminal, for example with ssh -t."
+            ),
+            Self::NotShown => write!(
+                out,
+                "The owner invite could not be shown. Run intercord-mongo --owner-invite."
+            ),
+            Self::NoCommunity => write!(out, "This community does not exist. Run --init."),
+            Self::Joined => write!(
+                out,
+                "Someone has already joined this community, so it cannot get an owner invite. \
+                 Nothing was changed."
+            ),
+            Self::InviteUnknown => write!(
+                out,
+                "The connection was lost while saving. Older invites may no longer work. Run \
+                 --owner-invite again."
             ),
         }
     }
@@ -167,7 +203,7 @@ impl Community {
 
     /// The first rows of a community. Members can see the one channel, read its
     /// history and post in it.
-    fn rows(&self, scope: Scope) -> [(&'static str, Document); 4] {
+    fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Document); 4] {
         let key = rows::key(scope);
         let config = Config {
             revision: 0,
@@ -199,7 +235,8 @@ impl Community {
             // First, because two runs for one community meet at this row.
             (
                 "policies",
-                doc! { "_id": &key, "direct": self.direct, "joins": 0_i64 },
+                doc! { "_id": &key, "direct": self.direct, "joins": 0_i64,
+                "owner_invite": rows::owner_invite_row(invite) },
             ),
             (
                 "community_settings",
@@ -264,7 +301,7 @@ fn owned_by(scope: Scope) -> Document {
 }
 
 impl Store<'_> {
-    fn create_community(&self, community: &Community) -> Result<(), Refusal> {
+    fn create_community(&self, community: &Community, invite: OwnerInvite) -> Result<(), Refusal> {
         self.check_primary()?;
         // Look at everything first, so that a refusal changes nothing.
         let mut existing = HashMap::new();
@@ -318,7 +355,7 @@ impl Store<'_> {
                 for collection in COLLECTIONS {
                     self.check_vacant(session, collection)?;
                 }
-                for (name, row) in community.rows(self.scope) {
+                for (name, row) in community.rows(self.scope, invite) {
                     self.db
                         .collection::<Document>(name)
                         .insert_one(row)
@@ -422,30 +459,32 @@ fn code(error: &Error) -> Option<i32> {
 /// configuration. Returns whether the community was created.
 pub fn run_init(
     args: impl IntoIterator<Item = OsString>,
-    mut output: impl Write,
-    mut errors: impl Write,
+    mut output: impl Write + IsTerminal,
+    errors: impl Write,
 ) -> bool {
-    let result = Community::parse(args).and_then(|community| {
+    let run = || {
+        let community = Community::parse(args)?;
+        needs_terminal(&output)?;
+        let invite = Fresh::new()?;
         configured(|worker| {
             if let Some(objects) = &worker.attachment_objects {
                 if objects.any().map_err(|_| Refusal::Unavailable)? {
                     return Err(Refusal::ObjectsExist);
                 }
             }
-            worker.store.create_community(&community)
+            worker.store.create_community(&community, invite.stored)
         })
-        .map_err(Refusal::Config)?
-        .map(|()| community)
-    });
+        .map_err(Refusal::Config)??;
+        writeln!(output, "Created the community {}.\n", community.name)
+            .map_err(|_| Refusal::NotShown)?;
+        invite.show(&mut output)
+    };
+    report(run(), errors)
+}
+
+pub(super) fn report(result: Result<(), Refusal>, mut errors: impl Write) -> bool {
     match result {
-        Ok(community) => {
-            let _ = writeln!(
-                output,
-                "Created the community {}. It is ready for the worker.",
-                community.name
-            );
-            true
-        }
+        Ok(()) => true,
         Err(refusal) => {
             let _ = writeln!(errors, "{refusal}");
             false
@@ -456,6 +495,7 @@ pub fn run_init(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use intercord_storage::admission::InviteDigest;
 
     const SCOPE: Scope = Scope {
         origin: "https://intercord.test",
@@ -533,7 +573,11 @@ mod tests {
     #[test]
     fn the_worker_accepts_the_first_rows() {
         let community = parse(&["--name", "A", "--join", "open", "--description", "B"]).unwrap();
-        let [policies, settings, counters, role_config] = community.rows(SCOPE);
+        let invite = OwnerInvite {
+            digest: InviteDigest([7; 32]),
+            expires: 5,
+        };
+        let [policies, settings, counters, role_config] = community.rows(SCOPE, invite);
         assert_eq!(
             [policies.0, settings.0, counters.0, role_config.0],
             [
@@ -544,7 +588,9 @@ mod tests {
             ]
         );
         let (policy, joins) = rows::policy(SCOPE, &policies.1).ok().unwrap();
-        assert!(policy.allow_direct && joins == 0);
+        assert!(!policy.allow_direct && joins == 0);
+        assert_eq!(policies.1.get_bool("direct"), Ok(true));
+        assert!(rows::owner_invite(&policies.1).ok().unwrap() == Some(invite));
         let settings = rows::settings(SCOPE, &settings.1).ok().unwrap();
         assert_eq!(settings.name, "A");
         assert_eq!(settings.description.as_deref(), Some("B"));

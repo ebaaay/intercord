@@ -10,7 +10,10 @@ use std::{
     fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Write},
     net::TcpListener,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::fs::{DirBuilderExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     thread,
@@ -74,6 +77,66 @@ fn client(uri: &str) -> Client {
     Client::with_options(options).checked()
 }
 
+unsafe extern "C" {
+    fn posix_openpt(flags: i32) -> i32;
+    fn grantpt(terminal: i32) -> i32;
+    fn unlockpt(terminal: i32) -> i32;
+    fn ptsname_r(terminal: i32, name: *mut std::ffi::c_char, size: usize) -> i32;
+}
+
+/// A command whose stdout is a terminal, as on an operator's screen.
+pub struct OnTerminal {
+    pub child: Child,
+    screen: File,
+}
+
+impl OnTerminal {
+    pub fn spawn(mut cmd: Command) -> Self {
+        const O_RDWR: i32 = 2;
+        const O_NOCTTY: i32 = 0o400;
+        const O_CLOEXEC: i32 = 0o2_000_000;
+        // SAFETY: posix_openpt returns a new descriptor that nothing else owns.
+        let screen = unsafe {
+            let fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+            assert!(fd >= 0);
+            File::from_raw_fd(fd)
+        };
+        let fd = screen.as_raw_fd();
+        let mut name = [0; 64];
+        // SAFETY: fd is open, and name is writable for the length given.
+        unsafe {
+            assert!(grantpt(fd) == 0 && unlockpt(fd) == 0);
+            assert_eq!(ptsname_r(fd, name.as_mut_ptr(), name.len()), 0);
+        }
+        // SAFETY: ptsname_r ended the name with a zero.
+        let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        let terminal = OpenOptions::new()
+            .write(true)
+            .custom_flags(O_NOCTTY)
+            .open(name.to_str().unwrap())
+            .unwrap();
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(terminal)
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self { child, screen }
+    }
+
+    pub fn finish(mut self) -> Output {
+        let mut output = self.child.wait_with_output().unwrap();
+        // Reading fails, instead of ending, once no process has it open.
+        let mut byte = [0];
+        while matches!(self.screen.read(&mut byte), Ok(1)) {
+            if byte[0] != b'\r' {
+                output.stdout.push(byte[0]);
+            }
+        }
+        output
+    }
+}
+
 pub struct Fixture {
     pub dir: PathBuf,
     port: u16,
@@ -84,12 +147,28 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// A database with one community, made as an operator makes it.
+    /// A database with one community whose first member becomes the owner.
     pub fn create() -> Self {
         let fixture = Self::empty(&[]);
-        let output = fixture.init(COMMUNITY, NAME);
-        assert!(output.status.success(), "init failed");
+        assert!(fixture.open(COMMUNITY, NAME), "init failed");
         fixture
+    }
+
+    /// Run `--init`, then remove the owner invite. That leaves exactly what a
+    /// community made before owner invites has.
+    pub fn open(&self, community: &str, name: &str) -> bool {
+        self.init(community, name).status.success()
+            && self
+                .database()
+                .collection::<Document>("policies")
+                .update_one(
+                    doc! {"_id":{"origin":ORIGIN,"community":community}},
+                    doc! {"$unset":{"owner_invite":""}},
+                )
+                .run()
+                .checked()
+                .modified_count
+                == 1
     }
 
     /// A server with an account for the worker and nothing else.
@@ -201,7 +280,12 @@ impl Fixture {
 
     /// Run `intercord-mongo --init` for one more community.
     pub fn init(&self, community: &str, name: &str) -> Output {
-        self.init_command(community, name).output().unwrap()
+        self.show(self.init_command(community, name))
+    }
+
+    /// Run a command as an operator does, on a terminal.
+    pub fn show(&self, cmd: Command) -> Output {
+        OnTerminal::spawn(cmd).finish()
     }
 
     pub fn init_command(&self, community: &str, name: &str) -> Command {

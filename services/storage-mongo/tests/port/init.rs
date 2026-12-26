@@ -1,5 +1,6 @@
 //! `intercord-mongo --init` against a real server: what it creates, what it
 //! refuses, and what is left when it is stopped or runs twice.
+use super::fixture::OnTerminal;
 use super::{
     check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
 };
@@ -10,7 +11,7 @@ use mongodb::{
 };
 use std::{
     collections::BTreeMap,
-    process::{Child, Output, Stdio},
+    process::{Child, Output},
     thread,
     time::{Duration, Instant},
 };
@@ -32,7 +33,7 @@ pub fn refused(output: Output, reason: &str) {
 }
 
 /// Everything in the database: collections, options, indexes and rows.
-fn contents(db: &Database) -> BTreeMap<String, Vec<Document>> {
+pub fn contents(db: &Database) -> BTreeMap<String, Vec<Document>> {
     let list = |command: Document| -> Vec<Document> {
         db.run_cursor_command(command)
             .run()
@@ -96,7 +97,8 @@ fn creates_what_the_worker_needs() {
     // Bad arguments and settings stop it before it reaches the database.
     for (flag, value) in [("--name", "again"), ("--icon", "x")] {
         let mut cmd = fixture.init_command(COMMUNITY, "Retro Games");
-        refused(cmd.args([flag, value]).output().unwrap(), "Usage:");
+        cmd.args([flag, value]);
+        refused(fixture.show(cmd), "Usage:");
     }
     refused(fixture.init(COMMUNITY, "Retro\u{202e}"), "--name needs");
     refused(fixture.init("not valid", "A"), "INTERCORD_COMMUNITY_ID");
@@ -107,7 +109,8 @@ fn creates_what_the_worker_needs() {
         ("INTERCORD_ATTACHMENT_MAX_FILES", "0"),
     ] {
         let mut cmd = fixture.init_command(COMMUNITY, "A");
-        refused(cmd.env(setting, value).output().unwrap(), setting);
+        cmd.env(setting, value);
+        refused(fixture.show(cmd), setting);
     }
     assert!(contents(&fixture.database()).is_empty());
 
@@ -146,6 +149,16 @@ fn creates_what_the_worker_needs() {
     }
 
     let member = format!("m_{}", "a".repeat(43));
+    // The owner invite has its own tests.
+    fixture
+        .database()
+        .collection::<Document>("policies")
+        .update_one(
+            doc! {"_id":super::key()},
+            doc! {"$unset":{"owner_invite":""}},
+        )
+        .run()
+        .checked();
     let mut port = Port::start(&fixture);
     assert_eq!(port.send(proof(&member, "a", Some(0)))["revision"], 1);
     assert_eq!(port.send(post("a", "first"))["ok"], true);
@@ -286,17 +299,15 @@ fn interrupted_at_every_step() {
     let mut steps = 0;
     loop {
         let count = hold(&admin, &writes, steps, 300);
-        let mut child = fixture
-            .init_command(COMMUNITY, "Before")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stopped = held(&admin, &mut child, count);
+        let mut run = OnTerminal::spawn(fixture.init_command(COMMUNITY, "Before"));
+        let stopped = held(&admin, &mut run.child, count);
         if stopped {
-            child.kill().unwrap();
+            run.child.kill().unwrap();
         }
-        assert_eq!(child.wait().unwrap().success(), !stopped);
+        let output = run.finish();
+        assert_eq!(output.status.success(), !stopped);
+        // An invite is shown only for a community that exists.
+        assert_eq!(output.stdout.is_empty(), stopped);
         release(&admin);
         // The server may still carry out the step it was holding. So the
         // community is there or not, but never in part.
@@ -341,15 +352,9 @@ fn two_runs_at_once() {
     let db = fixture.database();
     let admin = fixture.admin();
     let pair = |ids: [&str; 2]| {
-        let children = [(ids[0], "One"), (ids[1], "Two")].map(|(id, name)| {
-            fixture
-                .init_command(id, name)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap()
-        });
-        children.map(|child| child.wait_with_output().unwrap())
+        let runs = [(ids[0], "One"), (ids[1], "Two")]
+            .map(|(id, name)| OnTerminal::spawn(fixture.init_command(id, name)));
+        runs.map(OnTerminal::finish)
     };
     // Holding the first insert lets both runs find the community absent before
     // either writes it. Without that they race through every step.
