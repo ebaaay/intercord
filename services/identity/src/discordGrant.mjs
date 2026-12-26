@@ -7,6 +7,7 @@ const provider = Object.freeze({
     issuer: "https://discord.com",
     authorization_endpoint: "https://discord.com/api/oauth2/authorize",
     token_endpoint: "https://discord.com/api/oauth2/token",
+    revocation_endpoint: "https://discord.com/api/oauth2/token/revoke",
     authorization_response_iss_parameter_supported: true
 });
 const profile = "https://discord.com/api/v10/users/@me";
@@ -31,42 +32,63 @@ function uniqueObject(bytes) {
     return object;
 }
 
+// Find a token to revoke even in a grant that fails the checks below. Either
+// token is enough: Discord revokes both, whichever one it is sent.
+function issuedToken(bytes) {
+    try {
+        const grant = JSON.parse(new TextDecoder().decode(bytes));
+        const hint = ["access_token", "refresh_token"].find(name =>
+            typeof grant[name] === "string" && /^[!-~]{1,4096}$/.test(grant[name]));
+        return hint && { value: grant[hint], hint };
+    } catch {
+        return undefined;
+    }
+}
+
 // No redirect, cookie, caller-selected endpoint, token refresh or client secret.
 // Keep the timeout active through the body, including a compressed response.
-async function exchange(url, init, signal, clientId, redirectUri) {
+async function exchange(url, init, { signal, clientId, redirectUri, slot, timeout = 10_000 }) {
     const { method, body } = init;
+    const granting = url === provider.token_endpoint, revoking = url === provider.revocation_endpoint;
     const headers = {
         accept: "application/json",
         "user-agent": "DiscordBot (https://github.com/ebaaay/intercord, 1.0) Intercord-ID"
     };
     if (init.redirect !== "manual") denied();
-    if (url === provider.token_endpoint && method === "POST") {
+    if (granting && method === "POST") {
         if (init.headers.authorization || !(body instanceof URLSearchParams) || body.size !== 5 ||
             body.get("grant_type") !== "authorization_code" || body.get("client_id") !== clientId ||
             !body.get("code") || body.get("redirect_uri") !== redirectUri ||
             !/^[\w-]{43}$/.test(body.get("code_verifier") ?? "")) denied();
         headers["content-type"] = "application/x-www-form-urlencoded";
+    } else if (revoking && method === "POST") {
+        if (init.headers.authorization || !(body instanceof URLSearchParams) || body.size !== 3 ||
+            body.get("client_id") !== clientId || !body.get("token") || !body.get("token_type_hint")) denied();
+        headers["content-type"] = "application/x-www-form-urlencoded";
     } else if (url === profile && method === "GET" && body === undefined && init.headers.authorization?.startsWith("Bearer ")) {
         headers.authorization = init.headers.authorization;
     } else denied();
 
-    const guard = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    guard.throwIfAborted();
-    const stopped = Promise.withResolvers();
-    const stop = () => stopped.reject(new Error("Authorization stopped"));
-    guard.addEventListener("abort", stop, { once: true });
+    signal.throwIfAborted();
+    const cut = new AbortController();
+    const guard = AbortSignal.any([cut.signal, AbortSignal.timeout(timeout)]);
+    const ended = Promise.withResolvers(), left = Promise.withResolvers();
     let reader;
+    function end() {
+        ended.reject(new Error("Authorization stopped"));
+        reader?.cancel().catch(() => {});
+    }
+    guard.addEventListener("abort", end, { once: true });
     async function receive() {
         const response = await fetch(url, { method, headers, body, signal: guard, redirect: "manual", credentials: "omit" });
         reader = response.body?.getReader();
-        if (guard.aborted) {
-            reader?.cancel().catch(() => {});
-            denied();
-        }
+        if (guard.aborted) denied();
+        if (response.redirected || response.url !== url || response.status !== 200 ||
+            response.headers.has("www-authenticate")) denied();
+        // Only the status of a revocation matters (RFC 7009, section 2.2).
+        if (revoking) return new Response(null);
         const length = response.headers.get("content-length");
-        if (!reader || response.redirected || response.url !== url || response.status !== 200 ||
-            response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
-            response.headers.has("www-authenticate") ||
+        if (!reader || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
             (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > limit))) denied();
         const bytes = new Uint8Array(limit);
         let size = 0;
@@ -75,10 +97,12 @@ async function exchange(url, init, signal, clientId, redirectUri) {
             const { done, value } = await reader.read();
             guard.throwIfAborted();
             if (done) {
-                const object = uniqueObject(bytes.subarray(0, size));
+                const data = bytes.subarray(0, size);
+                if (granting) slot.token = issuedToken(data);
+                const object = uniqueObject(data);
                 // oauth4webapi normalizes non-numeric lifetimes with parseFloat.
                 // Check the original JSON type before handing it to the library.
-                if (url === provider.token_endpoint && (!Object.hasOwn(object, "expires_in") ||
+                if (granting && (!Object.hasOwn(object, "expires_in") ||
                     !Number.isSafeInteger(object.expires_in) || object.expires_in <= 0)) denied();
                 return Response.json(object);
             }
@@ -87,14 +111,36 @@ async function exchange(url, init, signal, clientId, redirectUri) {
             size += value.length;
         }
     }
-    try {
-        // Waiting for a stalled reader must not keep the callback open after
-        // a timeout or revocation, even if the transport ignores cancellation.
-        return await Promise.race([stopped.promise, receive()]);
-    } finally {
-        guard.removeEventListener("abort", stop);
+    const received = receive().finally(() => {
+        guard.removeEventListener("abort", end);
         reader?.cancel().catch(() => {});
+    });
+    // Waiting for a stalled reader must not keep the callback open after
+    // a timeout or cancellation, even if the transport ignores cancellation.
+    const outcome = Promise.race([ended.promise, received]);
+    // A cancelled sign-in stops waiting at once. Discord may already have
+    // issued a token, so its revoker decides how long to wait for the answer.
+    function leave() {
+        if (granting) slot.late = { outcome, cancel: () => cut.abort() };
+        else cut.abort();
+        left.reject(new Error("Authorization stopped"));
     }
+    signal.addEventListener("abort", leave, { once: true });
+    try {
+        return await Promise.race([left.promise, outcome]);
+    } finally {
+        signal.removeEventListener("abort", leave);
+    }
+}
+
+// Discord's metadata lists `none` for this endpoint, so a client without a
+// secret identifies itself with client_id only.
+export async function revokeToken(clientId, { value, hint }, signal) {
+    const response = await oauth.revocationRequest(provider, { client_id: clientId }, oauth.None(), value, {
+        signal, additionalParameters: { token_type_hint: hint },
+        [oauth.customFetch]: (url, init) => exchange(url, init, { signal, clientId, timeout: 4000 })
+    });
+    await oauth.processRevocationResponse(response);
 }
 
 export async function prepareGrant(clientId, issuer) {
@@ -110,14 +156,18 @@ export async function prepareGrant(clientId, issuer) {
 }
 
 // The browser owner consumes the attempt before this function may await.
-export async function finishGrant({ clientId, issuer, state, verifier, signal, now }, query) {
+export function finishGrant(attempt, query) {
+    return attempt.revoker.run(slot => readIdentity(attempt, query, slot));
+}
+
+async function readIdentity({ clientId, issuer, state, verifier, signal, now }, query, slot) {
     const client = { client_id: clientId };
     const redirectUri = issuer + callbackPath;
     const params = oauth.validateAuthResponse(provider, client, query, state);
     if (params.size !== 3 || params.get("iss") !== provider.issuer || !/^[!-~]{1,2048}$/.test(params.get("code") ?? "")) denied();
     const options = {
         signal,
-        [oauth.customFetch]: (url, init) => exchange(url, init, signal, clientId, redirectUri)
+        [oauth.customFetch]: (url, init) => exchange(url, init, { signal, clientId, redirectUri, slot })
     };
     const start = now();
     const response = await oauth.authorizationCodeGrantRequest(provider, client, oauth.None(), params, redirectUri, verifier, options);

@@ -79,12 +79,14 @@ export async function startIdentity(config, keys) {
     let app, server, failed = false, stopped = false;
     const done = Promise.withResolvers();
     const sockets = new Set();
+    // Settles once the last Discord tokens are revoked or given up, in seconds.
     function close() {
-        if (stopped) return;
+        if (stopped) return done.promise;
         stopped = true;
         app?.dispose();
         server?.close();
         for (const socket of sockets) socket.destroy();
+        return done.promise;
     }
     // Every session is already lost, so stop listening and let a supervisor
     // restart the process. Denials in flight get one second to leave.
@@ -124,14 +126,34 @@ export async function startIdentity(config, keys) {
         }
         server.on("clientError", (_, socket) => socket.destroy());
         server.on("error", close);
-        server.once("close", () => done.resolve(failed ? "unavailable" : "closed"));
+        server.once("close", async () => {
+            await app.settled;
+            done.resolve(failed ? "unavailable" : "closed");
+        });
         server.listen({ host: "127.0.0.1", port, exclusive: true });
         await once(server, "listening");
-        return Object.freeze({ port: server.address().port, close, closed: done.promise });
+        return Object.freeze({ port: server.address().port, close, closed: done.promise, revocations: app.revocations });
     } catch {
         close();
         reject();
     }
+}
+
+// The service's only output: running totals, at most once a minute and only
+// after new failures. Never add a token, member, community or error text.
+export function reportRevocations(service, write) {
+    let reported = 0;
+    function report() {
+        const { revoked, failed } = service.revocations();
+        if (failed === reported) return;
+        reported = failed;
+        write("intercord-id: Discord token revocations since start: " + failed + " failed, " + revoked + " succeeded\n");
+    }
+    const timer = setInterval(report, 60_000).unref();
+    service.closed.then(() => {
+        clearInterval(timer);
+        report();
+    });
 }
 
 // Linux: one owner-only, read-only credential directory. Anchor reads to the
@@ -181,6 +203,7 @@ if (import.meta.main) {
         const { config, keys } = load(process.argv[3]);
         try {
             const service = await startIdentity(config, keys);
+            reportRevocations(service, line => process.stderr.write(line));
             process.once("SIGTERM", service.close);
             process.once("SIGINT", service.close);
             service.closed.then(status => { if (status !== "closed") process.exitCode = 1; });

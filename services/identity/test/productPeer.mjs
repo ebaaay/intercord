@@ -6,6 +6,7 @@ import { createServer, request } from "node:https";
 import { text } from "node:stream/consumers";
 
 import { ephemeralTls } from "./ephemeralTls.mjs";
+import { revocationPeer } from "./revocationPeer.mjs";
 
 export const host = "signin.unregisteredzone";
 export const issuer = "https://" + host;
@@ -75,6 +76,7 @@ export async function provider(t, clientId, site = issuer) {
     const stats = { authorize: 0, grant: 0, profile: 0, rejected: 0, aborted: 0 };
     const hold = Promise.withResolvers(), waiting = Promise.withResolvers();
     const control = { mode: "ok" };
+    const revocation = revocationPeer(control, clientId);
     const service = createServer({ cert, key }, async (req, res) => {
         const fail = () => {
             stats.rejected++;
@@ -131,6 +133,7 @@ export async function provider(t, clientId, site = issuer) {
             for (const secret of [token, grant.refresh_token]) secrets.add(secret);
             if (control.mode === "scope") grant.scope = "identify email";
             if (Object.hasOwn(control, "expiresIn")) grant.expires_in = control.expiresIn;
+            await revocation.issue(grant);
             if (control.mode === "duplicate") return answer('{"scope":"other",' + JSON.stringify(grant).slice(1));
             if (control.mode === "redirect") return answer(grant, 302);
             return answer(grant);
@@ -150,6 +153,7 @@ export async function provider(t, clientId, site = issuer) {
             if (control.mode === "ambiguous") return answer('{"id":"101",' + JSON.stringify(person).slice(1));
             return answer(person);
         }
+        if (method === "POST" && url === "/api/oauth2/token/revoke") return revocation.handle(req, res, fail);
         fail();
     });
     service.listen(0, "127.0.0.1");
@@ -161,7 +165,7 @@ export async function provider(t, clientId, site = issuer) {
         await service[Symbol.asyncDispose]();
     });
     t.mock.method(globalThis, "fetch", async (url, init) => {
-        if (![discord + "/api/oauth2/token", discord + "/api/v10/users/@me"].includes(url) ||
+        if (![discord + "/api/oauth2/token", discord + "/api/oauth2/token/revoke", discord + "/api/v10/users/@me"].includes(url) ||
             init.redirect !== "manual" || init.credentials !== "omit" || !init.signal) throw new Error("Unexpected network");
         const { pathname } = new URL(url);
         try {

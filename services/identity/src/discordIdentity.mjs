@@ -2,6 +2,7 @@ import { createHash, createHmac, createSecretKey, randomBytes, timingSafeEqual }
 import { TLSSocket } from "node:tls";
 
 import { authorize, callbackPath, finishGrant, prepareGrant } from "./discordGrant.mjs";
+import { createRevoker } from "./discordRevocation.mjs";
 import { createIntercordIssuer, destinationCapacity } from "./intercordIssuer.mjs";
 
 const browserCookie = "__Host-IntercordBegin";
@@ -68,6 +69,7 @@ const enterCode = "<h1>Sign in with Intercord ID</h1>" + codeAdvice +
 export function createDiscordIdentity({ issuer, destination, destinations, clientId, signingSeed, memberKey, sessionKey, clock, proofFormat = "icp2" }) {
     const key = createSecretKey(sessionKey);
     const sessions = new Map();
+    const revoker = createRevoker(clientId);
     let closed = false;
 
     function revoke(entry) {
@@ -83,6 +85,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
         closed = true;
         for (const entry of sessions.values()) revoke(entry);
         core.dispose();
+        revoker.close();
     }
 
     function now() {
@@ -258,7 +261,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             const { state, verifier } = login;
             login.state = login.verifier = undefined;
             res.once("close", () => { if (!res.writableFinished) revoke(login); });
-            const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now }, query);
+            const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now, revoker }, query);
             if (lookup(values[browserCookie], false) !== login || res.destroyed) {
                 revoke(login);
                 return reject();
@@ -273,5 +276,5 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
         }
     }
 
-    return Object.freeze({ handler, publicKey: core.publicKey, dispose });
+    return Object.freeze({ handler, publicKey: core.publicKey, dispose, revocations: revoker.counts, settled: revoker.settled });
 }
