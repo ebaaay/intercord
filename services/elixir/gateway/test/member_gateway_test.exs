@@ -133,6 +133,67 @@ defmodule Intercord.Gateway.MemberGatewayTest do
            ).status == 204
   end
 
+  test "voice renewal revokes a lease after its current capability is removed" do
+    token = random()
+    session = sha(token)
+    member = "m_" <> random()
+    voice = fn can_speak ->
+      %{
+        id: "voice",
+        name: "Voice",
+        type: "voice",
+        parentId: nil,
+        position: 1,
+        topic: nil,
+        slowmode: 0,
+        canSend: false,
+        canConnect: true,
+        canSpeak: can_speak
+      }
+    end
+    general = %{
+      id: "general",
+      name: "general",
+      type: "text",
+      parentId: nil,
+      position: 0,
+      topic: nil,
+      slowmode: 0,
+      canSend: true
+    }
+
+    admit = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/voice/admit",
+        Jason.encode!(%{channel_id: "voice", seat: "publish"})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(%{"op" => "channels", "session" => session}, %{revision: 4, channels: [general, voice.(true)]})
+    response = Task.await(admit) |> json_response(200)
+
+    renew = Task.async(fn ->
+      post(
+        auth(token),
+        @community <> "/voice/renew",
+        Jason.encode!(%{lease: response["lease"]})
+      )
+    end)
+
+    answer(%{"op" => "auth", "session" => session}, active(member))
+    answer(%{"op" => "channels", "session" => session}, %{revision: 5, channels: [general, voice.(false)]})
+    assert Task.await(renew) |> json_response(403) == %{"error" => "Forbidden"}
+
+    assert post(
+             auth(token),
+             @community <> "/voice/renew",
+             Jason.encode!(%{lease: response["lease"]})
+           )
+           |> json_response(403) == %{"error" => "Forbidden"}
+  end
+
   test "attachment routes pass the documented payload size through both boundaries" do
     token = random()
     session = sha(token)
