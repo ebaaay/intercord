@@ -89,6 +89,13 @@ fn start(fixture: &Fixture) -> Port {
     port
 }
 
+/// One more worker. `Port::start` expects a community that is open to all.
+fn another(fixture: &Fixture) -> Port {
+    let mut port = Port::spawn(command(fixture));
+    assert_eq!(port.send(json!({"op":"ping"}))["direct"], false);
+    port
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn permissions_decide_who_makes_sees_and_revokes_invites() {
@@ -145,7 +152,7 @@ fn exact_retries_survive_a_lost_reply_and_a_restart() {
 
     // The worker restarts, and the owner never saw the first code.
     drop(port);
-    let mut port = Port::start(&fixture);
+    let mut port = another(&fixture);
     for (member, seed) in [(OWNER, "again"), (INVITER, "inviter-again")] {
         assert_eq!(port.send(proof(member, seed, None))["active"], true);
     }
@@ -206,7 +213,7 @@ fn exact_retries_survive_a_lost_reply_and_a_restart() {
 fn two_people_cannot_share_the_last_use() {
     let fixture = Fixture::create();
     let mut first = start(&fixture);
-    let mut second = Port::start(&fixture);
+    let mut second = another(&fixture);
     for round in 0..8 {
         let code = format!("code-{round}");
         made(&mut first, "owner", &code, 1, &format!("last-{round}"));
@@ -246,7 +253,7 @@ fn two_people_cannot_share_the_last_use() {
 fn a_revoke_during_a_join_leaves_one_clear_result() {
     let fixture = Fixture::create();
     let mut first = start(&fixture);
-    let mut second = Port::start(&fixture);
+    let mut second = another(&fixture);
     let (mut joined, mut refused) = (0, 0);
     for round in 0..10_u64 {
         let code = format!("code-{round}");
