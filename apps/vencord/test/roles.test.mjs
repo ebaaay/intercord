@@ -85,6 +85,14 @@ test("uses public visibility and guest posting rights separately", () => {
     assert.deepEqual(parseChannels(directory).channels, [general, news]);
     assert.equal(canPost(general), true);
     assert.equal(canPost({ ...news, guestPermissions: post }), false);
+    // An announcement channel needs the host's explicit answer.
+    const { permissionOverwrites, publicPermissions, guestPermissions: _, ...announcements } = news;
+    for (const [type, canSend, expected] of [
+        ["announcement", true, true], ["announcement", false, false], ["announcement", undefined, false],
+        ["text", undefined, true], ["forum", true, false], ["voice", true, false], ["category", true, false]
+    ]) assert.equal(canPost({ ...announcements, type, canSend }), expected, `${type} ${canSend}`);
+    assert.equal(canPost({ ...news, canSend: true }), false);
+    assert.equal(canPost({ ...news, canSend: true, guestPermissions: post, publicPermissions: "0" }), false);
     for (const publicPermissions of ["0", "1024", "65536"]) {
         const hidden = { ...general, publicPermissions };
         assert.equal(canRead(hidden), false);

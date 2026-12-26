@@ -1,0 +1,69 @@
+# Member directory
+
+`GET /v1/communities/{id}/directory` gives a signed-in member the community's owner, roles, channels and members. The host decides what each member receives. The client keeps the last answer and asks only for what changed.
+
+A host offers it with `"memberDirectory": {"version": 1}` in the community metadata, always together with `historyPagination`, because the authors of old messages who have left come only with history pages. A client that does not know the version uses the older `GET /v1/communities/{id}/channels`.
+
+## What each member receives
+
+| Data | Who receives it |
+| --- | --- |
+| Name, colour, position and hoist of every role, and who has it | Every member, as in Discord |
+| Permission bits of roles | Only a member who may manage roles. Today that is the owner |
+| The owner's member ID | Every member |
+| Member key (`m_…`) and Discord user ID | Every member |
+| `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
+| Channels and forum settings | Members who may see the channel |
+| Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
+| `revision` of roles and channels | Only the owner, because it also counts hidden changes |
+
+The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
+
+Channels are sent in order without their positions, because gaps would show where hidden channels are.
+
+## Sections and digests
+
+The directory has 66 sections, in this order: the head, the newest message IDs, and 64 groups of members. A member's group is the place of the first character after `m_` in `A-Z a-z 0-9 - _`. That character is random, so the groups are about equal.
+
+Each section has a digest of 16 base64url characters. It covers exactly what this member receives, with the host and community. A change that a member cannot see therefore changes none of their digests. Sixteen `A` characters stand for an empty group and for a section the client does not have.
+
+The client sends the 66 digests that it holds, without separators, as `?known=`. It leaves the parameter out if it has none. The answer is one of:
+
+```json
+{"version": 1, "unchanged": true}
+```
+
+```json
+{
+  "version": 1,
+  "digests": "…1,056 characters…",
+  "head": {
+    "owner": "m_…",
+    "can": {"manageRoles": false, "manageChannels": false, "moderate": false, "kick": false},
+    "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
+    "channels": [
+      {"id": "games", "name": "Games", "type": "category"},
+      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true}
+    ]
+  },
+  "latest": {"general": "msg-7"},
+  "buckets": [{"index": 26, "members": [{"id": "m_a…", "roleIds": ["mods"], "discordId": "175928847299117063"}]}]
+}
+```
+
+- `head` and `latest` are present exactly when their digest differs from the one the client sent.
+- `buckets` has the groups that differ, up to 512 KiB. If some are still missing, the client asks again with the digests it now holds. A group that became empty is not sent.
+- The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
+
+`can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
+
+## Limits
+
+The directory holds up to 5,000 active members, 250 roles and 200 channels, and one answer is at most 5 MiB. Joining is still limited to 256 members per community, because the lists for ownership transfer and timeouts are not paged yet.
+
+After each change of roles, channels or members, connected clients get an event without content on the live socket and ask again. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
+
+Two things can show up late or indirectly:
+
+- A member who joined before proofs carried a Discord ID gets it at their next sign-in. That sends no event, so connected clients see it at their next regular read, and up to a minute later if another worker handled the sign-in.
+- After a message in any channel, the next read takes longer, because the worker looks up the newest message of each visible channel again. A member who measures this could tell that someone posted somewhere, also in a channel they cannot see, but not where or what.
