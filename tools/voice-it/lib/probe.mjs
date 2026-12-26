@@ -1,0 +1,93 @@
+/* global window, AudioContext, Audio, MediaStream */
+// Injected into the page before the voice code. It wraps the browser's own WebRTC, so the readings come from
+// the connection itself and stay the same whichever voice code is plugged in. Levels are read with an analyser
+// on the received track, before any playback control of the page.
+export function installProbe() {
+    const Native = window.RTCPeerConnection;
+    const peers = [];
+    const context = new AudioContext();
+    const state = window.voiceProbe = { policy: null, microphone: null, peers };
+
+    const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async constraints => {
+        if (!state.microphone) return capture(constraints);
+        const tone = context.createOscillator();
+        const volume = context.createGain();
+        const output = context.createMediaStreamDestination();
+        tone.frequency.value = state.microphone.hz;
+        volume.gain.value = state.microphone.gain;
+        tone.connect(volume).connect(output);
+        tone.start();
+        return output.stream;
+    };
+
+    window.RTCPeerConnection = class RTCPeerConnection extends Native {
+        constructor(configuration) {
+            super(state.policy ? { ...configuration, iceTransportPolicy: state.policy } : configuration);
+            const peer = { connection: this, candidates: [], meters: [] };
+            peers.push(peer);
+            this.addEventListener("icecandidate", event => {
+                if (event.candidate?.candidate) peer.candidates.push(event.candidate.candidate);
+            });
+            this.addEventListener("track", event => {
+                if (event.track.kind !== "audio") return;
+                // Chromium only feeds a remote track into Web Audio while a media element holds it.
+                const element = new Audio();
+                element.muted = true;
+                element.srcObject = new MediaStream([event.track]);
+                const analyser = context.createAnalyser();
+                analyser.fftSize = 4096;
+                analyser.smoothingTimeConstant = 0;
+                context.createMediaStreamSource(element.srcObject).connect(analyser);
+                peer.meters.push({ element, analyser, samples: [] });
+            });
+        }
+    };
+
+    const wave = new Float32Array(4096);
+    const spectrum = new Float32Array(2048);
+    setInterval(() => {
+        for (const peer of peers) {
+            if (peer.connection.connectionState === "closed") continue;
+            for (const { analyser, samples } of peer.meters) {
+                analyser.getFloatTimeDomainData(wave);
+                analyser.getFloatFrequencyData(spectrum);
+                const power = wave.reduce((sum, value) => sum + value * value, 0) / wave.length;
+                const loudest = spectrum.reduce((best, value, index) => value > spectrum[best] ? index : best, 0);
+                samples.push({
+                    at: Date.now(),
+                    db: Math.max(-120, Math.round(100 * Math.log10(power)) / 10),
+                    hz: Math.round(loudest * context.sampleRate / analyser.fftSize),
+                    clock: context.currentTime
+                });
+                if (samples.length > 200) samples.shift();
+            }
+        }
+    }, 50);
+
+    const current = () => peers.findLast(peer => peer.connection.connectionState !== "closed");
+    state.samples = since => (current()?.meters ?? []).map(meter => meter.samples.filter(sample => sample.at >= since));
+    state.offered = () => {
+        const peer = peers.at(-1);
+        return { candidates: peer?.candidates ?? [], sdp: peer?.connection.localDescription?.sdp ?? "" };
+    };
+    state.transport = async () => {
+        const peer = current();
+        const result = { peers: peers.length, state: peer?.connection.connectionState ?? "none", received: 0, sent: 0, lastPacketAt: 0 };
+        if (!peer) return result;
+        const stats = await peer.connection.getStats();
+        for (const entry of stats.values()) {
+            if (entry.type === "inbound-rtp") {
+                result.received += entry.packetsReceived;
+                result.lastPacketAt = Math.max(result.lastPacketAt, entry.lastPacketReceivedTimestamp ?? 0);
+            }
+            if (entry.type === "outbound-rtp") result.sent += entry.packetsSent;
+            if (entry.type === "transport" && entry.selectedCandidatePairId) {
+                const local = stats.get(stats.get(entry.selectedCandidatePairId)?.localCandidateId);
+                result.type = local?.candidateType;
+                result.protocol = local?.relayProtocol;
+            }
+        }
+        return result;
+    };
+}
