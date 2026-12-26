@@ -44,13 +44,16 @@ function checkPins(config, keys) {
 
 // A broken or discontinuous clock cannot extend a browser session, an OAuth
 // exchange, certificate validity or an outstanding native approval.
-function createClock(expires) {
+function createClock(expires, fail) {
     let previous = Date.now();
     const offset = previous - performance.now();
     return () => {
         const wall = Date.now();
         if (!Number.isSafeInteger(wall) || wall < previous || wall >= expires ||
-            Math.abs(wall - performance.now() - offset) > 2000) return NaN;
+            Math.abs(wall - performance.now() - offset) > 2000) {
+            fail();
+            return NaN;
+        }
         previous = wall;
         return wall;
     };
@@ -59,7 +62,8 @@ function createClock(expires) {
 // No provider or transport injection. Importing this module starts nothing;
 // the CLI below owns file validation and explicitly selects the product path.
 export async function startIdentity(config, keys) {
-    let app, server, stopped = false;
+    let app, server, failed = false, stopped = false;
+    const done = Promise.withResolvers();
     const sockets = new Set();
     function close() {
         if (stopped) return;
@@ -68,6 +72,15 @@ export async function startIdentity(config, keys) {
         server?.close();
         for (const socket of sockets) socket.destroy();
     }
+    // Every session is already lost, so stop listening and let a supervisor
+    // restart the process. Denials in flight get one second to leave.
+    function fail() {
+        if (failed || stopped) return;
+        failed = true;
+        app?.dispose();
+        server?.close();
+        setTimeout(close, 1000).unref();
+    }
     try {
         const expires = checkPins(config, keys);
         const { issuer, origin, domain, name, clientId, communityId, port, proofFormat } = config;
@@ -75,7 +88,7 @@ export async function startIdentity(config, keys) {
         const destination = Object.freeze({ origin, domain, name, communityId });
         app = createDiscordIdentity({
             issuer, destination, clientId, signingSeed, memberKey, sessionKey,
-            proofFormat: proofFormat ?? "icp2", clock: createClock(expires)
+            proofFormat: proofFormat ?? "icp2", clock: createClock(expires, fail)
         });
         if (digest(app.publicKey) !== config.publicKeySha256) reject();
         server = createServer({
@@ -98,9 +111,10 @@ export async function startIdentity(config, keys) {
         }
         server.on("clientError", (_, socket) => socket.destroy());
         server.on("error", close);
+        server.once("close", () => done.resolve(failed ? "unavailable" : "closed"));
         server.listen({ host: "127.0.0.1", port, exclusive: true });
         await once(server, "listening");
-        return Object.freeze({ port: server.address().port, close });
+        return Object.freeze({ port: server.address().port, close, closed: done.promise });
     } catch {
         close();
         reject();
@@ -155,6 +169,7 @@ if (import.meta.main) {
             const service = await startIdentity(config, keys);
             process.once("SIGTERM", service.close);
             process.once("SIGINT", service.close);
+            service.closed.then(status => { if (status !== "closed") process.exitCode = 1; });
         } finally {
             for (const data of Object.values(keys)) data.fill(0);
         }

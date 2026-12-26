@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign, verify } from "node:crypto";
+import { once } from "node:events";
+import { request } from "node:https";
+import { connect } from "node:net";
 import { test } from "node:test";
 
 import { startIdentity } from "../src/startIdentity.mjs";
-import { browser, challenge, discord, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
+import { browser, challenge, discord, host, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
 
 const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
@@ -114,7 +117,7 @@ async function setup(t, options = {}) {
             assert.equal((await redeem()).status, 403);
             return claims;
         }
-        return { handle, redeem, finish };
+        return { handle, redeem, finish, fields: { request_id, verifier } };
     }
 
     async function prompt(actor) {
@@ -151,7 +154,7 @@ async function setup(t, options = {}) {
         return (action = "approve") => b.page("/consent", { nonce: review.nonce, action });
     }
 
-    return { client, peer, begin, prompt, login, pair };
+    return { app, client, peer, begin, prompt, login, pair };
 }
 
 test("product TLS sign-in: separate browser accounts, consent, one-use signed proof and stable pseudonyms", async t => {
@@ -312,11 +315,24 @@ test("each approval expires with its browser's provider grant, not the cookie's 
     await active.finish();
 });
 
-test("a clock discontinuity retires all outstanding approvals instead of extending them", async t => {
-    const { login, pair, begin } = await setup(t);
+test("a clock discontinuity retires all outstanding approvals instead of extending them", { timeout: 10_000 }, async t => {
+    const { app, client, login, pair, begin } = await setup(t);
     const a = await login("alice");
-    const attempt = await begin();
-    await (await pair(a, attempt, "alice"))();
+    const attempt = await begin(), other = await begin();
+    for (const item of [attempt, other]) assert.equal((await (await pair(a, item, "alice"))()).status, 200);
+    // Connect before the jump, but redeem after the clock has recovered.
+    const body = JSON.stringify(other.fields);
+    const late = request({
+        host: "127.0.0.1", servername: host, port: client.port, ca: client.ca, path: "/v1/native/redeem", method: "POST",
+        headers: { host, "content-type": "application/json", "content-length": Buffer.byteLength(body) }, agent: false
+    });
+    late.flushHeaders();
+    const [socket] = await once(late, "socket");
+    await once(socket, "secureConnect");
+    // A silent connection must not keep the failed service alive.
+    const silent = connect(client.port, "127.0.0.1").on("error", () => {});
+    t.after(() => silent.destroy());
+    await once(silent, "connect");
     const fixed = Date.now() - 3000;
     const clock = t.mock.method(Date, "now", () => fixed);
     try {
@@ -324,7 +340,12 @@ test("a clock discontinuity retires all outstanding approvals instead of extendi
     } finally {
         clock.mock.restore();
     }
-    assert.equal((await a.page("/pair")).status, 403);
+    late.end(body);
+    const [denied] = await once(late, "response");
+    denied.resume();
+    assert.ok([403, 503].includes(denied.statusCode));
+    await assert.rejects(a.page("/pair"), { code: "ECONNREFUSED" });
+    assert.equal(await app.closed, "unavailable");
 });
 
 test("product startup requires a separate reviewed issuer, private inputs, matching TLS and signing pins", async () => {

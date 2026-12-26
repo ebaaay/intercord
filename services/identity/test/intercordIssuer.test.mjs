@@ -397,3 +397,14 @@ test("issuer: startup requires independent signing and member keys, pinned HTTPS
         { destination: { ...destination, domain: "127.0.0.1" } }, { destination: { ...destination, name: "\u202etest" } }
     ]) assert.throws(() => createIntercordIssuer({ ...valid, ...extra }), /Invalid issuer configuration/);
 });
+
+test("issuer: the community name limit counts characters, not UTF-16 units", () => {
+    const destination = { domain: "intercord.test", origin: scope.origin, communityId: scope.community_id };
+    const create = name => createIntercordIssuer({
+        issuer, destination: { ...destination, name }, ...keys(), now: Date.now, verifySession: () => undefined
+    });
+    for (const char of ["a", "🎮"]) {
+        create(char.repeat(100)).dispose();
+        assert.throws(() => create(char.repeat(101)), /Invalid issuer configuration/);
+    }
+});
