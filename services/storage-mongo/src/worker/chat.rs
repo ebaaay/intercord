@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
 
 const PAGE: i64 = 50;
+const BURST_WRITES: u64 = 10;
+const BURST_MS: i64 = 10_000;
 
 pub(super) fn valid_content(s: &str) -> bool {
     !s.trim().is_empty()
@@ -413,6 +415,51 @@ impl Store<'_> {
         }))
     }
 
+    /// Whether one more write now would break the burst limit or slowmode.
+    /// `written` selects one member's accepted writes in one channel, each
+    /// with a BSON `createdAt`. Both limits are read from those durable rows
+    /// in the caller's transaction, which must also advance the scope counter
+    /// so that concurrent writes conflict and check again.
+    pub(super) fn write_limited(
+        &self,
+        session: &mut ClientSession,
+        collection: &str,
+        written: &Document,
+        slowmode_seconds: u32,
+        now: DateTime,
+    ) -> MongoResult<bool> {
+        let rows = self.db.collection::<Document>(collection);
+        let mut recent = written.clone();
+        recent.insert(
+            "createdAt",
+            doc! {"$gt":DateTime::from_millis(now.timestamp_millis() - BURST_MS)},
+        );
+        if rows
+            .count_documents(recent)
+            .limit(BURST_WRITES)
+            .session(&mut *session)
+            .run()?
+            >= BURST_WRITES
+        {
+            return Ok(true);
+        }
+        if slowmode_seconds == 0 {
+            return Ok(false);
+        }
+        let mut cursor = rows
+            .find(written.clone())
+            .sort(doc! {"createdAt": -1})
+            .limit(1)
+            .session(&mut *session)
+            .run()?;
+        let Some(row) = cursor.next(session) else {
+            return Ok(false);
+        };
+        let row = row?;
+        let at = row.get_datetime("createdAt").map_err(|_| corrupt())?;
+        Ok(now.timestamp_millis() - at.timestamp_millis() < i64::from(slowmode_seconds) * 1_000)
+    }
+
     pub(super) fn post(
         &self,
         session: &mut ClientSession,
@@ -470,44 +517,12 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
-        let mut recent = self.scope_filter();
-        recent.insert("_id.channel", channel);
-        recent.insert("author", author);
-        recent.insert(
-            "createdAt",
-            doc! {"$gt":DateTime::from_millis(now.timestamp_millis()-10_000)},
-        );
-        let messages = self.db.collection::<Document>("messages");
-        if messages
-            .count_documents(recent)
-            .limit(10)
-            .session(&mut *session)
-            .run()?
-            >= 10
-        {
+        let mut written = self.scope_filter();
+        written.insert("_id.channel", channel);
+        written.insert("author", author);
+        let slowmode_seconds = if bypass_slowmode { 0 } else { slowmode_seconds };
+        if self.write_limited(session, "messages", &written, slowmode_seconds, now)? {
             return Ok(Err(Failure::RateLimited));
-        }
-        if slowmode_seconds > 0 && !bypass_slowmode {
-            let mut cursor = messages
-                .find(doc! {
-                    "_id.origin": self.scope.origin,
-                    "_id.community": self.scope.community_id,
-                    "_id.channel": channel,
-                    "author": author,
-                })
-                .sort(doc! {"createdAt": -1})
-                .limit(1)
-                .session(&mut *session)
-                .run()?;
-            if let Some(row) = cursor.next(session) {
-                let row = row?;
-                let at = row.get_datetime("createdAt").map_err(|_| corrupt())?;
-                if now.timestamp_millis() - at.timestamp_millis()
-                    < i64::from(slowmode_seconds) * 1_000
-                {
-                    return Ok(Err(Failure::RateLimited));
-                }
-            }
         }
         let _ = seen.checked_add(1).ok_or_else(corrupt)?;
         let seq = self
@@ -528,7 +543,11 @@ impl Store<'_> {
         }
         let msg = self.message(&row, channel, seq)?;
         self.advance(session, seen, doc! {"next":1_i64})?;
-        messages.insert_one(row).session(&mut *session).run()?;
+        self.db
+            .collection::<Document>("messages")
+            .insert_one(row)
+            .session(&mut *session)
+            .run()?;
         self.db
             .collection::<Document>("nonces")
             .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(now)})
