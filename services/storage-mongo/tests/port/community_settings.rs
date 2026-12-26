@@ -17,8 +17,15 @@ fn read(seed: &str) -> Value {
 }
 
 fn save(seed: &str, revision: i64, name: &str, direct: bool, request: &str) -> Value {
-    json!({"op":"update_settings","session":hash(seed),"revision":revision,"name":name,
-        "description":DESCRIPTION,"direct":direct,"request_id":request})
+    json!({"op":"update_settings","session":hash(seed),"revision":revision,
+        "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
+        "name":name,"description":DESCRIPTION,"direct":direct,"request_id":request})
+}
+
+/// The save starts from these values and not from the fixture's.
+fn onto(mut save: Value, name: &str, direct: bool) -> Value {
+    save["from"] = json!({"name":name,"description":DESCRIPTION,"direct":direct});
+    save
 }
 
 fn state(revision: i64, name: &str, direct: bool) -> Value {
@@ -122,7 +129,11 @@ fn the_owner_saves_and_others_are_refused() {
     one.reject(save("ann", 2, "Early", true, "ann-3"), "conflict");
     // Saving what is already there writes nothing.
     assert_eq!(
-        one.send(save("ann", 1, "Arcade 🎮", true, "ann-4")),
+        one.send(onto(
+            save("ann", 1, "Arcade 🎮", true, "ann-4"),
+            "Arcade 🎮",
+            true
+        )),
         saved(1, false)
     );
 
@@ -145,7 +156,11 @@ fn the_owner_saves_and_others_are_refused() {
     );
 
     // Clearing the description takes it out of the public data.
-    let mut clear = save("ann", 1, "Arcade 🎮", true, "ann-5");
+    let mut clear = onto(
+        save("ann", 1, "Arcade 🎮", true, "ann-5"),
+        "Arcade 🎮",
+        true,
+    );
     clear["description"] = json!(null);
     assert_eq!(one.send(clear), saved(2, false));
     assert_eq!(
@@ -164,10 +179,13 @@ fn the_owner_saves_and_others_are_refused() {
     one.reject(rename, "denied");
     assert_eq!(may_change(&mut one, "ann"), false);
     assert_eq!(may_change(&mut two, "bob"), true);
-    assert_eq!(
-        two.send(save("bob", 2, "Bob's Arcade", false, "bob-2")),
-        saved(3, false)
+    let mut close = onto(
+        save("bob", 2, "Bob's Arcade", false, "bob-2"),
+        "Arcade 🎮",
+        true,
     );
+    close["from"]["description"] = json!(null);
+    assert_eq!(two.send(close), saved(3, false));
 
     // Everything survives a crash of the database and new workers.
     drop(one);
@@ -188,7 +206,7 @@ fn the_owner_saves_and_others_are_refused() {
     assert_eq!(port.send(again), saved(3, true));
 }
 
-/// Discord's rule: `MANAGE_GUILD` or `ADMINISTRATOR`, and nothing else.
+/// `MANAGE_GUILD` or `ADMINISTRATOR`, and nothing else.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_role_can_allow_changes_until_it_is_taken_away() {
@@ -209,6 +227,7 @@ fn a_role_can_allow_changes_until_it_is_taken_away() {
     );
     let (view, manage, administrator) = (68_608, 1 << 5, 1 << 3);
     let mut revision = 0;
+    let mut before = "Retro Games".to_owned();
     for (turn, (bits, allowed)) in [
         (!(manage | administrator), false),
         (view | manage, true),
@@ -225,11 +244,16 @@ fn a_role_can_allow_changes_until_it_is_taken_away() {
         assert_eq!(may_change(&mut port, "bob"), allowed);
         let name = format!("Name {turn}");
         let request = format!("bob-{turn}");
-        let reply = port.send(save("bob", revision, &name, true, &request));
+        let reply = port.send(onto(
+            save("bob", revision, &name, true, &request),
+            &before,
+            true,
+        ));
         if allowed {
             revision += 1;
             assert_eq!(reply, saved(revision, false));
             assert_eq!(port.send(read("bob")), state(revision, &name, true));
+            before = name;
         } else {
             assert_eq!(reply, failed("denied"));
             port.reject(read("bob"), "denied");
@@ -248,17 +272,17 @@ fn two_workers_cannot_both_save_the_same_revision() {
     assert_eq!(one.send(proof(&ann, "ann-1", Some(0)))["revision"], 1);
     assert_eq!(two.send(proof(&ann, "ann-2", None))["active"], true);
     // Eight saves by one member stay under the limit of ten in ten seconds.
+    let mut before = "Retro Games".to_owned();
     for revision in 0..4 {
         // Two people, two names: one wins and the other hears of it.
         let requests = ["one", "two"].map(|side| {
             let seed = if side == "one" { "ann-1" } else { "ann-2" };
             let request = format!("{side}-{revision}");
-            save(
-                seed,
-                revision * 2,
-                &format!("{side} {revision}"),
+            let name = format!("{side} {revision}");
+            onto(
+                save(seed, revision * 2, &name, true, &request),
+                &before,
                 true,
-                &request,
             )
         });
         let replies = together([&mut one, &mut two], requests);
@@ -276,7 +300,13 @@ fn two_workers_cannot_both_save_the_same_revision() {
 
         // One request that reaches both workers is saved once.
         let request = format!("both-{revision}");
-        let same = |seed| save(seed, revision * 2 + 1, &request, true, &request);
+        let same = |seed| {
+            onto(
+                save(seed, revision * 2 + 1, &request, true, &request),
+                &name,
+                true,
+            )
+        };
         let replies = together([&mut one, &mut two], [same("ann-1"), same("ann-2")]);
         let mut retries = replies.map(|reply| {
             assert_eq!(reply["revision"], revision * 2 + 2, "{reply}");
@@ -285,6 +315,7 @@ fn two_workers_cannot_both_save_the_same_revision() {
         retries.sort_unstable();
         assert_eq!(retries, [false, true]);
         assert_eq!(receipts(&db).len() as i64, revision * 2 + 2);
+        before = request;
     }
 }
 
@@ -317,8 +348,9 @@ fn the_owner_can_repair_values_that_clients_refuse() {
     assert_eq!(port.send(read("ann")), shown);
 
     // Saving exactly what is shown still replaces what is stored.
-    let mut repair = save("ann", 0, "Re tro", true, "repair");
+    let mut repair = onto(save("ann", 0, "Re tro", true, "repair"), "Re tro", true);
     repair["description"] = json!(null);
+    repair["from"]["description"] = json!(null);
     assert_eq!(port.send(repair), saved(1, false));
     check(&fixture, true);
     assert_eq!(
@@ -329,12 +361,77 @@ fn the_owner_can_repair_values_that_clients_refuse() {
     // A good icon is not touched by a save.
     let icon = "https://intercord.test/icon.png";
     set(doc! {"icon":icon});
-    assert_eq!(
-        port.send(save("ann", 1, "Arcade", true, "next")),
-        saved(2, false)
-    );
+    let mut next = onto(save("ann", 1, "Arcade", true, "next"), "Re tro", true);
+    next["from"]["description"] = json!(null);
+    assert_eq!(port.send(next), saved(2, false));
     let row = rows.find_one(doc! {"_id":key()}).run().checked().unwrap();
     assert_eq!(row.get_str("icon"), Ok(icon));
+}
+
+/// An operator who closes the community in the database may not know about the
+/// revision. A page that was open before must not open it again.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_old_page_does_not_undo_what_an_operator_changed() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    assert_eq!(
+        port.send(proof(&member("ann"), "ann", Some(0)))["revision"],
+        1
+    );
+    let set = |collection: &str, change: Document| {
+        let result = db
+            .collection::<Document>(collection)
+            .update_one(doc! {"_id":key()}, doc! {"$set":change})
+            .run()
+            .checked();
+        assert_eq!(result.modified_count, 1);
+    };
+    set("policies", doc! {"direct":false});
+    port.reject(save("ann", 0, "Arcade", true, "old"), "conflict");
+    assert_eq!(port.send(read("ann")), state(0, "Retro Games", false));
+    set("community_settings", doc! {"name":"Closed"});
+    let rename = |name: &str| onto(save("ann", 0, "Arcade", false, "new"), name, false);
+    port.reject(rename("Retro Games"), "conflict");
+    assert!(receipts(&db).is_empty());
+    // From what is there now, it works.
+    assert_eq!(port.send(rename("Closed")), saved(1, false));
+    assert_eq!(port.send(read("ann")), state(1, "Arcade", false));
+}
+
+/// The first answer to a request belongs to one membership.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repeated_save_is_answered_only_for_the_same_membership() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    for name in ["ann", "bob", "cat"] {
+        assert_eq!(
+            port.send(proof(&member(name), name, Some(0)))["revision"],
+            1
+        );
+    }
+    assert_eq!(port.send(everyone("ann", 0, 68_608 | 1 << 5))["ok"], true);
+    let rename = |seed: &str| save(seed, 0, "Arcade", true, "same");
+    assert_eq!(port.send(rename("bob")), saved(1, false));
+    assert_eq!(port.send(rename("bob")), saved(1, true));
+    port.reject(rename("cat"), "conflict");
+    // Bob leaves and joins again.
+    let leave = json!({"op":"leave","session":hash("bob")});
+    assert_eq!(port.send(leave)["ok"], true);
+    let again = port.send(proof(&member("bob"), "bob-2", None));
+    assert_eq!(again["active"], false);
+    let joined = port.send(proof(
+        &member("bob"),
+        "bob-3",
+        Some(again["revision"].as_i64().unwrap()),
+    ));
+    assert_eq!(joined["ok"], true, "{joined}");
+    assert_eq!(port.send(read("bob-3")), state(1, "Arcade", true));
+    port.reject(rename("bob-3"), "conflict");
+    assert_eq!(receipts(&db).len(), 1);
 }
 
 /// Every save makes each connected client read again.
@@ -352,7 +449,15 @@ fn one_member_can_save_ten_times_in_ten_seconds() {
         other.send(proof(&member("ann"), "ann-2", None))["active"],
         true
     );
-    let step = |seed: &str, n: i64| save(seed, n, &format!("Name {n}"), true, &format!("save-{n}"));
+    assert_eq!(
+        other.send(proof(&member("bob"), "bob", Some(0)))["revision"],
+        1
+    );
+    let step = |seed: &str, n: i64| {
+        let save = save(seed, n, &format!("Name {n}"), true, &format!("save-{n}"));
+        let before = format!("Name {}", n - 1);
+        onto(save, if n == 0 { "Retro Games" } else { &before }, true)
+    };
     for n in 0..10 {
         assert_eq!(port.send(step("ann", n)), saved(n + 1, false));
     }
@@ -364,11 +469,21 @@ fn one_member_can_save_ten_times_in_ten_seconds() {
     // A repeated request and a save without a change write nothing.
     assert_eq!(port.send(step("ann", 9)), saved(10, true));
     assert_eq!(
-        port.send(save("ann", 10, "Name 9", true, "same")),
+        port.send(onto(
+            save("ann", 10, "Name 9", true, "same"),
+            "Name 9",
+            true
+        )),
         saved(10, false)
     );
+    // Each member has a limit of their own.
+    assert_eq!(
+        other.send(everyone("ann-2", 0, 68_608 | 1 << 5))["ok"],
+        true
+    );
+    assert_eq!(other.send(step("bob", 10)), saved(11, false));
     thread::sleep(Duration::from_millis(wait + 50));
-    assert_eq!(other.send(step("ann-2", 10)), saved(11, false));
+    assert_eq!(other.send(step("ann-2", 11)), saved(12, false));
 }
 
 /// Holds one matching command back, so that something else can commit after its
@@ -437,7 +552,11 @@ fn a_new_join_policy_applies_to_a_join_that_has_started() {
 
     // Open again, the next stranger can walk in.
     assert_eq!(
-        one.send(save("ann", 1, "Retro Games", true, "open")),
+        one.send(onto(
+            save("ann", 1, "Retro Games", true, "open"),
+            "Retro Games",
+            false
+        )),
         saved(2, false)
     );
     assert_eq!(two.send(proof(&cat, "cat-2", Some(0)))["revision"], 1);
