@@ -14,6 +14,7 @@
     "apps/vencord/plugin/discordParts.ts",
     "apps/vencord/plugin/forumList.ts",
     "apps/vencord/plugin/history.ts",
+    "apps/vencord/plugin/nameColor.ts",
     "apps/vencord/plugin/nativeMessage.ts",
     "apps/vencord/plugin/readState.ts",
     "apps/vencord/plugin/replyBar.ts",

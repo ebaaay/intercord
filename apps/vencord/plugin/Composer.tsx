@@ -9,6 +9,7 @@ import type { MouseEvent } from "react";
 import { attachmentApi } from "./api";
 import { canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
+import { useNameColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
@@ -46,6 +47,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     people: Member[]; room: Room; draft: Draft; update: (change: DraftChange) => void; send: SendDraft; sent: () => void;
 }) {
     const { channel, server, session, ownership, ownershipChanged } = room;
+    const colorOf = useNameColor();
     const sender = session?.memberLabel ?? "Lab guest";
     const audience = session ? "as " + sender : "publicly as Lab guest";
     const { text, failedNonce, reply, limited } = draft;
@@ -266,7 +268,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         }
     }}>
         {canSend && reply && <ErrorBoundary fallback={fallback}>
-            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
+            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={colorOf(author?.color).text} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">

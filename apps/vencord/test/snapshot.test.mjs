@@ -225,8 +225,9 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         runInNewContext(outputText, { exports, React, require: name => modules[name] ?? host });
         return exports;
     }
+    const useNameColor = () => text => ({ text });
     const list = load("MemberList.tsx", {
-        "./MemberRoles": load("MemberRoles.tsx"),
+        "./MemberRoles": load("MemberRoles.tsx", { "./nameColor": { useNameColor } }), "./nameColor": { useNameColor },
         "./listNavigator": { useListItem: () => ({}), useRowNavigator: () => ({}), useKeptFocus: () => {} }
     });
     let view;
@@ -240,7 +241,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         function row(section, index) {
             const item = view.renderRow({ section, row: index, rowIndex: index });
             const popout = item.type(item);
-            const { name } = popout.children[0]({}, { isShown: false });
+            const name = popout.children[0]({}, { isShown: false }).name.children[1];
             const slot = popout.renderPopout();
             const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
             return { name: name.children[0], color: name.style.color, pills };

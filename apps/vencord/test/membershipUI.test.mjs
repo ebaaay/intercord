@@ -42,7 +42,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const stub = () => {};
     let hookIndex = 0;
     const host = {
-        api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
+        useNameColor: () => () => ({}), api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
         useRef: current => ({ current }), useMemo: make => make(),
         useState(initial) {
             const i = hookIndex++;

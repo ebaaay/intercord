@@ -26,7 +26,7 @@ function fixture() {
     const host = {
         getUserSettingLazy: stub, findByCodeLazy: stub, findComponentByCodeLazy: stub,
         findByPropsLazy: stub, findExportedComponentLazy: stub, IconUtils: { getDefaultAvatarURL: stub },
-        getIntlMessage: key => key, TextArea: "input", Button: "button",
+        getIntlMessage: key => key, useNameColor: () => () => ({}), TextArea: "input", Button: "button",
         useRef(value) { return state[cursor++] ??= { current: value }; },
         useState(initial) {
             const index = cursor++;
