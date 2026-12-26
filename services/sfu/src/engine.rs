@@ -138,8 +138,14 @@ impl Engine {
         self.seats.iter().map(Seat::wake).min()
     }
 
-    /// The reply is final: when a close returns, the seat is gone.
+    /// The reply is final: when a close returns, the seat is gone, and what it
+    /// said before has been sent. So nothing of it can follow the reply.
     pub fn handle(&mut self, request: Request, now: Clock) -> Reply {
+        for seat in &mut self.seats {
+            if seat.peer.has_queued() {
+                seat.peer.advance(&self.net, now.mono);
+            }
+        }
         let result = match request {
             Request::Open(open) => self.open(&open, now),
             Request::Restart { seat, sdp } => self.restart(seat, &sdp, now),
@@ -556,6 +562,8 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
 
+    use crate::support::{self, Client, ORIGIN, claims, now_ms, signer};
+
     const OFFER: &str = include_str!("../tests/fixtures/chromium_publish.sdp");
 
     fn grant(signer: &SigningKey, now: Clock) -> String {
@@ -823,5 +831,104 @@ mod tests {
             },
         ];
         assert_eq!(engine.take_events(), expected);
+    }
+
+    /// Real clients on this engine, with every step in the test's hands.
+    struct Call {
+        engine: Engine,
+        clients: [Client; 2],
+    }
+
+    impl Call {
+        fn clock() -> Clock {
+            Clock {
+                mono: Instant::now(),
+                wall: now_ms(),
+            }
+        }
+
+        fn new() -> Self {
+            let mut engine = engine(&signer(), Instant::now());
+            engine.communities[0].origin = ORIGIN.into();
+            engine.communities[0].community = "one".into();
+            let clients = [1, 2].map(|name| {
+                let (mut client, sdp) = Client::new(name, true);
+                let request = Request::Open(Open {
+                    origin: ORIGIN.into(),
+                    community: "one".into(),
+                    channel: "voice".into(),
+                    grant: support::grant(&claims("one", "voice", "publish")),
+                    muted: false,
+                    deafened: false,
+                    sdp,
+                });
+                let reply = engine.handle(request, Self::clock());
+                client.accept(&serde_json::to_value(&reply).unwrap());
+                client
+            });
+            let mut call = Self { engine, clients };
+            let end = Instant::now() + Duration::from_secs(15);
+            while !call.engine.seats.iter().all(|seat| seat.announced)
+                || !call.clients.iter().all(|client| client.connected)
+            {
+                assert!(Instant::now() < end, "timed out");
+                call.clients.iter_mut().for_each(Client::pump);
+                call.receive();
+                call.engine.tick(Self::clock());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            call
+        }
+
+        /// Take everything from the socket without sending what it leads to.
+        fn receive(&mut self) {
+            let mut buffer = [0; 2_048];
+            while let Ok((length, source)) = self.engine.net.receive(&mut buffer) {
+                self.engine
+                    .datagram(&buffer[..length], source, Self::clock());
+            }
+        }
+
+        /// The audio packets waiting at the second client.
+        fn arrived(&self) -> usize {
+            std::thread::sleep(Duration::from_millis(30));
+            let mut buffer = [0; 2_048];
+            let mut audio = 0;
+            while self.clients[1].socket.recv_from(&mut buffer).is_ok() {
+                audio += usize::from(buffer[0] >> 6 == 2 && !(192..=223).contains(&buffer[1]));
+            }
+            audio
+        }
+    }
+
+    #[test]
+    fn nothing_queued_follows_the_reply_to_a_close_or_mute() {
+        for closes in [true, false] {
+            let mut call = Call::new();
+            call.arrived();
+            (0..5).for_each(|_| call.clients[0].say());
+            std::thread::sleep(Duration::from_millis(30));
+            call.receive();
+            assert!(call.engine.seats[1].peer.has_queued());
+            assert_eq!(call.arrived(), 0, "it is still queued here");
+
+            let seat = call.engine.seats[0].binding.seat_id;
+            let request = if closes {
+                Request::Close { seat }
+            } else {
+                Request::Set {
+                    seat,
+                    muted: true,
+                    deafened: false,
+                }
+            };
+            assert_eq!(call.engine.handle(request, Call::clock()), Reply::Done);
+            assert_eq!(call.arrived(), 5, "sent before the reply");
+            (0..5).for_each(|_| call.clients[0].say());
+            std::thread::sleep(Duration::from_millis(30));
+            call.receive();
+            call.engine.tick(Call::clock());
+            assert_eq!(call.arrived(), 0, "sent after the reply");
+        }
     }
 }

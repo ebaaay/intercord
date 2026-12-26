@@ -20,3 +20,11 @@ pub mod offer;
 mod peer;
 pub mod server;
 mod slots;
+
+// The unit tests use the clients of the integration tests, which know this
+// crate by its name.
+#[cfg(test)]
+extern crate self as intercord_sfu;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;

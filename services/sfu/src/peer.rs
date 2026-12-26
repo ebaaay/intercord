@@ -56,6 +56,11 @@ pub struct Peer {
     secured: bool,
     reachable: bool,
     failed: bool,
+    /// Whether `write` has queued something that is not sent yet.
+    queued: bool,
+    /// The ICE name that str0m made for the last restart and that we replaced.
+    /// It still writes it into the candidate lines of later answers.
+    replaced: Option<String>,
     next: Instant,
 }
 
@@ -105,6 +110,8 @@ impl Peer {
             secured: false,
             reachable: false,
             failed: false,
+            queued: false,
+            replaced: None,
             next: now,
         };
         Some((peer, answer))
@@ -125,7 +132,10 @@ impl Peer {
                 let made = self.credentials();
                 self.next = now;
                 if made == before {
-                    return Some(answer);
+                    return Some(match &self.replaced {
+                        Some(name) => answer.replace(name, &made?.ufrag),
+                        None => answer,
+                    });
                 }
                 // str0m has just forgotten the old addresses as well.
                 self.sources.clear();
@@ -148,6 +158,7 @@ impl Peer {
             .replace(&made.ufrag, &ours.ufrag)
             .replace(&made.pass, &ours.pass);
         guard(|| self.rtc.direct_api().set_local_ice_credentials(ours))?;
+        self.replaced = Some(made.ufrag);
         Some(answer)
     }
 
@@ -168,6 +179,10 @@ impl Peer {
 
     pub fn has_failed(&self) -> bool {
         self.failed
+    }
+
+    pub fn has_queued(&self) -> bool {
+        self.queued
     }
 
     pub fn wake(&self) -> Instant {
@@ -201,6 +216,7 @@ impl Peer {
 
     /// Run timers and send what is due.
     pub fn advance(&mut self, net: &Net, now: Instant) {
+        self.queued = false;
         self.feed(Input::Timeout(now));
         self.drain(net, now);
     }
@@ -234,6 +250,7 @@ impl Peer {
                 .map(|stream| stream.write_rtp(rtp))
         });
         self.failed |= written.flatten().is_none();
+        self.queued = true;
         self.next = now;
     }
 
@@ -495,10 +512,22 @@ mod tests {
             let first = read(&answer);
             fastrand::seed(8);
             let answer = peer.restart(&restart, Role::Publish, Instant::now());
-            let second = read(&answer.unwrap());
-            // The answer names what the connection really uses.
+            let second = read(answer.as_ref().unwrap());
+            // The answer names what the connection really uses, and so does
+            // the one to an ordinary offer afterwards, in every line.
             let used = peer.credentials().unwrap();
-            assert_eq!(second, (used.ufrag, used.pass));
+            assert_eq!(second, (used.ufrag.clone(), used.pass));
+            let again = peer.restart(&restart, Role::Publish, Instant::now());
+            for answer in [answer.clone().unwrap(), again.unwrap()] {
+                assert_eq!(read(&answer), second);
+                let mut names = answer.split_ascii_whitespace();
+                let mut named = 0;
+                while names.any(|word| word == "ufrag") {
+                    assert_eq!(names.next(), Some(used.ufrag.as_str()));
+                    named += 1;
+                }
+                assert!(named > 0, "the candidate lines name it too");
+            }
             [first.0, first.1, second.0, second.1]
         };
         let (one, two) = (round(), round());
