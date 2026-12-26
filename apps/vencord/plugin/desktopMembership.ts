@@ -1,11 +1,16 @@
-import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "./attachment";
-import { type Connection, createChat, ForbiddenResponse, InvalidResponse, NonceConflict, parseMemberHistoryPath, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { type Connection, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import { parseAddress } from "./protocol";
 import { record, snowflake } from "./validation";
-import { parseOwnerChannels, serializeChannels, type EditableChannel, type OwnerChannelSnapshot, type RawChannel } from "./channelCatalog";
+import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
+import { createChannels } from "./membershipChannels";
+import type { FeatureRequest, FeatureSession, MemberRequest } from "./membershipFeature";
+import { createModeration } from "./membershipModeration";
+import { createOwnership } from "./membershipOwnership";
+import { allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 type Destination = CommunityLocation & { direct: boolean; };
@@ -13,19 +18,6 @@ export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     | ({ state: "unavailable"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
-export type OwnershipState = { owner: string; revision: number; targets: { member: string; generation: number; }[]; };
-export type OwnershipConsent = { memberId: string; targetGeneration: number; revision: number; };
-export type OwnershipTransfer = { member: string; revision: number; retry: boolean; };
-export type ChannelReplacementResult =
-    | { state: "saved"; revision: number; }
-    | { state: "conflict"; }
-    | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
-export type TimeoutEntry = { member: string; generation: number; until: number; revision: number; };
-export type TimeoutState = { members: { member: string; generation: number; }[]; timeouts: TimeoutEntry[]; };
-export type KickResult = { memberId: string; targetGeneration: number; revision: number; retry: boolean; };
-export type TimeoutResult = { memberId: string; targetGeneration: number; until: number; revision: number; retry: boolean; };
-export type VoiceLease = { lease: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
-export type VoiceGrant = { grant: string; channelId: string; seat: "listen" | "publish"; expiresAt: number; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
     { state: "pending" | "failed" | "expired" | "disconnected"; };
 
@@ -36,14 +28,6 @@ export interface Sender {
 
 type Chat = ReturnType<typeof createChat>;
 type Owner = { accountId: string; address: string; visit: string; controller: AbortController; };
-type MemberRequest = {
-    path: string;
-    method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
-    body?: object;
-    credential?: string;
-    limit?: number;
-    signal: AbortSignal;
-};
 
 export interface MemberLiveHandlers {
     message(text: string): void;
@@ -57,63 +41,6 @@ export interface MemberLiveSocket {
 
 function validInvite(invite: unknown): invite is string {
     return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
-}
-
-export function allowedMemberRequest(communityId: string, method: MemberRequest["method"], path: string, body?: unknown) {
-    if (typeof communityId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(communityId) || typeof path !== "string") return false;
-    const base = "/v1/communities/" + communityId;
-    const attachments = base + "/attachments";
-    const voice = base + "/voice";
-    if (path === voice + "/admit") {
-        return method === "POST" && record(body) && Object.keys(body).length === 2 &&
-            typeof body.channel_id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.channel_id) &&
-            (body.seat === "listen" || body.seat === "publish");
-    }
-    if (path === voice + "/grant") {
-        return method === "POST" && record(body) && Object.keys(body).length === 1 &&
-            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
-    }
-    if (path === voice + "/renew") {
-        return method === "POST" && record(body) && Object.keys(body).length === 1 &&
-            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
-    }
-    if (path === voice + "/lease") {
-        return method === "DELETE" && record(body) && Object.keys(body).length === 1 &&
-            typeof body.lease === "string" && /^[A-Za-z0-9_-]{43}$/.test(body.lease);
-    }
-    if (path === attachments) return method === "POST" && allowedAttachmentUpload(body);
-    if (path.startsWith(attachments + "/")) {
-        return method === "GET" && body === undefined && validAttachmentId(path.slice(attachments.length + 1));
-    }
-    if (method === "GET") {
-        if (body !== undefined) return false;
-        if (path === base + "/channels") return true;
-        if (path.startsWith("/v1/channels/")) {
-            try {
-                parseMemberHistoryPath(path);
-                return true;
-            } catch {
-                return false;
-            }
-        }
-        const forum = parseMemberForumRequest(communityId, "GET", path);
-        return forum === "forum-list" || forum === "forum-thread";
-    }
-    if (path === base + "/channels") return false;
-    if (/^\/v1\/channels\/[A-Za-z0-9_-]{1,128}\/messages$/.test(path)) {
-        if (method !== "POST" || !record(body) || "replyTo" in body) return false;
-        if (!("attachments" in body)) return true;
-        try {
-            parseAttachmentIds(body.attachments);
-            return Object.keys(body).length === 3 && typeof body.content === "string" &&
-                typeof body.nonce === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(body.nonce);
-        } catch {
-            return false;
-        }
-    }
-    const forum = parseMemberForumRequest(communityId, method, path, body);
-    return (forum === "forum-post" || forum === "forum-reply") && method === "POST" ||
-        forum === "forum-update" && method === "PATCH";
 }
 
 interface Driver {
@@ -149,16 +76,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
-    let consentRequest: Promise<OwnershipConsent> | undefined;
-    let transferRequest: Promise<OwnershipTransfer> | undefined;
-    let timeoutRequest: Promise<TimeoutResult> | undefined;
-    let kickRequest: Promise<KickResult> | undefined;
-    // Sent kicks whose outcome is unknown, by request ID. The member may already
-    // be gone from the list, so an exact retry reuses the generation it named.
-    const unconfirmedKicks = new Map<string, { target: string; generation: number; }>();
-    let voiceRequest: Promise<VoiceLease> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
-    let channelMutation: Promise<ChannelReplacementResult> | undefined;
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected") {
@@ -307,121 +225,6 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         return response;
     }
 
-    function validMember(value: unknown): value is string {
-        return typeof value === "string" && /^m_[A-Za-z0-9_-]{43}$/.test(value);
-    }
-
-    function validGeneration(value: unknown): value is number {
-        return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
-    }
-
-    function validUntil(value: unknown): value is number {
-        return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9_007_199_254_740_991;
-    }
-
-    function validRevision(value: unknown): value is number {
-        return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= 9_007_199_254_740_991;
-    }
-
-    function validRequestId(value: unknown): value is string {
-        return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
-    }
-
-    function voiceLease(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceLease {
-        if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
-            typeof doc.lease !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(doc.lease) ||
-            doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
-            !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
-            doc.expires_at > Date.now() + 120_000) {
-            throw new Error("Invalid voice lease");
-        }
-        return { lease: doc.lease, channelId, seat, expiresAt: doc.expires_at };
-    }
-
-    function voiceGrantResponse(doc: unknown, channelId: string, seat: "listen" | "publish"): VoiceGrant {
-        if (!record(doc) || Object.keys(doc).length !== 5 || doc.version !== 1 ||
-            typeof doc.grant !== "string" || !/^icvg1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(doc.grant) ||
-            doc.channel_id !== channelId || doc.seat !== seat || typeof doc.expires_at !== "number" ||
-            !Number.isSafeInteger(doc.expires_at) || doc.expires_at <= Date.now() ||
-            doc.expires_at > Date.now() + 120_000) {
-            throw new Error("Invalid voice grant");
-        }
-        return { grant: doc.grant, channelId, seat, expiresAt: doc.expires_at };
-    }
-
-    function ownershipState(doc: unknown, memberId: string): OwnershipState {
-        if (!record(doc) || Object.keys(doc).length !== 3 || typeof doc.owner !== "string" || !validMember(doc.owner) ||
-            typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision < 0 ||
-            doc.revision > 9_007_199_254_740_991 || !Array.isArray(doc.targets) || doc.targets.length > 256 ||
-            doc.owner !== memberId && doc.targets.length !== 0) {
-            throw new Error("Invalid ownership state");
-        }
-        const seen = new Set<string>();
-        const targets = doc.targets.map(target => {
-            if (!record(target) || Object.keys(target).length !== 2 || !validMember(target.member) ||
-                target.member === doc.owner || !validGeneration(target.generation) || seen.has(target.member)) {
-                throw new Error("Invalid ownership state");
-            }
-            seen.add(target.member);
-            return { member: target.member, generation: target.generation };
-        });
-        return { owner: doc.owner, revision: doc.revision, targets: doc.owner === memberId ? targets : [] };
-    }
-
-    function ownershipConsent(doc: unknown, memberId: string, revision: number): OwnershipConsent {
-        if (!record(doc) || Object.keys(doc).length !== 3 || doc.member_id !== memberId ||
-            !validGeneration(doc.target_generation) || typeof doc.revision !== "number" ||
-            !Number.isSafeInteger(doc.revision) || doc.revision !== revision) {
-            throw new Error("Invalid ownership consent response");
-        }
-        return { memberId, targetGeneration: doc.target_generation, revision };
-    }
-
-    function timeoutState(doc: unknown): TimeoutState {
-        if (!record(doc) || Object.keys(doc).length !== 2 || !Array.isArray(doc.members) || !Array.isArray(doc.timeouts) ||
-            doc.members.length > 256 || doc.timeouts.length > 256) throw new Error("Invalid member timeout state");
-        const active = new Map<string, number>();
-        const members = doc.members.map(item => {
-            if (!record(item) || Object.keys(item).length !== 2) throw new Error("Invalid member timeout state");
-            const member = item.member, generation = item.generation;
-            if (!validMember(member) || !validGeneration(generation) || active.has(member)) {
-                throw new Error("Invalid member timeout state");
-            }
-            active.set(member, generation);
-            return { member, generation };
-        });
-        const seen = new Set<string>();
-        const timeouts = doc.timeouts.map(item => {
-            if (!record(item) || Object.keys(item).length !== 4) throw new Error("Invalid member timeout state");
-            const member = item.member, generation = item.generation, until = item.until, revision = item.revision;
-            if (!validMember(member) || !validGeneration(generation) || !validUntil(until) || !validRevision(revision) ||
-                active.get(member) !== generation || seen.has(member)) {
-                throw new Error("Invalid member timeout state");
-            }
-            seen.add(member);
-            return { member, generation, until, revision };
-        });
-        return { members, timeouts };
-    }
-
-    function timeoutResult(doc: unknown, target: string, expectedGeneration: number): TimeoutResult {
-        if (!record(doc) || Object.keys(doc).length !== 5 || doc.member_id !== target ||
-            !validGeneration(doc.target_generation) || doc.target_generation !== expectedGeneration ||
-            !validUntil(doc.until) || !validRevision(doc.revision) || typeof doc.retry !== "boolean") {
-            throw new Error("Invalid member timeout response");
-        }
-        return { memberId: target, targetGeneration: expectedGeneration, until: doc.until, revision: doc.revision, retry: doc.retry };
-    }
-
-    function kickResult(doc: unknown, target: string, expectedGeneration: number): KickResult {
-        if (!record(doc) || Object.keys(doc).length !== 4 || doc.member_id !== target ||
-            doc.target_generation !== expectedGeneration || !validRevision(doc.revision) ||
-            doc.revision !== expectedGeneration + 1 || typeof doc.retry !== "boolean") {
-            throw new Error("Invalid member kick response");
-        }
-        return { memberId: target, targetGeneration: expectedGeneration, revision: doc.revision, retry: doc.retry };
-    }
-
     function currentMember(memberId: string): boolean {
         if (!active || status().state !== "active" || active.member !== memberId) {
             stop("expired");
@@ -452,511 +255,35 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         };
     }
 
-    async function ownership(memberId: string) {
-        if (!currentMember(memberId)) throw new Error("No member session");
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-        let response: Promise<unknown> | undefined;
-        if (!active!.use(credential => {
-            response = driver.request(origin, {
-                path: base + "/ownership", method: "GET", credential, signal: deadline, limit: 64 * 1024
-            });
-        }) || !response) {
-            stop("expired");
-            throw new Error("No member session");
-        }
-        try {
-            const result = await response;
-            if (status().state !== "active") throw new Error("No member session");
-            const state = ownershipState(result, memberId);
-            if (!currentMember(memberId)) throw new Error("No member session");
-            return state;
-        } catch (error) {
-            if (error instanceof UnauthorizedResponse) {
+    // All a feature file gets. It names a request from its own row of
+    // memberRequests; the bearer, origin and deadline are added here only.
+    function feature(name: keyof typeof memberRequests): FeatureSession {
+        function send(request: FeatureRequest) {
+            const { path, method, body, limit } = request;
+            if (!allowedRequest(memberRequests[name], id, method, path, body)) {
                 stop("disconnected");
-                throw error;
+                throw new Error("Unsupported member request");
             }
-            if (error instanceof ForbiddenResponse) return undefined;
-            throw new Error("Ownership state request failed", { cause: error });
-        }
-    }
-
-    async function timeouts(memberId: string): Promise<TimeoutState | undefined> {
-        if (!currentMember(memberId)) throw new Error("No member session");
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-        let response: Promise<unknown> | undefined;
-        if (!active!.use(credential => {
-            response = driver.request(origin, {
-                path: base + "/moderation/timeouts", method: "GET", credential, signal: deadline, limit: 256 * 1024
-            });
-        }) || !response) {
-            stop("expired");
-            throw new Error("No member session");
-        }
-        try {
-            const result = await response;
-            if (status().state !== "active") throw new Error("No member session");
-            const state = timeoutState(result);
-            if (!currentMember(memberId)) throw new Error("No member session");
-            return state;
-        } catch (error) {
-            if (error instanceof UnauthorizedResponse) {
-                stop("disconnected");
-                throw error;
-            }
-            if (error instanceof ForbiddenResponse) return undefined;
-            throw new Error("Member timeout state request failed", { cause: error });
-        }
-    }
-
-    function applyTimeout(memberId: string, target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid member timeout"));
-        if (typeof durationSeconds !== "number" || !Number.isSafeInteger(durationSeconds) ||
-            durationSeconds < 1 || durationSeconds > 2_419_200) {
-            return Promise.reject(new Error("Invalid member timeout"));
-        }
-        if (!validRequestId(requestId)) return Promise.reject(new Error("Invalid member timeout"));
-        if (timeoutRequest) return Promise.reject(new Error("Member timeout already in progress"));
-        const pending = (async (): Promise<TimeoutResult> => {
-            // The renderer supplies only a target and duration. Re-read the
-            // authoritative active generation before every mutation, even an
-            // explicit retry, and never invent or cache one.
-            const state = await timeouts(memberId);
-            if (!state) throw new Error("Member timeout was denied");
-            const candidate = state.members.find(entry => entry.member === target);
-            if (!candidate) throw new Error("Target is not an active member");
-            if (!currentMember(memberId)) throw new Error("No member session");
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-            let response: Promise<unknown> | undefined;
-            try {
-                if (!active!.use(credential => {
-                    response = driver.request(origin, {
-                        path: base + "/moderation/timeouts", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                        body: { target, target_generation: candidate.generation, duration_seconds: durationSeconds, request_id: requestId }
-                    });
-                }) || !response) {
-                    stop("expired");
-                    throw new Error("No member session");
-                }
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                const applied = timeoutResult(result, target, candidate.generation);
-                if (!currentMember(memberId)) throw new Error("No member session");
-                return applied;
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                if (error instanceof ForbiddenResponse) throw new Error("Member timeout was denied", { cause: error });
-                if (error instanceof NonceConflict) {
-                    throw new Error("Member timeout failed: stale target or request conflict", { cause: error });
-                }
-                throw new Error("Member timeout failed", { cause: error });
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (timeoutRequest === tracked) timeoutRequest = undefined;
-        });
-        timeoutRequest = tracked;
-        return tracked;
-    }
-
-    function kickMember(memberId: string, target: string, requestId: string): Promise<KickResult> {
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid member kick"));
-        if (!validRequestId(requestId)) return Promise.reject(new Error("Invalid member kick"));
-        if (kickRequest) return Promise.reject(new Error("Member kick already in progress"));
-        const pending = (async (): Promise<KickResult> => {
-            // The renderer supplies only a target. Read the authoritative
-            // active generation before every new kick and never invent one.
-            const unconfirmed = unconfirmedKicks.get(requestId);
-            let generation = unconfirmed?.target === target ? unconfirmed.generation : undefined;
-            if (generation === undefined) {
-                const state = await timeouts(memberId);
-                if (!state) throw new Error("Member kick was denied");
-                generation = state.members.find(entry => entry.member === target)?.generation;
-                if (generation === undefined) throw new Error("Target is not an active member");
-            }
-            if (!currentMember(memberId)) throw new Error("No member session");
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-            let response: Promise<unknown> | undefined;
-            try {
-                if (!active!.use(credential => {
-                    response = driver.request(origin, {
-                        path: base + "/moderation/kicks", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                        body: { target, target_generation: generation, request_id: requestId }
-                    });
-                }) || !response) {
-                    stop("expired");
-                    throw new Error("No member session");
-                }
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                const kicked = kickResult(result, target, generation);
-                unconfirmedKicks.delete(requestId);
-                if (!currentMember(memberId)) throw new Error("No member session");
-                return kicked;
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                unconfirmedKicks.delete(requestId);
-                if (!(error instanceof ForbiddenResponse || error instanceof NonceConflict)) {
-                    if (unconfirmedKicks.size >= 32) unconfirmedKicks.delete(unconfirmedKicks.keys().next().value!);
-                    unconfirmedKicks.set(requestId, { target, generation });
-                }
-                if (error instanceof ForbiddenResponse) throw new Error("Member kick was denied", { cause: error });
-                if (error instanceof NonceConflict) {
-                    throw new Error("Member kick failed: stale target or request conflict", { cause: error });
-                }
-                throw new Error("Member kick failed", { cause: error });
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (kickRequest === tracked) kickRequest = undefined;
-        });
-        kickRequest = tracked;
-        return tracked;
-    }
-
-    function voiceAdmit(memberId: string, channelId: string, seat: "listen" | "publish"): Promise<VoiceLease> {
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!/^[A-Za-z0-9_-]{1,128}$/.test(channelId) || (seat !== "listen" && seat !== "publish")) {
-            return Promise.reject(new Error("Invalid voice admission request"));
-        }
-        if (voiceRequest) return Promise.reject(new Error("Voice admission already in progress"));
-        const pending = (async () => {
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
             let response: Promise<unknown> | undefined;
             if (!active!.use(credential => {
-                response = driver.request(origin, {
-                    path: base + "/voice/admit", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                    body: { channel_id: channelId, seat }
-                });
-            }) || !response) {
-                stop("expired");
-                throw new Error("No member session");
-            }
-            try {
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                return voiceLease(result, channelId, seat);
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                if (error instanceof ForbiddenResponse) throw new Error("Voice admission was denied", { cause: error });
-                throw new Error("Voice admission failed", { cause: error });
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (voiceRequest === tracked) voiceRequest = undefined;
-        });
-        voiceRequest = tracked;
-        return tracked;
+                response = driver.request(origin, { path, method, body, limit, credential, signal: deadline });
+            })) return undefined;
+            return response;
+        }
+        return { id, origin, base, status, stop, currentMember, send };
     }
 
-    function voiceRenew(memberId: string, lease: VoiceLease): Promise<VoiceLease> {
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
-            (lease.seat !== "listen" && lease.seat !== "publish")) {
-            return Promise.reject(new Error("Invalid voice lease"));
-        }
-        const pending = (async () => {
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-            let response: Promise<unknown> | undefined;
-            if (!active!.use(credential => {
-                response = driver.request(origin, {
-                    path: base + "/voice/renew", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                    body: { lease: lease.lease }
-                });
-            }) || !response) {
-                stop("expired");
-                throw new Error("No member session");
-            }
-            try {
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                return voiceLease(result, lease.channelId, lease.seat);
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                if (error instanceof ForbiddenResponse) throw new Error("Voice lease was denied", { cause: error });
-                throw new Error("Voice lease renewal failed", { cause: error });
-            }
-        })();
-        return pending;
-    }
-
-    async function voiceGrant(memberId: string, lease: VoiceLease): Promise<VoiceGrant> {
-        if (!currentMember(memberId)) throw new Error("No member session");
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease) ||
-            !/^[A-Za-z0-9_-]{1,128}$/.test(lease.channelId) ||
-            (lease.seat !== "listen" && lease.seat !== "publish")) {
-            throw new Error("Invalid voice lease");
-        }
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-        let response: Promise<unknown> | undefined;
-        if (!active!.use(credential => {
-            response = driver.request(origin, {
-                path: base + "/voice/grant", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                body: { lease: lease.lease }
-            });
-        }) || !response) {
-            stop("expired");
-            throw new Error("No member session");
-        }
-        try {
-            const result = await response;
-            if (status().state !== "active") throw new Error("No member session");
-            return voiceGrantResponse(result, lease.channelId, lease.seat);
-        } catch (error) {
-            if (error instanceof UnauthorizedResponse) {
-                stop("disconnected");
-                throw error;
-            }
-            if (error instanceof ForbiddenResponse) throw new Error("Voice grant was denied", { cause: error });
-            throw new Error("Voice grant request failed", { cause: error });
-        }
-    }
-
-    async function voiceLeave(memberId: string, lease: VoiceLease): Promise<boolean> {
-        if (!currentMember(memberId)) throw new Error("No member session");
-        if (!lease || !/^[A-Za-z0-9_-]{43}$/.test(lease.lease)) throw new Error("Invalid voice lease");
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-        let response: Promise<unknown> | undefined;
-        if (!active!.use(credential => {
-            response = driver.request(origin, {
-                path: base + "/voice/lease", method: "DELETE", credential, signal: deadline, limit: 16 * 1024,
-                body: { lease: lease.lease }
-            });
-        }) || !response) {
-            stop("expired");
-            throw new Error("No member session");
-        }
-        try {
-            await response;
-            return status().state === "active";
-        } catch (error) {
-            if (error instanceof UnauthorizedResponse) {
-                stop("disconnected");
-                throw error;
-            }
-            if (error instanceof ForbiddenResponse) throw new Error("Voice lease was denied", { cause: error });
-            throw new Error("Voice lease release failed", { cause: error });
-        }
-    }
-
-    async function ownerCatalog(memberId: string): Promise<{ raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined> {
-        if (!currentMember(memberId)) throw new Error("No member session");
-        const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-        let response: Promise<unknown> | undefined;
-        if (!active!.use(credential => {
-            response = driver.request(origin, {
-                path: base + "/roles", method: "GET", credential, signal: deadline, limit: 1_048_576
-            });
-        }) || !response) {
-            stop("expired");
-            throw new Error("No member session");
-        }
-        try {
-            const result = await response;
-            if (status().state !== "active") throw new Error("No member session");
-            return parseOwnerChannels(result);
-        } catch (error) {
-            if (error instanceof UnauthorizedResponse) {
-                stop("disconnected");
-                throw error;
-            }
-            if (error instanceof ForbiddenResponse) return undefined;
-            throw new Error("Owner channel catalog request failed", { cause: error });
-        }
-    }
-
-    async function replaceChannels(memberId: string, expectedRevision: number, edits: EditableChannel[]): Promise<ChannelReplacementResult> {
-        if (!currentMember(memberId)) return { state: "unauthorized" };
-        if (channelMutation) return { state: "indeterminate" };
-        const pending = (async (): Promise<ChannelReplacementResult> => {
-            let catalog: { raw: RawChannel[]; snapshot: OwnerChannelSnapshot; } | undefined;
-            let preflight = true;
-            try {
-                try {
-                    catalog = await ownerCatalog(memberId);
-                } catch (error) {
-                    if (error instanceof UnauthorizedResponse) {
-                        stop("disconnected");
-                        return { state: "unauthorized" };
-                    }
-                    if (error instanceof ForbiddenResponse) return { state: "denied" };
-                    return { state: "unavailable" };
-                }
-                if (!catalog) return { state: "denied" };
-                if (catalog.snapshot.revision !== expectedRevision) return { state: "conflict" };
-                let channels: ReturnType<typeof serializeChannels>;
-                try {
-                    channels = serializeChannels(catalog.raw, edits);
-                } catch {
-                    return { state: "invalid" };
-                }
-                const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-                let response: Promise<unknown> | undefined;
-                if (!active!.use(credential => {
-                    response = driver.request(origin, {
-                        path: base + "/channels", method: "PUT", credential, signal: deadline,
-                        limit: 1_048_576, body: { revision: expectedRevision, channels }
-                    });
-                }) || !response) return { state: "unauthorized" };
-                preflight = false;
-                const result = await response;
-                if (!record(result) || Object.keys(result).length !== 1 || typeof result.revision !== "number" ||
-                    !Number.isSafeInteger(result.revision) || result.revision !== expectedRevision + 1) {
-                    return { state: "indeterminate" };
-                }
-                return { state: "saved", revision: result.revision };
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    return { state: "unauthorized" };
-                }
-                if (error instanceof NonceConflict) return { state: "conflict" };
-                if (error instanceof ForbiddenResponse) return { state: "denied" };
-                if (error instanceof InvalidResponse || error instanceof TooLargeResponse) return { state: "invalid" };
-                if (preflight) return { state: "unavailable" };
-                return { state: "indeterminate" };
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (channelMutation === tracked) channelMutation = undefined;
-        });
-        channelMutation = tracked;
-        return tracked;
-    }
-
-    function ownershipTransfer(doc: unknown, target: string, expected: number): OwnershipTransfer {
-        if (!record(doc) || Object.keys(doc).length !== 3 || doc.member_id !== target ||
-            typeof doc.revision !== "number" || !Number.isSafeInteger(doc.revision) || doc.revision !== expected + 1 ||
-            typeof doc.retry !== "boolean") {
-            throw new Error("Invalid ownership transfer response");
-        }
-        return { member: target, revision: doc.revision, retry: doc.retry };
-    }
-
-    function consent(memberId: string, approvedOrigin: string, approvedId: string): Promise<OwnershipConsent> {
-        if (approvedOrigin !== origin || approvedId !== id) {
-            return Promise.reject(new Error("Ownership consent is unavailable for this community"));
-        }
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (consentRequest) return consentRequest;
-        const pending = (async () => {
-            // Consent always binds to the revision read by this authenticated
-            // member; the renderer never supplies or caches a revision.
-            const current = await ownership(memberId);
-            if (!current) throw new Error("Ownership state unavailable");
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-            let response: Promise<unknown> | undefined;
-            if (!active!.use(credential => {
-                response = driver.request(origin, {
-                    path: base + "/ownership/consent", method: "POST",
-                    body: { revision: current.revision }, credential, signal: deadline
-                });
-            }) || !response) {
-                stop("expired");
-                throw new Error("No member session");
-            }
-            try {
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                const accepted = ownershipConsent(result, memberId, current.revision);
-                if (!currentMember(memberId)) throw new Error("No member session");
-                return accepted;
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                if (error instanceof ForbiddenResponse) {
-                    throw new Error("Ownership consent was denied", { cause: error });
-                }
-                if (error instanceof NonceConflict) {
-                    throw new Error("Ownership consent failed: stale ownership revision", { cause: error });
-                }
-                throw new Error("Ownership consent failed", { cause: error });
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (consentRequest === tracked) consentRequest = undefined;
-        });
-        consentRequest = tracked;
-        return tracked;
-    }
-
-    function transfer(memberId: string, target: string): Promise<OwnershipTransfer> {
-        if (!currentMember(memberId)) return Promise.reject(new Error("No member session"));
-        if (!validMember(target) || target === memberId) return Promise.reject(new Error("Invalid ownership transfer"));
-        if (transferRequest) return Promise.reject(new Error("Ownership transfer already in progress"));
-        const pending = (async () => {
-            // Re-read the owner snapshot for every mutation. The renderer supplies
-            // only a target ID; generations and the revision come from the host.
-            const current = await ownership(memberId);
-            if (!current || current.owner !== memberId) throw new Error("Not community owner");
-            if (!Number.isSafeInteger(current.revision) ||
-                current.revision < 0 || current.revision > 9_007_199_254_740_991 - 1) {
-                throw new Error("Invalid ownership transfer");
-            }
-            const candidate = current.targets.find(entry => entry.member === target);
-            if (!candidate || !validGeneration(candidate.generation)) {
-                throw new Error("Invalid ownership transfer");
-            }
-            if (!currentMember(memberId)) throw new Error("No member session");
-            const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-            let response: Promise<unknown> | undefined;
-            if (!active!.use(credential => {
-                response = driver.request(origin, {
-                    path: base + "/ownership/transfer", method: "POST", credential, signal: deadline, limit: 16 * 1024,
-                    body: { target, target_generation: candidate.generation, revision: current.revision }
-                });
-            }) || !response) {
-                stop("expired");
-                throw new Error("No member session");
-            }
-            try {
-                const result = await response;
-                if (status().state !== "active") throw new Error("No member session");
-                const transferred = ownershipTransfer(result, target, current.revision);
-                if (!currentMember(memberId)) throw new Error("No member session");
-                return transferred;
-            } catch (error) {
-                if (error instanceof UnauthorizedResponse) {
-                    stop("disconnected");
-                    throw error;
-                }
-                if (error instanceof ForbiddenResponse) {
-                    throw new Error("Ownership transfer was denied", { cause: error });
-                }
-                if (error instanceof NonceConflict) {
-                    throw new Error("Ownership transfer failed: stale ownership revision", { cause: error });
-                }
-                throw new Error("Ownership transfer failed", { cause: error });
-            }
-        })();
-        const tracked = pending.finally(() => {
-            if (transferRequest === tracked) transferRequest = undefined;
-        });
-        transferRequest = tracked;
-        return tracked;
-    }
-
-    return { start, status, stop, revoke, ownership, ownerCatalog, replaceChannels, consent, transfer, timeouts, applyTimeout, kickMember,
-        voiceAdmit, voiceRenew, voiceGrant, voiceLeave, watch, chat: () => {
+    return {
+        ...createChannels(feature("channels")),
+        ...createModeration(feature("moderation")),
+        ...createOwnership(feature("ownership")),
+        ...createVoice(feature("voice")),
+        start, status, stop, revoke, watch, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
-        } };
+        }
+    };
 }
 
 // No global "current user": IPC sender + visit lifetime is the local owner.
