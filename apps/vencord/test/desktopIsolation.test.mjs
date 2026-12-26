@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { setImmediate as settle } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
 import * as directory from "../plugin/directoryRefresh.ts";
 import * as drafts from "../plugin/draft.ts";
 import * as history from "../plugin/historySync.ts";
 import { createViewIds } from "../plugin/viewIds.ts";
+import { createLoader } from "./pluginLoader.mjs";
 
 const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -27,11 +25,6 @@ const parent = {
     timestamp: "2026-01-01T00:00:00Z", edited_timestamp: null, content: "First page", type: 0
 };
 const path = "/api/v10/channels/" + channel.discordId + "/messages";
-const source = readFileSync(new URL("../plugin/Community.tsx", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source, {
-    fileName: "Community.tsx",
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
-});
 
 // Both synthetic operators reuse every ID. Local accounts select views; neither
 // authenticates a member. The real chat adapter still expects a Lab guest ack.
@@ -98,13 +91,13 @@ function fixture() {
             return [cell.value, next => { cell.value = typeof next === "function" ? next(cell.value) : next; }];
         }
     };
-    const exports = {};
     const React = { createElement: (type, props, ...children) => ({ ...props, type, children }) };
-    runInNewContext(outputText, {
-        exports, React, crypto, require: () => host, window: { innerWidth: 1200 },
+    const globals = {
+        React, crypto, window: { innerWidth: 1200 },
         document: { addEventListener: stub, removeEventListener: stub, getElementById: stub },
         setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
-    });
+    };
+    const { Community } = createLoader({ host, globals })("Community.tsx");
     function draw(element, slots) {
         state = slots;
         cursor = 0;
@@ -139,7 +132,7 @@ function fixture() {
             return { ...editor, retry: retry?.onClick, messages: transcript?.messages, reply: transcript?.actions?.reply, ids: room.room.ids };
         }
         async function open(accountId, address = "one.example") {
-            const next = exports.Community({ accountId, address, reads });
+            const next = Community({ accountId, address, reads });
             if (root && next.key !== root.key) unmount(composer, conversation, session);
             root = next;
             assert.equal(view(), undefined, "new scope must start without a conversation");
