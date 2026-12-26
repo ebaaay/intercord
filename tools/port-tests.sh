@@ -22,8 +22,8 @@ names() {
 for file in services/storage-mongo/tests/port/*.rs; do
     name=$(basename "$file" .rs)
     [[ $name == main ]] && continue
-    # desktop.rs declares its own supervisor.
-    [[ $name == supervisor ]] && parent=desktop || parent=main
+    # desktop.rs declares two of its own.
+    [[ $name == supervisor || $name == sign_in ]] && parent=desktop || parent=main
     grep -Fxq "mod $name;" "services/storage-mongo/tests/port/$parent.rs" ||
         { echo "$file is not declared in $parent.rs." >&2; exit 1; }
 done

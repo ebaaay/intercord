@@ -1,0 +1,29 @@
+// Why a sign-in ended, as far as this client can tell, and what to do next.
+// Shared by the native process, which decides, and the renderer, which shows it.
+export type FailureReason = "cancelled" | "timeout" | "unreachable" | "browser" | "refused" | "unlisted" | "account" | "community";
+
+export class SignInFailure extends Error {
+    reason: FailureReason;
+    constructor(reason: FailureReason) {
+        super("Sign-in ended: " + reason);
+        this.reason = reason;
+    }
+}
+
+export const failureText: Record<FailureReason, [title: string, detail: string]> = {
+    cancelled: ["Sign-in cancelled", "This community did not learn which account you use. Choose Check again when you want to start over."],
+    timeout: ["Sign-in took too long", "You have two minutes from starting to approving in your browser. Choose Check again to get a new code. " +
+        "If no browser page opened, check your default browser first."],
+    unreachable: ["Couldn't reach the sign-in service", "Check your internet connection, then choose Check again. If other sites work, the " +
+        "service may be down, so try again later."],
+    browser: ["Couldn't open your browser", "Set a default browser on this computer, then choose Check again to get a new code."],
+    // The service gives one answer for all three.
+    refused: ["Sign-in wasn't approved", "It was cancelled in the browser, or the code ran out or was already used. The service doesn't say " +
+        "which. Choose Check again to get a new code."],
+    unlisted: ["Couldn't start sign-in", "The sign-in service refused to start one for this community. The community may not be registered " +
+        "with it yet. Ask its operator."],
+    account: ["Different account not used", "This community did not learn which account you use. In your browser, sign in to Discord with the account " +
+        "you want to use, then choose Check again."],
+    community: ["The community didn't accept the sign-in", "It may be offline or may have changed, or it may not let your account in right now. " +
+        "It didn't give a clear reason. Choose Check again to retry, or ask its operator."]
+};

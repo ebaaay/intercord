@@ -327,7 +327,7 @@ mod tests {
                 request["op"].as_str().unwrap(),
                 request.to_string().as_bytes(),
             )
-            .unwrap_or_else(|error| json!({"ok":false,"error":error}))
+            .unwrap_or_else(Failure::reply)
     }
 
     #[test]
@@ -403,6 +403,7 @@ mod tests {
                 "forum_post",
                 "forum_reply",
                 "forum_thread",
+                "forum_thread_page",
                 "forum_update",
                 "history",
                 "history_page",

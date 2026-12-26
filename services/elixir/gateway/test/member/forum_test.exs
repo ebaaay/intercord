@@ -1040,6 +1040,58 @@ defmodule Intercord.Gateway.Member.ForumTest do
   # Mirrors the worker's vfc1 cursor layout: pinned, archived/visibility flags,
   # big-endian order, channel, sort code and optional tag/thread bindings. The
   # legacy layout omits the flags byte.
+  test "only the thread list takes a query string" do
+    for path <- ["/threads/thread-1", "/threads", "/forums/help", "/forums/help/threads/", "/forums/a.b/threads"],
+        query <- ["limit=10", "x=1"] do
+      assert get(auth(random()), community() <> path <> "?" <> query).status == 400, path
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "a thread names each tag once, in a post and from the worker" do
+    author = "m_" <> random()
+
+    post_with = fn tags ->
+      body = Jason.encode!(%{nonce: "n", title: "A bug", tags: tags, content: "Details"})
+      task = Task.async(fn -> post(auth(random()), community() <> "/forums/help/threads", body) end)
+      {from, %{"op" => "auth"}} = command()
+      respond(from, active(author))
+      task
+    end
+
+    for tags <- [["bug", "bug"], ["bug", "other", "bug"], [""]] do
+      assert Task.await(post_with.(tags)).status == 422, inspect(tags)
+      refute_received {:"$gen_call", _, _}
+    end
+
+    time = "2026-01-02T03:04:05.000Z"
+
+    thread = %{
+      id: "thread-1",
+      channelId: "help",
+      title: "A bug",
+      authorId: author,
+      tags: ["bug", "other"],
+      starterId: "fmsg-2",
+      pinned: false,
+      locked: false,
+      archived: false,
+      visibility: "public",
+      createdAt: time,
+      activityAt: time
+    }
+
+    starter = %{id: "fmsg-2", authorId: author, content: "Details", createdAt: time}
+
+    for {tags, status} <- [{["bug", "other"], 200}, {["bug", "bug"], 503}] do
+      task = Task.async(fn -> get(auth(random()), community() <> "/threads/thread-1") end)
+      {from, %{"op" => "forum_thread"}} = command()
+      respond(from, %{thread: %{thread | tags: tags}, messages: [starter]})
+      assert Task.await(task).status == status
+    end
+  end
+
   defp forum_cursor(channel, thread, options \\ []) do
     tag = Keyword.get(options, :tag, "")
     order = Keyword.get(options, :order, 1)

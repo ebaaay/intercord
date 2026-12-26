@@ -61,7 +61,7 @@ request!(
     example: { "session": "b".repeat(64), "channel": "general", "before": 50 }
 );
 
-fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+pub(super) fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
     let before = i64::deserialize(input)?;
     if before > 0 {
         Ok(Some(before))

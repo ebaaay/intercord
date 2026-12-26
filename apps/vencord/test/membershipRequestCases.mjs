@@ -21,6 +21,8 @@ export const requests = [
     ["forum", "GET", base + "/forums/help/threads"],
     ["forum", "GET", base + "/forums/help/threads?tag=bug&sort=latest&limit=50"],
     ["forum", "GET", base + "/threads/thread-1"],
+    ["forum", "GET", base + "/threads/thread-1?limit=50"],
+    ["forum", "GET", base + "/threads/thread-1?limit=50&cursor=ftc1.AAAAAAAAADI." + "A".repeat(43)],
     ["forum", "POST", base + "/forums/help/threads", { nonce: "n", title: "T", tags: ["bug"], content: "c" }],
     ["forum", "POST", base + "/threads/thread-1/messages", { nonce: "n", content: "c" }],
     ["forum", "PATCH", base + "/threads/thread-1", { nonce: "n", locked: true }],
