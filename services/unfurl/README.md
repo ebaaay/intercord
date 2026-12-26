@@ -54,12 +54,15 @@ The caller must treat everything under `untrusted` and the image as hostile.
 Build with `cargo build --locked --release` in this directory. aws-lc-rs needs a C compiler. Then run as root from the repository root:
 
 ```sh
+groupadd --system --force intercord
 install -D -m 755 services/unfurl/target/release/intercord-unfurl /usr/local/lib/intercord/intercord-unfurl
 install -m 644 deploy/intercord-unfurl.socket deploy/intercord-unfurl@.service /etc/systemd/system/
 install -d /etc/intercord-unfurl
 echo 'nameserver 192.0.2.53' > /etc/intercord-unfurl/resolv.conf
 systemctl daemon-reload
 ```
+
+The socket belongs to the group `intercord`. The first line creates it, or does nothing if it exists. The user that runs the gateway must be in this group, and nobody else has to be. For the user `intercord` from the [host guide](../../deploy/README.md) it is the main group already. If you create that user after this step, add `-g intercord` to its `useradd` command. For any other user, run `usermod -aG intercord <user>` and restart the gateway.
 
 Replace `192.0.2.53` with a public DNS server you trust. It sees the names of linked sites. A local or private server does not work, because the unit blocks those addresses.
 

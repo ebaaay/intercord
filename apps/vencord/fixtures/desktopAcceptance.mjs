@@ -24,14 +24,18 @@ async function loadDesktop(route) {
     const key = randomUUID();
     const directory = new URL("../plugin/", import.meta.url).href;
     const entry = directory + "native.ts?" + key;
+    const lab = new URL("../lab/", import.meta.url).href;
     const config = 'import { takeTestRoute } from ' + JSON.stringify(import.meta.url) +
-        '; export const identityLab = takeTestRoute(' + JSON.stringify(key) + ');';
+        '; import { createLab } from ' + JSON.stringify(lab + "labRoute.ts") +
+        '; export const identityLab = createLab(takeTestRoute(' + JSON.stringify(key) + '));';
     const hooks = registerHooks({
         resolve(specifier, context, next) {
             if (context.parentURL === entry && specifier === "./identityLab") {
                 return next("data:text/javascript," + encodeURIComponent(config), context);
             }
-            return next(context.parentURL?.startsWith(directory) && /^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context);
+            const plugin = context.parentURL?.startsWith(directory) && /^\.\/\w+$/.test(specifier) ||
+                context.parentURL?.startsWith(lab) && specifier.startsWith("../plugin/");
+            return next(plugin ? specifier + ".ts" : specifier, context);
         }
     });
     mounting.set(key, route);
