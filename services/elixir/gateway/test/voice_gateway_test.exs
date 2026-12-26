@@ -1,20 +1,18 @@
 defmodule Intercord.Gateway.VoiceGatewayTest do
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
 
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberProof, MemberStore, Retro, VoiceGrant, VoiceLeases}
+  alias Intercord.Gateway.{LiveFeed, MemberProof, MemberStore, VoiceGrant, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
-  @scope {@origin, Retro.id()}
-  @community "/v1/communities/" <> Retro.id()
 
   # The test process stands in for the storage worker.
-  setup do
+  setup %{community: community} do
     config = %{
       origin: @origin,
-      community: Retro.id(),
+      community: community,
       issuer: "https://id.intercord.test",
       public: :crypto.strong_rand_bytes(32),
       key: :crypto.strong_rand_bytes(32)
@@ -36,6 +34,10 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     }
   end
 
+  defp id, do: Application.fetch_env!(:gateway, :membership).community
+  defp community, do: "/v1/communities/" <> id()
+  defp scope, do: {@origin, id()}
+
   defp request do
     build_conn()
     |> Map.put(:host, "intercord.test")
@@ -47,7 +49,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     Task.async(fn ->
       request()
       |> put_req_header("authorization", "Bearer " <> token)
-      |> dispatch(@endpoint, method, @community <> path, body && Jason.encode!(body))
+      |> dispatch(@endpoint, method, community() <> path, body && Jason.encode!(body))
     end)
   end
 
@@ -115,12 +117,13 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
   end
 
   defp subscribe do
-    {:ok, snapshot, _} = VoiceLeases.subscribe(@scope)
+    {:ok, snapshot, _} = VoiceLeases.subscribe(scope())
     snapshot
   end
 
   defp assert_cancelled(claims, target, reason) do
-    assert_received {:voice_cancel, %{scope: @scope, target: ^target, reason: ^reason, seats: seats}}
+    scope = scope()
+    assert_received {:voice_cancel, %{scope: ^scope, target: ^target, reason: ^reason, seats: seats}}
     assert seats == [%{seat_id: claims["seat_id"], expires_at: claims["expires_at"]}]
   end
 
@@ -135,7 +138,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
            } = claims
 
     assert claims["member"] == context.member
-    assert claims["origin"] == @origin and claims["community"] == Retro.id()
+    assert claims["origin"] == @origin and claims["community"] == id()
 
     # No claim is the bearer, its digest, the lease or a plain hash of one.
     secrets = [context.token, context.session, lease]
@@ -220,7 +223,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
       assert voice(:post, token, path, body) |> Task.await() |> response(403)
     end
 
-    path = @community <> "/voice/grant"
+    path = community() <> "/voice/grant"
     assert post(request(), path, Jason.encode!(%{lease: lease})).status == 401
   end
 
@@ -540,6 +543,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
 
   test "a lease process that does not answer gives 503 and no false success", context do
     {lease, _} = join(context)
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
     :sys.suspend(VoiceLeases)
     [{method, path, body, reply} | _] = authority_changes()
 
@@ -547,9 +551,16 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     {from, _} = command()
     respond(from, reply)
 
-    logout = call(:delete, context.token, "/membership/session", nil)
-    {from, _} = command()
-    respond(from, %{})
+    [leave, logout] =
+      for {token, path} <- [
+            {MemberProof.mint(), "/membership"},
+            {context.token, "/membership/session"}
+          ] do
+        task = call(:delete, token, path, nil)
+        {from, _} = command()
+        respond(from, %{})
+        task
+      end
 
     others =
       for {method, path, body} <- [
@@ -560,8 +571,11 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
           ],
           do: voice(method, context.token, path, body)
 
-    for task <- [kick, logout | others], do: assert(Task.await(task, 15_000).status == 503)
+    for task <- [kick, leave, logout | others], do: assert(Task.await(task, 15_000).status == 503)
     refute_received {:"$gen_call", _, _}
+
+    # The kick and the departure were saved, so clients still reload.
+    for _ <- 1..2, do: assert_receive({:live, %{kind: "update"}})
 
     # The queued revocations still take effect.
     :sys.resume(VoiceLeases)
