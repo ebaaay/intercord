@@ -201,6 +201,25 @@ fn canonical_member_index(index: &mongodb::IndexModel) -> bool {
         && options.clustered().is_none()
 }
 
+// The forum write limits read these entries on every forum write. A partial,
+// sparse, hidden or collated index cannot serve that query, a unique one would
+// refuse writes and a TTL one would delete audit rows.
+fn forum_limit_index(index: &mongodb::IndexModel) -> bool {
+    index.keys
+        == doc! {
+            "_id.origin": 1, "_id.community": 1, "channel": 1, "actor": 1,
+            "event": 1, "createdAt": -1
+        }
+        && index.options.as_ref().is_none_or(|options| {
+            options.partial_filter_expression.is_none()
+                && options.sparse != Some(true)
+                && options.hidden != Some(true)
+                && options.unique != Some(true)
+                && options.collation.is_none()
+                && options.expire_after.is_none()
+        })
+}
+
 struct Deadline {
     expires: i64,
     until: Instant,
@@ -443,6 +462,7 @@ impl Store<'_> {
         }
         self.check_ledger()?;
         self.check_member_identity()?;
+        self.check_forum_limits()?;
         let mut session = self.client.start_session().run()?;
         let row = self
             .read(&mut session, "policies", rows::key(self.scope))?
@@ -496,6 +516,20 @@ impl Store<'_> {
         } else {
             Err(corrupt())
         }
+    }
+
+    fn check_forum_limits(&self) -> MongoResult<()> {
+        for entry in self
+            .db
+            .collection::<Document>("audit")
+            .list_indexes()
+            .run()?
+        {
+            if forum_limit_index(&entry?) {
+                return Ok(());
+            }
+        }
+        Err(corrupt())
     }
 
     // Deliberately independent of the admission transaction. A valid proof

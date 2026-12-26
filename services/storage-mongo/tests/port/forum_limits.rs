@@ -1,5 +1,6 @@
 //! Forum write limits against the real worker and a real replica set.
 use super::*;
+use mongodb::{options::IndexOptions, IndexModel};
 use std::{sync::Barrier, thread, time::Duration};
 
 const QUICK_SLOWMODE: Duration = Duration::from_secs(3);
@@ -89,31 +90,25 @@ fn burst_is_shared_by_posts_and_replies() {
     );
 
     // Four posts and six replies, in two threads, use up one allowance.
-    let mut threads = Vec::new();
-    for i in 0..4 {
-        threads.push(accepted(
-            &mut port,
-            thread_post("writer", "open", &format!("post-{i}")),
-        ));
-    }
+    let post_nonces = [(); 4].map(|()| test_nonce());
+    let reply_nonces = [(); 6].map(|()| test_nonce());
+    let refused_post = test_nonce();
+    let threads = post_nonces
+        .each_ref()
+        .map(|nonce| accepted(&mut port, thread_post("writer", "open", nonce)));
     let first = thread_id(&threads[0]);
     let mut last_reply = Value::Null;
-    for i in 0..6 {
+    for (i, nonce) in reply_nonces.iter().enumerate() {
         last_reply = accepted(
             &mut port,
-            forum_reply(
-                "writer",
-                &thread_id(&threads[i % 2]),
-                &format!("reply-{i}"),
-                "Again",
-            ),
+            forum_reply("writer", &thread_id(&threads[i % 2]), nonce, "Again"),
         );
     }
     let db = fixture.database();
     let before = (counter_next(&db), rows(&db));
-    port.reject(thread_post("writer", "open", "post-over"), "rate_limited");
+    port.reject(thread_post("writer", "open", &refused_post), "rate_limited");
     port.reject(
-        forum_reply("writer", &first, "reply-over", "Again"),
+        forum_reply("writer", &first, &test_nonce(), "Again"),
         "rate_limited",
     );
 
@@ -121,36 +116,47 @@ fn burst_is_shared_by_posts_and_replies() {
     // a conflict. Nothing above or here leaves a row behind.
     replayed(
         &mut port,
-        thread_post("writer", "open", "post-0"),
+        thread_post("writer", "open", &post_nonces[0]),
         &threads[0],
     );
     replayed(
         &mut port,
-        forum_reply("writer", &thread_id(&threads[1]), "reply-5", "Again"),
+        forum_reply("writer", &thread_id(&threads[1]), &reply_nonces[5], "Again"),
         &last_reply,
     );
     port.reject(
-        forum_reply("writer", &thread_id(&threads[1]), "reply-5", "Changed"),
+        forum_reply(
+            "writer",
+            &thread_id(&threads[1]),
+            &reply_nonces[5],
+            "Changed",
+        ),
         "conflict",
     );
     assert_eq!((counter_next(&db), rows(&db)), before);
 
     // Another member and another forum have their own allowance.
-    accepted(&mut port, forum_reply("other", &first, "other-0", "Hello"));
-    accepted(&mut port, thread_post("writer", "open-too", "elsewhere"));
+    accepted(
+        &mut port,
+        forum_reply("other", &first, &test_nonce(), "Hello"),
+    );
+    accepted(&mut port, thread_post("writer", "open-too", &test_nonce()));
 
     // A new worker with a new session does not reset it.
     drop(port);
     let mut port = Port::start(&fixture);
     resume(&mut port, &writer, "writer-again");
     port.reject(
-        thread_post("writer-again", "open", "post-restart"),
+        thread_post("writer-again", "open", &test_nonce()),
         "rate_limited",
     );
 
     // Retries made while limited did not extend the ten seconds.
     thread::sleep(Duration::from_secs(10));
-    accepted(&mut port, thread_post("writer-again", "open", "post-over"));
+    accepted(
+        &mut port,
+        thread_post("writer-again", "open", &refused_post),
+    );
 
     // Retries and moderator updates never use the allowance, and the owner has
     // no exemption from the burst limit.
@@ -159,20 +165,20 @@ fn burst_is_shared_by_posts_and_replies() {
         let pinned = forum_update(
             "owner-again",
             &first,
-            &format!("pin-{i}"),
+            &test_nonce(),
             Some(i % 2 == 0),
             None,
             None,
         );
         assert_eq!(port.send(pinned)["ok"], true);
     }
-    for i in 0..10 {
-        let request = thread_post("owner-again", "open", &format!("owner-{i}"));
+    for _ in 0..10 {
+        let request = thread_post("owner-again", "open", &test_nonce());
         let response = accepted(&mut port, request.clone());
         replayed(&mut port, request, &response);
     }
     port.reject(
-        thread_post("owner-again", "open", "owner-over"),
+        thread_post("owner-again", "open", &test_nonce()),
         "rate_limited",
     );
 }
@@ -215,38 +221,37 @@ fn slowmode_is_per_member_and_channel() {
     );
 
     // Refused for a second write of either kind, then accepted after the wait.
-    let quick = accepted(&mut port, thread_post("writer", "quick", "quick-post"));
-    port.reject(
-        thread_post("writer", "quick", "quick-second"),
-        "rate_limited",
-    );
-    let quick_reply = forum_reply("writer", &thread_id(&quick), "quick-reply", "Later");
+    let second_post = test_nonce();
+    let quick = accepted(&mut port, thread_post("writer", "quick", &test_nonce()));
+    port.reject(thread_post("writer", "quick", &second_post), "rate_limited");
+    let quick_reply = forum_reply("writer", &thread_id(&quick), &test_nonce(), "Later");
     port.reject(quick_reply.clone(), "rate_limited");
     thread::sleep(QUICK_SLOWMODE);
     accepted(&mut port, quick_reply);
-    port.reject(
-        thread_post("writer", "quick", "quick-second"),
-        "rate_limited",
-    );
+    port.reject(thread_post("writer", "quick", &second_post), "rate_limited");
     thread::sleep(QUICK_SLOWMODE);
-    accepted(&mut port, thread_post("writer", "quick", "quick-second"));
+    accepted(&mut port, thread_post("writer", "quick", &second_post));
 
     // The same people are exempt as in a text channel with slowmode.
-    let slow = accepted(&mut port, thread_post("writer", "slow", "slow-post"));
+    let slow_post = test_nonce();
+    let slow = accepted(&mut port, thread_post("writer", "slow", &slow_post));
     let thread = thread_id(&slow);
     for (seed, exempt) in seeds.into_iter().zip([true, false, true, false]) {
         let mut text = post(seed, "First");
-        text["nonce"] = json!("text-first");
+        text["nonce"] = json!(test_nonce());
         accepted(&mut port, text.clone());
-        text["nonce"] = json!("text-second");
-        let second = forum_reply(seed, &thread, "slow-second", "Second");
+        text["nonce"] = json!(test_nonce());
+        let second = forum_reply(seed, &thread, &test_nonce(), "Second");
         if seed != "writer" {
-            accepted(&mut port, forum_reply(seed, &thread, "slow-first", "First"));
+            accepted(
+                &mut port,
+                forum_reply(seed, &thread, &test_nonce(), "First"),
+            );
         }
         if exempt {
             accepted(&mut port, text);
             accepted(&mut port, second);
-            accepted(&mut port, thread_post(seed, "slow", "slow-third"));
+            accepted(&mut port, thread_post(seed, "slow", &test_nonce()));
         } else {
             port.reject(text, "rate_limited");
             port.reject(second, "rate_limited");
@@ -254,13 +259,10 @@ fn slowmode_is_per_member_and_channel() {
     }
 
     // Another forum with slowmode is separate, and retries are free.
-    accepted(
-        &mut port,
-        thread_post("writer", "slow-too", "slow-too-post"),
-    );
+    accepted(&mut port, thread_post("writer", "slow-too", &test_nonce()));
     let db = fixture.database();
     let before = (counter_next(&db), rows(&db));
-    replayed(&mut port, thread_post("writer", "slow", "slow-post"), &slow);
+    replayed(&mut port, thread_post("writer", "slow", &slow_post), &slow);
     assert_eq!((counter_next(&db), rows(&db)), before);
 
     // A crash of both processes, a new session and a rejoin all keep it.
@@ -272,7 +274,7 @@ fn slowmode_is_per_member_and_channel() {
     let mut port = Port::start(&fixture);
     resume(&mut port, &ids[1], "restarted");
     port.reject(
-        thread_post("restarted", "slow", "after-restart"),
+        thread_post("restarted", "slow", &test_nonce()),
         "rate_limited",
     );
     assert_eq!(
@@ -284,12 +286,12 @@ fn slowmode_is_per_member_and_channel() {
         3
     );
     port.reject(
-        forum_reply("rejoined", &thread, "after-rejoin", "Again"),
+        forum_reply("rejoined", &thread, &test_nonce(), "Again"),
         "rate_limited",
     );
     replayed(
         &mut port,
-        thread_post("rejoined", "slow", "slow-post"),
+        thread_post("rejoined", "slow", &slow_post),
         &slow,
     );
 
@@ -358,11 +360,11 @@ fn concurrent_writes_cannot_both_pass() {
     );
     let thread = thread_id(&accepted(
         &mut ports[0],
-        thread_post("owner", "slow", "slow-thread"),
+        thread_post("owner", "slow", &test_nonce()),
     ));
     let open = thread_id(&accepted(
         &mut ports[0],
-        thread_post("owner", "open", "open-thread"),
+        thread_post("owner", "open", &test_nonce()),
     ));
 
     // Several members, because one pair can happen to run one after the other.
@@ -375,8 +377,8 @@ fn concurrent_writes_cannot_both_pass() {
         race(
             &mut ports,
             [
-                thread_post(&seeds[0], "slow", "race-post"),
-                forum_reply(&seeds[1], &thread, "race-reply", "Me too"),
+                thread_post(&seeds[0], "slow", &test_nonce()),
+                forum_reply(&seeds[1], &thread, &test_nonce(), "Me too"),
             ],
         );
 
@@ -384,15 +386,76 @@ fn concurrent_writes_cannot_both_pass() {
         for i in 0..9 {
             accepted(
                 &mut ports[i % 2],
-                forum_reply(&seeds[i % 2], &open, &format!("fill-{i}"), "Fill"),
+                forum_reply(&seeds[i % 2], &open, &test_nonce(), "Fill"),
             );
         }
         race(
             &mut ports,
             [
-                forum_reply(&seeds[0], &open, "last-0", "Last"),
-                forum_reply(&seeds[1], &open, "last-1", "Last"),
+                forum_reply(&seeds[0], &open, &test_nonce(), "Last"),
+                forum_reply(&seeds[1], &open, &test_nonce(), "Last"),
             ],
         );
     }
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn readiness_requires_the_audit_index() {
+    let fixture = Fixture::create();
+    let keys = doc! {
+        "_id.origin":1,"_id.community":1,"channel":1,"actor":1,"event":1,"createdAt":-1
+    };
+    let audit = fixture.database().collection::<Document>("audit");
+    let create = |options: IndexOptions| {
+        audit
+            .create_index(
+                IndexModel::builder()
+                    .keys(keys.clone())
+                    .options(options)
+                    .build(),
+            )
+            .run()
+            .checked()
+            .index_name
+    };
+    let default = "_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1";
+    check(&fixture, true);
+    let mut port = Port::start(&fixture);
+
+    // Neither `--check`, a running worker's ping nor a new worker accepts a
+    // database without the index.
+    audit.drop_index(default).run().checked();
+    check(&fixture, false);
+    port.reject(json!({"op":"ping"}), "unavailable");
+    let mut started = command(&fixture)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(!started.wait().unwrap().success());
+
+    // The right keys do not help if the index cannot serve every forum write.
+    for options in [
+        IndexOptions::builder()
+            .partial_filter_expression(doc! {"channel":"help"})
+            .build(),
+        IndexOptions::builder().sparse(true).build(),
+        IndexOptions::builder().hidden(true).build(),
+        IndexOptions::builder().unique(true).build(),
+    ] {
+        let name = create(options);
+        check(&fixture, false);
+        audit.drop_index(name).run().checked();
+    }
+
+    // The documented command, under any name, restores readiness.
+    create(
+        IndexOptions::builder()
+            .name("forum_limits".to_owned())
+            .build(),
+    );
+    check(&fixture, true);
+    assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
 }
