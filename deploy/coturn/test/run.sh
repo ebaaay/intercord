@@ -249,9 +249,13 @@ one_rule() { # PREFIX
     ip netns exec intercord-sfu node -e "$sends_udp" "$1-port" 10.213.77.1 10.213.77.2
     sleep 0.3
 }
+# TCP segments that reached the SFU. Its answers are dropped as well, so a
+# connection that fails does not show which rule stopped it.
+segments() { ip netns exec intercord-sfu awk '/^Tcp: [0-9]/ { print $11 }' /proc/net/snmp; }
 arrived() { grep -q "\"$1\"" "$work/$2.log"; }
+before=$(segments)
 one_rule guarded
-if arrived guarded-tcp sfu; then fail "the relay's user opened a TCP connection to the SFU"; fi
+if arrived guarded-tcp sfu || [[ $(segments) != "$before" ]]; then fail "the relay's user reached the SFU over TCP"; fi
 if arrived guarded-source sfu; then fail 'the SFU received a packet from another address of this host'; fi
 if arrived guarded-port host; then fail 'the SFU reached a port of this host outside the relay range'; fi
 
