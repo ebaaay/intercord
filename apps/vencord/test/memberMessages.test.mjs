@@ -259,7 +259,9 @@ function conversation(t, { live = true } = {}) {
         async history(...args) {
             calls.push(["history", args[5], args[6]]);
             if (channel.fail) throw new Error("offline");
-            return read(args[5], args[6]);
+            const answer = read(args[5], args[6]);
+            if (args[5] !== undefined) await channel.slow?.();
+            return answer;
         },
         async edit(...args) {
             calls.push(["edit", args[4], args[5], args[8]]);
@@ -419,4 +421,55 @@ test("the same action after a lost answer keeps its nonce, and a new one gets it
     assert.equal(new Set([again, second, third]).size, 3);
     assert.equal(new Set(nonces("remove")).size, 1);
     assert.equal(chat.ids(await chat.settle()).includes(target.id), false);
+});
+
+async function loadOlder(chat, view) {
+    view.loadOlder(() => {});
+    do view = await chat.settle(); while (view.older === "loading");
+    return view;
+}
+
+test("older messages load in a busy channel, and never bring back what was deleted meanwhile", async t => {
+    const chat = conversation(t);
+    let view = await chat.settle();
+    // While the older page is on its way, others post and the newest page is read.
+    let during = [() => {}];
+    chat.channel.slow = async () => {
+        const next = during.shift();
+        if (!next) return;
+        next();
+        chat.notify("refresh");
+        await chat.settle();
+    };
+    const older = () => chat.calls.filter(call => call[1] !== undefined).length;
+    view = await loadOlder(chat, view);
+    assert.equal(view.older, "idle");
+    assert.equal(view.messages.length, 100);
+    assert.equal(older(), 1);
+
+    // Message 10 is deleted after the page was read, so the page is read again.
+    during = [() => chat.change(10)];
+    view = await loadOlder(chat, view);
+    assert.equal(view.older, "end");
+    assert.equal(older(), 3);
+    assert.equal(view.messages.length, 119);
+    assert.equal(chat.ids(view).includes("msg-10"), false);
+});
+
+test("older messages stop trying in a channel that changes all the time, and can be asked for again", async t => {
+    const chat = conversation(t);
+    let view = await chat.settle(), next = 1;
+    chat.channel.slow = async () => {
+        if (next > 8) return;
+        chat.change(next++);
+        chat.notify("refresh");
+        await chat.settle();
+    };
+    view = await loadOlder(chat, view);
+    assert.equal(view.older, "failed");
+    assert.equal(view.messages.length, 50);
+    next = 9;
+    view = await loadOlder(chat, view);
+    assert.equal(view.older, "idle");
+    assert.equal(view.messages.length, 100);
 });

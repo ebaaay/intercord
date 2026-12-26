@@ -165,16 +165,31 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 setOlder("failed");
             };
             try {
-                const result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
+                let result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
                 if (stopped || !viewOpen.current) return;
                 if (result === "revoked") return revoke();
+                let accepted = accept();
+                // In a busy channel, newer reads finish all the time. This page is
+                // still good unless a message was edited or deleted after it was
+                // read, or the loaded range has started again.
+                for (let tries = 0; !accepted && tries < 3 && pageCursor.current === cursor; tries++) {
+                    if (Array.isArray(result) || !result.changes) break;
+                    if (result.changes.latest >= (lastChange.current ?? 0)) {
+                        // The next read brings any later change to these rows.
+                        accepted = true;
+                        break;
+                    }
+                    result = await Native.history(address, origin, id, channel.id, session?.visit, cursor);
+                    if (stopped || !viewOpen.current) return;
+                    if (result === "revoked") return revoke();
+                }
                 const page = Array.isArray(result) ? result : result.messages;
                 if (session && Array.isArray(result) && page.some(m => !people.current.some(person => person.id === m.authorId))) {
                     refreshDirectory.current();
                     failOlder();
                     return;
                 }
-                if (!accept()) {
+                if (!accepted) {
                     failOlder();
                     return;
                 }
