@@ -346,3 +346,20 @@ test("an old host's cut-off thread says so", async () => {
     assert.match(view.ui.text(), /can only show the first 200 messages/);
     assert.equal(view.ui.button("Load older replies"), undefined);
 });
+
+test("the button for older rows acts only when there is something to do, and says what happened", () => {
+    const ui = createRuntime();
+    const { LoadOlder } = ui.load("LoadOlder.tsx", "LoadOlder");
+    for (const [state, acts, label, status] of [
+        ["idle", true, "Load older messages", ""], ["loading", false, "Load older messages", "Loading…"],
+        ["failed", true, "Retry loading older messages", "Couldn’t load older messages."], ["end", false, "Load older messages", "Beginning of channel"],
+        ["restarted", true, "Load older messages", "This list started again from the newest messages."]
+    ]) {
+        let loads = 0;
+        ui.render(LoadOlder, { state, rows: "messages", list: "channel", load: () => loads++ });
+        const button = ui.button(label);
+        button.props.onClick();
+        assert.deepEqual([loads, button.props["aria-disabled"]], [Number(acts), !acts], state);
+        assert.equal(ui.text(ui.all(({ props }) => props.role === "status")[0]), status);
+    }
+});
