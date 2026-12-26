@@ -100,6 +100,7 @@ fn creates_what_the_worker_needs() {
     }
     refused(fixture.init(COMMUNITY, "Retro\u{202e}"), "--name needs");
     refused(fixture.init("not valid", "A"), "INTERCORD_COMMUNITY_ID");
+    refused(fixture.init("retro", "A"), "INTERCORD_COMMUNITY_ID");
     for (setting, value) in [
         ("INTERCORD_ORIGIN", "http://intercord.test"),
         ("INTERCORD_MONGO_URI_FILE", "uri"),
