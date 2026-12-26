@@ -1,0 +1,114 @@
+/* global document, window -- evaluated in the page */
+import {readFile} from "node:fs/promises";
+import {join} from "node:path";
+import "./config.mjs";
+import {account, answerApi, channel, guild, isGateway, serveGateway} from "./discord.mjs";
+import {appDocument, classify} from "./network.mjs";
+
+export const names = ["Retro Games", "Second Host"];
+const starts = {channel: `/channels/${guild.id}/${channel.id}`, friends: "/channels/@me", login: "/login"};
+
+// Each launch gets a new temporary profile. No name resolves inside it, except one operator's to loopback.
+export async function launch(operator) {
+  // Playwright reads the browser directory when it loads, after config.mjs has set it.
+  const {chromium} = await import("playwright-core");
+  const loopback = operator ? `MAP ${operator.host}:443 127.0.0.1:${operator.port}, ` : "";
+  return chromium.launch({headless: true, args: [`--host-resolver-rules=${loopback}MAP * ~NOTFOUND`]});
+}
+
+// holdModule keeps back every script containing that text until session.release(), like a slow network.
+// bridge selects the desktop transport. webPort selects Vencord Web's transport to operators[0].
+export async function openDiscord({assets, build, start = "channel", operators = [], bridge, webPort, holdModule}) {
+  const web = webPort !== undefined;
+  const browser = await launch(web ? {host: operators[0].host, port: webPort} : undefined);
+  const context = await browser.newContext({
+    bypassCSP: true, serviceWorkers: "block", ignoreHTTPSErrors: web, viewport: {width: 1400, height: 900}, locale: "en-US", reducedMotion: "reduce"
+  });
+  const session = {browser, context, violations: [], answered: [], frames: [], log: [], held: [], page: undefined};
+  const released = new Promise(resolve => { session.release = resolve; });
+  const violation = text => session.violations.push(text);
+
+  await context.route("**/*", async route => {
+    const request = route.request();
+    const address = request.url();
+    const kind = web && new URL(address).host === operators[0].host ? "operator" : classify(request.method(), address, request.resourceType());
+    try {
+      if (kind === "operator" || kind === "page") return await route.continue();
+      if (kind === "local") {
+        session.answered.push({method: request.method(), url: address, headers: request.headers(), body: request.postData() ?? ""});
+        return await route.fulfill(answerApi(request.method(), new URL(address).pathname));
+      }
+      if (kind === "document" || kind === "asset") {
+        const {contentType, ...reply} = await assets.get(kind === "document" ? appDocument : address);
+        if (holdModule && kind === "asset" && reply.body.includes(holdModule)) {
+          session.held.push(address);
+          await released;
+        }
+        return await route.fulfill({...reply, contentType});
+      }
+      violation(`${request.method()} ${address.slice(0, 200)} (${request.resourceType()})`);
+      return await route.abort("blockedbyclient");
+    } catch (error) {
+      // Pages cancel requests when they close. A failed download is a harness error, not a pass.
+      if (/^(Could not fetch|Discord answered|Refused)/.test(error.message)) violation(error.message);
+      await route.abort().catch(() => {});
+    }
+  });
+  await context.routeWebSocket(/.*/, socket => {
+    if (isGateway(socket.url())) return serveGateway(socket, session.frames, violation);
+    // The login page offers a QR code over this socket. It is never connected or answered.
+    if (start === "login" && new URL(socket.url()).hostname === "remote-auth-gateway.discord.gg") return;
+    violation("WebSocket " + socket.url().slice(0, 200));
+    socket.close();
+  });
+
+  // Bait for the leak checks. Neither value has ever been valid.
+  const cookie = {name: "harness", value: account.cookie, path: "/", secure: true, sameSite: "None"};
+  await context.addCookies(["discord.com", ...operators.map(operator => operator.host)].map(domain => ({...cookie, domain})));
+  // The operator listens on loopback, which Chromium otherwise keeps from public pages.
+  if (web) await context.grantPermissions(["local-network-access"], {origin: "https://discord.com"});
+  if (bridge) await context.exposeFunction("__harnessCall", (name, args) => bridge.call(name, args));
+  await context.addInitScript(({token, pins, methods, webHost}) => {
+    if (window.top !== window || window.location.protocol !== "https:") return;
+    if (token) window.localStorage.setItem("token", JSON.stringify(token));
+    window.localStorage.setItem("VencordSettings", JSON.stringify({plugins: {Intercord: {enabled: true, pins}, NoTrack: {enabled: true}, ConsoleShortcuts: {enabled: true}}}));
+    if (webHost) window.__intercordWebHost = webHost;
+    if (!methods) return;
+    const helpers = Object.fromEntries(methods.map(name => [name, async (...args) => {
+      const {error, value} = await window.__harnessCall(name, args);
+      if (error !== undefined) throw new Error(error);
+      return value;
+    }]));
+    // Vencord Web assigns this object with no helpers. The desktop preload script would add them.
+    Object.defineProperty(window, "VencordNative", {
+      configurable: true,
+      set(value) {
+        value.pluginHelpers.Intercord = helpers;
+        Object.defineProperty(window, "VencordNative", {value, configurable: true, writable: true});
+      }
+    });
+  }, {
+    token: start === "login" ? undefined : account.token, methods: bridge?.names, webHost: web ? operators[0].host : undefined,
+    pins: operators.map(({address}, index) => ({name: names[index], address, after: index}))
+  });
+  const [code, css] = await Promise.all(["browser.js", "browser.css"].map(name => readFile(join(build, name), "utf8")));
+  await context.addInitScript({content: `if (window.top === window && location.protocol === "https:") {${code}\n;window.Vencord = Vencord;}`});
+  await context.addInitScript(text => window.addEventListener("DOMContentLoaded", () => {
+    const style = document.createElement("style");
+    style.textContent = text;
+    document.head.append(style);
+  }), css);
+
+  const page = session.page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  page.on("console", message => session.log.push(message.type() + ": " + message.text().replaceAll("%c", "").slice(0, 1000)));
+  page.on("pageerror", error => session.log.push("pageerror: " + (error.stack ?? error.message).slice(0, 1000)));
+  page.on("crash", () => violation("The page crashed"));
+  try {
+    await page.goto("https://discord.com" + starts[start], {waitUntil: "domcontentloaded", timeout: 60_000});
+  } catch (error) {
+    await browser.close();
+    throw new Error([error.message, ...session.violations].join("\n"), {cause: error});
+  }
+  return session;
+}
