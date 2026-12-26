@@ -438,12 +438,8 @@ fn invites_are_limited_per_member_and_over_time() {
         );
     }
     age(600_001);
-    // A place is free when the first invite expires, after an hour.
-    let (wait, slowmode) = port.limited(create("owner", "x", 1, "too-many"));
-    assert!(
-        (3_500_000..=3_600_000).contains(&wait) && !slowmode,
-        "{wait}"
-    );
+    // Waiting does not help here, so the answer names no time.
+    port.reject(create("owner", "x", 1, "too-many"), "too_many");
     // An exact retry is not a new invite.
     assert_eq!(port.send(create("owner", "c0", 1, "r0"))["retry"], true);
     let live = port.send(list("owner"));
