@@ -7,7 +7,7 @@ import { createLoader } from "./pluginLoader.mjs";
 
 const frames = [];
 const load = createLoader({ host: {}, globals: { setTimeout, requestAnimationFrame: run => frames.push(run) } });
-const { createAnnouncer } = load("announce.ts");
+const { createAnnouncer, spoken } = load("announce.ts");
 const { createRowMemory, limitTabStops } = load("rowFocus.ts");
 const post = (id, authorId = "ada", content = "Text " + id) => ({ id, authorId, content, createdAt: "2026-01-01T10:00:00.000Z" });
 
@@ -107,7 +107,7 @@ test("channels join their own list and say their type, unread state and selectio
         }) });
     });
     ui.render(GuildChannels, {
-        ids: {}, read: { muted: new Set(["quiet"]), unread: new Set(["news", "quiet"]), pinned: new Set() }, selected: "general", select: assert.fail,
+        ids: { category: key => key }, read: { muted: new Set(["quiet"]), unread: new Set(["news", "quiet"]), pinned: new Set() }, selected: "general", select: assert.fail,
         channels: [["general", "text"], ["news", "announcement"], ["quiet", "forum"]].map(([id, type]) => ({ id, type, name: id, category: "All" }))
     });
     assert.deepEqual(ui.all(({ type }) => type === "row").map(({ props }) => [props["aria-label"], props["aria-current"]]), [
@@ -151,7 +151,7 @@ test("history, edits, deletions and the reader's own posts stay silent", () => {
     update(post("8"), post("9")); // The view reset to another page.
     assert.deepEqual(said, []);
     update(post("8"), post("9"), { ...post("10", "gone", ""), attachments: [{}, {}] });
-    update(post("8"), post("9"), post("10"), post("11", "ada", "x".repeat(300)));
+    update(post("8"), post("9"), post("10", "gone", ""), post("11", "ada", "x".repeat(300)));
     assert.deepEqual(said, ["Unknown member: 2 attachments"]);
     announcer.stop();
     pass();
@@ -299,7 +299,7 @@ test("Discord's rail arrows include a community", () => {
     const joined = [];
     const { Icon } = ui.load("index.tsx", "Icon", {
         __esModule: true, definePluginSettings: () => ({}), default: value => value, OptionType: {}, Tooltip: ({ children }) => children[0]({}),
-        useListItem(id) { return { role: "treeitem", tabIndex: -1, "data-list-item-id": "guildsnav___" + id, onFocus: () => joined.push(id) }; }
+        useRailItem(id) { return { role: "treeitem", tabIndex: -1, "data-list-item-id": "guildsnav___" + id, onFocus: () => joined.push(id) }; }
     });
     ui.render(Icon, { pin: { name: "Retro", address: "host.test/retro" }, active: true, open: assert.fail });
     const { props } = ui.all(({ type }) => type === "button")[0];
@@ -310,6 +310,39 @@ test("Discord's rail arrows include a community", () => {
     assert.equal(props["aria-pressed"], true);
     props.onFocus();
     assert.deepEqual(joined, ["intercord-host.test/retro"]);
+});
+
+test("an announcement is built when it is spoken and hides what the row hides", () => {
+    const { said, update, pass } = announcements();
+    const all = [post("1"), post("2")];
+    update(all[0]);
+    update(...all);
+    update(...all, post("3"), post("4"));
+    update(...all, post("4", "ada", "Edited")); // One was deleted while waiting, the other edited.
+    pass();
+    assert.deepEqual(said, ["Ada: Text 2", "Ada: Edited"]);
+    update(...all, post("5")); // The spoken message is gone, so its text leaves the page too.
+    assert.equal(said.at(-1), "");
+    update(...all);
+    pass();
+    update(...all, post("6"));
+    assert.equal(said.at(-1), "Ada: Text 6");
+    for (const [content, text] of [
+        ["The killer is ||the butler||", "The killer is spoiler"], ["||**a**\nb|| and ||c||", "spoiler and spoiler"],
+        ["<@123> <@!1> <@&2> <#3> <a:pog:4>", "mention mention mention mention pog"], ["**bold** _it_ ~~no~~ `x`", "bold it no x"],
+        ["## Title\n> quote", "Title\nquote"], ["[site](https://a.test/b) https://c.test/d", "site link"],
+        ["snake_case_name 2 * 3 * 4", "snake_case_name 2 * 3 * 4"], ["```js\ncode```", "code"], ["x".repeat(300), "x".repeat(200) + "…"]
+    ]) assert.equal(spoken({ content }), text);
+});
+
+test("a channel the member lost is not read out", () => {
+    const { said, announcer, pass, update } = announcements();
+    update(post("1"));
+    update(post("1"), post("2"));
+    update(post("1"), post("2"), post("3"));
+    announcer.update(undefined, "me", () => "Ada");
+    pass();
+    assert.deepEqual(said, ["Ada: Text 2", ""]);
 });
 
 test("a list that loads late gets its keys when it appears", () => {

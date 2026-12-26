@@ -227,7 +227,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     }
     const list = load("MemberList.tsx", {
         "./MemberRoles": load("MemberRoles.tsx"),
-        "./listNavigator": { useListItem: () => ({}), useRowNavigator: () => ({}) }
+        "./listNavigator": { useListItem: () => ({}), useRowNavigator: () => ({}), useKeptFocus: () => {} }
     });
     let view;
     list.bindMemberList(function () { view = this; });
