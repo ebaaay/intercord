@@ -36,14 +36,14 @@ test("voice signaling matches every shared vector", () => {
         assert.equal(message !== undefined, ok, name);
         // Only the text form can hold -0. The decoders return 0.
         if (ok) assert.deepEqual(message, JSON.parse(text, (_, value) => value === 0 ? 0 : value), name);
-        results.push(`${name}\t${message !== undefined}\t${sha256(text)}`);
+        results.push(`${name}\t${from}\t${seq}\t${message !== undefined}\t${sha256(text)}`);
     }
     for (const { name, from, accepted, frames } of vectors.streams) {
         const texts = frames.map(expand);
         const refused = texts.findIndex((text, index) => !decode(text, from, index + 1));
         const count = refused === -1 ? texts.length : refused;
         assert.equal(count, accepted, name);
-        results.push(`${name}\t${count}\t${sha256(texts.join("\n"))}`);
+        results.push(`${name}\t${from}\t${count}\t${sha256(texts.join("\n"))}`);
     }
     // A vector that was skipped, removed or read differently changes this hash. The gateway suite checks the same one.
     assert.equal(sha256(results.join("\n")), vectors.digest);
