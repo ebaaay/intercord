@@ -1,35 +1,20 @@
 //! The worker process against a real MongoDB server, one file per feature.
-//! `port/tests.txt` lists every test for the integration workflow.
+//! The integration workflow asks the compiled tests for their names.
 #![cfg(target_os = "linux")]
-#[path = "port/attachments.rs"]
 mod attachments;
-#[path = "port/catalog.rs"]
 mod catalog;
-#[path = "port/desktop.rs"]
 mod desktop;
-#[path = "port/fixture.rs"]
 mod fixture;
-#[path = "port/forum.rs"]
 mod forum;
-#[path = "port/forum_limits.rs"]
 mod forum_limits;
-#[path = "port/forum_listing.rs"]
 mod forum_listing;
-#[path = "port/messages.rs"]
 mod messages;
-#[path = "port/moderation.rs"]
 mod moderation;
-#[path = "port/roles.rs"]
 mod roles;
-#[path = "port/schema.rs"]
 mod schema;
-#[path = "port/sessions.rs"]
 mod sessions;
-#[path = "port/support.rs"]
 mod support;
-#[path = "port/two_communities.rs"]
 mod two_communities;
-#[path = "port/voice.rs"]
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
