@@ -56,7 +56,12 @@ export function createLoader({ host, globals, modules = {} }) {
         // api.ts is the native bridge. A test supplies what it allows and nothing else.
         if (!/^\.\/\w+$/.test(specifier) || specifier === "./api") return host;
         return new Proxy({}, {
-            get: (_, key) => key in host ? host[key] : real(specifier.slice(2))[key]
+            get(_, key) {
+                if (key in host) return host[key];
+                const exports = real(specifier.slice(2));
+                if (!(key in exports)) throw new Error(specifier + " has no export " + String(key));
+                return exports[key];
+            }
         });
     }
     return (file, names = "") => evaluate(file, names, {});
