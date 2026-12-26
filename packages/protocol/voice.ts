@@ -9,7 +9,7 @@ export interface VoiceChatCapability {
 // has the same limits, and voice-signal-vectors.json tests both decoders.
 // Limits count UTF-8 bytes.
 
-/** Receive slots in every offer. One more person than this can publish in a room. */
+/** Receive slots in every offer, and the most people who can publish in a room. */
 export const MAX_VOICE_SLOTS = 16;
 export const MAX_VOICE_PARTICIPANTS = 64;
 /** The session part, then one audio section to send and one for each slot. */
@@ -21,7 +21,6 @@ export const MAX_VOICE_CANDIDATE_BYTES = 4_096;
 const MAX_SDP_MID_BYTES = 256;
 const MAX_TURN_URLS = 4;
 const MAX_LEASE_MS = 60_000;
-const MAX_TURN_MS = 600_000;
 /** The deepest valid message holds a list inside an object inside the message. */
 const MAX_DEPTH = 3;
 
@@ -55,7 +54,7 @@ export interface VoiceParticipant {
 type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
 
 export type ClientVoiceSignal =
-    | Signal<"join", { channel_id: string; seat: VoiceSeat; }>
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; }>
     | Signal<"offer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"mute", { muted: boolean; }>
@@ -125,16 +124,16 @@ function validTurnUrl(value: unknown): boolean {
         parts[2].split(".").every(label => hostLabelPattern.test(label));
 }
 
-function validTurn(value: unknown): boolean {
+function validTurn(value: unknown, leaseMs: number): boolean {
     return exact(value, ["urls", "username", "credential", "expires_in_ms"]) &&
         uniqueList(value.urls, 1, MAX_TURN_URLS, validTurnUrl) &&
         matches(value.username, turnUsernamePattern) && matches(value.credential, turnCredentialPattern) &&
-        integer(value.expires_in_ms, 1, MAX_TURN_MS);
+        integer(value.expires_in_ms, 1, leaseMs);
 }
 
 function validParticipant(value: unknown): boolean {
     return exact(value, ["member", "muted", "deafened", "slot"]) && validMember(value.member) &&
-        typeof value.muted === "boolean" && typeof value.deafened === "boolean" && (value.muted || !value.deafened) &&
+        typeof value.muted === "boolean" && typeof value.deafened === "boolean" &&
         (value.slot === null || integer(value.slot, 0, MAX_VOICE_SLOTS - 1));
 }
 
@@ -149,7 +148,8 @@ function validParticipants(set: unknown, left: unknown): boolean {
 
 function validCandidate(value: Record<string, unknown>): boolean {
     const optional = ["sdp_mid", "sdp_mline_index"].filter(key => Object.prototype.hasOwnProperty.call(value, key));
-    return exact(value, ["version", "seq", "type", "candidate", ...optional]) &&
+    // A browser cannot add a candidate that names no section.
+    return optional.length > 0 && exact(value, ["version", "seq", "type", "candidate", ...optional]) &&
         boundedText(value.candidate, MAX_VOICE_CANDIDATE_BYTES) && !value.candidate.includes("://") &&
         (!optional.includes("sdp_mid") || boundedText(value.sdp_mid, MAX_SDP_MID_BYTES)) &&
         (!optional.includes("sdp_mline_index") || integer(value.sdp_mline_index, 0, MAX_VOICE_SLOTS));
@@ -160,8 +160,9 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
         case "client join":
-            return fields("channel_id", "seat") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
-                (value.seat === "listen" || value.seat === "publish");
+            return fields("channel_id", "seat", "muted", "deafened") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+                (value.seat === "listen" || value.seat === "publish") &&
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean";
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
@@ -176,11 +177,11 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         case "client leave":
             return fields();
         case "gateway ready":
-            return fields("expires_in_ms", "turn") && integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn);
+            return fields("expires_in_ms", "turn") && integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
         case "gateway participants":
             return fields("set", "left") && validParticipants(value.set, value.left);
         case "gateway speaking":
-            return fields("members") && uniqueList(value.members, 0, MAX_VOICE_SLOTS + 1, validMember);
+            return fields("members") && uniqueList(value.members, 0, MAX_VOICE_SLOTS, validMember);
         case "gateway closed":
             return fields("reason") && closedReasons.some(reason => reason === value.reason);
         default:
