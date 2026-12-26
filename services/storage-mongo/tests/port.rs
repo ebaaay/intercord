@@ -4169,3 +4169,58 @@ fn denied_operations_do_not_report_an_invalid_session() {
     other.reject(consent("deny-other"), "unauthorized");
     port.reject(consent("deny-unknown"), "unauthorized");
 }
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn voice_channels_are_listed_without_message_history() {
+    let fixture = Fixture::create();
+    let owner = format!("m_{}", "a".repeat(43));
+    let member = format!("m_{}", "b".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert_eq!(
+        port.send(proof(&owner, "voice-owner", Some(0)))["revision"],
+        1
+    );
+    assert_eq!(
+        port.send(proof(&member, "voice-member", Some(0)))["revision"],
+        1
+    );
+    let (view, history, connect) = (1_u64 << 10, 1_u64 << 16, 1_u64 << 20);
+    assert_eq!(
+        port.send(json!({
+            "op":"replace_roles","session":hash("voice-owner"),"revision":0,
+            "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,
+                "permissions":(68_608 | connect).to_string()}],
+            "assignments":[],"channels":[{"id":"general","overwrites":[]}]
+        })),
+        json!({"ok":true,"revision":1})
+    );
+    let channel = |id: &str, kind: &str, parent: Option<&str>, position: u16, deny: u64| {
+        json!({"id":id,"name":id,"type":kind,"parentId":parent,"position":position,
+            "topic":null,"slowmode":0,"permissionsMode":"custom",
+            "overwrites":[{"type":"role","id":"everyone","generation":null,
+                "allow":"0","deny":deny.to_string()}]})
+    };
+    let channels = json!([
+        channel("general", "text", None, 0, 0),
+        channel("lounge", "category", None, 1, 0),
+        channel("voice", "voice", Some("lounge"), 2, history),
+        channel("muted", "voice", Some("lounge"), 3, history | connect),
+        channel("private", "category", None, 4, 0),
+        channel("hidden", "voice", Some("private"), 5, view),
+        channel("unread", "text", Some("private"), 6, history)
+    ]);
+    assert_eq!(
+        port.send(replace_channels("voice-owner", 1, channels)),
+        json!({"ok":true,"revision":2})
+    );
+    let directory = port.send(json!({"op":"channels","session":hash("voice-member")}));
+    let channels = directory["channels"].as_array().unwrap();
+    let ids = channels
+        .iter()
+        .map(|channel| channel["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["general", "lounge", "voice", "muted"]);
+    assert_eq!(channels[2]["canConnect"], true);
+    assert_eq!(channels[3]["canConnect"], false);
+}

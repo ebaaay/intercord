@@ -111,6 +111,7 @@ for test_name in \
     attachments_require_current_channel_access_and_replay_nonces \
     attachment_limits_apply_to_new_writes_after_restart \
     denied_operations_do_not_report_an_invalid_session \
+    voice_channels_are_listed_without_message_history \
     forum_private_threads_are_author_and_moderator_only; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \

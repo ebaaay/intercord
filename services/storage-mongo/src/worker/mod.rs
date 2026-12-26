@@ -95,6 +95,22 @@ fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> boo
     })
 }
 
+/// Whether the directory lists a channel. Voice has no history to read, so
+/// seeing the channel is enough.
+fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    if channel.kind != "voice" {
+        return visible_id(config, grant, owner, &channel.id);
+    }
+    roles::voice_permissions(
+        config,
+        Some((&grant.member, grant.revision)),
+        Some(owner),
+        &channel.id,
+        roles::VoiceSeat::Listen,
+    )
+    .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
+}
+
 fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
@@ -742,14 +758,12 @@ impl Worker<'_> {
         let visible = config
             .channels
             .iter()
-            .filter(|channel| {
-                channel.kind == "category" || visible_id(&config, grant, owner, &channel.id)
-            })
+            .filter(|channel| channel.kind == "category" || listed(&config, grant, owner, channel))
             .filter(|channel| {
                 channel.kind != "category"
                     || config.channels.iter().any(|child| {
                         child.parent_id.as_deref() == Some(channel.id.as_str())
-                            && visible_id(&config, grant, owner, &child.id)
+                            && listed(&config, grant, owner, child)
                     })
             })
             .collect::<Vec<_>>();
