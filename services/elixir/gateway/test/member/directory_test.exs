@@ -361,7 +361,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
              "id" => id(),
              "name" => "Retro Games",
              "branding" => %{"version" => 1},
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true},
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
            }
   end
 
@@ -386,7 +387,8 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
                "description" => "Stored description",
                "icon" => "https://intercord.test/icon.png"
              },
-             "membership" => %{"version" => 1, "direct" => true}
+             "membership" => %{"version" => 1, "direct" => true},
+             "signIn" => %{"version" => 1, "issuer" => "https://id.intercord.test"}
            }
   end
 
@@ -627,5 +629,116 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     for _ <- 1..6, do: check.(busy)
     assert_receive {:closed, 1013}, 1_000
     refute_received {:pushed, _}
+  end
+
+  defp open_socket(query) do
+    auth(random())
+    |> put_req_header("connection", "upgrade")
+    |> put_req_header("upgrade", "websocket")
+    |> put_req_header("sec-websocket-version", "13")
+    |> put_req_header("sec-websocket-key", Base.encode64(:crypto.strong_rand_bytes(16)))
+    # Plug refuses to set this header, but the upgrade needs it.
+    |> Map.update!(:req_headers, &[{"host", "intercord.test"} | &1])
+    |> get(community() <> "/channels/live" <> query)
+  end
+
+  test "the live socket opens only for an active session" do
+    member = "m_" <> random()
+
+    for {reply, status} <- [
+          {%{active: true, member: member}, 101},
+          {%{active: false, member: member}, 403},
+          {%{member: member}, 403},
+          {%{active: "true", member: member}, 403},
+          {%{active: true}, 403},
+          {%{active: true, member: nil}, 403},
+          {%{ok: false, error: "unauthorized"}, 401}
+        ] do
+      task = Task.async(fn -> open_socket("") end)
+      {from, %{"op" => "auth"}} = command()
+      respond(from, reply)
+      conn = Task.await(task)
+      assert conn.status == status, inspect(reply)
+      assert conn.state == if(status == 101, do: :upgraded, else: :sent)
+    end
+  end
+
+  test "the live socket resumes from a cursor in the query string" do
+    task = Task.async(fn -> open_socket("?epoch=abc&seq=1") end)
+    {from, %{"op" => "auth"}} = command()
+    respond(from, active("m_" <> random()))
+    assert Task.await(task).status == 101
+
+    for query <- ["?epoch=abc", "?epoch=abc&seq=-1", "?epoch=abc&seq=1&token=x"] do
+      assert open_socket(query).status == 400
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "a forum channel names each tag once, from the owner and from the worker" do
+    tag = fn id, name -> %{id: id, name: name, required: false, restricted: false} end
+
+    channel = fn tags ->
+      %{
+        id: "help",
+        name: "Help",
+        type: "forum",
+        parentId: nil,
+        position: 0,
+        topic: nil,
+        slowmode: 0,
+        canSend: false,
+        canPost: true,
+        canModerate: false,
+        forum: %{guidelines: "Be kind", tags: tags}
+      }
+    end
+
+    for {tags, valid} <- [
+          {[tag.("bug", "Bug"), tag.("idea", "Idea")], true},
+          {[tag.("bug", "Bug"), tag.("bug", "Idea")], false},
+          {[tag.("bug", "Bug"), tag.("idea", " bUG ")], false},
+          {[tag.("", "Bug")], false}
+        ] do
+      body = Jason.encode!(%{revision: 1, channels: [channel.(tags)]})
+      save = Task.async(fn -> put(auth(random()), community() <> "/channels", body) end)
+
+      if valid do
+        {from, %{"op" => "replace_channels"}} = command()
+        respond(from, %{revision: 2})
+      end
+
+      assert Task.await(save).status == if(valid, do: 200, else: 422)
+
+      read = Task.async(fn -> get(auth(random()), community() <> "/channels") end)
+      {from, %{"op" => "channels"}} = command()
+      respond(from, %{revision: 1, channels: [channel.(tags)], members: []})
+      assert Task.await(read).status == if(valid, do: 200, else: 503)
+      refute_received {:"$gen_call", _, _}
+    end
+  end
+
+  test "a host that claims more than four attachments per message is refused" do
+    for {files, status} <- [{4, 200}, {5, 503}] do
+      task = Task.async(fn -> get(request(), community()) end)
+      {from, %{"op" => "ping"}} = command()
+
+      respond(from, %{
+        origin: @origin,
+        communityId: id(),
+        direct: true,
+        historyPagination: 1,
+        messageAttachments: 1,
+        attachmentLimits: %{version: 1, maxFileBytes: 1, maxFilesPerMessage: files}
+      })
+
+      if status == 200 do
+        {from, %{"op" => "settings"}} = command()
+        respond(from, %{name: "Arcade", branding: %{version: 1}})
+      end
+
+      assert Task.await(task).status == status
+    end
   end
 end

@@ -44,7 +44,7 @@ function pageQuery(body: unknown, query?: string) {
     if (body !== undefined) return false;
     if (query === undefined) return true;
     const [first, second, ...more] = query.split("&");
-    const since = (part: string | undefined) => part !== undefined && /^since=(?:0|[1-9][0-9]{0,15})$/.test(part);
+    const since = (part: string | undefined) => part !== undefined && /^since=[0-9a-f.]{1,64}$/.test(part);
     if (more.length || second !== undefined && (!since(second) || since(first))) return false;
     if (since(first)) return true;
     if (!first.startsWith("cursor=")) return false;

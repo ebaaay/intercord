@@ -82,9 +82,28 @@ test("an ordinary build cannot select a test issuer or fall back from required m
         metadata.membership = invalid;
         assert.deepEqual(await lookup(), { state: "failed" });
     }
+    // Naming a sign-in service does not give a build one, not even the lab's.
+    for (const issuer of ["https://operator.example", "https://id.intercord.test"]) {
+        metadata.membership = { version: 1, direct: true };
+        metadata.signIn = { version: 1, issuer };
+        assert.equal((await lookup()).state, "unavailable");
+        assert.deepEqual(await ordinary.signIn(e, aliceVisit, origin, id), { state: "failed" });
+    }
     delete metadata.membership;
     assert.deepEqual(await lookup(), { state: "unsupported" });
     assert.ok(requests.length > 0 && requests.every(r => r.method === "GET" && !r.auth));
+    assert.equal(e.sender.listenerCount("destroyed"), 0);
+});
+
+test("the lab build accepts only its own issuer and requires membership", async t => {
+    const { requests, metadata } = fixture(t);
+    const e = { sender: new EventEmitter() };
+    metadata.signIn = { version: 1, issuer: "https://id.intercord.test" };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first);
+    metadata.signIn.issuer = "https://signin.example";
+    assert.equal((await native.observe(e, aliceVisit, "101", address)).state, "untrusted");
+    assert.deepEqual(await native.signIn(e, aliceVisit, origin, id), { state: "failed" });
+    assert.ok(requests.every(r => r.method === "GET"));
     assert.equal(e.sender.listenerCount("destroyed"), 0);
 });
 
@@ -713,6 +732,20 @@ test("member history pagination revocations disconnect once and invalid cursors 
         await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit, invalid), /Invalid member history cursor/);
     }
     assert.equal(requests.length, before);
+});
+
+test("a history cursor the host no longer accepts comes back as expired and keeps the session", async t => {
+    let status = 400;
+    fixture(t, { historyPagination: true, historyPage: () => [status, { error: "Bad Request" }] });
+    const e = { sender: new EventEmitter() };
+    await signIn(e, aliceVisit, alice);
+    await join(e, aliceVisit, alice);
+    const read = cursor => native.history(e, address, origin, id, "general", aliceVisit, cursor);
+    assert.equal(await read(historyCursor(51)), "expired");
+    await assert.rejects(read(), /Community request failed/);
+    status = 503;
+    await assert.rejects(read(historyCursor(51)), /Community request failed/);
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "active", memberId: alice });
 });
 
 test("member history without the pagination capability keeps the legacy request and response", async t => {

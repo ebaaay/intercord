@@ -3,7 +3,7 @@ use serde::{
     de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{
     cell::RefCell,
     fmt,
@@ -130,7 +130,7 @@ pub(super) fn serve(
         let result = operation(&body)
             .ok_or(Failure::Invalid)
             .and_then(|op| dispatch(&op, &body))
-            .unwrap_or_else(|error| json!({"ok":false, "error":error}));
+            .unwrap_or_else(Failure::reply);
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_FRAME {
             return Err(io::ErrorKind::InvalidData.into());
@@ -178,6 +178,7 @@ mod tests {
         session::{Join, Resume},
     };
     use intercord_storage::admission::Method;
+    use serde_json::json;
 
     #[test]
     fn rejects_malformed_or_ambiguous_commands() {

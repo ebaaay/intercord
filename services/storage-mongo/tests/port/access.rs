@@ -34,11 +34,18 @@ fn every_command_refuses_a_member_without_access() {
     assert_eq!(port.send(replace_channels("owner", 0, catalog))["ok"], true);
     // Real rows for the commands that name one, so that a refusal is about
     // access and not about a missing thread or file.
-    let thread = port.send(forum_post("owner", "help", "first", "Title", &[], "Text"));
+    let thread = port.send(forum_post(
+        "owner",
+        "help",
+        &test_nonce(),
+        "Title",
+        &[],
+        "Text",
+    ));
     let file = port.send(attachment_upload(
         "owner",
         "general",
-        "file",
+        &test_nonce(),
         "a.txt",
         "text/plain",
         "YWI=",
@@ -106,4 +113,81 @@ fn every_command_refuses_a_member_without_access() {
             command.op
         );
     }
+}
+
+/// Members between "nothing" and "owner": one may only read, one moderates.
+/// A command that asks for too little would let one of them through.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn readers_and_moderators_get_no_more_than_their_rights() {
+    const READER: &str = PLAIN;
+    const MODERATOR: &str = TIMED_OUT;
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    for (member, seed) in [
+        (OWNER, "owner"),
+        (MODERATOR, "moderator"),
+        (READER, "reader"),
+        (TARGET, "target"),
+    ] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    let catalog = forum_channels("Be kind.", forum_tags(&[("bug", "Bug", false, false)]));
+    assert_eq!(port.send(replace_channels("owner", 0, catalog))["ok"], true);
+    let post = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
+    let thread = port.send(post)["thread"]["id"].clone();
+    let upload = attachment_upload(
+        "owner",
+        "general",
+        &test_nonce(),
+        "a.txt",
+        "text/plain",
+        "YWI=",
+    );
+    let file = port.send(upload)["attachment"]["id"].clone();
+
+    // Everyone sees channels and their history. The moderator may also time
+    // members out and kick them.
+    let role = |id: &str, position: i32, permissions: u64| {
+        json!({"id":id,"name":id,"position":position,"color":null,"hoist":false,
+            "permissions":permissions.to_string()})
+    };
+    let roles = json!({"op":"replace_roles","session":hash("owner"),"revision":1,
+        "roles":[role("everyone", 0, 1 << 10 | 1 << 16), role("mod", 3, 1 << 40 | 1 << 1)],
+        "assignments":[{"member":MODERATOR,"generation":1,"roleIds":["mod"]}],
+        "channels":[{"id":"general","overwrites":[]}]});
+    assert_eq!(port.send(roles)["ok"], true);
+
+    let reads = [
+        "attachment_get",
+        "forum_thread",
+        "forum_thread_page",
+        "history",
+        "history_page",
+    ];
+    let mut wrong = vec![];
+    for command in commands() {
+        if !matches!(command.access, Access::Permission | Access::Owner) {
+            continue;
+        }
+        let mut request = (command.example)();
+        for (field, value) in [("thread", &thread), ("attachment", &file)] {
+            if request.get(field).is_some() {
+                request[field] = value.clone();
+            }
+        }
+        request["session"] = json!(hash("reader"));
+        let answer = port.send(request.clone())["error"].clone();
+        if (answer == "denied") == reads.contains(&command.op) {
+            wrong.push(format!("reader {} {answer}", command.op));
+        }
+        if command.access == Access::Owner {
+            request["session"] = json!(hash("moderator"));
+            let answer = port.send(request)["error"].clone();
+            if answer != "denied" {
+                wrong.push(format!("moderator {} {answer}", command.op));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }

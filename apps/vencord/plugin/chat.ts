@@ -4,12 +4,13 @@ import {
 } from "./attachment";
 import { resolveCommunity } from "./discover";
 import { parseAddress } from "./protocol";
+import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
 import { color, identifier, label, record, snowflake } from "./validation";
 import {
     forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
-    parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
+    parseForumThreadPage, parseForumThreadCursor, parseForumUpdateAck, parseForumUpdateBody, parseThreadId, type ForumConfig, type ForumVisibility
 } from "./forum";
 
 export interface Role {
@@ -90,10 +91,10 @@ export interface HistoryPage {
     changes?: HistoryChanges;
 }
 
-// The number of the channel's last edit or deletion, and what became of the
-// messages that changed after the number the client named.
+// The host's marker of the channel's last edit or deletion, and what became of
+// the messages that changed after the marker the client named.
 export interface HistoryChanges {
-    latest: number;
+    latest: string;
     updated: Message[];
     deleted: string[];
     reset: boolean;
@@ -313,44 +314,8 @@ function parseAttachmentResponse(response: unknown, scoped: boolean): Attachment
 class UnknownAuthor extends Error {}
 
 const memberIdPattern = /^m_[A-Za-z0-9_-]{43}$/;
-const maxMessageSequence = 0x7fffffffffffffffn;
-const base64urlAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-function decodeBase64url(segment: string, bytes: number) {
-    if (segment.length !== Math.ceil(bytes * 8 / 6) || !/^[A-Za-z0-9_-]+$/.test(segment)) {
-        throw new Error("Invalid member history cursor");
-    }
-    const output = new Uint8Array(bytes);
-    let value = 0;
-    let bits = 0;
-    let index = 0;
-    for (const char of segment) {
-        value = (value << 6) | base64urlAlphabet.indexOf(char);
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            output[index++] = (value >> bits) & 0xff;
-            value &= (1 << bits) - 1;
-        }
-    }
-    // Reject noncanonical encodings with nonzero padding bits.
-    if (value !== 0) throw new Error("Invalid member history cursor");
-    return output;
-}
-
-// Payloads carry the unsigned keyset sequence that the signed token will
-// resume strictly below. Verify canonical base64url and range before a request.
 export function parseMemberHistoryCursor(token: unknown): bigint {
-    if (typeof token !== "string") throw new Error("Invalid member history cursor");
-    const match = /^mhc1\.([A-Za-z0-9_-]{11})\.([A-Za-z0-9_-]{43})$/.exec(token);
-    if (!match) throw new Error("Invalid member history cursor");
-    const payload = decodeBase64url(match[1], 8);
-    decodeBase64url(match[2], 32);
-    if ((payload[0] & 0x80) !== 0) throw new Error("Invalid member history cursor");
-    let sequence = 0n;
-    for (const byte of payload) sequence = (sequence << 8n) | BigInt(byte);
-    if (sequence < 1n || sequence > maxMessageSequence) throw new Error("Invalid member history cursor");
-    return sequence;
+    return parseSequenceCursor(token, "mhc1", "Invalid member history cursor");
 }
 
 // Narrow member-history route accepted by the native bridge: legacy GET,
@@ -398,7 +363,7 @@ function memberMessageSequence(id: unknown) {
     const match = /^msg-([1-9][0-9]{0,19})$/.exec(id);
     if (!match) throw new Error("Invalid message identifier");
     const sequence = BigInt(match[1]);
-    if (sequence > maxMessageSequence) throw new Error("Invalid message identifier");
+    if (sequence > maxSequence) throw new Error("Invalid message identifier");
     return sequence;
 }
 
@@ -456,10 +421,10 @@ function ascending(ids: string[]) {
     return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
 }
 
-export function parseMessagePage(doc: unknown, before?: bigint, since?: number): HistoryPage {
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string): HistoryPage {
     if (!record(doc) || Object.keys(doc).length !== 8) throw new Error("Invalid member history page");
     const { messages, authors, nextCursor, canManage, change, updated: changed, deleted: gone, reset } = doc;
-    if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !revision(change) ||
+    if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !changeMarker(change) ||
         !Array.isArray(changed) || changed.length > 100 || !Array.isArray(gone) || gone.length > 100 ||
         (reset || since === undefined) && (changed.length || gone.length) || reset && since === undefined) {
         throw new Error("Invalid message changes");
@@ -477,8 +442,9 @@ export function parseMessagePage(doc: unknown, before?: bigint, since?: number):
     return { ...page, changes: { latest: change, updated, deleted, reset, canManage } };
 }
 
-function revision(value: unknown): value is number {
-    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+// Opaque. The client only hands it back.
+export function changeMarker(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f.]{1,64}$/.test(value);
 }
 
 export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments = false): HistoryPage {
@@ -490,7 +456,7 @@ function historyRows(doc: Record<string, unknown>, before: bigint | undefined, p
     updated: Message[]): HistoryPage {
     if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
         doc.messages.length > 50 || doc.authors.length > 50) throw new Error("Invalid member history page");
-    if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxMessageSequence)) {
+    if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxSequence)) {
         throw new Error("Invalid member history cursor");
     }
     const authors = new Set<string>();
@@ -594,13 +560,17 @@ export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
 export class TooLargeResponse extends Error {}
+export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
+// No answer, or one that says to try later. It decides nothing.
+export class UnavailableResponse extends Error {}
 
 // Only what identifies the host and the member. The owner can edit the name,
 // branding and join policy, so those come from the latest verified metadata.
 type MemberPin = {
     domain: string; origin: string; id: string; memberId: string;
     current: () => boolean; invalidate: () => void;
+    trusts: (issuer: string | undefined) => boolean;
 };
 
 export interface Connection {
@@ -668,7 +638,7 @@ export function createChat(connect: (address: string) => Connection) {
 
     function matchesPin(info: CommunityInfo, member: MemberPin) {
         return info.domain === member.domain && info.origin === member.origin && info.id === member.id &&
-            info.membership !== undefined;
+            info.membership !== undefined && member.trusts(info.signIn?.issuer);
     }
 
     async function readMemberInfo(key: string, connection: Connection, member: MemberPin, order: DirectoryOrder, revision: number) {
@@ -800,8 +770,8 @@ export function createChat(connect: (address: string) => Connection) {
         const scoped = `/v1/communities/${data.id}/channels/${channel.id}/messages`;
         return {
             wire, memberAttachments, memberActions,
-            async history(cursor?: string, since?: number) {
-                if (since !== undefined && (!memberActions || !revision(since))) throw new Error("Invalid message change");
+            async history(cursor?: string, since?: string) {
+                if (since !== undefined && (!memberActions || !changeMarker(since))) throw new Error("Invalid message change");
                 if (memberPagination) {
                     const before = cursor === undefined ? undefined : parseMemberHistoryCursor(cursor);
                     const query = "?limit=50" + (cursor === undefined ? "" : `&cursor=${cursor}`) +
@@ -816,6 +786,8 @@ export function createChat(connect: (address: string) => Connection) {
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             return "revoked" as const;
                         }
+                        // The host signs its cursors, and stops accepting them once its key changes.
+                        if (cursor !== undefined && error instanceof BadRequestResponse) return "expired" as const;
                         const detail = error instanceof Error ? error.message : String(error);
                         throw new Error("Community request failed: " + detail, { cause: error });
                     }
@@ -910,6 +882,12 @@ export function createChat(connect: (address: string) => Connection) {
             }
             return parse(doc);
         }
+        function bound<T extends { thread: { id: string; channelId: string; }; }>(result: T | "revoked", threadId: string) {
+            if (result !== "revoked" && (result.thread.channelId !== channel!.id || result.thread.id !== threadId)) {
+                throw new Error("Invalid forum thread page");
+            }
+            return result;
+        }
         async function write<T>(path: string, method: "POST" | "PATCH", body: object, parse: (doc: unknown) => T) {
             if (connection.canSend !== true) throw new Error("Read-only community");
             const doc = await connection.request(host, path, 64 * 1024, { method, body } as Write);
@@ -930,11 +908,24 @@ export function createChat(connect: (address: string) => Connection) {
                 }
                 return result;
             },
-            async thread(threadId: string) {
+            // Hosts without pages answer the old route, which has no later replies
+            // than the first 199. The caller can tell the two answers apart.
+            async thread(threadId: string, cursor?: unknown) {
                 if (!parseThreadId(threadId)) throw new Error("Invalid forum thread");
-                const result = await read(`${base}/threads/${threadId}`, parseForumThreadDetail, "Forum request failed");
-                if (result !== "revoked" && result.thread.channelId !== channel.id) throw new Error("Invalid forum thread page");
-                return result;
+                const before = cursor === undefined ? undefined : parseForumThreadCursor(cursor);
+                if (before !== undefined && !directory.forumPagination) throw new Error("Forum pages unavailable");
+                const path = `${base}/threads/${threadId}`;
+                if (!directory.forumPagination) return bound(await read(path, parseForumThreadDetail, "Forum request failed"), threadId);
+                try {
+                    return bound(await read(path + "?limit=50" + (before === undefined ? "" : `&cursor=${cursor}`),
+                        doc => parseForumThreadPage(doc, before), "Forum request failed"), threadId);
+                } catch (error) {
+                    // The host signs its cursors, and stops accepting them once its key changes.
+                    if (before !== undefined && error instanceof Error && error.cause instanceof BadRequestResponse) {
+                        return "expired" as const;
+                    }
+                    throw error;
+                }
             },
             post(input: unknown) {
                 const body = parseForumPostBody(input);
@@ -1024,14 +1015,14 @@ export function createChat(connect: (address: string) => Connection) {
             const directory = currentDirectory(session, data);
             return { ...structuredClone(directory), canSend, ...member && { memberId: member.memberId } };
         },
-        async history(address: string, origin: string, id: string, channelId: string, cursor?: string, since?: number) {
+        async history(address: string, origin: string, id: string, channelId: string, cursor?: string, since?: string) {
             return (await messages(address, origin, id, channelId)).history(cursor, since);
         },
         async forumList(address: string, origin: string, id: string, channelId: string, options?: unknown) {
             return memberForum(address, origin, id, channelId).list(options);
         },
-        async forumThread(address: string, origin: string, id: string, channelId: string, threadId: string) {
-            return memberForum(address, origin, id, channelId).thread(threadId);
+        async forumThread(address: string, origin: string, id: string, channelId: string, threadId: string, cursor?: unknown) {
+            return memberForum(address, origin, id, channelId).thread(threadId, cursor);
         },
         async forumPost(address: string, origin: string, id: string, channelId: string, input: unknown) {
             return memberForum(address, origin, id, channelId).post(input);

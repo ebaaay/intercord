@@ -19,6 +19,36 @@ pub(super) const PAGE: i64 = 50;
 pub(super) const BURST_WRITES: u64 = 10;
 pub(super) const BURST_MS: i64 = 10_000;
 
+/// Why a write was refused, and how long until the same write would pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct RateLimit {
+    pub(super) wait_ms: i64,
+    pub(super) slowmode: bool,
+}
+
+/// `burst` is the time of the tenth newest write in the burst window, and
+/// `last` of the newest write under slowmode. The longer wait counts. A write
+/// stamped ahead of this clock never makes a wait longer than its limit, so the
+/// wait can then be too short, and the next refusal names the rest.
+pub(super) fn rate_limit(
+    burst: Option<i64>,
+    last: Option<i64>,
+    slowmode_seconds: u32,
+    now: i64,
+) -> Option<RateLimit> {
+    let wait = |at: Option<i64>, length: i64| {
+        at.map_or(0, |at| at.saturating_add(length).saturating_sub(now))
+            .clamp(0, length)
+    };
+    let burst = wait(burst, BURST_MS);
+    let slowmode = wait(last, i64::from(slowmode_seconds) * 1_000);
+    let wait_ms = burst.max(slowmode);
+    (wait_ms > 0).then_some(RateLimit {
+        wait_ms,
+        slowmode: slowmode >= burst,
+    })
+}
+
 pub(super) fn valid_content(s: &str) -> bool {
     !s.trim().is_empty()
         && s.chars().count() <= 2000
@@ -97,6 +127,7 @@ pub(super) struct PostRequest<'a> {
     pub(super) content: &'a str,
     pub(super) attachments: &'a [String],
     pub(super) reply_to: Option<MessageId>,
+    pub(super) current: bool,
     pub(super) max_files: usize,
     pub(super) slowmode_seconds: u32,
     pub(super) bypass_slowmode: bool,
@@ -238,9 +269,8 @@ impl Store<'_> {
         channel: &str,
     ) -> MongoResult<Option<String>> {
         // A deleted message is never unread.
-        let mut existing = self.message_bounds(channel);
-        existing.insert("deletedAt", doc! {"$exists":false});
-        let latest = self.highest_message(session, channel, existing)?;
+        let (existing, newest_first) = self.live_messages(channel, None);
+        let latest = self.highest_message(session, channel, existing, newest_first)?;
         Ok((latest > 0).then(|| MessageId(latest).to_string()))
     }
 
@@ -335,7 +365,33 @@ impl Store<'_> {
     /// was deleted: a sequence is never used twice. `chat_counters.next`
     /// is a scope-wide write fence, not a per-channel message count.
     fn channel_latest(&self, session: &mut ClientSession, channel: &str) -> MongoResult<i64> {
-        self.highest_message(session, channel, self.message_bounds(channel))
+        let every = self.message_bounds(channel);
+        self.highest_message(session, channel, every, doc! {"_id":-1})
+    }
+
+    /// The filter and order for the messages of a channel that still exist. A
+    /// deleted one has no author. The partial index can serve only a query on
+    /// the parts of the key, and the index on `_id` only one on whole keys.
+    fn live_messages(&self, channel: &str, before: Option<i64>) -> (Document, Document) {
+        if !self.live_index.get() {
+            let mut filter = self.message_bounds(channel);
+            if let Some(before) = before {
+                let first = self.message_key(channel, 1);
+                filter.insert(
+                    "_id",
+                    doc! {"$gte":first, "$lt":self.message_key(channel, before)},
+                );
+            }
+            filter.insert("author", doc! {"$exists":true});
+            return (filter, doc! {"_id":-1});
+        }
+        let mut filter = self.scope_filter();
+        filter.insert("_id.channel", channel);
+        filter.insert("author", doc! {"$exists":true});
+        if let Some(before) = before {
+            filter.insert("_id.seq", doc! {"$lt":before});
+        }
+        (filter, doc! {"_id.seq":-1})
     }
 
     fn highest_message(
@@ -343,12 +399,13 @@ impl Store<'_> {
         session: &mut ClientSession,
         channel: &str,
         filter: Document,
+        newest_first: Document,
     ) -> MongoResult<i64> {
         let mut cursor = self
             .db
             .collection::<Document>("messages")
             .find(filter)
-            .sort(doc! {"_id":-1})
+            .sort(newest_first)
             .limit(1)
             .session(&mut *session)
             .run()?;
@@ -458,19 +515,15 @@ impl Store<'_> {
         before: Option<i64>,
         limit: i64,
     ) -> MongoResult<Vec<(i64, Message)>> {
-        let mut filter = match before {
-            Some(before) if before > 0 => doc! {
-                "_id": {"$gte":self.message_key(channel, 1), "$lt":self.message_key(channel, before)}
-            },
-            Some(_) => return Err(corrupt()),
-            None => self.message_bounds(channel),
-        };
-        filter.insert("deletedAt", doc! {"$exists":false});
+        if before.is_some_and(|before| before <= 0) {
+            return Err(corrupt());
+        }
+        let (filter, newest_first) = self.live_messages(channel, before);
         let mut cursor = self
             .db
             .collection::<Document>("messages")
             .find(filter)
-            .sort(doc! {"_id":-1})
+            .sort(newest_first)
             .limit(limit)
             .session(&mut *session)
             .run()?;
@@ -541,11 +594,11 @@ impl Store<'_> {
         }))
     }
 
-    /// Whether one more write now would break the burst limit or slowmode.
-    /// `written` selects one member's accepted writes in one channel, each
-    /// with a BSON `createdAt`. Both limits are read from those durable rows
-    /// in the caller's transaction, which must also advance the scope counter
-    /// so that concurrent writes conflict and check again.
+    /// The limit that one more write now would break, if any. `written` selects
+    /// one member's accepted writes in one channel, each with a BSON
+    /// `createdAt`. Both limits are read from those durable rows in the caller's
+    /// transaction, which must also advance the scope counter so that
+    /// concurrent writes conflict and check again.
     pub(super) fn write_limited(
         &self,
         session: &mut ClientSession,
@@ -553,37 +606,48 @@ impl Store<'_> {
         written: &Document,
         slowmode_seconds: u32,
         now: DateTime,
-    ) -> MongoResult<bool> {
-        let rows = self.db.collection::<Document>(collection);
+    ) -> MongoResult<Option<RateLimit>> {
+        // The burst limit ends when the tenth newest write is old enough.
         let mut recent = written.clone();
         recent.insert(
             "createdAt",
             doc! {"$gt":DateTime::from_millis(now.timestamp_millis() - BURST_MS)},
         );
-        if rows
-            .count_documents(recent)
-            .limit(BURST_WRITES)
-            .session(&mut *session)
-            .run()?
-            >= BURST_WRITES
-        {
-            return Ok(true);
-        }
-        if slowmode_seconds == 0 {
-            return Ok(false);
-        }
-        let mut cursor = rows
-            .find(written.clone())
+        let burst = self.nth_newest(session, collection, recent, BURST_WRITES - 1)?;
+        let last = if slowmode_seconds == 0 {
+            None
+        } else {
+            self.nth_newest(session, collection, written.clone(), 0)?
+        };
+        Ok(rate_limit(
+            burst.map(|at| at.timestamp_millis()),
+            last.map(|at| at.timestamp_millis()),
+            slowmode_seconds,
+            now.timestamp_millis(),
+        ))
+    }
+
+    fn nth_newest(
+        &self,
+        session: &mut ClientSession,
+        collection: &str,
+        filter: Document,
+        skip: u64,
+    ) -> MongoResult<Option<DateTime>> {
+        let mut cursor = self
+            .db
+            .collection::<Document>(collection)
+            .find(filter)
             .sort(doc! {"createdAt": -1})
+            .skip(skip)
             .limit(1)
             .session(&mut *session)
             .run()?;
         let Some(row) = cursor.next(session) else {
-            return Ok(false);
+            return Ok(None);
         };
-        let row = row?;
-        let at = row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        Ok(now.timestamp_millis() - at.timestamp_millis() < i64::from(slowmode_seconds) * 1_000)
+        let at = *row?.get_datetime("createdAt").map_err(|_| corrupt())?;
+        Ok(Some(at))
     }
 
     pub(super) fn post(
@@ -598,6 +662,7 @@ impl Store<'_> {
             content,
             attachments,
             reply_to,
+            current,
             max_files,
             slowmode_seconds,
             bypass_slowmode,
@@ -651,7 +716,13 @@ impl Store<'_> {
             if stored != hash {
                 return Ok(Err(Failure::Conflict));
             }
-            self.mark_deleted_parents(session, channel, [&mut msg])?;
+            if current {
+                self.mark_deleted_parents(session, channel, [&mut msg])?;
+            } else {
+                // The hash says that this is the text it was posted with.
+                content.clone_into(&mut msg.content);
+                msg = msg.plain();
+            }
             return Ok(Ok(json!({"ok":true,"message":msg,"replay":true})));
         }
 
@@ -663,10 +734,8 @@ impl Store<'_> {
         written.insert("_id.channel", channel);
         written.insert("author", author);
         let slowmode_seconds = if bypass_slowmode { 0 } else { slowmode_seconds };
-        if self.write_limited(session, "messages", &written, slowmode_seconds, now)?
-            || self.deleted_posts_limit(session, channel, author, slowmode_seconds, now)?
-        {
-            return Ok(Err(Failure::RateLimited));
+        if let Some(limit) = self.post_limit(session, channel, author, slowmode_seconds, now)? {
+            return Ok(Err(Failure::RateLimited(limit)));
         }
         if let Some(parent) = reply_to {
             if self.live_row(session, channel, parent.0)?.is_none() {
@@ -712,6 +781,36 @@ impl Store<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_runs_from_the_counted_write_and_never_exceeds_its_limit() {
+        let limit = |wait_ms, slowmode| Some(RateLimit { wait_ms, slowmode });
+        let now = 1_000_000;
+        assert_eq!(rate_limit(None, None, 5, now), None);
+        assert_eq!(rate_limit(Some(now - 9_999), None, 0, now), limit(1, false));
+        assert_eq!(rate_limit(Some(now - 10_000), None, 0, now), None);
+        assert_eq!(rate_limit(None, Some(now - 4_999), 5, now), limit(1, true));
+        assert_eq!(rate_limit(None, Some(now - 5_000), 5, now), None);
+        // The longer of the two is the one that has to end.
+        assert_eq!(
+            rate_limit(Some(now - 1_000), Some(now), 5, now),
+            limit(9_000, false)
+        );
+        assert_eq!(
+            rate_limit(Some(now - 9_000), Some(now), 5, now),
+            limit(5_000, true)
+        );
+        // Rows from a clock that ran ahead.
+        assert_eq!(
+            rate_limit(Some(i64::MAX), None, 0, now),
+            limit(10_000, false)
+        );
+        assert_eq!(
+            rate_limit(None, Some(now + 99_000), 21_600, now),
+            limit(21_600_000, true)
+        );
+    }
+
     #[test]
     fn content_limit_counts_scalars_and_timestamp_includes_milliseconds() {
         assert!(valid_content(&"🟩".repeat(2000)));

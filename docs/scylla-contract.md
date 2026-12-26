@@ -69,10 +69,23 @@ these places:
 - Take the next number of the change log with a conditional update on one row per
   channel. Partition the log by scope and channel, cluster it by number, and
   split it by number range when it grows.
-- The limits already use one row per member and channel, which a conditional
-  update can guard.
+- `message_limits` already uses one row per member and channel, which a
+  conditional update can guard. The limit on posts still counts rows in
+  `messages` and needs the change that forum writes need, below.
 - Write the receipt first and the effects after it. Each effect can be repeated,
   so a repair worker can finish an interrupted deletion from its receipt.
+- Change the message before its row in the log becomes visible. Otherwise a
+  client reads the old text, moves past the number and misses the change. A
+  reader must also stop at the first missing number, because a higher one can
+  become visible earlier.
+- `msg-7` does not say in which day's partition the message is. Edits, deletions
+  and replies need a lookup from the number to the partition, or IDs that
+  contain the time.
+- A deletion finds the receipts of a message and the other messages that show a
+  file. Both need their own table, or the nonce stored with the message.
+- Insert messages with a conditional write as well. ScyllaDB
+  [advises against mixing](https://docs.scylladb.com/manual/stable/features/lwt.html)
+  conditional and plain writes to the same rows.
 
 ## Forum write limits
 

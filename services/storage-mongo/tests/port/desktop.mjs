@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
-import { request } from "node:http";
 import { createServer, get } from "node:https";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
@@ -12,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/desktopAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
+import { createHostProxy, encode, leaks } from "./hostProxy.mjs";
 
 const host = "intercord.test";
 const loopback = "127.0.0.1";
@@ -19,39 +19,7 @@ const id = "0194ad36-298f-7b7a-aee5-a860e50fef23";
 const community = "/v1/communities/" + id;
 const discordIds = ["810000000000000001", "810000000000000002"];
 
-// Everything the clients send to the host, before the proxy drops a header.
-// Phoenix has no other network input here, and its worker only hears from
-// Phoenix, so a secret missing from this list reached neither of them.
-const received = [];
-const credentials = new Set();
-let ended;
-
-function record(incoming) {
-    received.push(incoming.url, ...incoming.rawHeaders);
-    const chunks = [], body = received.push("") - 1;
-    // Phoenix gets each chunk at once, so keep a body that never finishes too.
-    incoming.on("data", chunk => {
-        chunks.push(chunk);
-        received[body] = Buffer.concat(chunks).toString();
-    });
-    const { authorization } = incoming.headers;
-    if (authorization) credentials.add(authorization);
-    if (incoming.method === "DELETE" && incoming.url === community + "/membership/session") ended = authorization;
-}
-
-const encode = (text, encoding) => Buffer.from(text).toString(encoding);
-
-// Proofs and offers carry base64url JSON, so search two decoded layers too,
-// and look for each secret as plain text and as hex.
-function leaks(messages, secrets) {
-    let all = messages.join("\n"), layer = all;
-    for (let depth = 0; depth < 2; depth++) {
-        layer = (layer.match(/[\w-]{16,}/g) ?? []).map(part => Buffer.from(part, "base64url").toString("latin1")).join("\n");
-        all += "\n" + layer;
-    }
-    const lower = all.toLowerCase();
-    return [...secrets].some(secret => all.includes(secret) || lower.includes(encode(secret, "hex")));
-}
+const traffic = createHostProxy(host);
 
 function checkTraffic(secrets) {
     assert.ok(secrets.size > 0);
@@ -61,40 +29,14 @@ function checkTraffic(secrets) {
             assert.ok(leaks(["x." + text + ".x"], [secret]));
         }
     }
-    assert.ok(!leaks(received, secrets));
-    assert.ok(!received.some(text => /^(?:cookie|x-fixture-.*)$/i.test(text)));
-    const accounts = received.join("\n").matchAll(/"proof":"icp2\.([\w-]+)\.[\w-]{86}"/g).map(([, payload]) => {
+    assert.ok(!leaks(traffic.received, secrets));
+    assert.ok(!traffic.received.some(text => /^(?:cookie|x-fixture-.*)$/i.test(text)));
+    const accounts = traffic.received.join("\n").matchAll(/"proof":"icp2\.([\w-]+)\.[\w-]{86}"/g).map(([, payload]) => {
         const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
         assert.deepEqual(Object.keys(claims), ["iss", "aud", "community_id", "discord_id", "sub", "jti", "iat", "exp", "intent"]);
         return claims.discord_id;
     });
     assert.deepEqual([...new Set(accounts)].sort(), discordIds);
-}
-
-// Phoenix's member plug requires its TLS proxy to set both headers. Never
-// forward a client-supplied authority, destination, or forwarding chain.
-function proxy(port, incoming, outgoing) {
-    if (!port || incoming.headers.host !== host || !incoming.url.startsWith("/")) {
-        outgoing.destroy();
-        return;
-    }
-    record(incoming);
-    const headers = { host, "x-forwarded-proto": "https" };
-    for (const name of ["authorization", "content-type", "content-length"]) {
-        if (incoming.headers[name]) headers[name] = incoming.headers[name];
-    }
-    const upstream = request({
-        host: loopback, port, agent: false, headers,
-        method: incoming.method, path: incoming.url, signal: AbortSignal.timeout(8000)
-    }, response => {
-        response.on("error", () => outgoing.destroy());
-        outgoing.writeHead(response.statusCode, response.headers);
-        response.pipe(outgoing);
-    });
-    upstream.on("error", () => outgoing.destroy());
-    outgoing.on("close", () => upstream.destroy());
-    incoming.on("error", () => upstream.destroy());
-    incoming.pipe(upstream);
 }
 
 async function open(route, path, headers = {}) {
@@ -118,6 +60,7 @@ async function inspect(route, path) {
 // Ask the host itself. Two sessions ended with the old worker and one signed
 // out just now. Only the other member's session may still be accepted.
 async function checkSessions(route) {
+    const { credentials, ended } = traffic;
     assert.ok(credentials.size === 4 && credentials.has(ended));
     const accepted = [];
     for (const authorization of [...credentials]) {
@@ -144,9 +87,11 @@ async function ready(route) {
         id, name: "Retro Games",
         branding: { version: 1, description: "A community for classic games, hardware and high scores." },
         membership: { version: 1, direct: true },
+        signIn: { version: 1, issuer: "https://id.intercord.test" },
         historyPagination: { version: 1 },
         messageAttachments: { version: 1 },
         memberMessageActions: { version: 1 },
+        forumPagination: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }
@@ -156,8 +101,8 @@ async function run() {
     const lines = createInterface({ input: process.stdin, terminal: false });
     const commands = lines[Symbol.asyncIterator]();
     const tls = ephemeralTls(host);
-    let backend, issuer, desktop;
-    const server = createServer(tls, (req, res) => proxy(backend, req, res));
+    let issuer, desktop;
+    const server = createServer(tls, traffic.handler);
     try {
         issuer = await startDiscordIssuer();
         const options = { flag: "wx", mode: 0o400 };
@@ -173,14 +118,14 @@ async function run() {
             const { value } = await commands.next();
             const match = /^(before|after) ([1-9]\d{0,4})$/.exec(value);
             assert.equal(match?.[1], phase);
-            backend = Number(match[2]);
-            assert.ok(backend <= 65535);
+            traffic.backend = Number(match[2]);
+            assert.ok(traffic.backend <= 65535);
             await ready(route);
             process.stdout.write("discovery\n");
             if (phase === "before") await desktop.beforeRestart();
             else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
             checkTraffic(issuer.secrets);
-            backend = undefined;
+            traffic.backend = undefined;
             process.stdout.write(phase + "\n");
         }
         assert.equal((await commands.next()).value, "stop");
