@@ -13,6 +13,8 @@ const lifetime = 120_000;
 // others' share. Together the two limits bound the whole service.
 export const destinationLimit = 16;
 export const destinationCapacity = 64;
+// Discord limits this service as a whole. One code must not use that up.
+const exchangeLimit = 5;
 const nativeStart = "/v1/native/attempts";
 const nativeCancel = "/v1/native/cancel";
 const nativeRedeem = "/v1/native/redeem";
@@ -99,17 +101,22 @@ const optionalOptions = ["destination", "destinations", "proofFormat"];
 
 // Copy the reviewed list. One origin may serve several communities, and hosts
 // may reuse a community ID, so only the pair is unique. A discovery domain
-// names one operator.
+// names one operator. An error names the entry and field, but no value.
 function readDestinations(options, issuer) {
     const listed = Object.hasOwn(options, "destinations") ? options.destinations : [options.destination];
     if (!Array.isArray(listed) || !listed.length || listed.length > destinationLimit) return;
     const pairs = new Set(), operators = new Map(), result = [];
     for (const entry of listed) {
         const { name, domain: discovery, origin, communityId } = entry ?? {};
-        if (!site(origin) || origin === issuer || !domain(discovery) || !validLabel(name) ||
-            typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId)) return;
         const pair = origin + "/" + communityId;
-        if (pairs.has(pair) || (operators.get(discovery) ?? origin) !== origin) return;
+        const field = !site(origin) || origin === issuer ? "origin"
+            : !domain(discovery) || (operators.get(discovery) ?? origin) !== origin ? "domain"
+                : typeof communityId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(communityId) ||
+                    pairs.has(pair) ? "communityId"
+                    : validLabel(name) ? undefined : "name";
+        if (field) {
+            throw Object.assign(new Error("Invalid issuer configuration"), { destination: { field, entry: result.length + 1 } });
+        }
         pairs.add(pair);
         operators.set(discovery, origin);
         result.push(Object.freeze({ name, domain: discovery, origin, communityId }));
@@ -210,7 +217,7 @@ export function createIntercordIssuer(options) {
                 return deny(503);
             }
             const a = {
-                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent,
+                owner, destination, request, handle, challenge: fields.challenge, intent: fields.intent, exchanges: 0,
                 deadline: ms + lifetime, until: performance.now() + lifetime
             };
             a.cancel = () => retire(a);
@@ -354,5 +361,14 @@ export function createIntercordIssuer(options) {
         return Number.isFinite(clock()) ? handles.get(handle)?.destination : undefined;
     }
 
-    return Object.freeze({ handler, publicKey, dispose, destinations, locate });
+    // Count one Discord exchange against a live, unclaimed pairing code.
+    function spend(handle) {
+        if (!locate(handle)) return false;
+        const a = handles.get(handle);
+        if (a.exchanges >= exchangeLimit) return false;
+        a.exchanges++;
+        return true;
+    }
+
+    return Object.freeze({ handler, publicKey, dispose, destinations, locate, spend });
 }

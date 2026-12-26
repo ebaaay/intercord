@@ -5,7 +5,7 @@ import { createServer } from "node:https";
 import { test } from "node:test";
 
 import { createIntercordIssuer } from "../src/intercordIssuer.mjs";
-import { startIdentity } from "../src/startIdentity.mjs";
+import { configLimit, startIdentity } from "../src/startIdentity.mjs";
 import { ephemeralTls } from "./ephemeralTls.mjs";
 import { browser, callback, challenge, discord, host, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
 
@@ -233,6 +233,31 @@ test("destinations: switching communities ends the first sign-in, even with its 
     assert.equal((await a.redeem()).body, '{"state":"pending"}');
 });
 
+test("destinations: one pairing code allows five Discord exchanges, and none once it is cancelled", async t => {
+    const s = await run(t, listed(retro, chess));
+    const [a, b, c] = [await s.begin(retro), await s.begin(retro), await s.begin(chess)];
+    const members = [];
+    for (let i = 0; i < 8; i++) members.push(await s.prompt(a.handle, "alice"));
+    // Together, so that a count taken after a request would let more through.
+    const results = await Promise.all(members.map(member => member.page(member.path)));
+    assert.equal(results.filter(result => result.location === "/pair").length, 5);
+    assert.equal(results.filter(result => result.location === "/failed").length, 3);
+    const late = await s.prompt(a.handle, "alice");
+    assert.equal((await late.page(late.path)).location, "/failed");
+    assert.ok(!late.jar.has(identityCookie) && s.peer.stats.grant === 5 && s.peer.stats.profile === 5);
+
+    const cancelled = await s.prompt(b.handle, "alice");
+    assert.equal((await s.native("cancel", { request_id: b.request_id, verifier: b.verifier })).status, 200);
+    assert.equal((await cancelled.page(cancelled.path)).location, "/failed");
+    assert.equal(s.peer.stats.grant, 5);
+
+    // The code still completes for its person, and other codes are unaffected.
+    const signedIn = members[results.findIndex(result => result.location === "/pair")];
+    assert.equal((await s.finish(signedIn, a)).result.origin, retro.origin);
+    assert.equal((await s.finish(await s.login(c.handle, "bob"), c)).result.origin, chess.origin);
+    assert.equal(s.peer.stats.grant, 6);
+});
+
 test("destinations: an unknown destination is refused before Discord and the list stays private", async t => {
     const s = await run(t, listed(retro, chess));
     const quiet = result => assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, "Retro", "Chess"]
@@ -318,9 +343,25 @@ test("destinations: the core refuses a session that names no destination, or ano
     }
 });
 
-test("destinations: startup accepts only a short, distinct and public reviewed list", async t => {
+test("destinations: the longest valid list fits the size limit of identity.json", async () => {
+    const { config, keys } = listed();
+    // Limits: 16 entries, 253-character hosts and 100 characters of four bytes.
+    const destinations = Array.from({ length: 16 }, (_, i) => {
+        const domain = ("a".repeat(63) + ".").repeat(3) + String(i).padStart(44, "a") + ".unregisteredzone";
+        assert.equal(domain.length, 253);
+        return { origin: "https://" + domain, domain, communityId: retro.communityId, name: "\u{1f3ae}".repeat(100) };
+    });
+    const longest = { ...config, clientId: "18446744073709551615", port: 65_535, proofFormat: "icp2", destinations };
+    (await startIdentity({ ...longest, port: 0 }, keys)).close();
+    // Leave room for the longest possible issuer as well.
+    const size = Buffer.byteLength(JSON.stringify(longest) + "\n") + 261 - issuer.length;
+    assert.ok(size > 4096 && size <= configLimit);
+});
+
+test("destinations: startup accepts only a short, distinct and public reviewed list", async () => {
     const { config, keys, single } = listed(retro, chess);
-    const start = change => startIdentity({ ...config, ...change }, { ...keys });
+    // Close at once. A server accepted by mistake would keep the run alive.
+    const start = async change => (await startIdentity({ ...config, ...change }, { ...keys })).close();
     const many = count => Array.from({ length: count }, (_, i) => ({
         ...retro, origin: "https://h" + i + ".unregisteredzone", domain: "h" + i + ".unregisteredzone"
     }));
@@ -328,28 +369,46 @@ test("destinations: startup accepts only a short, distinct and public reviewed l
         many(16),
         [retro, { ...retro, communityId: chess.communityId }],
         [retro, { ...retro, origin: chess.origin, domain: chess.domain }]
-    ]) {
-        const app = await start({ destinations });
-        t.after(app.close);
-    }
+    ]) await start({ destinations });
     const { name, ...unnamed } = chess;
     const sparse = [retro];
     sparse[2] = chess;
-    for (const destinations of [
-        [], many(17), [retro, retro], [retro, { ...retro, name: "Again" }], [retro, { ...retro, domain: "other.unregisteredzone" }],
-        [retro, { ...chess, domain: retro.domain }],
-        ...[
-            { origin: "http://chess.unregisteredzone" }, { origin: chess.origin + "/" }, { origin: chess.origin + ":8443" },
-            { origin: "https://10.0.0.1" }, { origin: "https://chess.test" }, { origin: "https://chess.internal" },
-            { origin: "https://Chess.unregisteredzone" }, { origin: issuer }, { domain: issuer.slice(8) }, { domain: "chess.local" },
-            { communityId: "chess" }, { communityId: chess.communityId.toUpperCase() }, { name: " Chess" }, { name: "" },
-            { name: "\u202eChess" }, { clientSecret: "unsupported" }, { name: undefined }
-        ].map(change => [retro, { ...chess, ...change }]),
-        [retro, unnamed], [retro, null], [retro, [chess]], sparse, { 0: retro, length: 1 }, retro, null, undefined
-    ]) await assert.rejects(start({ destinations }), /Identity startup rejected/);
+    // The report is the whole line an operator sees, so compare all of it.
+    const rejects = (change, place) => assert.rejects(start(change), {
+        message: "Identity startup rejected", report: "identity.json rejected: " + place
+    });
+    for (const [field, ...changes] of [
+        ["origin", ...["http://chess.unregisteredzone", chess.origin + "/", chess.origin + ":8443", "https://10.0.0.1", "https://chess.test",
+            "https://chess.internal", "https://Chess.unregisteredzone", issuer].map(origin => ({ origin }))],
+        ["domain", { domain: issuer.slice(8) }, { domain: "chess.local" }, { domain: retro.domain }],
+        ["communityId", { communityId: "chess" }, { communityId: chess.communityId.toUpperCase() }, retro,
+            { ...retro, name: "Again" }, { ...retro, domain: "other.unregisteredzone" }],
+        ["name", { name: " Chess" }, { name: "" }, { name: "\u202eChess" }, { name: undefined }],
+        ["keys", { clientSecret: "unsupported" }]
+    ]) for (const change of changes) await rejects({ destinations: [retro, { ...chess, ...change }] }, "entry 2, " + field);
+    const last = many(16);
+    last[15].communityId = "wrong";
+    await rejects({ destinations: last }, "entry 16, communityId");
+    await rejects({ destinations: [retro, unnamed] }, "entry 2, name");
+    for (const entry of [null, [chess]]) await rejects({ destinations: [retro, entry] }, "entry 2, keys");
+    await rejects({ destinations: sparse }, "entry 2, keys");
+    for (const destinations of [[], many(17), { 0: retro, length: 1 }, retro, null, undefined]) await rejects({ destinations }, "destinations");
     // Both layouts at once would leave it unclear which was reviewed.
-    await assert.rejects(start(single), /Identity startup rejected/);
-    await assert.rejects(start({ origin: retro.origin }), /Identity startup rejected/);
+    await rejects(single, "keys");
+    await rejects({ origin: retro.origin }, "keys");
+    for (const [field, value] of Object.entries({
+        mode: "fixture", issuer: "https://id.test", clientId: "0", port: 443, proofFormat: "icp3",
+        tlsSha256: "0".repeat(64), publicKeySha256: "0".repeat(64)
+    })) await rejects({ [field]: value }, field);
+    // The original layout has no entries to count.
+    const { destinations: _, ...flat } = { ...config, ...single };
+    for (const [field, value] of Object.entries({ origin: issuer, domain: "chess.local", communityId: "chess", name: "" })) {
+        await assert.rejects(startIdentity({ ...flat, [field]: value }, { ...keys }).then(app => app.close()),
+            { report: "identity.json rejected: " + field });
+    }
+    // Private files are not part of identity.json, so nothing is reported.
+    await assert.rejects(startIdentity(config, { ...keys, sessionKey: keys.memberKey }).then(app => app.close()),
+        error => error.message === "Identity startup rejected" && error.report === undefined);
 
     const core = { issuer, signingSeed: randomBytes(32), memberKey: memberKey(), now: Date.now, verifySession: () => undefined };
     for (const change of [{}, { destination: retro, destinations: [retro] }, { destinations: retro }, { destinations: many(17) }]) {

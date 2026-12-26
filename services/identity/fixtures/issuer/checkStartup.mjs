@@ -23,7 +23,7 @@ async function reservePort() {
     return port;
 }
 
-test("standalone provider startup: pinned TLS entry, no output, rejected env and unsafe custody", { timeout: 30_000 }, async t => {
+test("standalone provider startup: pinned TLS entry, no output except a rejected field, rejected env and unsafe custody", { timeout: 30_000 }, async t => {
     const directory = await mkdtemp(join(process.cwd(), ".identity-start-"));
     const files = [];
     t.after(async () => {
@@ -45,14 +45,14 @@ test("standalone provider startup: pinned TLS entry, no output, rejected env and
     for (const key of Object.values(keys)) key.fill(0);
     await chmod(directory, 0o500);
 
-    async function run(env, accepted, form = 'action="/sign-in"') {
+    async function run(env, accepted, form = 'action="/sign-in"', report = "") {
         const child = spawn(process.execPath, [script, "--serve", directory], {
             env, stdio: ["ignore", "pipe", "pipe"], timeout: 5000, killSignal: "SIGKILL"
         });
         const closed = once(child, "close");
-        let bytes = 0;
-        child.stdout.on("data", chunk => bytes += chunk.length);
-        child.stderr.on("data", chunk => bytes += chunk.length);
+        let stdout = "", stderr = "";
+        child.stdout.on("data", chunk => stdout += chunk);
+        child.stderr.on("data", chunk => stderr += chunk);
         try {
             if (accepted) {
                 let res;
@@ -69,17 +69,18 @@ test("standalone provider startup: pinned TLS entry, no output, rejected env and
                 child.kill("SIGTERM");
             }
             assert.deepEqual(await closed, [accepted ? 0 : 1, null]);
-            assert.equal(bytes, 0);
+            assert.deepEqual([stdout, stderr], ["", report]);
         } finally {
             if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
             await closed;
         }
     }
-    async function configure(value) {
+    const refused = place => run({}, false, undefined, "identity.json rejected: " + place + "\n");
+    async function configure(value, raw = JSON.stringify(value) + "\n") {
         const file = join(directory, "identity.json");
         await chmod(directory, 0o700);
         await unlink(file);
-        await writeFile(file, JSON.stringify(value) + "\n", { flag: "wx", mode: 0o400 });
+        await writeFile(file, raw, { flag: "wx", mode: 0o400 });
         await chmod(directory, 0o500);
     }
     await run({}, true);
@@ -93,7 +94,17 @@ test("standalone provider startup: pinned TLS entry, no output, rejected env and
     await configure({ ...service, destinations });
     await run({}, true, 'name="handle"');
     await configure({ ...service, destinations: [...destinations.slice(1), destinations[1]] });
-    await run({}, false);
+    await refused("entry 16, communityId");
+    await configure({ ...config, clientSecret: "unsupported" });
+    await refused("keys");
+    await configure({ ...config, port: 0 });
+    await refused("port");
+    await configure(config, JSON.stringify(config, null, 4) + "\n");
+    await refused("format");
+    await configure(config, '{"issuer": private}');
+    await refused("format");
+    await configure(config, " ".repeat(20_481));
+    await refused("size");
     await configure(config);
     await run({ INTERCORD_TEST_ACTOR: "alice" }, false);
     await chmod(join(directory, "session-key"), 0o600);

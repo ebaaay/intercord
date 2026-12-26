@@ -261,6 +261,8 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             const { state, verifier } = login;
             login.state = login.verifier = undefined;
             res.once("close", () => { if (!res.writableFinished) revoke(login); });
+            // No request to Discord for a code that is spent, expired or cancelled.
+            if (login.handle && !core.spend(login.handle)) throw new Error("Pairing code unavailable");
             const person = await finishGrant({ clientId, issuer, state, verifier, signal: login.controller.signal, now, revoker }, query);
             if (lookup(values[browserCookie], false) !== login || res.destroyed) {
                 revoke(login);
