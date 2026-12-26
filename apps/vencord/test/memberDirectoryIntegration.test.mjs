@@ -16,6 +16,8 @@ const hooks = registerHooks({
 });
 const { createChat } = await import("../plugin/chat.ts");
 hooks.deregister();
+// Its resolver hooks must not overlap with the fixture's.
+const { createRuntime } = await import("./componentRuntime.mjs");
 
 async function enter(event, visit, member, resume = false) {
     const check = async state => {
@@ -107,17 +109,138 @@ test("a delayed member directory returns the accepted roster; an in-flight page 
 
 test("an older pin mismatch cannot retire a newer verification; a current mismatch stops the session", async t => {
     const { a, metadata, options, requests, directory } = await setup(t);
-    metadata.membership.direct = false;
+    const { membership } = metadata;
+    delete metadata.membership;
     const delayed = await hold(options, base, directory);
-    metadata.membership.direct = true;
+    metadata.membership = membership;
     await directory();
     const before = requests.length;
     await assert.rejects(delayed(), /Membership changed/);
     assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-    metadata.membership.direct = false;
+    delete metadata.membership;
     await assert.rejects(directory(), /Membership changed/);
     assert.equal((await native.status(a, aliceVisit)).state, "disconnected");
     assert.ok(!requests.slice(before).some(r => r.auth));
+});
+
+const branding = { version: 1, description: "New description", icon: "https://intercord.test/new.png" };
+const edits = [
+    ["name", { name: "Renamed Games" }],
+    ["join policy", { membership: { version: 1, direct: false } }],
+    ["description and icon", { branding }]
+];
+
+for (const [label, edit] of edits) {
+    test("a changed " + label + " is shown and keeps the session, reads and posts", async t => {
+        const { a, metadata, options, requests, directory, history } = await setup(t);
+        const post = text => native.send(a, ...room, text, text, undefined, undefined, aliceVisit);
+        const sent = [await post("before")];
+        const logins = () => requests.filter(r => /native|membership/.test(r.path)).length;
+        const before = logins();
+        Object.assign(metadata, edit);
+
+        // The view must stay usable while the refresh that notices the edit is pending.
+        const finish = await hold(options, channels, directory);
+        sent.push(await post("during"));
+        assert.deepEqual(await history(), sent);
+        for (const current of [await finish(), await directory()]) {
+            for (const [key, value] of Object.entries(edit)) assert.deepEqual(current[key], value);
+            assert.equal(current.memberId, alice);
+        }
+        sent.push(await post("after"));
+        assert.deepEqual(await history(), sent);
+        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+        assert.equal(logins(), before, "no new sign-in or admission");
+    });
+}
+
+for (const [label, change] of [
+    ["origin", ({ discovery }) => { discovery.origin = "https://other.test"; }],
+    ["community ID", ({ discovery }) => { discovery.communities.retro = "other"; }],
+    ["metadata ID", ({ metadata }) => { metadata.id = "other"; }],
+    ["issuer", ({ metadata }) => { metadata.membership.issuer = "https://id.other.test"; }],
+    ["membership version", ({ metadata }) => { metadata.membership.version = 2; }],
+    ["missing membership", ({ metadata }) => { delete metadata.membership; }],
+    ["empty name", ({ metadata }) => { metadata.name = " "; }],
+    ["oversized name", ({ metadata }) => { metadata.name = "x".repeat(101); }],
+    ["name with a direction override", ({ metadata }) => { metadata.name = "Retro \u202eGames"; }],
+    ["name with a control character", ({ metadata }) => { metadata.name = "Retro\nGames"; }],
+    ["name that is not text", ({ metadata }) => { metadata.name = { text: "Retro" }; }]
+]) {
+    test("a changed host ends the session before any authorized request: " + label, async t => {
+        const state = await setup(t);
+        const before = state.requests.length;
+        // A valid rename in the same response must not excuse the other change.
+        state.metadata.name = "Renamed Games";
+        change(state);
+        await assert.rejects(state.directory());
+        assert.deepEqual(await native.status(state.a, aliceVisit), { state: "disconnected" });
+        await assert.rejects(state.history(), /No member session/);
+        await assert.rejects(native.send(state.a, ...room, "late", "late", undefined, undefined, aliceVisit), /No member session/);
+        assert.ok(!state.requests.slice(before).some(r => r.auth));
+    });
+}
+
+test("the open view shows a new name, and never an invalid one", async t => {
+    const { a, metadata, directory } = await setup(t);
+    const notices = [], shown = [], ended = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    const ui = createRuntime();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: {
+            community: directory,
+            history: (...args) => native.history(a, ...args)
+        },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} },
+        GuildSidebar: ({ name }) => { shown.push(name); return null; },
+        ChannelView: ({ header }) => header
+    });
+    const session = { visit: aliceVisit, memberId: alice, id, origin, domain: first.domain, check() {}, disconnect: () => ended.push("disconnected") };
+    ui.render(Session, { reads: new Map(), address, accountId: "101", session, sidebar: {} });
+    await ui.settle();
+    assert.equal(shown.at(-1), first.name);
+
+    metadata.name = "Renamed Games";
+    notices.pop()("refresh");
+    await ui.settle();
+    assert.equal(shown.at(-1), "Renamed Games");
+    assert.deepEqual(ended, []);
+    assert.equal((await native.status(a, aliceVisit)).state, "active");
+
+    metadata.name = "x".repeat(101);
+    notices.pop()("refresh");
+    await ui.settle();
+    assert.deepEqual([...new Set(shown)].filter(name => name !== address), [first.name, "Renamed Games"]);
+});
+
+test("an expired directory is reloaded after an edit, but not from another community", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
+    const metadata = { id, name: first.name, membership: { version: 1, direct: true } };
+    const invalidated = [];
+    const chat = createChat(() => ({
+        canSend: true,
+        member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+        async request(_host, path) {
+            if (path === "/.well-known/communities") return structuredClone(discovery);
+            if (path === messages) return [];
+            if (path !== channels) return structuredClone(metadata);
+            return {
+                channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }]
+            };
+        }
+    }));
+    await chat.community(address);
+    Object.assign(metadata, { name: "Renamed Games", branding, membership: { version: 1, direct: false } });
+    now += 5 * 60_000;
+    assert.deepEqual(await chat.history(...room), []);
+    assert.deepEqual(invalidated, []);
+    discovery.communities.retro = metadata.id = "other";
+    now += 5 * 60_000;
+    await assert.rejects(chat.history(...room), /Membership changed/);
+    assert.deepEqual(invalidated, [true]);
 });
 
 test("a branding update replaces the cached directory metadata", async t => {
