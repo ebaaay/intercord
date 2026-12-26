@@ -105,6 +105,7 @@ for test_name in \
     owner_can_replace_channel_catalog_and_restart_preserves_it \
     durable_member_timeouts \
     durable_member_kicks \
+    timeouts_survive_kick_and_rejoin \
     durable_forum_posts_replies_and_lifecycle \
     forum_listing_filters_sorts_and_binds_cursors \
     forum_restart_generation_and_binding_enforcement \
@@ -113,7 +114,9 @@ for test_name in \
     attachment_limits_apply_to_new_writes_after_restart \
     denied_operations_do_not_report_an_invalid_session \
     voice_channels_are_listed_without_message_history \
-    forum_private_threads_are_author_and_moderator_only; do
+    forum_private_threads_are_author_and_moderator_only \
+    desktop::forced_cleanup \
+    desktop::two_members; do
 
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \
         timeout --kill-after=10s 3m cargo test --manifest-path services/storage-mongo/Cargo.toml --frozen \

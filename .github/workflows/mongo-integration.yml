@@ -1,6 +1,7 @@
 name: MongoDB integration
 
-# Run automatically only for the isolated adapter, the storage crate it uses and its test harness.
+# Run automatically only for the isolated adapter, the storage crate it uses, its test harness
+# and the client, identity and gateway code that the desktop test signs in through.
 on:
   workflow_dispatch:
   pull_request:
@@ -10,6 +11,15 @@ on:
       - tools/mongo-it/**
       - services/storage/**
       - services/storage-mongo/**
+      - services/identity/**
+      - services/elixir/**
+      - apps/vencord/plugin/*.ts
+      - apps/vencord/fixtures/**
+      - apps/vencord/package.json
+      - config/**
+      - mix.exs
+      - mix.lock
+      - package-lock.json
   push:
     branches: [main]
     paths:
@@ -18,6 +28,15 @@ on:
       - tools/mongo-it/**
       - services/storage/**
       - services/storage-mongo/**
+      - services/identity/**
+      - services/elixir/**
+      - apps/vencord/plugin/*.ts
+      - apps/vencord/fixtures/**
+      - apps/vencord/package.json
+      - config/**
+      - mix.exs
+      - mix.lock
+      - package-lock.json
 
 permissions:
   contents: read
@@ -32,6 +51,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Prepare the gateway, ID service and client for the desktop test
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --prefix services/identity --ignore-scripts --no-audit --no-fund
+          mix deps.get --check-locked
+          MIX_ENV=dev mix compile
       - name: Install the test toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy --no-self-update
       - name: Check the private adapter

@@ -243,6 +243,32 @@ test("an expired directory is reloaded after an edit, but not from another commu
     assert.deepEqual(invalidated, [true]);
 });
 
+test("an unknown voice capability means no voice and keeps the member signed in", async () => {
+    const known = { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+    for (const [voiceChat, expected] of [
+        [known, known],
+        [{ ...known, version: 2, audioOnly: false }, undefined],
+        [{ ...known, video: true }, undefined],
+        [null, undefined],
+    ]) {
+        const invalidated = [];
+        const chat = createChat(() => ({
+            canSend: true,
+            member: { domain: first.domain, origin, id, memberId: alice, current: () => true, invalidate: () => invalidated.push(true) },
+            async request(_host, path) {
+                if (path === "/.well-known/communities") return { version: 1, default: "retro", communities: { retro: id }, origin };
+                if (path !== channels) return { id, name: first.name, membership: { version: 1, direct: true }, voiceChat };
+                return {
+                    channels: [{ id: "general", name: "general", category: "Text", topic: "", type: "text" }],
+                    members: [{ id: alice, name: "Member " + alice.slice(2, 10), role: "Members", color: "#C0C5CE" }]
+                };
+            }
+        }));
+        assert.deepEqual((await chat.community(address)).voiceChat, expected);
+        assert.deepEqual(invalidated, []);
+    }
+});
+
 test("a branding update replaces the cached directory metadata", async t => {
     const { metadata, directory } = await setup(t);
     assert.equal((await directory()).branding.description, "A community for classic games, hardware and high scores.");
