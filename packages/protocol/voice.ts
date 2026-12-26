@@ -1,27 +1,72 @@
-export interface VoiceChatCapability {
-    version: 1;
-    transport: "sfu";
-    encryption: "dtls-srtp";
-    audioOnly: true;
-}
+// docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
+// has the same limits, and voice-signal-vectors.json tests both decoders.
+// Limits count UTF-8 bytes.
 
-// Limits count UTF-8 bytes, like the gateway decoder.
-export const MAX_VOICE_SIGNAL_CHARS = 65_536;
-export const MAX_VOICE_SDP_CHARS = 16_384;
-export const MAX_VOICE_CANDIDATE_CHARS = 4_096;
-export const MAX_VOICE_ERROR_CODE_CHARS = 64;
+/** Receive slots in every offer, and the most people who can publish in a room. */
+export const MAX_VOICE_SLOTS = 16;
+export const MAX_VOICE_PARTICIPANTS = 64;
+/** The session part, then one audio section to send and one for each slot. */
+export const MAX_VOICE_SDP_BYTES = 4_096 + (1 + MAX_VOICE_SLOTS) * 1_536;
+/** JSON escaping at most doubles a valid description. */
+export const MAX_VOICE_SIGNAL_BYTES = 2 * MAX_VOICE_SDP_BYTES + 1_024;
+export const MAX_VOICE_CANDIDATE_BYTES = 4_096;
+
+const MAX_SDP_MID_BYTES = 256;
+const MAX_TURN_URLS = 4;
+const MAX_LEASE_MS = 60_000;
+/** The deepest valid message holds a list inside an object inside the message. */
+const MAX_DEPTH = 3;
+
+const memberPattern = /^m_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const turnUrlPattern = /^(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)$/;
+const hostLabelPattern = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const turnUsernamePattern = /^[0-9]{10}:[A-Za-z0-9_-]{1,64}$/;
+const turnCredentialPattern = /^[A-Za-z0-9+/=_-]{16,128}$/;
+
+const closedReasons = [
+    "leave", "session", "denied", "expired", "authority", "full", "replaced", "unavailable", "protocol",
+] as const;
 
 type VoiceSeat = "listen" | "publish";
+export type VoiceClosedReason = typeof closedReasons[number];
 
-export type VoiceSignal =
-    | { version: 1; type: "join"; channel_id: string; seat: VoiceSeat; }
-    | { version: 1; type: "offer"; sdp: string; }
-    | { version: 1; type: "answer"; sdp: string; }
-    | { version: 1; type: "candidate"; candidate: string; sdp_mid?: string; sdp_mline_index?: number; }
-    | { version: 1; type: "renew"; }
-    | { version: 1; type: "leave"; }
-    | { version: 1; type: "mute"; muted: boolean; }
-    | { version: 1; type: "error"; code: string; };
+export interface VoiceTurn {
+    urls: string[];
+    username: string;
+    credential: string;
+    expires_in_ms: number;
+}
+
+export interface VoiceParticipant {
+    member: string;
+    muted: boolean;
+    deafened: boolean;
+    slot: number | null;
+}
+
+type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
+
+export type ClientVoiceSignal =
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; }>
+    | Signal<"offer", { sdp: string; }>
+    | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
+    | Signal<"mute", { muted: boolean; }>
+    | Signal<"deafen", { deafened: boolean; }>
+    | Signal<"renew">
+    | Signal<"leave">;
+
+export type GatewayVoiceSignal =
+    | Signal<"ready", { expires_in_ms: number; turn: VoiceTurn; }>
+    | Signal<"answer", { sdp: string; }>
+    | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
+    | Signal<"participants", { set: VoiceParticipant[]; left: string[]; }>
+    | Signal<"speaking", { members: string[]; }>
+    | Signal<"closed", { reason: VoiceClosedReason; }>;
+
+export interface VoiceSignals {
+    client: ClientVoiceSignal;
+    gateway: GatewayVoiceSignal;
+}
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -31,10 +76,9 @@ function invalid(): never {
     throw new Error("Invalid voice signaling message");
 }
 
-function exact(value: Record<string, unknown>, keys: string[]): void {
-    const expected = keys.slice().sort();
-    const actual = Object.keys(value).sort();
-    if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) invalid();
+function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
+    return record(value) && Object.keys(value).length === keys.length &&
+        keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
 }
 
 function byteLength(value: string): number {
@@ -42,82 +86,99 @@ function byteLength(value: string): number {
 }
 
 function boundedText(value: unknown, maximum: number): value is string {
+    // Unpaired surrogates have no UTF-8 form, so the gateway cannot receive them.
     return typeof value === "string" && value.length > 0 && byteLength(value) <= maximum &&
-        !value.includes("\u0000") && ![...value].some(character => {
+        !/\p{Surrogate}/u.test(value) && ![...value].some(character => {
         const code = character.codePointAt(0) ?? 0;
         return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
     });
 }
 
-function validChannelId(value: unknown): value is string {
-    return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+function integer(value: unknown, minimum: number, maximum: number): value is number {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
 }
 
-function validCandidate(value: unknown): value is string {
-    return boundedText(value, MAX_VOICE_CANDIDATE_CHARS) && !value.includes("://");
+function matches(value: unknown, pattern: RegExp): value is string {
+    return typeof value === "string" && pattern.test(value);
 }
 
-export function parseVoiceChatCapability(value: unknown): VoiceChatCapability {
-    if (!record(value)) {
-        throw new Error("Unsupported voice chat capability");
-    }
-    const capability = value as Record<string, unknown>;
-    if (Object.keys(capability).length !== 4 || capability.version !== 1 ||
-        capability.transport !== "sfu" || capability.encryption !== "dtls-srtp" ||
-        capability.audioOnly !== true) {
-        throw new Error("Unsupported voice chat capability");
-    }
-    return { version: 1, transport: "sfu", encryption: "dtls-srtp", audioOnly: true };
+function uniqueList(value: unknown, minimum: number, maximum: number, valid: (item: unknown) => boolean): value is unknown[] {
+    return Array.isArray(value) && value.length >= minimum && value.length <= maximum &&
+        value.every(valid) && new Set(value).size === value.length;
 }
 
-export function parseVoiceSignal(value: unknown): VoiceSignal {
-    if (!record(value) || value.version !== 1 || typeof value.type !== "string") invalid();
-    switch (value.type) {
-        case "join":
-            exact(value, ["version", "type", "channel_id", "seat"]);
-            if (!validChannelId(value.channel_id) || (value.seat !== "listen" && value.seat !== "publish")) invalid();
-            return { version: 1, type: "join", channel_id: value.channel_id, seat: value.seat };
-        case "offer":
-        case "answer":
-            exact(value, ["version", "type", "sdp"]);
-            if (!boundedText(value.sdp, MAX_VOICE_SDP_CHARS)) invalid();
-            return { version: 1, type: value.type, sdp: value.sdp };
-        case "candidate": {
-            if (!(Object.keys(value).length >= 3 && Object.keys(value).length <= 5) ||
-                !Object.keys(value).every(key => ["version", "type", "candidate", "sdp_mid", "sdp_mline_index"].includes(key))) invalid();
-            if (!validCandidate(value.candidate)) invalid();
-            const hasSdpMid = Object.prototype.hasOwnProperty.call(value, "sdp_mid");
-            const hasSdpMlineIndex = Object.prototype.hasOwnProperty.call(value, "sdp_mline_index");
-            const sdpMid = value.sdp_mid;
-            const sdpMlineIndex = value.sdp_mline_index;
-            if (hasSdpMid && !boundedText(sdpMid, 256)) invalid();
-            if (hasSdpMlineIndex &&
-                (typeof sdpMlineIndex !== "number" || !Number.isSafeInteger(sdpMlineIndex) ||
-                    sdpMlineIndex < 0 || sdpMlineIndex > 128)) invalid();
-            return {
-                version: 1,
-                type: "candidate",
-                candidate: value.candidate,
-                ...hasSdpMid && { sdp_mid: sdpMid as string },
-                ...hasSdpMlineIndex && { sdp_mline_index: sdpMlineIndex as number },
-            };
-        }
-        case "renew":
-            exact(value, ["version", "type"]);
-            return { version: 1, type: "renew" };
-        case "leave":
-            exact(value, ["version", "type"]);
-            return { version: 1, type: "leave" };
-        case "mute":
-            exact(value, ["version", "type", "muted"]);
-            if (typeof value.muted !== "boolean") invalid();
-            return { version: 1, type: "mute", muted: value.muted };
-        case "error":
-            exact(value, ["version", "type", "code"]);
-            if (!boundedText(value.code, MAX_VOICE_ERROR_CODE_CHARS) || !/^[A-Za-z0-9_-]+$/.test(value.code)) invalid();
-            return { version: 1, type: "error", code: value.code };
+function validMember(value: unknown): boolean {
+    return matches(value, memberPattern);
+}
+
+function validTurnUrl(value: unknown): boolean {
+    const parts = typeof value === "string" ? turnUrlPattern.exec(value) : null;
+    return parts !== null && Number(parts[3]) <= 65_535 && !(parts[1] === "turns" && parts[4] === "udp") &&
+        parts[2].split(".").every(label => hostLabelPattern.test(label));
+}
+
+function validTurn(value: unknown, leaseMs: number): boolean {
+    return exact(value, ["urls", "username", "credential", "expires_in_ms"]) &&
+        uniqueList(value.urls, 1, MAX_TURN_URLS, validTurnUrl) &&
+        matches(value.username, turnUsernamePattern) && matches(value.credential, turnCredentialPattern) &&
+        integer(value.expires_in_ms, 1, leaseMs);
+}
+
+function validParticipant(value: unknown): boolean {
+    return exact(value, ["member", "muted", "deafened", "slot"]) && validMember(value.member) &&
+        typeof value.muted === "boolean" && typeof value.deafened === "boolean" &&
+        (value.slot === null || integer(value.slot, 0, MAX_VOICE_SLOTS - 1));
+}
+
+function validParticipants(set: unknown, left: unknown): boolean {
+    if (!uniqueList(set, 0, MAX_VOICE_PARTICIPANTS, validParticipant) ||
+        !uniqueList(left, 0, MAX_VOICE_PARTICIPANTS, validMember) || set.length + left.length === 0) return false;
+    const entries = set as VoiceParticipant[];
+    const slots = entries.flatMap(entry => entry.slot === null ? [] : [entry.slot]);
+    const members = [...entries.map(entry => entry.member), ...left];
+    return new Set(slots).size === slots.length && new Set(members).size === members.length;
+}
+
+function validCandidate(value: Record<string, unknown>): boolean {
+    const optional = ["sdp_mid", "sdp_mline_index"].filter(key => Object.prototype.hasOwnProperty.call(value, key));
+    // A browser cannot add a candidate that names no section.
+    return optional.length > 0 && exact(value, ["version", "seq", "type", "candidate", ...optional]) &&
+        boundedText(value.candidate, MAX_VOICE_CANDIDATE_BYTES) && !value.candidate.includes("://") &&
+        (!optional.includes("sdp_mid") || boundedText(value.sdp_mid, MAX_SDP_MID_BYTES)) &&
+        (!optional.includes("sdp_mline_index") || integer(value.sdp_mline_index, 0, MAX_VOICE_SLOTS));
+}
+
+function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): boolean {
+    const fields = (...keys: string[]) => exact(value, ["version", "seq", "type", ...keys]);
+    if (typeof value.type !== "string") return false;
+    switch (`${from} ${value.type}`) {
+        case "client join":
+            return fields("channel_id", "seat", "muted", "deafened", "takeover") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+                (value.seat === "listen" || value.seat === "publish") &&
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean";
+        case "client offer":
+        case "gateway answer":
+            return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
+        case "client candidate":
+        case "gateway candidate":
+            return validCandidate(value);
+        case "client mute":
+            return fields("muted") && typeof value.muted === "boolean";
+        case "client deafen":
+            return fields("deafened") && typeof value.deafened === "boolean";
+        case "client renew":
+        case "client leave":
+            return fields();
+        case "gateway ready":
+            return fields("expires_in_ms", "turn") && integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
+        case "gateway participants":
+            return fields("set", "left") && validParticipants(value.set, value.left);
+        case "gateway speaking":
+            return fields("members") && uniqueList(value.members, 0, MAX_VOICE_SLOTS, validMember);
+        case "gateway closed":
+            return fields("reason") && closedReasons.some(reason => reason === value.reason);
         default:
-            invalid();
+            return false;
     }
 }
 
@@ -138,18 +199,20 @@ function stringEnd(value: string, start: number): number {
     invalid();
 }
 
-function jsonValueEnd(value: string, start: number): number {
+function jsonValueEnd(value: string, start: number, depth: number): number {
     const first = value[start];
     if (first === '"') return stringEnd(value, start);
-    if (first === "{") return jsonObjectEnd(value, start);
-    if (first === "[") return jsonArrayEnd(value, start);
+    if ((first === "{" || first === "[") && depth === MAX_DEPTH) invalid();
+    if (first === "{") return jsonObjectEnd(value, start, depth + 1);
+    if (first === "[") return jsonArrayEnd(value, start, depth + 1);
     let index = start;
     while (index < value.length && !/[,\]}\s]/.test(value[index])) index += 1;
-    if (index === start) invalid();
+    // JSON.parse reads 1.0 and 1e0 as 1. The gateway does not, so check the text.
+    if (!/^(true|false|null|-?(0|[1-9][0-9]*))$/.test(value.slice(start, index))) invalid();
     return index;
 }
 
-function jsonObjectEnd(value: string, start: number): number {
+function jsonObjectEnd(value: string, start: number, depth: number): number {
     let index = whitespace(value, start + 1);
     const keys = new Set<string>();
     if (value[index] === "}") return index + 1;
@@ -162,7 +225,7 @@ function jsonObjectEnd(value: string, start: number): number {
         keys.add(key);
         index = whitespace(value, end);
         if (value[index] !== ":") invalid();
-        index = whitespace(value, jsonValueEnd(value, whitespace(value, index + 1)));
+        index = whitespace(value, jsonValueEnd(value, whitespace(value, index + 1), depth));
         if (value[index] === "}") return index + 1;
         if (value[index] !== ",") invalid();
         index = whitespace(value, index + 1);
@@ -170,11 +233,11 @@ function jsonObjectEnd(value: string, start: number): number {
     invalid();
 }
 
-function jsonArrayEnd(value: string, start: number): number {
+function jsonArrayEnd(value: string, start: number, depth: number): number {
     let index = whitespace(value, start + 1);
     if (value[index] === "]") return index + 1;
     while (index < value.length) {
-        index = whitespace(value, jsonValueEnd(value, index));
+        index = whitespace(value, jsonValueEnd(value, index, depth));
         if (value[index] === "]") return index + 1;
         if (value[index] !== ",") invalid();
         index = whitespace(value, index + 1);
@@ -182,12 +245,19 @@ function jsonArrayEnd(value: string, start: number): number {
     invalid();
 }
 
-export function parseVoiceSignalJson(value: unknown): VoiceSignal {
-    if (typeof value !== "string" || value.length === 0 || byteLength(value) > MAX_VOICE_SIGNAL_CHARS) invalid();
-    const start = whitespace(value, 0);
-    const end = jsonValueEnd(value, start);
+/**
+ * Decode one text frame. `from` is the sender and `seq` the next number expected
+ * from it: 1 for its first frame, then one more each time. Close the connection
+ * on any error.
+ */
+export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number): VoiceSignals[From] {
+    if (typeof value !== "string" || value.length === 0 || byteLength(value) > MAX_VOICE_SIGNAL_BYTES) invalid();
+    const end = jsonValueEnd(value, whitespace(value, 0), 0);
     if (whitespace(value, end) !== value.length) invalid();
     let parsed: unknown;
-    try { parsed = JSON.parse(value); } catch { invalid(); }
-    return parseVoiceSignal(parsed);
+    // The gateway has no negative zero.
+    try { parsed = JSON.parse(value, (_, item: unknown) => item === 0 ? 0 : item); } catch { invalid(); }
+    if (!record(parsed) || parsed.version !== 1 || !integer(seq, 1, Number.MAX_SAFE_INTEGER) ||
+        parsed.seq !== seq || !validBody(parsed, from)) invalid();
+    return parsed as unknown as VoiceSignals[From];
 }
