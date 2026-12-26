@@ -59,8 +59,11 @@ pub enum Membership<'a> {
     },
 }
 
-/// The longest time an invite may still be valid: seven days, as in Discord.
+/// The longest lifetime of a new invite: seven days, as in Discord.
 pub const MAX_INVITE_MS: i64 = 604_800_000;
+/// The longest time an invite may still be valid when someone joins. A clock
+/// that was set back a little must not refuse a new invite.
+pub const MAX_INVITE_LEFT_MS: i64 = MAX_INVITE_MS + 300_000;
 
 /// Only supply an unrevoked invite. Unlike the gateway's local monotonic
 /// deadline, this timestamp must be comparable after a restart.
@@ -173,7 +176,7 @@ pub fn plan<'a>(
             if row.scope != member.scope
                 || row.digest != digest
                 || !(1..=1000).contains(&row.remaining)
-                || !(1..=MAX_INVITE_MS).contains(&remaining_ms)
+                || !(1..=MAX_INVITE_LEFT_MS).contains(&remaining_ms)
             {
                 return None;
             }

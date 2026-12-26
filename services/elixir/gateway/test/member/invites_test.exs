@@ -65,6 +65,23 @@ defmodule Intercord.Gateway.Member.InvitesTest do
     assert length(Enum.uniq(codes)) == 2
   end
 
+  test "every byte of a code is random" do
+    codes =
+      for _ <- 1..32 do
+        task = create(random())
+        {from, _} = command()
+        respond(from, %{retry: false, code: true, invite: invite("m_" <> random())})
+        reply = Task.await(task) |> json_response(200)
+        Base.url_decode64!(reply["code"], padding: false)
+      end
+
+    # A position that is fixed or copied from another one would repeat itself.
+    columns = codes |> Enum.map(&:binary.bin_to_list/1) |> Enum.zip_with(& &1)
+    assert length(columns) == 32
+    assert Enum.all?(columns, &(length(Enum.uniq(&1)) > 16))
+    assert columns == Enum.uniq(columns)
+  end
+
   test "a repeated request whose first code is in use returns no code" do
     token = random()
 

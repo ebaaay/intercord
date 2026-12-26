@@ -252,7 +252,9 @@ impl Store<'_> {
             .run()?;
         let mut found = Vec::new();
         while let Some(row) = cursor.next(&mut *session) {
-            found.push(self.stored_invite(&row?)?);
+            // A row made by hand can be malformed. A join refuses it anyway, and
+            // it must not keep anyone from revoking the others.
+            found.extend(self.stored_invite(&row?).ok());
         }
         if found.len() > MAX_SCAN {
             return Err(corrupt());

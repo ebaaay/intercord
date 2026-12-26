@@ -1,5 +1,6 @@
 //! Invites from the command that makes them to the join that uses them.
 use super::*;
+use mongodb::bson::Bson;
 use std::{
     thread,
     time::{Duration, Instant},
@@ -844,4 +845,61 @@ fn leaving_ends_the_members_own_invites_too() {
         std::slice::from_ref(&others)
     );
     assert_eq!(port.send(join(INVITER, "back2", 2, "open"))["revision"], 3);
+}
+
+/// The invite expires after the join has read it and before it is spent.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_invite_that_expires_during_a_join_is_not_spent() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let mut other = another(&fixture);
+    made(&mut port, "owner", "short", 5, "one");
+    let rows = fixture.database().collection::<Document>("invites");
+    let soon = DateTime::now().timestamp_millis() + 1_500;
+    rows.update_one(doc! {}, doc! {"$set":{"expires":soon}})
+        .run()
+        .checked();
+    let joining = join(&newcomer('e'), "e", 0, "short");
+    let reply = during(&fixture, "update", "invites", &mut other, joining, || {
+        assert!(DateTime::now().timestamp_millis() < soon, "read too late");
+    });
+    assert_eq!(reply, json!({"ok":false,"error":"denied"}));
+    let row = rows.find_one(doc! {}).run().checked().unwrap();
+    assert_eq!(row.get_i32("remaining"), Ok(5));
+}
+
+/// `mongosh` writes numbers as doubles unless told otherwise. Such a row admits
+/// nobody, and the other invites must stay manageable.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_malformed_row_does_not_block_the_others() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let good = made(&mut port, "owner", "good", 5, "one");
+    let rows = fixture.database().collection::<Document>("invites");
+    let expires = DateTime::now().timestamp_millis() + 3_600_000;
+    for (code, remaining, expires) in [
+        ("double", Bson::Int32(3), Bson::Double(expires as f64)),
+        ("both", Bson::Double(3.0), Bson::Double(expires as f64)),
+    ] {
+        let mut id = key();
+        let digest = Sha256::digest(code.as_bytes()).to_vec();
+        id.insert(
+            "digest",
+            Binary {
+                subtype: BinarySubtype::Generic,
+                bytes: digest,
+            },
+        );
+        rows.insert_one(doc! {"_id":id,"revoked":false,"remaining":remaining,"expires":expires})
+            .run()
+            .checked();
+        let reply = port.send(join(&newcomer('e'), code, 0, code));
+        assert_eq!(reply["ok"], false, "{reply}");
+    }
+    assert_eq!(ids(&port.send(list("owner"))), std::slice::from_ref(&good));
+    made(&mut port, "owner", "another", 5, "two");
+    assert_eq!(port.send(revoke("owner", &good, "r"))["ok"], true);
+    port.reject(join(&newcomer('e'), "e", 0, "good"), "denied");
 }
