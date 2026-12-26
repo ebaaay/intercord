@@ -7,6 +7,8 @@ mod announcements;
 mod attachments;
 #[path = "port/catalog.rs"]
 mod catalog;
+#[path = "port/consent_race.rs"]
+mod consent_race;
 #[path = "port/desktop.rs"]
 mod desktop;
 #[path = "port/fixture.rs"]

@@ -98,9 +98,14 @@ atomically deletes the consent, updates ownership and inserts one
 also consumes a matching consent, so the owner must obtain a fresh recipient
 decision. Repeating the exact request after a committed response returns the
 same revision without another event or consent check. A recipient departure
-removes any pending consent, so a rejoin requires a fresh decision. The former
-owner remains a member but has no owner-only authority until ownership is
-transferred back.
+removes any pending consent, so a rejoin requires a fresh decision. A timeout
+removes it too. Consent takes the same write fence as timeouts, departures and
+transfers. One that races a timeout or departure of the same member either
+commits first and is removed, or is refused. After a transfer to someone else,
+an older consent stays stored but is unusable, because it names the previous
+ownership revision. Repeating a stored consent succeeds without writing
+anything. The former owner remains a member but has no owner-only authority until
+ownership is transferred back.
 
 Existing databases need an explicit ownership backfill before this route can
 be used. The worker keeps serving membership when the `ownership` collection is

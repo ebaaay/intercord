@@ -2,10 +2,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.{MemberGateway, VoiceLeases}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, VoiceLeases}
 
-  # Whether voice seats end when the worker's answer is lost. Use :ends_voice
-  # for a route that can take rights from a member.
+  # Whether voice seats end when the route changed something or may have. Use
+  # :ends_voice for a route that can take rights from a member.
   @expected [
     {"POST", {:community, "/membership/resume"}, :keeps_voice},
     {"POST", {:community, "/membership/join"}, :keeps_voice},
@@ -69,42 +69,189 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  test "a lost answer to leaving ends voice seats, to a consent or a message it does not" do
-    member = "m_" <> random()
+  # A valid body and worker reply for every route that ends voice seats.
+  defp samples do
+    target = "m_" <> random()
+    general = %{id: "general", name: "general", type: "text", parentId: nil, position: 0, topic: nil, slowmode: 0}
 
-    for {method, route, body, answers, left} <- [
-          {"DELETE", {:community, "/membership"}, nil, [], 0},
-          {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [], 1},
-          {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, [active(member)], 1}
-        ] do
-      scope = {"https://intercord.test", id()}
-      :ok = VoiceLeases.revoke_scope(scope)
-      {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
+    [
+      {"DELETE", {:community, "/membership"}, nil, %{}},
+      {"PUT", {:community, "/channels"}, %{revision: 1, channels: [general]}, %{revision: 2}},
+      {"PUT", {:community, "/roles"},
+       %{revision: 1, roles: [], assignments: [], channels: [%{id: "general", overwrites: []}]}, %{revision: 2}},
+      {"POST", {:community, "/moderation/timeouts"},
+       %{target: target, target_generation: 3, duration_seconds: 60, request_id: "t"},
+       %{member: target, generation: 3, until: 1_800_000_000_000, revision: 1, retry: false}},
+      {"POST", {:community, "/moderation/kicks"}, %{target: target, target_generation: 3, request_id: "k"},
+       %{member: target, generation: 3, revision: 4, retry: false}},
+      {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
+       %{member: target, revision: 2, retry: false}}
+    ]
+  end
 
-      {:ok, _} =
-        VoiceLeases.admit(reservation, %{
-          member: member,
-          generation: 1,
-          channel: "voice",
-          seat: "listen",
-          session_expires: System.system_time(:millisecond) + 60_000
-        })
+  # The same for the other routes: every worker reply in order, and whether
+  # connected clients are told to reload. Voice routes have their own tests.
+  defp keeping(%{private: key, config: config}) do
+    me = "m_" <> random()
+    time = "2026-01-02T03:04:05.000Z"
+    att = "att-" <> String.duplicate("a", 64)
+    text = %{id: "msg-1", authorId: me, content: "Hi", createdAt: time}
+    starter = %{text | id: "fmsg-2"}
 
-      task =
-        Task.async(fn ->
-          dispatch(auth(random()), @endpoint, method, url(route), body && Jason.encode!(body))
-        end)
+    thread = %{
+      id: "thread-1",
+      channelId: "thread-1",
+      title: "A bug",
+      authorId: me,
+      tags: [],
+      starterId: "fmsg-2",
+      pinned: true,
+      locked: false,
+      archived: false,
+      visibility: "public",
+      createdAt: time,
+      activityAt: time
+    }
 
-      for reply <- answers do
-        {from, %{"op" => "auth"}} = command()
-        respond(from, reply)
+    upload = %{channel: "general", nonce: "n", filename: "a", contentType: "text/plain", data: "aGk="}
+
+    stored =
+      upload
+      |> Map.delete(:nonce)
+      |> Map.merge(%{id: att, size: 2, sha256: String.duplicate("b", 64), createdAt: time})
+      |> Map.put(:channelId, "general")
+
+    {:ok, proof} = MemberProof.verify(config, issue(key, me).token)
+    offer = MemberProof.offer(config, proof, 0)
+    asked = [active(me)]
+
+    [
+      {"POST", {:community, "/membership/resume"}, %{proof: issue(key, me).token}, asked, :not_told},
+      {"POST", {:community, "/membership/join"}, %{admission: offer, revision: 0}, asked, :told},
+      {"DELETE", {:community, "/membership/session"}, nil, [%{}], :not_told},
+      {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
+       :not_told},
+      {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
+      {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
+       :not_told},
+      {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
+       asked ++ [%{thread: thread, starter: starter, replay: false}], :told},
+      {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
+       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :told},
+      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}], :told}
+    ]
+  end
+
+  # Another member is in a call while the request runs. Each reply is a worker
+  # answer, or `nil` when it never comes.
+  defp outcome(method, route, body, replies) do
+    scope = {"https://intercord.test", id()}
+    :ok = VoiceLeases.revoke_scope(scope)
+    {:ok, reservation} = VoiceLeases.reserve(scope, "another session")
+
+    {:ok, _} =
+      VoiceLeases.admit(reservation, %{
+        member: "m_" <> random(),
+        generation: 1,
+        channel: "voice",
+        seat: "listen",
+        session_expires: System.system_time(:millisecond) + 60_000
+      })
+
+    task =
+      Task.async(fn ->
+        dispatch(auth(random()), @endpoint, method, url(route), body && Jason.encode!(body))
+      end)
+
+    for reply <- List.wrap(replies) do
+      {from, _} = command()
+      if is_map(reply), do: respond(from, reply), else: GenServer.reply(from, reply)
+    end
+
+    status = Task.await(task).status
+    if Process.whereis(LiveFeed), do: :sys.get_state(LiveFeed)
+    seats = map_size(:sys.get_state(VoiceLeases).leases)
+    told = clients_told()
+    refute_received {:"$gen_call", _, _}
+    {status, seats, told}
+  end
+
+  defp clients_told do
+    receive do
+      {:live, %{kind: "update"}} -> :told
+    after
+      0 -> :not_told
+    end
+  end
+
+  test "every route that ends voice seats does so when it changed something or may have" do
+    ends = for {method, route, :ends_voice} <- listed(), do: {method, route}
+    assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+
+    for {method, route, body, reply} <- samples() do
+      label = "#{method} #{inspect(route)}"
+
+      # Saved: seats end and connected clients are told.
+      status = if method == "DELETE", do: 204, else: 200
+      assert outcome(method, route, body, reply) == {status, 0, :told}, label
+
+      # Unclear: no answer, an unknown error, or a success that makes no sense.
+      for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
+        assert outcome(method, route, body, [unclear]) == {503, 0, :not_told}, "#{label} #{inspect(unclear)}"
+      end
+    end
+  end
+
+  test "a refusal changed nothing, so it ends nobody's voice seat" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+
+    for {method, route, body, _} <- samples() do
+      for {error, status} <- [
+            {"unauthorized", 401},
+            {"denied", 403},
+            {"not_found", 404},
+            {"conflict", 409},
+            {"invalid", 422},
+            {"rate_limited", 429}
+          ] do
+        assert outcome(method, route, body, %{ok: false, error: error}) == {status, 1, :not_told},
+               "#{method} #{inspect(route)} #{error}"
       end
 
-      {from, _} = command()
-      GenServer.reply(from, nil)
-      assert Task.await(task).status == 503
-      {:ok, %{seats: seats}, _} = VoiceLeases.subscribe(scope)
-      assert length(seats) == left, "#{method} #{inspect(route)}"
+      # The worker never received the command.
+      assert outcome(method, route, body, :not_sent) == {503, 1, :not_told}
+
+      # The gateway refused the body and asked nobody.
+      if body, do: assert(outcome(method, route, %{}, []) == {422, 1, :not_told})
+    end
+  end
+
+  test "a lost answer to a route that takes no rights ends nobody's voice seat" do
+    assert outcome("POST", {:community, "/ownership/consent"}, %{revision: 1}, [nil]) == {503, 1, :not_told}
+    assert outcome("DELETE", {:community, "/membership/session"}, nil, [nil]) == {503, 1, :not_told}
+  end
+
+  test "a join, a forum post and every other route that takes no rights keeps calls alive", context do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    samples = keeping(context)
+    keeps = for {method, route, :keeps_voice} <- listed(), do: {method, route}
+    voice = for {_, {:community, "/voice/" <> _}} = route <- keeps, do: route
+    assert Enum.sort(keeps -- voice) == Enum.sort(for {method, route, _, _, _} <- samples, do: {method, route})
+
+    for {method, route, body, replies, told} <- samples do
+      status = if method == "DELETE", do: 204, else: 200
+      assert outcome(method, route, body, replies) == {status, 1, told}, "#{method} #{inspect(route)}"
+    end
+  end
+
+  test "voice seats end even when nobody can be told" do
+    :ok = Supervisor.terminate_child(Intercord.Gateway.Supervisor, LiveFeed)
+    on_exit(fn -> {:ok, _} = Supervisor.restart_child(Intercord.Gateway.Supervisor, LiveFeed) end)
+
+    for {method, route, body, reply} <- samples() do
+      status = if method == "DELETE", do: 204, else: 200
+      assert outcome(method, route, body, reply) == {status, 0, :not_told}, "#{method} #{inspect(route)}"
     end
   end
 end
