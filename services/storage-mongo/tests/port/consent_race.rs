@@ -23,6 +23,17 @@ fn consents(db: &Database, target: &str) -> u64 {
         .checked()
 }
 
+fn stored(db: &Database, target: &str) -> Option<Document> {
+    db.collection::<Document>("ownership_consents")
+        .find_one(doc! {"_id": member_key(target)})
+        .run()
+        .checked()
+}
+
+fn consent_row(target: &str, generation: i64, revision: i64) -> Document {
+    doc! {"_id": member_key(target), "generation": generation, "revision": revision}
+}
+
 /// How often the shared fence was written without a post.
 fn departures(db: &Database) -> i64 {
     let row = db
@@ -320,5 +331,129 @@ fn a_consent_racing_a_timeout_never_outlives_it() {
     assert!(
         accepted > 0 && refused > 0,
         "the races never went both ways: {accepted} accepted, {refused} refused"
+    );
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_repeat_must_match_every_stored_field() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let db = fixture.database();
+    let rows = db.collection::<Document>("ownership_consents");
+    let [target, next] = ["target", "next"].map(member);
+    for name in ["owner", "target", "next"] {
+        assert_eq!(
+            port.send(proof(&member(name), name, Some(0)))["revision"],
+            1
+        );
+    }
+
+    // Any difference in generation, revision, type or shape is not a repeat,
+    // so the row is rewritten under the fence.
+    let mut extra = consent_row(&target, 1, 0);
+    extra.insert("extra", 1_i32);
+    let narrow = doc! {"_id": member_key(&target), "generation": 1_i32, "revision": 0_i64};
+    for wrong in [
+        consent_row(&target, 2, 0),
+        consent_row(&target, 1, 1),
+        extra,
+        narrow,
+    ] {
+        rows.replace_one(doc! {"_id": member_key(&target)}, &wrong)
+            .upsert(true)
+            .run()
+            .checked();
+        let before = departures(&db);
+        assert_eq!(port.send(consent("target", 0))["ok"], true);
+        assert_eq!(
+            (stored(&db, &target), departures(&db)),
+            (Some(consent_row(&target, 1, 0)), before + 1),
+            "{wrong}"
+        );
+    }
+
+    // A row left from an earlier membership does not count for the new one.
+    let kicked = port.send(kick("owner", &target, 1, &test_nonce()));
+    assert_eq!(kicked["ok"], true, "{kicked}");
+    rows.insert_one(consent_row(&target, 1, 0)).run().checked();
+    assert_eq!(
+        port.send(proof(&target, "target-3", Some(2)))["revision"],
+        3
+    );
+    let before = departures(&db);
+    assert_eq!(port.send(consent("target-3", 0))["generation"], 3);
+    assert_eq!(
+        (stored(&db, &target), departures(&db)),
+        (Some(consent_row(&target, 3, 0)), before + 1)
+    );
+
+    // Nor does one for an earlier owner: refused as it was, rewritten for the
+    // new revision. The new owner cannot consent to themselves.
+    assert_eq!(port.send(consent("next", 0))["ok"], true);
+    assert_eq!(port.send(transfer("owner", &next))["revision"], 1);
+    port.reject(consent("target-3", 0), "denied");
+    assert_eq!(stored(&db, &target), Some(consent_row(&target, 3, 0)));
+    let before = departures(&db);
+    assert_eq!(port.send(consent("target-3", 1))["ok"], true);
+    assert_eq!(
+        (stored(&db, &target), departures(&db)),
+        (Some(consent_row(&target, 3, 1)), before + 1)
+    );
+    port.reject(consent("next", 1), "denied");
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
+    let mut fixture = Fixture::create();
+    fixture.stop();
+    fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    let mut left = Port::start(&fixture);
+    let mut right = Port::start(&fixture);
+    let db = fixture.database();
+    let admin = server_admin(&fixture);
+    for name in ["owner", "kicked", "heir", "last", "late"] {
+        let id = member(name);
+        assert_eq!(left.send(proof(&id, name, Some(0)))["revision"], 1);
+        let resumed = right.send(proof(&id, &format!("{name}-2"), None));
+        assert_eq!(resumed["active"], true);
+    }
+
+    // A kick removes the stored consent, and a transfer uses it up.
+    let [kicked, heir, last, late] = ["kicked", "heir", "last", "late"].map(member);
+    for (seed, id, first) in [
+        (
+            "kicked-2",
+            &kicked,
+            kick("owner", &kicked, 1, &test_nonce()),
+        ),
+        ("heir-2", &heir, transfer("owner", &heir)),
+    ] {
+        assert_eq!(right.send(consent(seed, 0))["ok"], true);
+        let (reply, repeated, met) =
+            consent_during(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
+        assert_eq!(reply["ok"], true, "{seed}: {reply}");
+        assert_eq!(
+            (repeated["ok"].clone(), met, stored(&db, id)),
+            (json!(true), false, None),
+            "{seed}"
+        );
+    }
+
+    // A first consent meets a transfer to somebody else and is then refused,
+    // because it names the previous ownership revision.
+    assert_eq!(right.send(consent("last-2", 1))["ok"], true);
+    let to_last = json!({"op":"transfer_ownership","session":hash("heir"),
+        "target":&last,"target_generation":1,"revision":1});
+    let (reply, refused, met) = consent_during(
+        &admin,
+        (&mut left, to_last),
+        (&mut right, consent("late-2", 1)),
+    );
+    assert_eq!(reply["revision"], 2, "{reply}");
+    assert_eq!(
+        (refused, met, stored(&db, &late)),
+        (json!({"ok": false, "error": "denied"}), true, None)
     );
 }
