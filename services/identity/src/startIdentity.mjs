@@ -157,20 +157,24 @@ export async function startIdentity(config, keys) {
 }
 
 // The only output of a running service: totals, at most once a minute and only
-// after new problems. Never add a token, member, community or error text.
+// after new problems, and once more when it stops unless nothing has changed.
+// Never add a token, member, community or error text.
 export function reportRevocations(service, write) {
-    let reported = 0;
-    function report() {
+    let problems = 0, printed;
+    function print() {
         const { revoked, failed, unknown } = service.revocations();
-        if (failed + unknown === reported) return;
-        reported = failed + unknown;
-        write("intercord-id: Discord token revocations since start: " + failed + " failed, " + unknown +
-            " unknown, " + revoked + " succeeded\n");
+        const line = "intercord-id: Discord token revocations since start: " + failed + " failed, " + unknown +
+            " unknown, " + revoked + " succeeded\n";
+        problems = failed + unknown;
+        if (line !== printed) write(printed = line);
     }
-    const timer = setInterval(report, 60_000).unref();
+    const timer = setInterval(() => {
+        const { failed, unknown } = service.revocations();
+        if (failed + unknown !== problems) print();
+    }, 60_000).unref();
     service.closed.then(() => {
         clearInterval(timer);
-        report();
+        print();
     });
 }
 

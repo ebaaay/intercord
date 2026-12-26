@@ -245,7 +245,7 @@ function scripted(t, ...answers) {
     });
     const revoke = () => revoker.run(async slot => { slot.token = { value: random(), hint: "access_token" }; });
     const finished = async count => {
-        while (revoker.counts().revoked + revoker.counts().failed < count) await delay(10);
+        while (revoker.counts().revoked + revoker.counts().failed < count) await delay(10, undefined, { signal: t.signal });
     };
     return { revoker, revoke, finished, requests: () => requests };
 }
@@ -267,7 +267,8 @@ test("revocation: only a lost connection or a server error gets a second attempt
 test("revocation: nothing is sent until a rate limit ends", { timeout: 10_000 }, async t => {
     let now = 1000;
     t.mock.method(performance, "now", () => now);
-    for (const [headers, seconds] of [[{ "retry-after": "1337" }, 1337], [{}, 60], [{ "retry-after": "soon" }, 60]]) {
+    for (const [headers, seconds] of [[{ "retry-after": "1337" }, 1337], [{}, 60], [{ "retry-after": "soon" }, 60],
+        [{ "retry-after": "3600" }, 3600], [{ "retry-after": "3600.5" }, 3600], [{ "retry-after": "999999999" }, 3600]]) {
         const s = scripted(t, [429, headers], 200);
         await s.revoke();
         await s.finished(1);
@@ -410,4 +411,29 @@ test("revocation: the operator sees only running totals, once a minute at most",
     await closed.promise;
     await null;
     assert.deepEqual(lines.slice(1), ["intercord-id: Discord token revocations since start: 2 failed, 1 unknown, 5 succeeded\n"]);
+});
+
+test("revocation: a stop prints the totals once, also when nothing failed or nobody signed in", async t => {
+    const line = (failed, unknown, revoked) => "intercord-id: Discord token revocations since start: " +
+        failed + " failed, " + unknown + " unknown, " + revoked + " succeeded\n";
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    // What happened before the last minute report, and after it.
+    for (const [before, after, expected] of [
+        [[0, 0, 0], [0, 0, 0], [line(0, 0, 0)]],
+        [[0, 0, 2], [0, 0, 3], [line(0, 0, 3)]],
+        [[1, 0, 2], [1, 0, 2], [line(1, 0, 2)]],
+        [[1, 0, 2], [1, 0, 3], [line(1, 0, 2), line(1, 0, 3)]]
+    ]) {
+        let counts = before;
+        const lines = [], closed = Promise.withResolvers();
+        const revocations = () => ({ failed: counts[0], unknown: counts[1], revoked: counts[2] });
+        reportRevocations({ revocations, closed: closed.promise }, text => lines.push(text));
+        t.mock.timers.tick(60_000);
+        counts = after;
+        closed.resolve("closed");
+        await closed.promise;
+        await null;
+        t.mock.timers.tick(120_000);
+        assert.deepEqual(lines, expected);
+    }
 });
