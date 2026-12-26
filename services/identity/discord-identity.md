@@ -1,6 +1,6 @@
 # Intercord ID: Discord sign-in candidate
 
-This is a separate, single-destination ID service. It is not the [private operator canary](private-staging.md), a community host, or the [offline pairing fixture](README.md). Nothing starts on import. **Do not route staging or public traffic to this candidate.** A simulated OAuth pass does not verify the live provider, an external browser, desktop delivery, or the edge.
+This is a separate ID service. One process serves one community or a [short reviewed list](#serve-several-communities). It is not the [private operator canary](private-staging.md), a community host, or the [offline pairing fixture](README.md). Nothing starts on import. **Do not route staging or public traffic to this candidate.** A simulated OAuth pass does not verify the live provider, an external browser, desktop delivery, or the edge.
 
 ## What signing in does
 
@@ -11,6 +11,23 @@ This is a separate, single-destination ID service. It is not the [private operat
 5. The host must verify the signed proof, issuer, audience, community, intent and expiry, and consume the proof ID once before issuing any session. The current canonical `icp2` proof carries the canonical positive uint64 decimal Discord user ID as `discord_id` and the community-local membership key as `sub`. The host binds `discord_id` one-to-one within its scope and never authorizes from the public ID alone. The `m_...` membership key remains host-local and is not a second account. It is stable only with the same issuer, operator, community, account and member key.
 
 The native attempt expires 120 seconds after it starts. The browser sign-in attempt lasts at most 120 seconds. After OAuth the signed-in browser session lasts at most another 120 seconds, bounded by the provider grant. Signing out there cancels its pending approvals, including approved but unredeemed attempts. It does **not** log out of Discord or invalidate already issued proofs or host sessions. Proofs last at most 60 seconds. Sessions are in memory: use one process, not a load-balanced pool. Restarting invalidates outstanding browser and native state.
+
+## Serve several communities
+
+One process can serve up to 16 destinations. A destination is an operator origin plus a community ID. The project runs this service. Operators never run it and never receive a Discord token or credential.
+
+With one destination, the browser flow above is unchanged. With two or more, `/pair` first asks for the one-time code from the app. The code chooses the destination, and the page names that community, domain, operator and community ID before the person can continue to Discord. After Discord, the page asks the person to review and approve that same community. `/pair` never lists the configured communities.
+
+- **Unknown destination.** `/v1/native/attempts` returns the same `403` as for a malformed request. Without a live code for a listed destination, a browser cannot start Discord sign-in.
+- **Crossed destinations.** A code, browser session, approval, OAuth state or verifier from one destination is refused for any other. To use another community, sign out first or enter its code before continuing to Discord.
+- **Proofs.** Each names one `aud` and `community_id`. The host must refuse any other, and the gateway does.
+- **Limits.** Each destination has room for 64 native attempts and 64 browser sessions, so a full one does not use the others' share. The whole service holds at most 1,024 of each. The 64-connection limit is shared by all destinations. The service has no per-client rate limit, so the ingress must provide one.
+
+### Member IDs
+
+The `m_...` ID is an HMAC, under the issuer's `member-key`, of the issuer, origin, community ID and Discord user ID. Each destination therefore gets a different ID, and without that key an operator cannot tell that two of them belong to one person. **This does not hide the person.** The proof also gives each host the Discord user ID, which is the public identity and is the same everywhere.
+
+Adding, removing or reordering destinations does not change any ID. Changing the `issuer`, `member-key`, or a destination's `origin` or `communityId` does, and it locks out that destination's members. A [test](test/identityDestinations.test.mjs) pins IDs recorded from the single-destination version.
 
 ## Versioned identity wire formats
 
@@ -86,13 +103,13 @@ node --permission --no-addons --allow-fs-read=. --test-isolation=none --test tes
 node --test fixtures/issuer/checkStartup.mjs
 ```
 
-The first command includes [two-account TLS tests](test/discordIdentity.test.mjs) with fresh disposable keys, an HTTP cookie jar and a local-only [provider double](test/productPeer.mjs). The second is an opt-in Linux process test. Run it in a disposable writable checkout as a non-root user with no supplementary groups. It checks the actual CLI, pinned TLS, silent startup, signed-out page and unsafe startup rejection. It does not initiate OAuth or use real accounts. Neither command needs a real domain, Discord application, tunnel, account or operator key.
+The first command includes [two-account TLS tests](test/discordIdentity.test.mjs) and [two-destination tests](test/identityDestinations.test.mjs) with fresh disposable keys, an HTTP cookie jar and a local-only [provider double](test/productPeer.mjs). The second is an opt-in Linux process test. Run it in a disposable writable checkout as a non-root user with no supplementary groups. It checks the actual CLI, pinned TLS, silent startup, signed-out page and unsafe startup rejection. It does not initiate OAuth or use real accounts. Neither command needs a real domain, Discord application, tunnel, account or operator key.
 
 ## Private startup contract
 
 The only process entry is [startIdentity.mjs](src/startIdentity.mjs) with arguments `--serve` and an absolute credential directory path. A trusted launcher must use a pinned Linux Node runtime, an empty environment, no additional Node options, no IPC and a dedicated non-root UID/GID without supplementary groups. Supply an owner-only directory (0500) via a canonical path under a trusted parent. Inputs must be regular owner-only files (0400), no links:
 
-- `identity.json`: one compact JSON object followed by a newline. Exact keys: `mode` (must be `provider`), `issuer`, `origin`, `domain`, `communityId`, `name`, `clientId`, `port`, `tlsSha256`, `publicKeySha256`, and the optional `proofFormat` (`icp1` or `icp2`). Omit `proofFormat` for the canonical `icp2` default. Set it to `icp1` only during an explicitly planned rollback. This issuer's `icp1` mode emits the bound PR-165-era layout. Pre-#165 unbound proofs remain readable only from an older issuer that produced that format, and are never selected by this configuration. Match the independently reviewed desktop binding and community metadata. The issuer must differ from both operator and discovery host. Use canonical HTTPS origins without paths or ports, a bare discovery hostname, a lowercase UUID, a decimal Discord client ID string, and a local port from 1024 to 65535. Pin lowercase hex SHA-256 of the DER leaf and raw 32-byte Ed25519 public key respectively.
+- `identity.json`: one compact JSON object followed by a newline. Exact keys: `mode` (must be `provider`), `issuer`, `origin`, `domain`, `communityId`, `name`, `clientId`, `port`, `tlsSha256`, `publicKeySha256`, and the optional `proofFormat` (`icp1` or `icp2`). To serve several communities, replace `origin`, `domain`, `communityId` and `name` with one `destinations` array of 1 to 16 objects with exactly those four keys. Do not use both layouts. The service refuses to start if any entry is invalid, if an origin and community ID pair repeats, or if two origins share a discovery domain. Omit `proofFormat` for the canonical `icp2` default. Set it to `icp1` only during an explicitly planned rollback. This issuer's `icp1` mode emits the bound PR-165-era layout. Pre-#165 unbound proofs remain readable only from an older issuer that produced that format, and are never selected by this configuration. Match the independently reviewed desktop binding and community metadata. The issuer must differ from every operator and discovery host. Use canonical HTTPS origins without paths or ports, a bare discovery hostname, a lowercase UUID, a decimal Discord client ID string, and a local port from 1024 to 65535. Pin lowercase hex SHA-256 of the DER leaf and raw 32-byte Ed25519 public key respectively.
 - `cert.pem` and `key.pem`: exact issuer DNS SAN, current TLS leaf and matching private key. The service listens only on IPv4 loopback using TLS 1.3, HTTP/1.1 and the pinned issuer SNI and Host. Forwarding headers never establish identity. The separate, reviewed ingress must authenticate the origin.
 - `signing-key`, `member-key`, `session-key`: independent, cryptographically random 32-byte raw files. Keep the Ed25519 signing seed, stable member derivation key and browser session key only at ID. Pin the public signing key separately at the gateway. Changing the member key or scope changes member IDs.
 

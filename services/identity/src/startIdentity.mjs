@@ -6,6 +6,7 @@ import { isIP } from "node:net";
 import { isAbsolute } from "node:path";
 
 import { createDiscordIdentity } from "./discordIdentity.mjs";
+import { destinationLimit } from "./intercordIssuer.mjs";
 
 const reject = () => { throw new Error("Identity startup rejected"); };
 const exact = (obj, fields) => obj && Object.getPrototypeOf(obj) === Object.prototype &&
@@ -20,16 +21,29 @@ function domain(value) {
         !/(?:^|\.)(?:test|example|localhost|invalid|local|localdomain|lan|home|internal|arpa|onion|alt|example\.(?:com|net|org))$/.test(value);
 }
 
+const destinationKeys = ["origin", "domain", "communityId", "name"];
+
+// Either the four keys of one destination or a reviewed `destinations` list,
+// never both. The issuer rejects duplicates and an empty or oversized list.
 function checkPins(config, keys) {
-    const required = ["mode", "issuer", "origin", "domain", "communityId", "name", "clientId", "port", "tlsSha256", "publicKeySha256"];
+    const listed = Object.hasOwn(config ?? {}, "destinations");
+    const required = ["mode", "issuer", "clientId", "port", "tlsSha256", "publicKeySha256",
+        ...(listed ? ["destinations"] : destinationKeys)];
     const configKeys = Object.hasOwn(config ?? {}, "proofFormat") ? [...required, "proofFormat"] : required;
     if (!exact(config, configKeys) || !exact(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
-    const { issuer, origin, clientId, port, mode, name } = config;
+    const { issuer, clientId, port, mode } = config;
+    if (listed && (!Array.isArray(config.destinations) || config.destinations.length > destinationLimit)) reject();
+    const destinations = (listed ? Array.from(config.destinations) : [config]).map(entry => {
+        if (listed && !exact(entry, destinationKeys)) reject();
+        const { origin, domain, communityId, name } = entry;
+        return Object.freeze({ origin, domain, communityId, name });
+    });
     if (config.proofFormat !== undefined && !["icp1", "icp2"].includes(config.proofFormat)) reject();
     const { signingSeed, memberKey, sessionKey, cert, key } = keys;
-    if (mode !== "provider" || ![issuer, origin].every(site => typeof site === "string" &&
-        site.startsWith("https://") && domain(site.slice(8))) || !domain(config.domain) ||
-        issuer === origin || issuer.slice(8) === config.domain || typeof name !== "string" || name !== name.trim() ||
+    const site = value => typeof value === "string" && value.startsWith("https://") && domain(value.slice(8));
+    if (mode !== "provider" || !site(issuer) || !destinations.every(entry => site(entry.origin) && domain(entry.domain) &&
+        issuer !== entry.origin && issuer.slice(8) !== entry.domain &&
+        typeof entry.name === "string" && entry.name === entry.name.trim()) ||
         typeof clientId !== "string" || !/^[1-9]\d{0,19}$/.test(clientId) || BigInt(clientId) >= 1n << 64n ||
         !Number.isInteger(port) || (port !== 0 && port < 1024) || port > 65535 ||
         ![signingSeed, memberKey, sessionKey].every(v => Buffer.isBuffer(v) && v.length === 32 && v.some(Boolean)) ||
@@ -39,7 +53,7 @@ function checkPins(config, keys) {
     const host = issuer.slice(8);
     if (leaf.ca || leaf.checkHost(host, { subject: "never", wildcards: false }) !== host ||
         digest(leaf.raw) !== config.tlsSha256 || !(leaf.validFromDate <= Date.now() && Date.now() < leaf.validToDate)) reject();
-    return leaf.validToDate.getTime();
+    return { expires: leaf.validToDate.getTime(), destinations };
 }
 
 // A broken or discontinuous clock cannot extend a browser session, an OAuth
@@ -82,12 +96,11 @@ export async function startIdentity(config, keys) {
         setTimeout(close, 1000).unref();
     }
     try {
-        const expires = checkPins(config, keys);
-        const { issuer, origin, domain, name, clientId, communityId, port, proofFormat } = config;
+        const { expires, destinations } = checkPins(config, keys);
+        const { issuer, clientId, port, proofFormat } = config;
         const { signingSeed, memberKey, sessionKey, cert, key } = keys;
-        const destination = Object.freeze({ origin, domain, name, communityId });
         app = createDiscordIdentity({
-            issuer, destination, clientId, signingSeed, memberKey, sessionKey,
+            issuer, destinations, clientId, signingSeed, memberKey, sessionKey,
             proofFormat: proofFormat ?? "icp2", clock: createClock(expires, fail)
         });
         if (digest(app.publicKey) !== config.publicKeySha256) reject();
@@ -144,7 +157,8 @@ function load(directory) {
     try {
         const info = fstatSync(dir);
         if (info.uid !== uid || (info.mode & 0o7777) !== 0o500) reject();
-        const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read("identity.json", 4096));
+        // Sixteen destinations with the longest names and hosts still fit.
+        const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(read("identity.json", 20_480));
         const config = JSON.parse(raw);
         if (JSON.stringify(config) + "\n" !== raw || !config?.port) reject();
         return {

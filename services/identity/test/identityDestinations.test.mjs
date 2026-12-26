@@ -1,0 +1,332 @@
+import assert from "node:assert/strict";
+import { randomBytes, verify } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:https";
+import { test } from "node:test";
+
+import { createIntercordIssuer } from "../src/intercordIssuer.mjs";
+import { startIdentity } from "../src/startIdentity.mjs";
+import { ephemeralTls } from "./ephemeralTls.mjs";
+import { browser, callback, challenge, discord, host, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
+
+const beginCookie = "__Host-IntercordBegin";
+const identityCookie = "__Host-IntercordIdentity";
+const reviewCookie = "__Host-IntercordReview";
+const aliceId = "810000000000000001";
+const retro = { origin: scope.origin, domain: "games.unregisteredzone", communityId: scope.community_id, name: "Retro & Friends" };
+const chess = {
+    origin: "https://chess.unregisteredzone", domain: "chess.unregisteredzone",
+    communityId: "0194ad36-298f-7b7a-aee5-a860e50fef99", name: "Chess Club"
+};
+// Printed by the single-destination service at bf1a95e, before it accepted a
+// list, for this member key and the retro destination. A change here gives
+// every existing member a new ID and locks them out of their host.
+const memberKey = () => Buffer.from(Array.from({ length: 32 }, (_, i) => i + 1));
+const recorded = {
+    alice: "m_0qung-EReGMDEEZyt6t4x3f2QjTEWznh-yqeUOByFAo",
+    bob: "m_c87sBHJTO2B8d-hiloQe6ShF7jP3RTWz8CgeL_jZp_0"
+};
+
+// The shared materials describe one destination in the original layout.
+function listed(...destinations) {
+    const { config, ...rest } = materials();
+    const { origin, domain, communityId, name, ...service } = config;
+    return { ...rest, config: { ...service, destinations }, single: { origin, domain, communityId, name } };
+}
+
+async function run(t, { ca, config, keys, publicKey }) {
+    const peer = await provider(t, config.clientId);
+    keys.memberKey = memberKey();
+    const app = await startIdentity(config, keys);
+    t.after(app.close);
+    const client = { ca, port: app.port };
+    const native = (route, fields) => local(client, "/v1/native/" + route, { "content-type": "application/json" }, JSON.stringify(fields));
+    const target = ({ origin, communityId }) => ({ origin, community_id: communityId });
+    const attempt = (fields, verifier = random()) => native("attempts", { ...fields, challenge: challenge(verifier), intent: "join" });
+
+    async function begin(destination) {
+        const verifier = random();
+        const result = await attempt(target(destination), verifier);
+        assert.equal(result.status, 200);
+        const { request_id, pairing_handle: handle } = JSON.parse(result.body);
+        return { handle, request_id, verifier, redeem: () => native("redeem", { request_id, verifier }) };
+    }
+
+    // With several destinations the code comes first and Discord second.
+    async function enter(b, handle) {
+        const blank = await b.page("/pair");
+        assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !b.jar.has(beginCookie));
+        const chosen = await b.page("/pair", { handle });
+        assert.ok(chosen.status === 303 && chosen.location === "/pair" && b.jar.has(beginCookie));
+        return b.page("/pair");
+    }
+    async function prompt(handle, actor) {
+        const b = browser(client);
+        const first = handle ? await enter(b, handle) : await b.page("/pair");
+        const redirect = await b.page("/sign-in", { nonce: first.nonce });
+        assert.equal(redirect.status, 303);
+        return { ...b, first, location: redirect.location, path: await peer.authorize(redirect.location, actor) };
+    }
+    async function login(handle, actor) {
+        const b = await prompt(handle, actor);
+        const result = await b.page(b.path);
+        assert.ok(result.location === "/pair" && b.jar.has(identityCookie));
+        return b;
+    }
+    async function finish(b, a) {
+        const review = await b.page("/pair", { handle: a.handle });
+        assert.equal(review.status, 200);
+        assert.equal((await b.page("/consent", { nonce: review.nonce, action: "approve" })).status, 200);
+        const redeemed = await a.redeem();
+        assert.equal(redeemed.status, 200);
+        const result = JSON.parse(redeemed.body);
+        return { review, result, claims: JSON.parse(Buffer.from(result.proof.split(".")[1], "base64url")) };
+    }
+    return { client, peer, publicKey, native, target, attempt, begin, enter, prompt, login, finish };
+}
+
+// What a gateway checks before it trusts a proof, for the host it serves.
+function accepts(destination, proof, publicKey) {
+    const [prefix, payload, signature] = proof.split(".");
+    const claims = JSON.parse(Buffer.from(payload, "base64url"));
+    return verify(null, Buffer.from(prefix + "." + payload), publicKey, Buffer.from(signature, "base64url")) &&
+        claims.iss === issuer && claims.aud === destination.origin && claims.community_id === destination.communityId;
+}
+
+test("destinations: the original single-destination configuration keeps every member ID", async t => {
+    const s = await run(t, materials());
+    for (const actor of ["alice", "bob"]) {
+        const { result } = await s.finish(await s.login(undefined, actor), await s.begin(retro));
+        assert.equal(result.member_id, recorded[actor]);
+    }
+});
+
+test("destinations: moving a destination into a list keeps its member IDs, wherever it is listed", async t => {
+    for (const list of [[retro], [chess, retro]]) {
+        await t.test(list.length + " listed", async t => {
+            const s = await run(t, listed(...list));
+            for (const actor of ["alice", "bob"]) {
+                const a = await s.begin(retro);
+                const { result } = await s.finish(await s.login(list.length > 1 ? a.handle : undefined, actor), a);
+                assert.equal(result.member_id, recorded[actor]);
+            }
+        });
+    }
+});
+
+test("destinations: one Discord account gets unrelated member IDs, and every page names one destination", async t => {
+    const s = await run(t, listed(retro, chess));
+    const names = new Map([[retro, "Retro &amp; Friends"], [chess, "Chess Club"]]);
+    const seen = [];
+    for (const [mine, other] of [[retro, chess], [chess, retro]]) {
+        const a = await s.begin(mine);
+        const b = await s.prompt(a.handle, "alice");
+        const facts = [names.get(mine), mine.origin, mine.domain, mine.communityId];
+        const named = page => assert.ok(facts.every(fact => page.body.includes(fact)) &&
+            ![names.get(other), other.origin, other.communityId].some(fact => page.body.includes(fact)));
+        named(b.first);
+        // Discord learns the ID service and nothing about the community.
+        assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, a.handle]
+            .some(fact => decodeURIComponent(b.location).includes(fact))));
+        assert.equal((await b.page(b.path)).location, "/pair");
+        const account = await b.page("/pair");
+        named(account);
+        // The person already entered this code, so they only confirm it.
+        assert.ok(account.body.includes("@alice") && account.body.includes('type="hidden" name="handle" value="' + a.handle + '"'));
+        const { review, result, claims } = await s.finish(b, a);
+        named(review);
+        assert.ok(review.body.includes("Approve sign-in"));
+        assert.ok(result.origin === mine.origin && result.community_id === mine.communityId);
+        assert.ok(claims.sub === result.member_id && claims.discord_id === aliceId);
+        assert.ok(accepts(mine, result.proof, s.publicKey) && !accepts(other, result.proof, s.publicKey));
+        assert.ok(!JSON.stringify([result, claims]).includes(other.origin) && !JSON.stringify([result, claims]).includes(other.communityId));
+        assert.ok(!(await b.page("/pair")).body.includes(a.handle));
+        seen.push(result.member_id);
+    }
+    assert.equal(seen[0], recorded.alice);
+    assert.notEqual(seen[0], seen[1]);
+});
+
+test("destinations: a pairing code, session, approval or redemption is refused for the other destination", async t => {
+    const s = await run(t, listed(retro, chess));
+    const [a, b] = [await s.begin(retro), await s.begin(chess)];
+    const [alice, bob] = await Promise.all([s.login(a.handle, "alice"), s.login(b.handle, "bob")]);
+
+    assert.equal((await alice.page("/pair", { handle: b.handle })).status, 403);
+    assert.equal((await bob.page("/pair", { handle: a.handle })).status, 403);
+    const mine = await alice.page("/pair", { handle: a.handle });
+    const theirs = await bob.page("/pair", { handle: b.handle });
+    assert.ok(mine.status === 200 && theirs.status === 200, "A crossed code must not spend the attempt");
+
+    const jar = (identity, review) => ({
+        cookie: identityCookie + "=" + identity.jar.get(identityCookie) + "; " + reviewCookie + "=" + review.jar.get(reviewCookie)
+    });
+    for (const [session, review, nonce] of [
+        [alice, bob, theirs.nonce], [bob, alice, mine.nonce], [alice, bob, mine.nonce], [alice, alice, theirs.nonce]
+    ]) {
+        assert.equal((await alice.page("/consent", { nonce, action: "approve" }, jar(session, review))).status, 403);
+    }
+    for (const x of [a, b]) assert.equal((await x.redeem()).body, '{"state":"pending"}');
+
+    assert.equal((await alice.page("/consent", { nonce: mine.nonce, action: "approve" })).status, 200);
+    assert.equal((await bob.page("/consent", { nonce: theirs.nonce, action: "approve" })).status, 200);
+    const results = [JSON.parse((await a.redeem()).body), JSON.parse((await b.redeem()).body)];
+    assert.ok(accepts(retro, results[0].proof, s.publicKey) && !accepts(chess, results[0].proof, s.publicKey));
+    assert.ok(accepts(chess, results[1].proof, s.publicKey) && !accepts(retro, results[1].proof, s.publicKey));
+
+    const [c, d] = [await s.begin(retro), await s.begin(chess)];
+    assert.equal((await s.native("redeem", { request_id: c.request_id, verifier: d.verifier })).status, 403);
+    assert.equal((await s.native("cancel", { request_id: d.request_id, verifier: c.verifier })).status, 403);
+    for (const x of [c, d]) assert.equal((await x.redeem()).body, '{"state":"pending"}');
+});
+
+test("destinations: an OAuth state or code from one destination cannot finish the other's sign-in", async t => {
+    const s = await run(t, listed(retro, chess));
+    const [a, b] = [await s.begin(retro), await s.begin(chess)];
+    const [alice, bob] = [await s.prompt(a.handle, "alice"), await s.prompt(b.handle, "bob")];
+    const failed = async (member, path) => {
+        assert.equal((await member.page(path)).location, "/failed");
+        assert.ok(!member.jar.has(identityCookie));
+    };
+    await failed(bob, alice.path);
+    await failed(alice, bob.path);
+    assert.equal(s.peer.stats.grant, 0);
+
+    const query = path => new URLSearchParams(path.slice(callback.length + 1));
+    const mixed = new URLSearchParams({ code: query(alice.path).get("code"), iss: discord, state: query(bob.path).get("state") });
+    await failed(bob, callback + "?" + mixed);
+    assert.ok(s.peer.stats.grant === 1 && s.peer.stats.rejected === 1 && s.peer.stats.profile === 0);
+
+    // Switching communities in one browser abandons the first sign-in.
+    const c = await s.begin(retro);
+    const old = await s.prompt(c.handle, "alice");
+    assert.equal((await old.page("/pair", { handle: b.handle })).location, "/pair");
+    const page = await old.page("/pair");
+    assert.ok(page.body.includes(chess.origin) && !page.body.includes(retro.origin));
+    await failed(old, old.path);
+    assert.equal(s.peer.stats.grant, 1);
+});
+
+test("destinations: an unknown destination is refused before Discord and the list stays private", async t => {
+    const s = await run(t, listed(retro, chess));
+    const quiet = result => assert.ok(![retro, chess].some(d => [d.origin, d.domain, d.communityId, "Retro", "Chess"]
+        .some(fact => (result.body + JSON.stringify(result.headers)).includes(fact))));
+    const unknown = { origin: "https://other.unregisteredzone", community_id: retro.communityId };
+    const malformed = await s.attempt({ origin: "nonsense", community_id: "nonsense" });
+    for (const fields of [
+        unknown, { ...s.target(retro), community_id: "0194ad36-298f-7b7a-aee5-a860e50fef00" },
+        { origin: retro.origin, community_id: chess.communityId }, { origin: chess.origin, community_id: retro.communityId },
+        { origin: retro.origin + "/", community_id: retro.communityId }, { origin: [retro.origin], community_id: retro.communityId }
+    ]) {
+        const result = await s.attempt(fields);
+        assert.deepEqual([result.status, result.body], [403, malformed.body]);
+        quiet(result);
+    }
+
+    const b = browser(s.client);
+    const blank = await b.page("/pair");
+    assert.ok(blank.status === 200 && !blank.body.includes("/sign-in") && !b.jar.size);
+    quiet(blank);
+    const code = (await s.begin(retro)).handle;
+    for (const [fields, extra] of [
+        [{ handle: random() }], [{ handle: code, origin: retro.origin }], [{ handle: code }, { origin: retro.origin }],
+        [{ handle: code }, { "content-type": "text/plain" }]
+    ]) {
+        const result = await b.page("/pair", fields, extra);
+        assert.ok(result.status === 403 && !b.jar.size);
+        quiet(result);
+    }
+    assert.equal((await b.page("/sign-in", { nonce: random() })).status, 403);
+    assert.deepEqual(s.peer.stats, { authorize: 0, grant: 0, profile: 0, rejected: 0, aborted: 0 });
+});
+
+test("destinations: a full destination leaves the other's attempts and browser sessions alone", { timeout: 30_000 }, async t => {
+    const s = await run(t, listed(retro, chess));
+    const batches = async (count, work) => {
+        const results = [];
+        while (results.length < count) {
+            results.push(...await Promise.all(Array.from({ length: Math.min(16, count - results.length) }, work)));
+        }
+        return results;
+    };
+    const first = await s.begin(retro);
+    await batches(63, () => s.begin(retro));
+    assert.equal((await s.attempt(s.target(retro))).status, 503);
+    const other = await s.begin(chess);
+
+    const start = () => browser(s.client).page("/pair", { handle: first.handle });
+    assert.ok((await batches(64, start)).every(result => result.status === 303));
+    const full = await start();
+    assert.ok(full.status === 503 && !full.headers["set-cookie"]);
+    const { result } = await s.finish(await s.login(other.handle, "alice"), other);
+    assert.equal(result.origin, chess.origin);
+});
+
+test("destinations: the core refuses a session that names no destination, or another one", async t => {
+    const sessions = new Map();
+    const app = createIntercordIssuer({
+        issuer, destinations: [retro, chess], signingSeed: randomBytes(32), memberKey: memberKey(), now: Date.now,
+        verifySession: value => sessions.get(value)
+    });
+    const { ca, cert, key } = ephemeralTls(host);
+    const server = createServer({ cert, key }, app.handler);
+    t.after(async () => {
+        app.dispose();
+        server.closeAllConnections();
+        await server[Symbol.asyncDispose]();
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const client = { ca, port: server.address().port };
+    const started = await local(client, "/v1/native/attempts", { "content-type": "application/json" }, JSON.stringify({
+        origin: retro.origin, community_id: retro.communityId, challenge: challenge(random()), intent: "join"
+    }));
+    const handle = JSON.parse(started.body).pairing_handle;
+    const [mine, other] = app.destinations;
+    assert.ok(app.locate(handle) === mine && app.locate(random()) === undefined);
+    for (const [destination, status] of [[undefined, 403], [{ ...retro }, 403], [other, 403], [mine, 200]]) {
+        const b = browser(client), value = random();
+        sessions.set(value, { subject: aliceId, displayName: "Alice", signal: AbortSignal.timeout(60_000), destination });
+        b.jar.set(identityCookie, value);
+        assert.equal((await b.page("/pair", { handle })).status, status);
+    }
+});
+
+test("destinations: startup accepts only a short, distinct and public reviewed list", async t => {
+    const { config, keys, single } = listed(retro, chess);
+    const start = change => startIdentity({ ...config, ...change }, { ...keys });
+    const many = count => Array.from({ length: count }, (_, i) => ({
+        ...retro, origin: "https://h" + i + ".unregisteredzone", domain: "h" + i + ".unregisteredzone"
+    }));
+    for (const destinations of [
+        many(16),
+        [retro, { ...retro, communityId: chess.communityId }],
+        [retro, { ...retro, origin: chess.origin, domain: chess.domain }]
+    ]) {
+        const app = await start({ destinations });
+        t.after(app.close);
+    }
+    const { name, ...unnamed } = chess;
+    const sparse = [retro];
+    sparse[2] = chess;
+    for (const destinations of [
+        [], many(17), [retro, retro], [retro, { ...retro, name: "Again" }], [retro, { ...retro, domain: "other.unregisteredzone" }],
+        [retro, { ...chess, domain: retro.domain }],
+        ...[
+            { origin: "http://chess.unregisteredzone" }, { origin: chess.origin + "/" }, { origin: chess.origin + ":8443" },
+            { origin: "https://10.0.0.1" }, { origin: "https://chess.test" }, { origin: "https://chess.internal" },
+            { origin: "https://Chess.unregisteredzone" }, { origin: issuer }, { domain: issuer.slice(8) }, { domain: "chess.local" },
+            { communityId: "chess" }, { communityId: chess.communityId.toUpperCase() }, { name: " Chess" }, { name: "" },
+            { name: "\u202eChess" }, { clientSecret: "unsupported" }, { name: undefined }
+        ].map(change => [retro, { ...chess, ...change }]),
+        [retro, unnamed], [retro, null], [retro, [chess]], sparse, { 0: retro, length: 1 }, retro, null, undefined
+    ]) await assert.rejects(start({ destinations }), /Identity startup rejected/);
+    // Both layouts at once would leave it unclear which was reviewed.
+    await assert.rejects(start(single), /Identity startup rejected/);
+    await assert.rejects(start({ origin: retro.origin }), /Identity startup rejected/);
+
+    const core = { issuer, signingSeed: randomBytes(32), memberKey: memberKey(), now: Date.now, verifySession: () => undefined };
+    for (const change of [{}, { destination: retro, destinations: [retro] }, { destinations: retro }, { destinations: many(17) }]) {
+        assert.throws(() => createIntercordIssuer({ ...core, ...change }), /Invalid issuer configuration/);
+    }
+});
