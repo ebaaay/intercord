@@ -42,7 +42,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            seats: 128,
+            // One full room with everyone talking, which takes about half a core.
+            seats: MAX_ROOM,
             rooms: 32,
             seats_per_room: MAX_ROOM,
             // The gateway closes a member's old seat before it opens a new one.
