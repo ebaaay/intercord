@@ -513,6 +513,8 @@ dependencies = [
  "data-encoding",
  "dimpl",
  "ed25519-dalek",
+ "fastrand",
+ "getrandom 0.4.4",
  "mio",
  "rustix",
  "serde",

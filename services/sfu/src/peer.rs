@@ -5,6 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
+use data_encoding::BASE64_NOPAD;
 use mio::net::UdpSocket;
 use str0m::change::SdpOffer;
 use str0m::format::{Codec, FormatParams};
@@ -68,6 +69,7 @@ impl Peer {
     ) -> Option<(Self, String)> {
         let mut rtc = guard(|| {
             let mut config = dtls::configure(Rtc::builder())
+                .set_local_ice_credentials(credentials()?)
                 .set_ice_lite(true)
                 .set_rtp_mode(true)
                 .clear_codecs();
@@ -120,19 +122,33 @@ impl Peer {
         let answer = negotiate(&mut self.rtc, plan, role);
         match answer {
             Some((answer, opus)) if opus == self.opus => {
-                if self.credentials() != before {
-                    // str0m has just forgotten the old addresses as well.
-                    self.sources.clear();
-                    self.reachable = false;
-                }
+                let made = self.credentials();
                 self.next = now;
-                Some(answer)
+                if made == before {
+                    return Some(answer);
+                }
+                // str0m has just forgotten the old addresses as well.
+                self.sources.clear();
+                self.reachable = false;
+                let secured = self.replace_credentials(made?, &answer);
+                self.failed = secured.is_none();
+                secured
             }
             _ => {
                 self.failed = true;
                 None
             }
         }
+    }
+
+    /// Use our own credentials instead of the ones str0m made for a restart.
+    fn replace_credentials(&mut self, made: IceCreds, answer: &str) -> Option<String> {
+        let ours = credentials()?;
+        let answer = answer
+            .replace(&made.ufrag, &ours.ufrag)
+            .replace(&made.pass, &ours.pass);
+        guard(|| self.rtc.direct_api().set_local_ice_credentials(ours))?;
+        Some(answer)
     }
 
     fn credentials(&mut self) -> Option<IceCreds> {
@@ -270,6 +286,23 @@ impl Peer {
         self.failed = true;
         None
     }
+}
+
+/// ICE credentials from the system's secure generator.
+///
+/// str0m 0.26.0 makes them with `fastrand`, whose output can be predicted from
+/// the part that every client sees. Whoever knows a seat's password can forge
+/// the check that redirects the audio sent to it. str0m has fixed this in its
+/// pull request 1207, which is not released yet.
+fn credentials() -> Option<IceCreds> {
+    let (mut ufrag, mut pass) = ([0; 12], [0; 24]);
+    getrandom::fill(&mut ufrag).ok()?;
+    getrandom::fill(&mut pass).ok()?;
+    // The characters of this alphabet are exactly those that ICE allows.
+    Some(IceCreds {
+        ufrag: BASE64_NOPAD.encode(&ufrag),
+        pass: BASE64_NOPAD.encode(&pass),
+    })
 }
 
 /// Let str0m answer, then check what it negotiated rather than what the text
@@ -436,6 +469,48 @@ mod tests {
         let moved = offer.replace("a=mid:16", "a=mid:99");
         let plan = offer::check(&moved, Role::Publish).unwrap();
         assert!(peer.restart(&plan, Role::Publish, Instant::now()).is_none());
+    }
+
+    #[test]
+    fn no_ice_credential_comes_from_a_predictable_generator() {
+        let read = |sdp: &str| {
+            let value = |name: &str| {
+                let mut values = sdp.lines().filter_map(|line| line.strip_prefix(name));
+                let first = values.next().unwrap().to_owned();
+                assert!(values.all(|other| other == first));
+                first
+            };
+            (value("a=ice-ufrag:"), value("a=ice-pwd:"))
+        };
+        let old = PUBLISH
+            .lines()
+            .find(|line| line.starts_with("a=ice-ufrag:"));
+        let restart = PUBLISH.replace(old.unwrap(), "a=ice-ufrag:abcd");
+        let restart = offer::check(&restart, Role::Publish).unwrap();
+        // Both rounds start str0m's generator from the same state, so whatever
+        // comes from it is the same twice.
+        let round = || {
+            fastrand::seed(7);
+            let (mut peer, answer) = open(PUBLISH, Role::Publish).unwrap();
+            let first = read(&answer);
+            fastrand::seed(8);
+            let answer = peer.restart(&restart, Role::Publish, Instant::now());
+            let second = read(&answer.unwrap());
+            // The answer names what the connection really uses.
+            let used = peer.credentials().unwrap();
+            assert_eq!(second, (used.ufrag, used.pass));
+            [first.0, first.1, second.0, second.1]
+        };
+        let (one, two) = (round(), round());
+        for (a, b) in one.iter().zip(&two) {
+            assert_ne!(a, b);
+        }
+        // More than the 24 and 128 bits that RFC 8445 asks for.
+        assert_eq!(one.each_ref().map(String::len), [16, 32, 16, 32]);
+        fastrand::seed(7);
+        let made = IceCreds::new();
+        fastrand::seed(7);
+        assert_eq!(made, IceCreds::new(), "str0m has a secure generator now");
     }
 
     #[test]
