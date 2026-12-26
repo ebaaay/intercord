@@ -380,17 +380,30 @@ test("a host cannot substitute an active grant for another actor", async t => {
 });
 
 test("a changed destination cannot receive an authorized request and retires the old view", async t => {
-    const { metadata, requests } = fixture(t);
+    const { discovery, requests } = fixture(t);
     const e = { sender: new EventEmitter() };
     await signIn(e, aliceVisit, alice);
     await join(e, aliceVisit, alice);
     const before = requests.length;
-    metadata.membership.direct = false;
+    discovery.origin = "https://other.test";
     await assert.rejects(native.community(e, address, aliceVisit));
     assert.deepEqual(await native.status(e, aliceVisit), { state: "disconnected" });
     await assert.rejects(native.history(e, address, origin, id, "general", aliceVisit));
     assert.ok(!requests.slice(before).some(r => r.auth));
 });
+
+for (const [label, edit] of [["name", { name: "Renamed Games" }], ["join policy", { membership: { version: 1, direct: false } }]]) {
+    test("a " + label + " changed before the Join click needs a new prompt", async t => {
+        const { metadata, members, requests } = fixture(t);
+        const e = { sender: new EventEmitter() };
+        await signIn(e, aliceVisit, alice);
+        Object.assign(metadata, edit);
+        assert.deepEqual(await native.join(e, aliceVisit, origin, id), { state: "pending" });
+        await waitFor(e, aliceVisit, { state: "failed" });
+        assert.equal(members.size, 0);
+        assert.ok(!requests.some(r => r.path.endsWith("/membership/join")));
+    });
+}
 
 test("revoked history stops the private view; no retries as an anonymous or lab guest", async t => {
     const { sessions, requests } = fixture(t);
