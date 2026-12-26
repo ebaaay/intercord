@@ -360,19 +360,24 @@ const React = { createElement: (type, props, ...children) => ({ type, ...props, 
 const host = {
     default: stub, React, classes: () => "", findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}),
     findCssClassesLazy: () => ({}), findExportedComponentLazy: name => name, useMemo: make => make(), useCallback: run => run,
-    useRef: () => ({}), useState: value => [value, stub], useLayoutEffect: stub, useStateFromStores: () => false
+    useRef: () => ({}), useState: value => [value, stub], useLayoutEffect: stub, useStateFromStores: () => false,
+    useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub
 };
 
 test("the channel list shows empty categories in order, after channels without one", () => {
     const { GuildChannels, bindList } = createLoader({ host, globals: { React } })("GuildChannels.tsx", "");
-    bindList(function () { return this; });
+    let list;
+    bindList(function () {
+        list = this;
+        return {};
+    });
     const category = section => list.renderSection({ section });
     const read = { hideMuted: false, muted: new Set(), pinned: new Set(), unread: new Set() };
     const ids = { guild: "1", category: key => "id:" + key };
     const entry = (id, categoryId, name) => ({ id, name: id, type: "text", category: name, ...categoryId && { categoryId } });
     const channels = [entry("chess", "games", "Same"), entry("general", undefined, "Text channels")];
     const categories = [{ id: "archive", name: "Same" }, { id: "games", name: "Same" }];
-    let list = GuildChannels({ ids, read, channels, categories, selected: "general" });
+    GuildChannels({ ids, read, channels, categories, selected: "general" });
     assert.deepEqual(Array.from(list.props.guildChannels.getSections()), [1, 1, 1]);
     assert.deepEqual([0, 1, 2].map(n => [category(n).id, category(n).name]),
         [["id:Text channels", "Text channels"], ["id:archive", "Same"], ["id:games", "Same"]]);
@@ -381,7 +386,7 @@ test("the channel list shows empty categories in order, after channels without o
     assert.equal(list.renderRow({ section: 2, row: 0 }).text, "chess");
 
     // Without categories, as in the guest lab, the channels decide as before.
-    list = GuildChannels({ ids, read, channels, selected: "general" });
+    GuildChannels({ ids, read, channels, selected: "general" });
     assert.deepEqual([0, 1].map(n => category(n).id), ["id:games", "id:Text channels"]);
 });
 
@@ -393,7 +398,10 @@ test("the member list has one section for each hoisted role, highest first", asy
     server.members.push(person("c", { roleIds: ["red"] }), person("d", { roleIds: ["quiet"] }));
     const { directory } = await read();
     let view;
-    bindMemberList(function () { view = this; });
+    bindMemberList(function () {
+        view = this;
+        return {};
+    });
     MemberList({ people: directory.members, ids: {}, channel: {}, find: stub });
     const groups = Array.from(view.props.groups, (group, section) => {
         const { title, count } = view.renderSection({ section });
