@@ -216,7 +216,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             : before && (messages.length >= 50 || expanded.current)
     ) ? (capture: () => void) =>
         // A poll that changes no message stores a new cursor without a render, so read it now.
-        requestOlder.current(memberMode.current ? pageCursor.current ?? undefined : before, capture) : undefined;
+            requestOlder.current(memberMode.current ? pageCursor.current ?? undefined : before, capture) : undefined;
 
     // Reuse the current poll queue and live subscription for reconciliation.
     function refresh() {

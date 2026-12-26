@@ -77,7 +77,9 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                 response.resume();
                 return;
             }
-            if (member && response.statusCode === 429) {
+            // Only the host limits a member's writes. A busy sign-in service gets
+            // no credential, and counts as unavailable below.
+            if (member && token && response.statusCode === 429) {
                 void limitedResponse(response).then(reject);
                 return;
             }
