@@ -229,8 +229,9 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             const [owner, member] = clients;
             assert.equal((await owner.directory()).can.manageCommunity, true);
             assert.equal((await member.directory()).can.manageCommunity, false);
-            const { revision, ...settings } = await owner.settings();
-            const change = [revision, { ...settings, name: "Arcade \u{1f3ae}" }, randomUUID()];
+            const before = await owner.settings();
+            const { revision, ...settings } = before;
+            const change = [before, { ...settings, name: "Arcade \u{1f3ae}" }, randomUUID()];
             assert.equal(await member.settings(), undefined);
             assert.deepEqual(await member.save(...change), { state: "denied" });
             // Rename only once both have an open socket and have seen the old name.
@@ -243,7 +244,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             const saved = { state: "saved", revision: revision + 1 };
             assert.deepEqual(await owner.save(...change), saved);
             assert.deepEqual(await owner.save(...change), saved);
-            assert.deepEqual(await owner.save(revision, change[1], randomUUID()), { state: "conflict" });
+            assert.deepEqual(await owner.save(before, change[1], randomUUID()), { state: "conflict" });
             await Promise.all(watches);
             for (const [slot, c] of clients.entries()) {
                 assert.deepEqual(await c.status(), { state: "active", memberId: members[slot] });

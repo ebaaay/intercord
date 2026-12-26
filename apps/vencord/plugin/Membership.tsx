@@ -114,7 +114,7 @@ export interface MemberVisit {
     // The community's name changed while this visit is open.
     renamed: (name: string) => void;
     readSettings: () => Promise<CommunitySettings | undefined>;
-    saveSettings: (revision: number, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
+    saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     ownerRoles: () => Promise<RoleSnapshot | undefined>;
     replaceRoles: (revision: number, edits: RoleEdits) => Promise<RoleReplacementResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -417,20 +417,22 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.readSettings(visit).catch(reconcileSession);
             },
-            async saveSettings(revision: number, values: SettingsValues, requestId: string) {
+            async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
                 if (current !== screen) return { state: "unauthorized" } as const;
-                const result = await bridge.saveSettings(visit, revision, values, requestId);
+                const result = await bridge.saveSettings(visit, before, values, requestId);
                 // The host may have ended the session. Show that now.
                 if (result.state === "unauthorized") check();
                 return result;
             },
             ownerRoles() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
-                return bridge.ownerRoles(visit);
+                return bridge.ownerRoles(visit).catch(reconcileSession);
             },
-            replaceRoles(revision: number, edits: RoleEdits) {
-                if (current !== screen) return Promise.resolve({ state: "unauthorized" } as const);
-                return bridge.replaceRoles(visit, revision, edits);
+            async replaceRoles(revision: number, edits: RoleEdits) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.replaceRoles(visit, revision, edits);
+                if (result.state === "unauthorized") check();
+                return result;
             },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));

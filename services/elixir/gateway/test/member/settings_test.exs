@@ -5,7 +5,9 @@ defmodule Intercord.Gateway.Member.SettingsTest do
   alias Intercord.Gateway.LiveFeed
 
   @origin "https://intercord.test"
-  @change %{revision: 4, name: "Arcade", description: "Classic games", direct: false, request_id: "req-1"}
+  # Stored before the rules for saving, so it is sent back as it is.
+  @from %{"name" => "Retro\u200B ", "description" => nil, "direct" => true}
+  @change %{revision: 4, from: @from, name: "Arcade", description: "Classic games", direct: false, request_id: "req-1"}
 
   defp save(token, body), do: Task.async(fn -> put(auth(token), community() <> "/settings", Jason.encode!(body)) end)
   defp read(token), do: Task.async(fn -> get(auth(token), community() <> "/settings") end)
@@ -28,6 +30,7 @@ defmodule Intercord.Gateway.Member.SettingsTest do
       "op" => "update_settings",
       "session" => sha(token),
       "revision" => 4,
+      "from" => @from,
       "name" => "Arcade",
       "description" => "Classic games",
       "direct" => false,
@@ -137,12 +140,31 @@ defmodule Intercord.Gateway.Member.SettingsTest do
     bad =
       [
         Map.delete(@change, :description),
+        Map.delete(@change, :from),
+        Map.put(@change, :from, Map.delete(@from, "description")),
+        Map.put(@change, :from, Map.put(@from, "icon", nil)),
+        Map.put(@change, :from, %{@from | "name" => nil}),
+        Map.put(@change, :from, %{@from | "description" => 1}),
+        Map.put(@change, :from, %{@from | "direct" => "true"}),
         Map.put(@change, :icon, "https://intercord.test/a.png"),
         Map.put(@change, :request_id, "a b"),
         Map.put(@change, :direct, "false")
       ] ++
         for(
-          {field, value} <- [name: nil, name: 1, name: "A ", name: "", description: "", description: 1],
+          {field, value} <- [
+            name: nil,
+            name: 1,
+            name: "A ",
+            name: "",
+            name: "A\u200Bb",
+            description: "",
+            description: 1,
+            description: "Games ",
+            # Shown if an operator stored it, but not to be saved.
+            description: "Ga\u200Bmes",
+            description: "Ga\u2067mes",
+            description: String.duplicate("😀", 81)
+          ],
           do: Map.put(@change, field, value)
         ) ++
         for revision <- [-1, 1.5, "4", nil, 9_007_199_254_740_991], do: Map.put(@change, :revision, revision)
