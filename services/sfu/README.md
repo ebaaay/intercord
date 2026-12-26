@@ -48,7 +48,20 @@ cargo test --locked
 
 The tests start the service and connect real WebRTC clients to it over loopback UDP. str0m plays the client. On Windows a loopback TCP connection replaces the Unix socket, and the tests of the program itself are skipped.
 
-`examples/load.rs` measures on Linux how many people one process carries.
+## Capacity
+
+`examples/load.rs` measures how many people one process carries. These are its results on a GitHub-hosted Ubuntu 24.04 machine (4 cores of an Intel Xeon 6975P-C, 16 GB) on 2026-12-26. Nothing else ran there, but the clients shared the other three cores. Each speaker sent 50 packets of 80 bytes a second without a pause, and there was no TURN server in between.
+
+| Rooms of 64 people | Packets sent a second | Lost | SFU, of one core | Memory |
+| --- | --- | --- | --- | --- |
+| 1, with 3 talking | 9,300 | 0.04% | 7% | 36 MB |
+| 1, with 16 talking | 49,700 | none | 24% | 40 MB |
+| 2, with 16 talking | 98,800 | none | 48% | 71 MB |
+| 3, with 16 talking | 146,800 | none | 71% | 101 MB |
+
+On a small Debian 13 virtual machine (3 cores), with another build running, one full room took 56% of a core, also without loss.
+
+The default of 128 seats is two such rooms. The SFU uses one thread, so one core is the end. Measure on your own machine before you raise the limit.
 
 `tests/fixtures/elixir_grant.json` was signed by `Intercord.Gateway.VoiceGrant` with a test key of the bytes 0 to 31. `tests/fixtures/chromium_publish.sdp` and `chromium_listen.sdp` are offers from desktop Chrome 159 with one bundled transport.
 

@@ -182,7 +182,8 @@ mod linux {
         println!(
             "  sent {:.0} packets/s of {offered} in a full load, lost {:.2}%",
             heard as f64 / wall.as_secs_f64(),
-            100.0 - heard as f64 * 100.0 / expected as f64
+            // Packets on their way at the start can make it a little negative.
+            (100.0 - heard as f64 * 100.0 / expected as f64).max(0.0)
         );
         println!(
             "  open: median {:?}, worst {:?}; control answer: median {:?}, worst {:?}",
