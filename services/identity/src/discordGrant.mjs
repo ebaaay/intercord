@@ -80,13 +80,20 @@ async function exchange(url, init, { signal, clientId, redirectUri, slot, timeou
     }
     guard.addEventListener("abort", end, { once: true });
     async function receive() {
+        if (granting) slot.asked = true;
         const response = await fetch(url, { method, headers, body, signal: guard, redirect: "manual", credentials: "omit" });
         reader = response.body?.getReader();
         if (guard.aborted) denied();
-        if (response.redirected || response.url !== url || response.status !== 200 ||
-            response.headers.has("www-authenticate")) denied();
+        const { status } = response;
+        if (response.redirected || response.url !== url) denied();
         // Only the status of a revocation matters (RFC 7009, section 2.2).
-        if (revoking) return new Response(null);
+        if (revoking) {
+            const wait = response.headers.get("retry-after");
+            return new Response(null, { status, headers: wait ? { "retry-after": wait } : {} });
+        }
+        // Discord refused the code, so this exchange issued no token.
+        if (granting && status >= 400 && status < 500) slot.refused = true;
+        if (status !== 200 || response.headers.has("www-authenticate")) denied();
         const length = response.headers.get("content-length");
         if (!reader || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
             (length !== null && (!/^\d{1,6}$/.test(length) || Number(length) > limit))) denied();
@@ -134,13 +141,12 @@ async function exchange(url, init, { signal, clientId, redirectUri, slot, timeou
 }
 
 // Discord's metadata lists `none` for this endpoint, so a client without a
-// secret identifies itself with client_id only.
-export async function revokeToken(clientId, { value, hint }, signal) {
-    const response = await oauth.revocationRequest(provider, { client_id: clientId }, oauth.None(), value, {
+// secret identifies itself with client_id only. Any answer is returned.
+export function revokeToken(clientId, { value, hint }, signal) {
+    return oauth.revocationRequest(provider, { client_id: clientId }, oauth.None(), value, {
         signal, additionalParameters: { token_type_hint: hint },
         [oauth.customFetch]: (url, init) => exchange(url, init, { signal, clientId, timeout: 4000 })
     });
-    await oauth.processRevocationResponse(response);
 }
 
 export async function prepareGrant(clientId, issuer) {

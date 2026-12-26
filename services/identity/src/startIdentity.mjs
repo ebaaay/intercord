@@ -156,15 +156,16 @@ export async function startIdentity(config, keys) {
     }
 }
 
-// The service's only output: running totals, at most once a minute and only
-// after new failures. Never add a token, member, community or error text.
+// The only output of a running service: totals, at most once a minute and only
+// after new problems. Never add a token, member, community or error text.
 export function reportRevocations(service, write) {
     let reported = 0;
     function report() {
-        const { revoked, failed } = service.revocations();
-        if (failed === reported) return;
-        reported = failed;
-        write("intercord-id: Discord token revocations since start: " + failed + " failed, " + revoked + " succeeded\n");
+        const { revoked, failed, unknown } = service.revocations();
+        if (failed + unknown === reported) return;
+        reported = failed + unknown;
+        write("intercord-id: Discord token revocations since start: " + failed + " failed, " + unknown +
+            " unknown, " + revoked + " succeeded\n");
     }
     const timer = setInterval(report, 60_000).unref();
     service.closed.then(() => {
@@ -230,6 +231,8 @@ if (import.meta.main) {
         const { config, keys } = load(process.argv[3]);
         try {
             const service = await startIdentity(config, keys);
+            // Losing the log reader must not stop sign-in.
+            process.stderr.on("error", () => {});
             reportRevocations(service, line => process.stderr.write(line));
             process.once("SIGTERM", service.close);
             process.once("SIGINT", service.close);

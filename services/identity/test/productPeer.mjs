@@ -134,6 +134,7 @@ export async function provider(t, clientId, site = issuer) {
             if (control.mode === "scope") grant.scope = "identify email";
             if (Object.hasOwn(control, "expiresIn")) grant.expires_in = control.expiresIn;
             await revocation.issue(grant);
+            if (control.grant) return control.grant(grant, answer, res);
             if (control.mode === "duplicate") return answer('{"scope":"other",' + JSON.stringify(grant).slice(1));
             if (control.mode === "redirect") return answer(grant, 302);
             return answer(grant);
@@ -148,6 +149,7 @@ export async function provider(t, clientId, site = issuer) {
                 waiting.resolve();
                 await hold.promise;
             }
+            if (revocation.ended(token)) return fail();
             if (control.mode === "bot") return answer({ ...person, bot: true });
             if (control.mode === "oversized") return answer({ ...person, text: "x".repeat(65_536) });
             if (control.mode === "ambiguous") return answer('{"id":"101",' + JSON.stringify(person).slice(1));

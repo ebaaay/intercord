@@ -52,5 +52,7 @@ export function revocationPeer(control, clientId) {
         res.end("{}");
     }
 
-    return { issue, handle };
+    // Like Discord, refuse a profile read with a token that was revoked.
+    const ended = token => control.tokens.includes(token) && !live.has(token);
+    return { issue, handle, ended };
 }
