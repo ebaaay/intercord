@@ -79,4 +79,58 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
            |> Map.fetch!("attachment")
            |> Map.fetch!("data") == download_data
   end
+
+  test "a malformed attachment from the worker reaches nobody" do
+    id = "att-" <> String.duplicate("a", 64)
+
+    valid = %{
+      "id" => id,
+      "channelId" => "general",
+      "filename" => "memo.txt",
+      "contentType" => "text/plain",
+      "size" => 5,
+      "sha256" => String.duplicate("b", 64),
+      "data" => "aGVsbG8=",
+      "createdAt" => "2026-01-02T03:04:05.000Z"
+    }
+
+    upload =
+      Jason.encode!(%{
+        channel: "general",
+        nonce: "n",
+        filename: "memo.txt",
+        contentType: "text/plain",
+        data: "aGVsbG8="
+      })
+
+    requests = [
+      {fn -> get(auth(random()), community() <> "/attachments/" <> id) end, %{}, 404},
+      {fn -> post(auth(random()), community() <> "/attachments", upload) end, %{replay: false}, 503}
+    ]
+
+    malformed = [
+      "not a map",
+      Map.delete(valid, "id"),
+      %{valid | "id" => "att-short"},
+      %{valid | "channelId" => ""},
+      %{valid | "channelId" => "a b"},
+      %{valid | "filename" => 1},
+      %{valid | "contentType" => nil},
+      %{valid | "size" => 0},
+      %{valid | "size" => 8 * 1024 * 1024 + 1},
+      %{valid | "size" => "5"},
+      %{valid | "sha256" => String.duplicate("B", 64)},
+      %{valid | "data" => nil}
+    ]
+
+    for {request, extra, refused} <- requests,
+        {attachment, status} <- [{valid, 200} | Enum.map(malformed, &{&1, refused})] do
+      task = Task.async(request)
+      {from, _} = command()
+      respond(from, Map.put(extra, :attachment, attachment))
+      conn = Task.await(task)
+      assert conn.status == status, inspect(attachment)
+      if status == 200, do: assert(json_response(conn, 200) == %{"attachment" => valid})
+    end
+  end
 end

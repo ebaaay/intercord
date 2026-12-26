@@ -9,7 +9,7 @@ const hooks = registerHooks({
     }
 });
 export const modules = {};
-for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "historySync", "messageKeys", "validation", "viewIds"]) {
+for (const name of ["attachment", "chat", "directoryRefresh", "draft", "forum", "forumThreadPages", "historySync", "messageKeys", "rateLimit", "validation", "viewIds"]) {
     modules["./" + name] = await import("../plugin/" + name + ".ts");
 }
 hooks.deregister();
@@ -138,7 +138,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
                 GuildSidebar: empty, MemberList: empty,
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
-                RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, rows[0]),
+                RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
                 React: { createElement, cloneElement, Fragment: children }, ...overrides
             };

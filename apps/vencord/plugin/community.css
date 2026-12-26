@@ -382,6 +382,11 @@
     list-style: none;
 }
 
+/* ForumThreadView keeps the reader's place itself when older replies load. */
+.ic-forum-messages {
+    overflow-anchor: none;
+}
+
 .ic-forum-thread {
     display: grid;
     gap: 4px;

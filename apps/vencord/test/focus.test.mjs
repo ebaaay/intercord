@@ -265,10 +265,13 @@ test("a forum reply returns to its box, and Down on the last post goes there", a
             forumReply: () => delivery.promise
         }
     });
-    view.ui.render(view.ForumThreadView, {
+    let draft = { text: "" };
+    const show = () => view.ui.render(view.ForumThreadView, {
+        limited: undefined, waitSeconds: 0, setLimited() {}, draft, update(change) { draft = change(draft); show(); },
         thread, tags: [], onBack() {}, onUpdated() {}, threadReload: { current() {} },
         room: { address: "host.test", channel: channel("help", "forum"), session: { memberId: alice, visit: "v", check() {} }, revoked: assert.fail, server: { id: "s", origin: "o", members: people, canSend: true } }
     });
+    show();
     await view.ui.settle();
     assert.equal(view.label(), "h2");
     down.at(-1)();
