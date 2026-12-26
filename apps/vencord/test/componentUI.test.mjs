@@ -100,3 +100,66 @@ test("an unauthorized forum write still ends the session", async () => {
     await forum.submit();
     assert.deepEqual(forum.ended, ["disconnected"]);
 });
+
+test("an idle notice reads nothing and a background refresh keeps the thread list", async () => {
+    const notices = [];
+    const notice = () => new Promise(resolve => notices.push(resolve));
+    let lists = 0, directories = 0, result = async () => ({ ...page(1), nextCursor: "vfc1.aa" });
+    const { ui, session, directory } = setup();
+    const { Session } = ui.load("Community.tsx", "Session", {
+        api: { community: async () => { directories++; return directory(forumChannel()); } },
+        forum: { forumList: (...args) => { lists++; return args[5].cursor ? Promise.resolve(page(2)) : result(); } },
+        directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    const shown = () => ui.all(({ props }) => props.className === "ic-forum-thread").length;
+    const before = [lists, directories];
+    notices.shift()("idle");
+    await ui.settle();
+    assert.deepEqual([lists, directories], before);
+
+    const pending = Promise.withResolvers();
+    result = () => pending.promise;
+    notices.shift()("refresh");
+    await ui.settle();
+    assert.equal(lists, before[0] + 1);
+    assert.equal(shown(), 1);
+    assert.equal(ui.button("Load more threads").props.disabled, true);
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    assert.equal(lists, before[0] + 1, "an old cursor is not used during a refresh");
+    pending.reject(new Error("offline"));
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh forum threads/);
+    assert.equal(shown(), 1);
+
+    result = async () => page(1);
+    notices.shift()("idle");
+    await ui.settle();
+    assert.equal(lists, before[0] + 2, "an idle notice retries a failed read");
+    assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
+});
+
+test("an idle notice rereads the open thread only after a failure", async () => {
+    let reads = 0, offline = false;
+    const forum = await openForum({
+        forumList: async () => page(1),
+        forumThread: async () => {
+            reads++;
+            if (offline) throw new Error("offline");
+            return detail(1);
+        }
+    });
+    const { ui, refresh } = forum;
+    await forum.press(forum.threads()[0]);
+    const settle = async failedOnly => { refresh.current(failedOnly); await ui.settle(); return reads; };
+    const before = reads;
+    assert.equal(await settle(true), before);
+    offline = true;
+    assert.equal(await settle(false), before + 1);
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    offline = false;
+    assert.equal(await settle(true), before + 2);
+    assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
+});
