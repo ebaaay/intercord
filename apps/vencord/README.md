@@ -80,6 +80,9 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
 | [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
+| [Invites.tsx](plugin/Invites.tsx), [inviteActions.ts](plugin/inviteActions.ts) | Creating, listing and revoking invites |
+| [membershipInvites.ts](plugin/membershipInvites.ts) | The host's invite requests and answers |
+| [inviteCodes.ts](plugin/inviteCodes.ts) | Pasted invites, whose codes wait in memory until the join |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 

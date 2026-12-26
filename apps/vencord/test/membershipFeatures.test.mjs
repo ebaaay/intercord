@@ -19,7 +19,8 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, InvalidResponse, NonceConflict, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
 const origin = "https://intercord.test", id = "retro", base = "/v1/communities/" + id;
@@ -368,3 +369,74 @@ test("watchDirectory sends no bearer for a community the visit did not join", as
     assert.deepEqual(sockets, [[base + "/channels/live", true]]);
     assert.equal((await native.status(event, aliceVisit)).state, "active");
 });
+
+const inviteCode = "c".repeat(42) + "A", inviteId = "inv-" + "a".repeat(32);
+const made = changes => ({ id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, max_uses: 1, ...changes });
+const madeHere = { id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, maxUses: 1 };
+
+test("invites are listed, created and revoked with exact requests", async () => {
+    const { requests, call } = await signedIn(({ method, path }) => method === "GET" ? { all: true, invites: [made()] }
+        : path.endsWith("/revoke") ? { id: inviteId, retry: false } : { invite: made(), code: inviteCode, retry: false });
+    assert.deepEqual(await call("invites"), { state: "listed", all: true, invites: [madeHere] });
+    assert.deepEqual(await call("createInvite", 3600, 1, "r1"), { state: "created", invite: madeHere, code: inviteCode });
+    assert.deepEqual(await call("revokeInvite", inviteId, "r2"), { state: "revoked" });
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
+        ["GET", base + "/invites", undefined],
+        ["POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r1" }],
+        ["POST", base + "/invites/revoke", { id: inviteId, request_id: "r2" }]
+    ]);
+    for (const [name, ...values] of [["createInvite", 59, 1, "r"], ["createInvite", 604_801, 1, "r"], ["createInvite", 60, 0, "r"],
+        ["createInvite", 60, 1001, "r"], ["createInvite", 60, 1, "bad id"], ["revokeInvite", "inv-1", "r"], ["revokeInvite", inviteCode, "r"]]) {
+        await assert.rejects(call(name, ...values), /Invalid invite request/);
+    }
+    assert.equal(requests.length, 3);
+});
+
+test("a repeated invite request without a code means that it was used", async () => {
+    for (const invite of [null, made({ remaining: 1, max_uses: 5 })]) {
+        const { call } = await signedIn(() => ({ invite, code: null, retry: true }));
+        assert.deepEqual(await call("createInvite", 60, 5, "r"), { state: "used" });
+    }
+});
+
+test("an invite answer that does not fit the request is unclear and leaks nothing", async () => {
+    for (const doc of [
+        { invite: made({ inviter: bob }), code: inviteCode, retry: false }, { invite: made({ max_uses: 2 }), code: inviteCode, retry: false },
+        { invite: null, code: inviteCode, retry: true }, { invite: made(), code: null, retry: false }, { invite: made(), code: "short", retry: false },
+        { invite: made(), code: inviteCode }, { invite: made(), code: inviteCode, retry: false, extra: 1 },
+        { invite: made({ remaining: 2 }), code: inviteCode, retry: false }, { invite: made({ created: null }), code: inviteCode, retry: false }, inviteCode, null
+    ]) {
+        const { call, state } = await signedIn(() => doc);
+        assert.deepEqual(await call("createInvite", 60, 1, "r"), { state: "unknown" });
+        assert.equal(state(), "active");
+    }
+    for (const doc of [{ all: 1, invites: [] }, { all: true, invites: [made(), made()] }, { all: true, invites: [made({ code: inviteCode })] },
+        { all: true, invites: [made({ inviter: null })] }, { all: true, invites: Array(1001).fill(made()) }]) {
+        const { call } = await signedIn(() => doc);
+        assert.deepEqual(await call("invites"), { state: "unavailable" });
+    }
+    const { call } = await signedIn(() => ({ id: "inv-" + "b".repeat(32), retry: false }));
+    assert.deepEqual(await call("revokeInvite", inviteId, "r"), { state: "unknown" });
+});
+
+test("refusals, limits and lost answers to invite requests stay apart, and only a 401 ends the session", async () => {
+    for (const [error, created, listed, revoked] of [
+        [new ForbiddenResponse(), "denied", "denied", "denied"], [new NotFoundResponse(), "refused", "unavailable", "gone"],
+        [new InvalidResponse(), "refused", "unavailable", "refused"], [new NonceConflict(), "refused", "unavailable", "refused"],
+        [new RateLimitedResponse({ retryAfterMs: 5_000, slowmode: false }), "limited", "unavailable", "limited"],
+        [new UntimedLimitResponse(), "limited", "unavailable", "limited"], [new Error("timed out " + inviteCode), "unknown", "unavailable", "unknown"]
+    ]) {
+        const { call, state } = await signedIn(fail(error));
+        const result = await call("createInvite", 60, 1, "r");
+        assert.equal(result.state, created);
+        assert.equal(result.retryAfterMs, error.limited?.retryAfterMs);
+        assert.ok(!JSON.stringify(result).includes(inviteCode));
+        assert.deepEqual([(await call("invites")).state, (await call("revokeInvite", inviteId, "r")).state], [listed, revoked]);
+        assert.equal(state(), "active");
+    }
+    const { call, state } = await signedIn(fail(new UnauthorizedResponse()));
+    assert.deepEqual(await call("invites"), { state: "unavailable" });
+    assert.equal(state(), "disconnected");
+    await assert.rejects(call("createInvite", 60, 1, "r"), /No member session/);
+});
+

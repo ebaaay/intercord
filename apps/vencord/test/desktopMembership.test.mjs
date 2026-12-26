@@ -231,11 +231,66 @@ test("an invalid invite cannot admit a closed host member", async t => {
     assert.ok(!requests.some(request => request.path.endsWith("/join")));
     const wrong = Buffer.alloc(32, 10).toString("base64url");
     assert.deepEqual(await native.join(e, aliceVisit, origin, id, wrong), { state: "pending" });
-    await waitFor(e, aliceVisit, { state: "failed" });
+    await waitFor(e, aliceVisit, { state: "failed", reason: "invite" });
     assert.equal(members.size, 0);
     assert.equal(requests.filter(request => request.path.endsWith("/join")).length, 1);
     assert.equal(requests.at(-1).body.invite, wrong);
     await assert.rejects(native.community(e, address, aliceVisit));
+});
+
+test("a member manages invites over the member route, and answers keep their meaning", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url"), inviteId = "inv-" + "a".repeat(32);
+    const row = { id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, max_uses: 1 };
+    let answer = [200, { invite: row, code, retry: false }];
+    const { requests, metadata, sessions } = fixture(t, { invites: () => answer });
+    const e = { sender: new EventEmitter() };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), first, "an old host names no invites");
+    for (const bad of [{ version: 2 }, { version: 1, extra: 1 }, true, null]) {
+        metadata.invites = bad;
+        assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { state: "failed" });
+    }
+    metadata.invites = { version: 1 };
+    assert.deepEqual(await native.observe(e, aliceVisit, "101", address), { ...first, invites: true });
+    await native.signIn(e, aliceVisit, origin, id);
+    await waitFor(e, aliceVisit, { state: "inactive", memberId: alice });
+    await assert.rejects(native.createInvite(e, aliceVisit, 60, 1, "r"), /No member session/);
+    await native.join(e, aliceVisit, origin, id);
+    await waitFor(e, aliceVisit, { state: "active", memberId: alice });
+    const created = await native.createInvite(e, aliceVisit, 60, 1, "r");
+    assert.deepEqual(structuredClone(created), { state: "created", code,
+        invite: { id: inviteId, inviter: alice, created: 1, expires: 2, remaining: 1, maxUses: 1 } });
+    assert.equal(sessions.get(requests.at(-1).auth), alice);
+    assert.ok(!requests.some(request => JSON.stringify(request).includes(code)), "the client never sends it back");
+    for (const [status, body, expected] of [
+        [429, { error: "Too Many Requests", retryAfterMs: 5_000, reason: "burst" }, { state: "limited", retryAfterMs: 5_000 }],
+        [429, { error: "Too Many Requests" }, { state: "limited" }], [403, {}, { state: "denied" }],
+        [422, {}, { state: "refused" }], [503, {}, { state: "unknown" }], [404, {}, { state: "refused" }]
+    ]) {
+        answer = [status, body];
+        assert.deepEqual(await native.createInvite(e, aliceVisit, 60, 1, "r"), expected);
+    }
+    assert.deepEqual(await native.revokeInvite(e, aliceVisit, inviteId, "r"), { state: "gone" });
+    const before = requests.length;
+    for (const call of [() => native.invites(e, "bad"), () => native.invites({}, aliceVisit), () => native.createInvite(e, aliceVisit, 60, 1),
+        () => native.createInvite(e, aliceVisit, "60", 1, "r"), () => native.revokeInvite(e, aliceVisit, code, "r"), () => native.invites(e, bobVisit)]) {
+        await assert.rejects(call());
+    }
+    assert.equal(requests.length, before);
+    assert.deepEqual(await native.status(e, aliceVisit), { state: "active", memberId: alice });
+});
+
+test("only a refused invite is called one", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    for (const [joinStatus, direct, expected] of [[503, false, { state: "failed" }], [403, true, { state: "failed" }], [403, false, { state: "failed", reason: "invite" }]]) {
+        const { metadata } = fixture(t, { invite: code, joinStatus });
+        metadata.membership.direct = direct;
+        const e = { sender: new EventEmitter() };
+        await native.observe(e, aliceVisit, "101", address);
+        await native.signIn(e, aliceVisit, origin, id);
+        await waitFor(e, aliceVisit, { state: "inactive", memberId: alice });
+        await native.join(e, aliceVisit, origin, id, ...direct ? [] : [code]);
+        await waitFor(e, aliceVisit, expected);
+    }
 });
 
 for (const [label, options] of [

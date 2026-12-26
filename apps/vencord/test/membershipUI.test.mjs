@@ -7,6 +7,7 @@ import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
+import { forgetInvite, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
 const { canPost } = await import("../plugin/chat.ts");
@@ -54,7 +55,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
         useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
-        createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft
+        createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
+        forgetInvite, splitInvite, waitingInvite
     };
     const load = createLoader({ host, globals: {
         document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto,
@@ -393,6 +395,58 @@ test("only an inactive member after consent can submit an invite, once", async t
     await settle(ui);
     assert.equal(ui.screen.session.memberId, alice);
     assert.equal(ui.calls.filter(([key]) => key === "join").length, 1);
+    ui.close();
+});
+
+test("a pasted invite is filled in for its own community and used once", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    rememberInvite("other.example", code);
+    const plain = desktop("101");
+    await settle(plain);
+    plain.action("Sign in")();
+    await settle(plain);
+    assert.equal(plain.input().defaultValue, undefined);
+    plain.close();
+
+    rememberInvite(address, code);
+    const ui = desktop("102");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    assert.match(ui.screen.detail, /invite you pasted is filled in/);
+    assert.equal(ui.input().defaultValue, code);
+    assert.ok(!ui.screen.detail.includes(code));
+    ui.action("Join with invite", ui.input().defaultValue)();
+    assert.equal(waitingInvite(address), undefined);
+    await settle(ui);
+    assert.equal(ui.screen.state, "active");
+    assert.equal(lab.requests.filter(request => JSON.stringify(request).includes(code)).length, 1);
+    ui.close();
+    forgetInvite("other.example");
+});
+
+test("a whole invite can be pasted as the code, and a refused one is explained without its code", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url"), spent = Buffer.alloc(32, 10).toString("base64url");
+    const lab = hostFixture(t, { invite: code, identities: [alice, alice] });
+    lab.metadata.membership.direct = false;
+    const ui = desktop("101");
+    for (const [pasted, sent, title] of [[address + "#" + spent, spent, "This invite doesn't work"], [" " + address + "#" + code + " ", code]]) {
+        await settle(ui);
+        ui.action("Sign in")();
+        await settle(ui);
+        ui.action("Join with invite", pasted)();
+        await settle(ui);
+        assert.equal(lab.requests.at(-1).body?.invite ?? lab.requests.find(request => request.body?.invite === sent)?.body.invite, sent);
+        if (!title) break;
+        assert.equal(ui.screen.title, title);
+        assert.match(ui.screen.detail, /expired, been used up or been revoked/);
+        assert.ok(!JSON.stringify(ui.screen).includes(spent));
+        ui.action("Check again")();
+    }
+    assert.equal(ui.screen.session?.memberId, alice);
     ui.close();
 });
 

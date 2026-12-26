@@ -9,6 +9,8 @@ import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
+import { validInviteCode } from "./inviteCodes";
+import { createInvites } from "./membershipInvites";
 import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
@@ -17,7 +19,8 @@ import { createVoice, type VoiceLease } from "./membershipVoice";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
-type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
+// `invites` is set if members can make and manage invites here.
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
@@ -48,10 +51,6 @@ export interface MemberLiveHandlers {
 export interface MemberLiveSocket {
     send(text: string): void;
     close(): void;
-}
-
-function validInvite(invite: unknown): invite is string {
-    return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
 }
 
 interface Driver extends MemberRoute {
@@ -92,7 +91,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         active = undefined;
         offer = undefined;
         // Only the public route explains itself. The lab has its own operator.
-        state = reason === "failed" && why && driver.issuer ? { state: reason, reason: why } : { state: reason };
+        state = reason === "failed" && why && (driver.issuer || why === "invite") ? { state: reason, reason: why } : { state: reason };
         controller.abort();
     }
 
@@ -174,14 +173,20 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
+        let inviteRefused = false;
         const coordinator = createHostSessionCoordinator({
             now: () => performance.now(),
             operate: () => undefined,
             async exchange() {
                 const wall = Date.now(), at = performance.now();
                 const request = driver.request(origin, { path: base + "/membership/" + action, method: "POST", body, signal });
+                const withInvite = !!body && "invite" in body;
                 body = undefined;
-                const result = await request;
+                const result = await request.catch(error => {
+                    // The host answers the same for every code that does not work.
+                    inviteRefused = withInvite && error instanceof ForbiddenResponse;
+                    throw error;
+                });
                 signal.throwIfAborted();
                 if (record(result) && result.state === "inactive" && action === "resume") {
                     if (!expectedFormat) throw new Error("Invalid offer");
@@ -205,12 +210,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else if (next) {
             offer = next;
             state = { state: "inactive", memberId };
-        } else stop("failed", "community");
+        } else stop("failed", inviteRefused ? "invite" : "community");
     }
 
     function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
         if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
-        if (action === "join" && (direct ? invite !== undefined : !validInvite(invite))) return { state: "failed" };
+        if (action === "join" && (direct ? invite !== undefined : !validInviteCode(invite))) return { state: "failed" };
         if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
         const selected = offer;
         offer = undefined;
@@ -289,6 +294,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
     return {
         ...createChannels(feature("channels")),
+        ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createVoice(feature("voice")),
@@ -343,7 +349,7 @@ export function createDesktopMembership(driver: Driver) {
             const { domain } = parseAddress(address);
             owners.set(sender, owner);
             for (const event of pageEnds) sender.once(event, close);
-            const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             const configured = driver.configured(domain);
@@ -358,7 +364,7 @@ export function createDesktopMembership(driver: Driver) {
                 close();
                 return { state: "untrusted", ...location };
             }
-            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer }, ...invites && { invites: true as const } };
             owner.session = session(driver, owner, destination);
             return { state: "ready", ...destination };
         } catch {
@@ -408,6 +414,24 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.timeouts(status.memberId);
+        },
+        invites(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.invites(status.memberId);
+        },
+        createInvite(sender: Sender, visit: string, maxAge: number, maxUses: number, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.createInvite(status.memberId, maxAge, maxUses, requestId);
+        },
+        revokeInvite(sender: Sender, visit: string, id: string, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.revokeInvite(status.memberId, id, requestId);
         },
         applyTimeout(sender: Sender, visit: string, target: string, durationSeconds: number, requestId: string) {
             const owner = find(sender, visit);

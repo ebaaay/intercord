@@ -5,6 +5,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
+import { splitInvite } from "../plugin/inviteCodes.ts";
 import { parseAddress } from "../plugin/protocol.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
@@ -18,7 +19,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     const b = { name: "B", address: "b.example/retro", after: 2 };
     const c = { name: "C", address: "c.example/retro", after: 3 };
     let pins = [a, b], writes = 0, closes = 0, position = 0;
-    const state = [];
+    const state = [], remembered = [];
     const settings = {
         plain: { get pins() { return pins; } },
         store: {
@@ -27,7 +28,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, parseAddress,
+        settings, parseAddress, splitInvite, rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;
@@ -59,6 +60,20 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.equal(writes, 1);
     assert.equal(closes, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(pins)), [b, { ...a, name: "Updated A", address: c.address }]);
+
+    // A whole invite: the address is saved, and the code only waits for the join.
+    const code = "c".repeat(42) + "A";
+    pins = [b, a];
+    draw().setInput("D.example/retro#" + code);
+    assert.equal(draw().error, undefined);
+    draw().save();
+    assert.deepEqual(remembered, [["d.example/retro", code]]);
+    assert.equal(pins[1].address, "d.example/retro");
+    assert.ok(!JSON.stringify(pins).includes(code));
+    draw().setInput("b.example/retro#" + code);
+    assert.equal(draw().error, "This server is already in your sidebar. Open it and paste the invite there.");
+    draw().setInput("d.example/retro#" + code.slice(1));
+    assert.match(draw().error, /invite is incomplete/);
 });
 
 const lookupStart = source.indexOf("type Preview =");

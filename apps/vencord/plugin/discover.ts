@@ -58,11 +58,20 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    let invites: { version: 1; } | undefined;
+    if (record(metadata) && "invites" in metadata) {
+        const capability = metadata.invites;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !membership) {
+            throw new Error("Unsupported invites");
+        }
+        invites = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...forumPagination && { forumPagination },
+        ...invites && { invites },
         ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };

@@ -48,6 +48,9 @@ export class RateLimitedResponse extends Error {
     }
 }
 
+// A limit whose end the host did not say, or that is further off than any wait.
+export class UntimedLimitResponse extends Error {}
+
 function validWait(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= MAX_WAIT_MS;
 }

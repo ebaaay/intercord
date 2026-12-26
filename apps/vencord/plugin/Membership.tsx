@@ -8,6 +8,8 @@ import {
     type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { type InviteActions, inviteActions } from "./inviteActions";
+import { forgetInvite, splitInvite, waitingInvite } from "./inviteCodes";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
@@ -109,6 +111,8 @@ export interface MemberVisit {
     timeouts: () => Promise<TimeoutState | undefined>;
     applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
     kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    // Unset if the host has no invites that members can manage.
+    invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -118,7 +122,7 @@ interface Prompt {
     destination?: CommunityLocation;
     title: string;
     detail: string;
-    action?: { label: string; invite?: boolean; run: (invite?: string) => void; };
+    action?: { label: string; invite?: boolean; code?: string; run: (invite?: string) => void; };
     dismiss: () => void;
     cancel: boolean;
 }
@@ -223,12 +227,17 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         }
         if (status.state === "inactive") {
             admissionFocus?.cancel();
+            const code = waitingInvite(address);
             const screen = prompt("You're not a member yet",
                 host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : "Enter an invite code to join and post as " + memberLabel + ".",
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
-                    : { label: "Join with invite", invite: true, run: code => exchange(host, memberId, code) }, true);
+                    : { label: "Join with invite", invite: true, code, run: input => {
+                        // It works once at most, whatever the answer is.
+                        forgetInvite(address);
+                        void exchange(host, memberId, input);
+                    } }, true);
             watch(screen, 5000, verify);
             return;
         }
@@ -400,6 +409,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             timeouts: readTimeouts,
             applyTimeout: submitTimeout,
             kickMember: submitKick,
+            ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);
@@ -426,6 +436,8 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             if ((status.state === "active" || status.state === "inactive") && /^m_[A-Za-z0-9_-]{43}$/.test(status.memberId) &&
                 (!joining || status.state === "active" && status.memberId === joining)) {
                 ready(host, status);
+            } else if (joining && status.state === "failed" && status.reason === "invite") {
+                ended(...failureText.invite);
             } else if (joining) {
                 ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
             } else if (status.state === "failed" && status.reason) {
@@ -496,13 +508,16 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
             </dl>}
             <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
             {screen.action?.invite && <label>Invite code
-                <input ref={code} type="password" autoComplete="off" required pattern="[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]"
-                    title="Enter the 43-character invite code from the community operator." />
+                <input ref={code} type="password" autoComplete="off" required defaultValue={screen.action.code}
+                    pattern="(?:.*#)?[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]\s*"
+                    title="Paste the invite, or its 43-character code." />
             </label>}
             <div className="ic-membership-buttons">
                 {screen.action && <Button onClick={() => {
                     if (screen.action?.invite && !code.current?.reportValidity()) return;
-                    screen.action?.run(code.current?.value);
+                    const typed = code.current?.value;
+                    // A whole invite has the community's address in front.
+                    screen.action?.run(typed === undefined ? undefined : splitInvite(typed).code ?? typed.trim());
                 }}>{screen.action.label}</Button>}
                 <Button variant="secondary" onClick={screen.dismiss}>{screen.cancel ? "Cancel" : "Close"}</Button>
             </div>
