@@ -1,18 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
 
-const source = ts.createSourceFile("Community.tsx",
-    readFileSync(new URL("../plugin/Community.tsx", import.meta.url), "utf8"),
-    ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const conversation = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "Conversation");
-assert.ok(conversation);
-const { outputText } = ts.transpileModule(conversation.getText(source) + "\nmodule.exports = Conversation;", {
-    fileName: "Conversation.tsx",
-    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React }
-});
+import { createLoader } from "./pluginLoader.mjs";
 
 function find(node, match) {
     if (!node) return;
@@ -57,18 +46,13 @@ function standardRoom(hasSemanticTitle = true) {
     function changed(current, previous) {
         return previous === undefined || current.length !== previous.length || current.some((x, i) => !Object.is(x, previous[i]));
     }
-    const module = { exports: undefined };
-    const root = {
-        document: doc,
-        module,
-        React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
+    const host = {
         Header: { Icon: "toolbar-icon", ChannelIcon: "channel-icon", Title: "channel-title" },
         Button: "button",
         ChannelView: "channel-view",
         TextIcon: "text-icon",
-        AnnouncementsIcon: "announcements-icon",
         MembersIcon: "members-icon",
-        SearchIcon: "search-icon",
+        findExportedComponentLazy: noop,
         chat: {}, search: {}, classes: noop,
         MemberList: "member-list", Transcript: "transcript", Composer: "composer",
         useChannelRecord: noop,
@@ -90,11 +74,14 @@ function standardRoom(hasSemanticTitle = true) {
         },
         useState: first => [first, noop]
     };
-    runInNewContext(outputText, root);
+    const { Conversation } = createLoader({ host, globals: {
+        document: doc, React: { createElement: (type, props, ...children) => ({ ...props, type, children }) }
+    } })("Conversation.tsx");
+    assert.ok(Conversation);
     function commit() {
         position = 0;
         layout = [];
-        const rendered = module.exports({ room, draft: { text: "" }, update: noop, expanded: false, toggle: noop });
+        const rendered = Conversation({ room, draft: { text: "" }, update: noop, expanded: false, toggle: noop });
         const next = find(rendered.chat, child => child.role === "alert");
         const label = find(rendered.header, child => child.className === "ic-ellipsis");
         if (label?.ref) label.ref.current = title;
