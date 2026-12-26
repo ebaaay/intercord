@@ -262,6 +262,36 @@ test("a cursor from an old host key starts the thread again from its newest repl
     assert.deepEqual(view.ended, []);
 });
 
+test("an expired cursor frees the button, also when the host gives out the same one again", async () => {
+    const reads = [];
+    let refuse = true;
+    const view = await open(async (...args) => { reads.push(args[6]); return args[6] && refuse ? "expired" : serve(207, args[6] && below(args[6])); });
+    for (let i = 1; i <= 2; i++) {
+        await view.press("Load older replies");
+        assert.equal(view.ui.button("Load older replies").props.disabled, false);
+        assert.equal(reads.filter(Boolean).length, i, "one read for each click");
+    }
+    refuse = false;
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), [2, ...sequence(108, 207)]);
+});
+
+test("a quiet thread sends the newest cursor after a refresh that changed no reply", async () => {
+    let key = "A";
+    const reads = [];
+    const signed = page => page.nextCursor ? { ...page, nextCursor: page.nextCursor.slice(0, -1) + key } : page;
+    const view = await open(async (...args) => {
+        reads.push(args[6]);
+        return args[6] && !args[6].endsWith(key) ? "expired" : signed(serve(207, args[6] && below(args[6])));
+    });
+    key = "E";
+    await view.refresh();
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), [2, ...sequence(108, 207)]);
+    assert.ok(reads.at(-1).endsWith("E"));
+    assert.equal(reads.length, 3);
+});
+
 test("an older page that arrives after the thread was closed does nothing", async () => {
     for (const late of ["revoked", "expired", new UnauthorizedResponse("401"), serve(100, 51)]) {
         const pending = Promise.withResolvers();
