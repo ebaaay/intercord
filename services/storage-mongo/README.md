@@ -266,13 +266,26 @@ backfill after verifying the scope and chosen values in a backup.
 
 `GET /v1/communities/{id}/settings` returns `revision`, `name`, `description` and
 `direct` (whether people can join without an invite). `PUT` takes the same four
-fields and a `request_id`. The current owner may use both, and so may a member
-with `ADMINISTRATOR` or `MANAGE_GUILD`, as in Discord. Before this command,
-`MANAGE_GUILD` did nothing, so look for roles that already have it (bit 5).
+fields, a `request_id`, and in `from` the name, description and `direct` that
+were read. The current owner may use both, and so may a member with
+`ADMINISTRATOR` or `MANAGE_GUILD`. They can also open and close the community,
+which in Discord would be a matter of invites: listing a server publicly there
+needs `ADMINISTRATOR`.
 
-- **Conflicts.** A save names the revision that was read. If somebody else saved
-  in the meantime, the answer is 409 and nothing changes. One revision covers
-  the name, the description and the join policy, which is stored in `policies`.
+Before this command, `MANAGE_GUILD` (bit 5) did nothing. List the roles that
+have it, or `ADMINISTRATOR`, before you upgrade. `everyone` means every member:
+
+```js
+db.role_config.find().forEach(({ _id, roles }) => roles
+  .filter(role => (BigInt(role.permissions) & (1n << 5n | 1n << 3n)) !== 0n)
+  .forEach(role => print(_id.community, role.id, role.name)));
+```
+
+- **Conflicts.** A save names the revision and the values that were read. If
+  somebody else saved in the meantime, the answer is 409 and nothing changes.
+  The same happens after an operator changed a value in the database, also
+  without raising the revision. One revision covers the name, the description
+  and the join policy, which is stored in `policies`.
 - **Retries.** Each save that changes something writes one `settings_changed`
   audit row with the member, the time and all three values `before` and `after`.
   The same request from the same membership finds that row and gets the first
@@ -295,8 +308,9 @@ with `ADMINISTRATOR` or `MANAGE_GUILD`, as in Discord. Before this command,
   the settings replaces the bad values.
 
 The gateway tells connected members to reload after a save, and when the answer
-to one was lost. Their sessions and
-calls continue. The icon cannot be changed yet, and no client shows it.
+to one was lost. If a save commits only after the gateway has stopped waiting for
+it, they can miss it until their next read, at most a minute later. Their
+sessions and calls continue. Audit rows are never deleted. The icon cannot be changed yet, and no client shows it.
 
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the

@@ -82,21 +82,23 @@ test("owner channels are read, then replaced at the revision that was read", asy
 });
 
 const values = { name: "Arcade", description: null, direct: false };
+const stored = { revision: 3, name: "Re\u202etro", description: "Games", direct: true };
 
 test("community settings are read and saved with exactly the shown values", async () => {
-    const stored = { revision: 3, name: "Re\u202etro", description: "Games", direct: true };
     const { requests, call, state } = await signedIn(({ method }) => method === "GET" ? stored : { revision: 4, retry: false });
     // The editor must see a bad stored name to be able to replace it.
     assert.deepEqual(await call("readSettings"), stored);
-    assert.deepEqual(await call("saveSettings", 3, values, "r-1"), { state: "saved", revision: 4 });
+    assert.deepEqual(await call("saveSettings", stored, values, "r-1"), { state: "saved", revision: 4 });
+    const { revision: _revision, ...from } = stored;
     assert.deepEqual(requests, [
         ["GET", base + "/settings", undefined, 16_384],
-        ["PUT", base + "/settings", { revision: 3, ...values, request_id: "r-1" }, 16_384]
+        ["PUT", base + "/settings", { revision: 3, from, ...values, request_id: "r-1" }, 16_384]
     ]);
     for (const bad of [
-        [-1, values, "r"], ["3", values, "r"], [3, values, "a b"], [3, null, "r"], [3, { ...values, icon: "x" }, "r"],
-        [3, { ...values, name: "Arcade " }, "r"], [3, { ...values, name: "A\u202e" }, "r"], [3, { ...values, name: "x".repeat(101) }, "r"],
-        [3, { ...values, description: "" }, "r"], [3, { ...values, description: undefined }, "r"], [3, { ...values, direct: 1 }, "r"]
+        [3, values, "r"], [{ ...stored, revision: -1 }, values, "r"], [{ ...stored, revision: "3" }, values, "r"],
+        [{ ...stored, icon: null }, values, "r"], [{ ...stored, description: undefined }, values, "r"], [stored, values, "a b"], [stored, null, "r"], [stored, { ...values, icon: "x" }, "r"],
+        [stored, { ...values, name: "Arcade " }, "r"], [stored, { ...values, name: "A\u202e" }, "r"], [stored, { ...values, name: "x".repeat(101) }, "r"],
+        [stored, { ...values, description: "" }, "r"], [stored, { ...values, description: undefined }, "r"], [stored, { ...values, direct: 1 }, "r"]
     ]) assert.deepEqual(await call("saveSettings", ...bad), { state: "invalid" });
     assert.equal(requests.length, 2);
     assert.equal(state(), "active");
@@ -113,11 +115,11 @@ test("settings failures map to one result and only a revoked session signs out",
         [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
     ]) {
         const { call, state } = await signedIn(write);
-        assert.deepEqual(await call("saveSettings", 3, values, "r"), { state: result });
+        assert.deepEqual(await call("saveSettings", stored, values, "r"), { state: result });
         assert.equal(state(), after);
     }
     const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
-    assert.deepEqual(await limited.call("saveSettings", 3, values, "r"), { state: "limited", seconds: 2 });
+    assert.deepEqual(await limited.call("saveSettings", stored, values, "r"), { state: "limited", seconds: 2 });
     const denied = await signedIn(fail(new ForbiddenResponse()));
     assert.equal(await denied.call("readSettings"), undefined);
     assert.equal(denied.state(), "active");

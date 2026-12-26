@@ -520,7 +520,7 @@
 }
 
 .ic-settings-screen > nav > button:is(:hover, [aria-current]) {
-    background: var(--background-modifier-selected, #ffffff1a);
+    background: var(--interactive-background-selected, #8080803d);
     color: var(--text-strong);
 }
 

@@ -351,6 +351,9 @@ fn a_bad_value_from_an_operator_is_left_out_instead_of_closing_the_community() {
         ("description", long.into()),
         ("icon", "http://intercord.test/icon.png".into()),
         ("icon", "https://user:pass@intercord.test/icon.png".into()),
+        ("icon", "https://intercord.test:99999/icon.png".into()),
+        ("icon", "https://xn--a.test/icon.png".into()),
+        ("icon", "https://Intercord.test/icon.png".into()),
         ("revision", 3_i32.into()),
     ] {
         let mut row = good.clone();

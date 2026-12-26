@@ -30,10 +30,19 @@ export function mergeDraft(draft: Draft, before: Draft, after: Draft): Draft {
     return { name: mine("name"), description: mine("description"), direct: mine("direct") };
 }
 
+// After a save: what was sent, as it was stored, and what was typed meanwhile
+// exactly as it was typed.
+function afterSave(draft: Draft, sending: Draft, saved: Draft): Draft {
+    const now = <K extends Field>(field: K) => draft[field] === sending[field] ? saved[field] : draft[field];
+    return { name: now("name"), description: now("description"), direct: now("direct") };
+}
+
 function conflictText(draft: Draft, before: Draft, after: Draft) {
     const theirs = fields.filter(field => differs(field, before, after)).map(field => fieldNames[field]);
     const left = fields.some(field => differs(field, mergeDraft(draft, before, after), after));
-    return "Someone else changed " + new Intl.ListFormat("en").format(theirs) + " first. " + (left
+    // They may also have changed something and then changed it back.
+    const what = theirs.length ? "changed " + new Intl.ListFormat("en").format(theirs) : "saved these settings";
+    return `Someone else ${what} first. ` + (left
         ? "Your changes were not saved and are still here. Check them and save again." : "Nothing of yours is left to save.");
 }
 
@@ -95,7 +104,9 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
     const values = valuesOf(draft);
     const nameProblem = problemText(draft.name, MAX_NAME, true);
     const descriptionProblem = problemText(draft.description, MAX_DESCRIPTION, false);
-    const dirty = !!base && !refused && !same(values, base);
+    // While a lost answer is open, the host may have other values than the fields,
+    // even if the old ones are back in them.
+    const dirty = !!base && !refused && (!same(values, base) || !!attempt.current);
 
     // Undefined if this member may not, null if the host did not answer.
     const read = () => session.readSettings().catch(() => null);
@@ -163,7 +174,8 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
 
     async function send(before: CommunitySettings) {
         let from = before;
-        const sent = valuesOf(current.current);
+        const sending = current.current;
+        const sent = valuesOf(sending);
         if (attempt.current && (attempt.current.revision !== before.revision || !same(attempt.current.values, sent))) {
             // Something else than the try whose answer was lost. If that one was
             // saved, it is where these changes start, and not somebody else's.
@@ -173,12 +185,13 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
             if (!latest) return refuse("You can no longer change these settings.");
             const mine = latest.revision === attempt.current.revision + 1 && same(latest, attempt.current.values);
             attempt.current = undefined;
-            if (latest.revision !== before.revision && !mine) return takeOver(before, latest);
+            if (!mine && (latest.revision !== before.revision || !same(latest, before))) return takeOver(before, latest);
             from = latest;
             setBase(latest);
+            if (same(latest, sent)) return tell("These are the settings that the community has now.");
         }
         attempt.current ??= { id: crypto.randomUUID(), revision: from.revision, values: sent };
-        const result = await session.saveSettings(from.revision, sent, attempt.current.id)
+        const result = await session.saveSettings(from, sent, attempt.current.id)
             .catch(() => ({ state: "indeterminate" as const }));
         if (closed.current) return;
         if (result.state === "indeterminate") {
@@ -187,7 +200,7 @@ export function CommunityOverview({ session, guard, onSaved }: SettingsPageProps
         attempt.current = undefined;
         if (result.state === "saved") {
             setBase({ ...sent, revision: result.revision });
-            setDraft(mergeDraft(current.current, draftOf(sent), draftOf(sent)));
+            setDraft(afterSave(current.current, sending, draftOf(sent)));
             setConflict(undefined);
             tell("Saved.");
             onSaved();

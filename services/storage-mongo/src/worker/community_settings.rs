@@ -48,6 +48,9 @@ pub(super) struct UpdateSettings {
     pub session: Digest,
     /// The revision that the values were read at.
     pub revision: i64,
+    /// The values that were read. An operator may change the database without
+    /// raising the revision, and a save from an old page must not undo that.
+    pub from: Settings,
     pub name: String,
     #[serde(deserialize_with = "nullable")]
     pub description: Option<String>,
@@ -60,8 +63,9 @@ request!(
     UpdateSettings,
     "update_settings",
     optional: [],
-    example: { "session": "b".repeat(64), "revision": 0, "name": "Retro Games",
-        "description": "Classic games", "direct": true, "request_id": "req-1" }
+    example: { "session": "b".repeat(64), "revision": 0,
+        "from": { "name": "Retro", "description": null, "direct": false },
+        "name": "Retro Games", "description": "Classic games", "direct": true, "request_id": "req-1" }
 );
 
 /// Null clears the description. Leaving the field out is an error.
@@ -99,9 +103,11 @@ impl Policy for ManageCommunity {
 }
 
 /// Everything that a save sets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Settings {
     name: String,
+    #[serde(deserialize_with = "nullable")]
     description: Option<String>,
     direct: bool,
 }
@@ -127,6 +133,7 @@ struct Stored {
 
 pub(super) struct Change {
     revision: i64,
+    from: Settings,
     settings: Settings,
     request_id: String,
 }
@@ -282,6 +289,7 @@ impl MemberCommand for UpdateSettings {
         }
         let change = Change {
             revision: self.revision,
+            from: self.from,
             settings: Settings {
                 name: self.name,
                 description: self.description,
@@ -311,7 +319,7 @@ impl MemberCommand for UpdateSettings {
         }
         let before = ctx.store.stored_settings(ctx.session)?;
         let revision = before.revision;
-        if revision != change.revision {
+        if revision != change.revision || before.settings != change.from {
             return Ok(Err(Failure::Conflict));
         }
         // Without this, saving what is shown would keep a bad stored value.
@@ -365,6 +373,7 @@ mod tests {
     /// the unknown session.
     fn error(change: impl FnOnce(&mut Value)) -> Value {
         let mut body = json!({"op":"update_settings","session":"b".repeat(64),"revision":0,
+            "from":{"name":"Old ","description":null,"direct":true},
             "name":"Retro","description":null,"direct":false,"request_id":"r"});
         change(&mut body);
         let mut reply = json!(null);
@@ -388,6 +397,12 @@ mod tests {
             ("revision", json!(-1)),
             ("revision", json!(MAX_GENERATION)),
             ("revision", json!("0")),
+            ("from", json!(null)),
+            ("from", json!({"name":"Old","direct":true})),
+            (
+                "from",
+                json!({"name":"Old","description":null,"direct":true,"icon":null}),
+            ),
             ("name", json!(null)),
             ("name", json!("")),
             ("name", json!("Retro ")),

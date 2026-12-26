@@ -5,6 +5,7 @@ import https from "node:https";
 import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 import { rootCertificates } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 
 import { makeOffer, makeProof } from "./identityWireFixture.mjs";
 
@@ -199,12 +200,11 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/settings") {
             const { name, branding, membership } = metadata;
-            if (method === "GET") {
-                return [200, { revision: settingsRevision, name, description: branding.description ?? null, direct: membership.direct }];
-            }
+            const now = { name, description: branding.description ?? null, direct: membership.direct };
+            if (method === "GET") return [200, { revision: settingsRevision, ...now }];
             assert.equal(method, "PUT");
-            assert.deepEqual(Object.keys(body), ["revision", "name", "description", "direct", "request_id"]);
-            if (body.revision !== settingsRevision) return error(409);
+            assert.deepEqual(Object.keys(body), ["revision", "from", "name", "description", "direct", "request_id"]);
+            if (body.revision !== settingsRevision || !isDeepStrictEqual(body.from, now)) return error(409);
             metadata.name = body.name;
             metadata.branding = { version: 1, ...body.description !== null && { description: body.description } };
             metadata.membership = { version: 1, direct: body.direct };

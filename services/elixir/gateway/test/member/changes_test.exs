@@ -137,7 +137,14 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
       {"PUT", {:community, "/settings"},
-       %{revision: 1, name: "Arcade", description: nil, direct: true, request_id: "r"}, [%{revision: 2, retry: false}],
+       %{
+         revision: 1,
+         from: %{name: "Retro", description: nil, direct: true},
+         name: "Arcade",
+         description: nil,
+         direct: true,
+         request_id: "r"
+       }, [%{revision: 2, retry: false}],
        :told},
       {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
        [%{member: me, generation: 3, revision: 2, retry: false}], :told},

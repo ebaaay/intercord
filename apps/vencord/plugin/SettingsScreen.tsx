@@ -88,8 +88,9 @@ export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps)
     }, [source]);
 
     const sections = sectionsFor(server);
-    const { dirty, stay } = state.current;
-    const open = settingsSections.find(entry => entry.id === selected && (sections.includes(entry) || dirty || stay || ended)) ?? sections[0];
+    const { dirty, busy, stay } = state.current;
+    const kept = dirty || busy || stay || ended;
+    const open = settingsSections.find(entry => entry.id === selected && (sections.includes(entry) || kept)) ?? sections[0];
     const guard = useMemo(() => ({
         report: (dirty: boolean, busy = false, stay = false) => { state.current = { dirty, busy, stay }; },
         release: () => setHeld(0)
@@ -111,7 +112,6 @@ export function SettingsScreen({ modal, source, section, onLeave }: ScreenProps)
             {(sections.length > 1 || !sections.includes(open)) && <nav aria-label="Settings sections">
                 {sections.map(({ id, label }) => <button key={id} type="button" aria-current={id === open.id ? "page" : undefined}
                     onClick={() => id !== open.id && leave(() => {
-                        state.current = { dirty: false, busy: false, stay: false };
                         setHeld(0);
                         select(id);
                     })}>{label}</button>)}
