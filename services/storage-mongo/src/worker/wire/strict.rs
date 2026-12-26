@@ -6,7 +6,7 @@ use crate::worker::commands;
 use serde_json::{json, Value};
 
 /// The JSON pointer of every object in a command, the command itself first.
-pub(super) fn objects(value: &Value, at: String, found: &mut Vec<String>) {
+fn objects(value: &Value, at: String, found: &mut Vec<String>) {
     match value {
         Value::Object(fields) => {
             found.push(at.clone());
