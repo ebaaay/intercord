@@ -75,7 +75,8 @@ function fixture(t, options = {}) {
     }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
-        ...options.messageAttachments && { messageAttachments: { version: 1 } } };
+        ...options.messageAttachments && { messageAttachments: { version: 1 } },
+        ...options.forumPage && { forumPagination: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
     let counter = 16;
@@ -349,6 +350,8 @@ function fixture(t, options = {}) {
                     nextCursor: null
                 }];
             }
+            const pagePath = /^\/v1\/communities\/retro\/threads\/thread-1\?(.*)$/.exec(path);
+            if (pagePath && method === "GET") return options.forumPage(pagePath[1]);
             const detailPath = /^\/v1\/communities\/retro\/threads\/(thread-[1-9][0-9]{0,18})$/.exec(path);
             if (detailPath && method === "GET") {
                 const entry = forumThreads.get(detailPath[1]);

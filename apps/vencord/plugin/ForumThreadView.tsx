@@ -32,6 +32,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const anchor = useRef<{ row: HTMLElement; top: number; first?: string; } | undefined>(undefined);
     const view = useRef<{ open: boolean; }>({ open: true });
     const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const restart = useRef<() => Promise<void>>(async () => {});
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const cursor = detail?.nextCursor ?? undefined;
     // A failure or a pending read belongs to one cursor, so a reset clears it.
@@ -43,7 +44,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         !thread.locked && !thread.archived;
     useEffect(() => {
         let latest = 0, stopped = false, failed = false;
-        async function load() {
+        async function load(restart = false) {
             if (!ForumApi || !session) return;
             const generation = ++latest;
             failed = false;
@@ -52,8 +53,9 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
+                if (result === "expired") throw new Error("Unexpected forum thread response");
                 setLoaded(old => ({
-                    threadId: thread.id, detail: refreshThread(old?.threadId === thread.id ? old.detail : undefined, result)
+                    threadId: thread.id, detail: refreshThread(!restart && old?.threadId === thread.id ? old.detail : undefined, result)
                 }));
                 setOfflineThreadId(undefined);
                 onUpdated(result.thread);
@@ -65,8 +67,9 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             }
         }
         reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
+        restart.current = () => load(true);
         void load();
-        return () => { stopped = true; reload.current = () => {}; };
+        return () => { stopped = true; reload.current = () => {}; restart.current = async () => {}; };
     }, [address, origin, id, channel.id, thread.id, session, revoked]);
     useEffect(() => {
         threadReload.current = failedOnly => reload.current(failedOnly);
@@ -95,6 +98,12 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
             if (!current.open) return;
             if (result === "revoked") return revoked();
+            // This place in the thread is lost, so go on from the newest page.
+            if (result === "expired") {
+                await restart.current();
+                if (current.open) setOlder(undefined);
+                return;
+            }
             if (!isThreadPage(result)) throw new Error("Forum pages unavailable");
             const row = firstReply.current;
             anchor.current = row ? { row, top: row.getBoundingClientRect().top, first: result.messages[0]?.id } : undefined;

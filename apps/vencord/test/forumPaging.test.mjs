@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import example from "../../../packages/protocol/examples/discovery.json" with { type: "json" };
 import { createRuntime, modules } from "./componentRuntime.mjs";
 
-const { createChat, UnauthorizedResponse } = modules["./chat"];
+const { BadRequestResponse, createChat, UnauthorizedResponse } = modules["./chat"];
 const { parseForumThreadPage, parseMemberForumRequest } = modules["./forum"];
 const { prependReplies, refreshThread } = modules["./forumThreadPages"];
 
@@ -98,7 +99,12 @@ async function client(capability, ...replies) {
     const chat = createChat(() => ({
         canSend: true,
         member: { domain: "games.example", origin: example.origin, id, memberId: alice, current: () => true, invalidate() {} },
-        async request(_host, requested) { paths.push(requested); return queue.shift(); }
+        async request(_host, requested) {
+            paths.push(requested);
+            const reply = queue.shift();
+            if (reply instanceof Error) throw reply;
+            return reply;
+        }
     }));
     await chat.community(address);
     paths.length = 0;
@@ -118,6 +124,24 @@ test("the client asks for pages only from a host that names them", async () => {
     await assert.rejects(old.read(cursor(51)), /Forum pages unavailable/);
     assert.deepEqual(old.paths, [path]);
     await assert.rejects(client({ forumPagination: { version: 2 } }), /Unsupported forum pagination/);
+});
+
+test("a page of another thread or channel is refused", async () => {
+    for (const changes of [{ id: "thread-2" }, { channelId: "other" }]) {
+        const other = { ...thread, ...changes };
+        const pages = await client({ forumPagination: { version: 1 } }, { ...serve(100), thread: other }, { ...serve(100, 51), thread: other });
+        await assert.rejects(pages.read(), /Invalid forum thread page/);
+        await assert.rejects(pages.read(cursor(51)), /Invalid forum thread page/);
+        const old = await client({}, { ...legacy(4), thread: other });
+        await assert.rejects(old.read(), /Invalid forum thread page/);
+    }
+});
+
+test("only a cursor that the host refuses is expired", async () => {
+    const pages = await client({ forumPagination: { version: 1 } }, new BadRequestResponse("400"), new BadRequestResponse("400"), new Error("500"));
+    assert.equal(await pages.read(cursor(51)), "expired");
+    await assert.rejects(pages.read(), /Forum request failed/);
+    await assert.rejects(pages.read(cursor(51)), /Forum request failed/);
 });
 
 // Rows are 100 high. The scroller holds them after a 40 high header and button.
@@ -146,15 +170,17 @@ async function open(read) {
     const ended = [], reload = { current() {} };
     const session = { visit: "visit", memberId: alice, check() {}, disconnect() {} };
     const channel = { id: "help", canPost: true, canModerate: false };
-    ui.render(ForumThreadView, {
+    const show = () => ui.render(ForumThreadView, {
         room: { address, server: { origin: example.origin, id, members: [], canSend: true }, channel, session, revoked: () => ended.push(true) },
         thread, tags: [], onBack() {}, onUpdated() {}, threadReload: reload
     });
+    show();
     await ui.settle();
     return {
         ui, scroller, top, ended,
         shown: () => ui.all(({ props }) => props.className === "ic-forum-message").map(node => Number(node.key.slice(5))),
         async press(label) { ui.button(label).props.onClick(); await ui.settle(); },
+        async close() { ui.render(() => null, {}); await ui.settle(); },
         async refresh() { reload.current(); await ui.settle(); }
     };
 }
@@ -209,6 +235,46 @@ test("a failed older page can be retried and a revoked one ends the view", async
     const revoked = await open((...args) => args[6] ? answers[0]() : Promise.resolve(serve(100)));
     await revoked.press("Load older replies");
     assert.deepEqual(revoked.ended, [true]);
+});
+
+test("a cursor from an old host key starts the thread again from its newest replies", async () => {
+    let last = 207, key = "old";
+    const reads = [];
+    const view = await open(async (...args) => {
+        reads.push(args[6]);
+        if (args[6] && key === "new" && args[6].endsWith("A")) return "expired";
+        const page = serve(last, args[6] && below(args[6]));
+        return key === "new" && page.nextCursor ? { ...page, nextCursor: page.nextCursor.slice(0, -1) + "E" } : page;
+    });
+    await view.press("Load older replies");
+    key = "new";
+    last = 209;
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), [2, ...sequence(160, 209)]);
+    assert.doesNotMatch(view.ui.text(), /Couldn’t load older replies|Loading/);
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), [2, ...sequence(110, 209)]);
+    assert.equal(reads.length, 5, "one refused read, one restart");
+    assert.deepEqual(view.ended, []);
+});
+
+test("an older page that arrives after the thread was closed does nothing", async () => {
+    for (const late of ["revoked", "expired", new UnauthorizedResponse("401"), serve(100, 51)]) {
+        const pending = Promise.withResolvers();
+        let reads = 0;
+        const view = await open((...args) => { reads++; return args[6] ? pending.promise : Promise.resolve(serve(100)); });
+        await view.press("Load older replies");
+        await view.close();
+        if (late instanceof Error) pending.reject(late);
+        else pending.resolve(late);
+        await view.ui.settle();
+        assert.deepEqual([view.ended, reads], [[], 2]);
+    }
+});
+
+test("the browser does not move the scroller as well", () => {
+    const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
+    assert.match(css, /\.ic-forum-messages \{\s*overflow-anchor: none;\s*\}/);
 });
 
 test("an old host's cut-off thread says so", async () => {
