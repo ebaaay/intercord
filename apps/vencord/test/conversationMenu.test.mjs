@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
 
 import { changeDraft, changeDraftAttachments, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
 import { matchesSearch } from "../plugin/transcriptSearch.ts";
+import { createLoader } from "./pluginLoader.mjs";
 
 // Render the conversation and transcript with one already loaded page. Stop at
 // the controls supplied to Discord: no host, network, timers or effects.
@@ -37,21 +35,12 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
             return { ...props, type, children };
         }
     };
-    function load(file, extra = "") {
-        const source = readFileSync(new URL("../plugin/" + file, import.meta.url), "utf8");
-        const { outputText } = ts.transpileModule(source + extra, {
-            fileName: file,
-            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
-        });
-        const exports = {};
-        runInNewContext(outputText, { exports, React, crypto, requestAnimationFrame, require: () => host });
-        return exports;
-    }
+    const load = createLoader({ host, globals: { React, crypto, requestAnimationFrame } });
     Object.assign(host, load("MessageMenu.tsx"));
     host.bindMessageMenu("menu", handlers => handlers);
     const { DiscordMessage } = load("DiscordMessage.tsx");
     const { openMemberMenu } = load("MemberRoles.tsx");
-    const { Conversation } = load("Community.tsx", "\nexport { Conversation };");
+    const { Conversation } = load("Conversation.tsx", "Conversation");
     return (members, draft = { text: "" }, update) => {
         cursor = 0;
         rows = [];

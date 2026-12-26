@@ -184,7 +184,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
             const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
             return {
                 member: {
-                    domain, origin, id, name, direct, memberId,
+                    domain, origin, id, memberId,
                     current: () => !signal.aborted && status().state === "active",
                     invalidate: () => stop("disconnected")
                 },

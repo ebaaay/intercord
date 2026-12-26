@@ -5,10 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { sidebarPatch } from "../plugin/sidebarPatch.ts";
 
 const checker = fileURLToPath(new URL("../../../tools/check-sidebar.mjs", import.meta.url));
 const bare = '({gap:"xs",children:items.map((item,i)=>render(item,i,items.length))});';
 const wrapped = '({gap:"xs",children:Vencord.Api.ServerList.renderAll(Vencord.Api.ServerList.ServerListRenderPosition.In).concat(items.map((item,i)=>render(item,i,items.length)))});';
+
+// Discord build 700817 keeps the class in one module and moved the string that
+// used to identify it into another. Older builds have both in one module.
+const guildClass = 'class t extends l.PureComponent{historyUnlisten=()=>{};guildHeaderRef=l.createRef();render(){return this.renderChannelList()}}';
+const favorites = 'let menu=e=>open(e,"favorite-guild-header-context");';
+const sidebars = `{20(e,t,n){${guildClass}}}`;
+const chunk = modules => "chunks.push([[2]," + modules + "]);";
 
 for (const [label, lists, matches] of [
     ["accepts a bare list", [bare], 1],
@@ -19,7 +27,8 @@ for (const [label, lists, matches] of [
     test("the static sidebar check " + label, t => {
         const directory = mkdtempSync(join(tmpdir(), "intercord-sidebar-"));
         t.after(() => rmSync(directory, { recursive: true, force: true }));
-        const file = join(directory, "web.js");
+        const file = join(directory, "web.js"), sidebar = join(directory, "sidebar.js");
+        writeFileSync(sidebar, chunk(sidebars));
         writeFileSync(file, [
             'throw new Error("The sidebar checker must not execute the bundle");',
             "sidebar.setGuildsTree(tree.getRoots());",
@@ -27,7 +36,7 @@ for (const [label, lists, matches] of [
             ""
         ].join("\n"));
 
-        const result = spawnSync(process.execPath, [checker, file], { encoding: "utf8" });
+        const result = spawnSync(process.execPath, [checker, file, sidebar], { encoding: "utf8" });
         assert.ifError(result.error);
         assert.equal(result.signal, null);
         const report = JSON.parse(result.stdout);
@@ -53,14 +62,48 @@ for (const [label, bundle, status] of [
     test("the static sidebar check reports " + (status === 2 ? "an inconclusive match" : status ? "no match" : "a match") + " for " + label, t => {
         const directory = mkdtempSync(join(tmpdir(), "intercord-sidebar-"));
         t.after(() => rmSync(directory, { recursive: true, force: true }));
-        const file = join(directory, "web.js");
+        const file = join(directory, "web.js"), sidebar = join(directory, "sidebar.js");
+        writeFileSync(sidebar, chunk(sidebars));
         // Real bundles place the marker far beyond the inspected window.
         writeFileSync(file, " ".repeat(20000) + "chunks.push([[1]," + bundle + "]);");
 
-        const result = spawnSync(process.execPath, [checker, file], { encoding: "utf8" });
+        const result = spawnSync(process.execPath, [checker, file, sidebar], { encoding: "utf8" });
         assert.ifError(result.error);
         assert.equal(result.status, status, result.stderr);
         assert.equal(JSON.parse(result.stdout).crossModule, status === 2);
         assert.equal(result.stderr.startsWith("Inconclusive."), status === 2);
     });
 }
+
+const builds = [
+    ["the current build", `{20(e,t,n){${guildClass}},21(e,t,n){${favorites}}}`, 0],
+    ["an older build", `{20(e,t,n){${favorites}${guildClass}}}`, 0],
+    ["a marker without its class", `{20(e,t,n){this.guildHeaderRef=null},21(e,t,n){${favorites}}}`, 1],
+    ["a marker apart from its class", `{20(e,t,n){this.guildHeaderRef=null},21(e,t,n){${guildClass}}}`, 1],
+    ["a duplicated class", `{20(e,t,n){${guildClass}},21(e,t,n){${guildClass}}}`, 1],
+    ["a missing server sidebar", `{21(e,t,n){${favorites}}}`, 2]
+];
+for (const [label, modules, status] of builds) {
+    test(`the static sidebar check exits ${status} for ${label}`, t => {
+        const directory = mkdtempSync(join(tmpdir(), "intercord-sidebar-"));
+        t.after(() => rmSync(directory, { recursive: true, force: true }));
+        const web = join(directory, "web.js"), sidebar = join(directory, "sidebar.js");
+        writeFileSync(web, `chunks.push([[1],{10(e,t,n){${marker}${bare}}}]);`);
+        writeFileSync(sidebar, chunk(modules));
+        const result = spawnSync(process.execPath, [checker, web, sidebar], { encoding: "utf8" });
+        assert.ifError(result.error);
+        assert.equal(result.status, status, result.stderr);
+        assert.equal(JSON.parse(result.stdout).sidebarPatched, status === 0);
+    });
+}
+
+test("the sidebar patch binds the class in its own module on current and older builds", () => {
+    // Vencord edits each module that contains the marker, and no other.
+    const pattern = new RegExp(sidebarPatch.replacement.match.source.replaceAll("\\i", "[$\\w]+"));
+    for (const modules of [[guildClass, favorites], [favorites + guildClass]]) {
+        const marked = modules.filter(code => code.includes(sidebarPatch.find));
+        assert.equal(marked.length, 1);
+        assert.match(marked[0].replace(pattern, sidebarPatch.replacement.replace),
+            /PureComponent\{static\{\$self\.bindSidebar\(this\.prototype\.render\)\}historyUnlisten/);
+    }
+});
