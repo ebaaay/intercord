@@ -239,6 +239,12 @@ pub(super) struct Admit {
     join: Option<(i64, Method)>,
 }
 
+impl Admit {
+    pub(super) fn session(&self) -> Digest {
+        self.session
+    }
+}
+
 impl ProofCommand for Resume {
     fn admit(self) -> Admit {
         Admit {
