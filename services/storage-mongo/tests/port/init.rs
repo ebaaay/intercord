@@ -1,0 +1,381 @@
+//! `intercord-mongo --init` against a real server: what it creates, what it
+//! refuses, and what is left when it is stopped or runs twice.
+use super::{
+    check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
+};
+use intercord_storage_mongo::schema::COLLECTIONS;
+use mongodb::{
+    bson::{doc, Bson, Document},
+    sync::Database,
+};
+use std::{
+    collections::BTreeMap,
+    process::{Child, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
+const SEEDED: [&str; 4] = [
+    "chat_counters",
+    "community_settings",
+    "policies",
+    "role_config",
+];
+
+/// A refusal says why on stderr and nothing on stdout.
+#[track_caller]
+pub fn refused(output: Output, reason: &str) {
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert!(errors.contains(reason), "{errors}");
+}
+
+/// Everything in the database: collections, options, indexes and rows.
+fn contents(db: &Database) -> BTreeMap<String, Vec<Document>> {
+    let list = |command: Document| -> Vec<Document> {
+        db.run_cursor_command(command)
+            .run()
+            .checked()
+            .map(|row| row.checked())
+            .collect()
+    };
+    let mut found = BTreeMap::new();
+    for entry in list(doc! {"listCollections":1}) {
+        let name = entry.get_str("name").unwrap().to_owned();
+        let mut all = vec![entry.clone()];
+        // The server keeps view definitions where the account cannot read them.
+        if entry.get_str("type") == Ok("collection") && !name.starts_with("system.") {
+            all.extend(list(doc! {"listIndexes":&name}));
+            all.extend(list(doc! {"find":&name,"sort":{"_id":1}}));
+        }
+        found.insert(name, all);
+    }
+    found
+}
+
+fn clear(db: &Database) {
+    for name in db.list_collection_names().run().checked() {
+        if !name.starts_with("system.") {
+            db.collection::<Document>(&name).drop().run().checked();
+        }
+    }
+}
+
+/// The collections that hold a row of the fixture's community.
+fn seeded(db: &Database) -> Vec<&'static str> {
+    COLLECTIONS
+        .iter()
+        .map(|collection| collection.name)
+        .filter(|name| {
+            let rows = db.collection::<Document>(name);
+            rows.find_one(doc! {"_id":super::key()})
+                .run()
+                .checked()
+                .is_some()
+        })
+        .collect()
+}
+
+fn name(db: &Database) -> String {
+    db.collection::<Document>("community_settings")
+        .find_one(doc! {"_id":super::key()})
+        .run()
+        .checked()
+        .unwrap()
+        .get_str("name")
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn creates_what_the_worker_needs() {
+    let mut fixture = Fixture::empty(&[]);
+    check(&fixture, false);
+    // Bad arguments and settings stop it before it reaches the database.
+    for (flag, value) in [("--name", "again"), ("--icon", "x")] {
+        let mut cmd = fixture.init_command(COMMUNITY, "Retro Games");
+        refused(cmd.args([flag, value]).output().unwrap(), "Usage:");
+    }
+    refused(fixture.init(COMMUNITY, "Retro\u{202e}"), "--name needs");
+    refused(fixture.init("not valid", "A"), "INTERCORD_COMMUNITY_ID");
+    for (setting, value) in [
+        ("INTERCORD_ORIGIN", "http://intercord.test"),
+        ("INTERCORD_MONGO_URI_FILE", "uri"),
+        ("INTERCORD_ATTACHMENT_OBJECT_DIR", "/nowhere"),
+        ("INTERCORD_ATTACHMENT_MAX_FILES", "0"),
+    ] {
+        let mut cmd = fixture.init_command(COMMUNITY, "A");
+        refused(cmd.env(setting, value).output().unwrap(), setting);
+    }
+    assert!(contents(&fixture.database()).is_empty());
+
+    // The rights in the README are enough, and the worker's are not.
+    fixture.grant(Some(WORKER_RIGHTS));
+    refused(fixture.init(COMMUNITY, "Retro Games"), "lacks a right");
+    assert!(seeded(&fixture.database()).is_empty());
+    check(&fixture, false);
+    let rights = [
+        "find",
+        "insert",
+        "listCollections",
+        "listIndexes",
+        "createIndex",
+    ];
+    fixture.grant(Some(&rights));
+    let output = fixture.init(COMMUNITY, "Retro Games");
+    assert!(output.status.success() && output.stderr.is_empty());
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains("Retro Games"));
+    fixture.grant(Some(WORKER_RIGHTS));
+    check(&fixture, true);
+
+    let found = contents(&fixture.database());
+    assert!(found
+        .keys()
+        .eq(COLLECTIONS.iter().map(|collection| collection.name)));
+    for collection in COLLECTIONS {
+        // Its own indexes and the one on _id.
+        let rows = usize::from(SEEDED.contains(&collection.name));
+        assert_eq!(
+            found[collection.name].len(),
+            2 + collection.indexes.len() + rows
+        );
+    }
+
+    let member = format!("m_{}", "a".repeat(43));
+    let mut port = Port::start(&fixture);
+    assert_eq!(port.send(proof(&member, "a", Some(0)))["revision"], 1);
+    assert_eq!(port.send(post("a", "first"))["ok"], true);
+    drop(port);
+    fixture.stop();
+    refused(fixture.init(OTHER, "Other"), "INTERCORD_MONGO_URI_FILE");
+    fixture.start();
+    let before = contents(&fixture.database());
+    refused(fixture.init(COMMUNITY, "Again"), "already has data");
+    assert!(before == contents(&fixture.database()));
+    let mut port = Port::start(&fixture);
+    assert_eq!(port.send(proof(&member, "b", None))["active"], true);
+    assert_eq!(port.send(history("b"))["messages"][0]["content"], "first");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn refuses_collections_the_worker_cannot_use() {
+    let fixture = Fixture::empty(&[]);
+    let db = fixture.database();
+    let index = |name: &str, keys: Document, options: Document| {
+        let mut index = doc! {"key":keys,"name":"any"};
+        index.extend(options);
+        doc! {"createIndexes":name,"indexes":[index]}
+    };
+    let row = |name: &str| doc! {"insert":name,"documents":[{"_id":"another community"}]};
+    let discord = doc! {"partialFilterExpression":{"discord_id":{"$type":"string"}},"unique":true};
+    for (name, commands) in [
+        ("nonces", vec![doc! {"create":"nonces","viewOn":"other"}]),
+        (
+            "outbox",
+            vec![doc! {"create":"outbox","capped":true,"size":4096}],
+        ),
+        (
+            "messages",
+            vec![doc! {"create":"messages","validator":{"x":1}}],
+        ),
+        (
+            "invites",
+            vec![doc! {"create":"invites","collation":{"locale":"en","strength":2}}],
+        ),
+        // The right fields, but kept forever.
+        ("proofs", vec![index("proofs", doc! {"expires":1}, doc! {})]),
+        (
+            "audit",
+            vec![index(
+                "audit",
+                doc! {"_id.origin":1,"_id.community":1,"channel":1,"actor":1,"event":1,"createdAt":-1},
+                doc! {"hidden":true},
+            )],
+        ),
+        // The right options, with the keys in another order.
+        (
+            "members",
+            vec![index(
+                "members",
+                doc! {"discord_id":1,"_id.community":1,"_id.origin":1},
+                discord,
+            )],
+        ),
+        // In use without a required index: an upgrade is the operator's task.
+        ("audit", vec![row("audit")]),
+    ] {
+        for command in commands {
+            db.run_command(command).run().checked();
+        }
+        let before = contents(&db);
+        refused(
+            fixture.init(COMMUNITY, "A"),
+            &format!("The collection {name} exists in a form"),
+        );
+        assert!(before == contents(&db), "{name} changed");
+        clear(&db);
+    }
+
+    // Collections in use without an optional index are left as they are, and
+    // empty ones get what they lack.
+    db.run_command(row("messages")).run().checked();
+    db.create_collection("audit").run().checked();
+    let before = contents(&db)["messages"].clone();
+    assert!(fixture.init(COMMUNITY, "A").status.success());
+    assert_eq!(contents(&db)["messages"], before);
+    check(&fixture, true);
+}
+
+/// Hold the matching commands at the server after letting `skip` pass.
+fn hold(admin: &Database, commands: &[&str], skip: i32, milliseconds: i32) -> i64 {
+    let commands: Vec<_> = commands.iter().map(|name| Bson::from(*name)).collect();
+    let reply = admin
+        .run_command(
+            doc! {"configureFailPoint":"failCommand","mode":{"skip":skip},
+            "data":{"failCommands":commands,"blockConnection":true,"blockTimeMS":milliseconds}},
+        )
+        .run()
+        .checked();
+    match reply.get("count") {
+        Some(Bson::Int32(count)) => i64::from(*count),
+        Some(Bson::Int64(count)) => *count,
+        _ => panic!("no fail point"),
+    }
+}
+
+fn release(admin: &Database) {
+    admin
+        .run_command(doc! {"configureFailPoint":"failCommand","mode":"off"})
+        .run()
+        .checked();
+}
+
+/// Wait until a command is held. False if the process ended first.
+fn held(admin: &Database, child: &mut Child, count: i64) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if child.try_wait().unwrap().is_some() {
+            return false;
+        }
+        if admin
+            .run_command(doc! {"waitForFailPoint":"failCommand",
+            "timesEntered":count + 1,"maxTimeMS":100})
+            .run()
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    panic!("init neither ended nor reached the next step");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn interrupted_at_every_step() {
+    // The server keeps an abandoned transaction open for 60 seconds unless told
+    // otherwise. A new run waits for it.
+    let fixture = Fixture::empty(&["enableTestCommands=1", "transactionLifetimeLimitSeconds=2"]);
+    let db = fixture.database();
+    let admin = fixture.admin();
+    let writes = ["create", "createIndexes", "insert", "commitTransaction"];
+    let mut steps = 0;
+    loop {
+        let count = hold(&admin, &writes, steps, 300);
+        let mut child = fixture
+            .init_command(COMMUNITY, "Before")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stopped = held(&admin, &mut child, count);
+        if stopped {
+            child.kill().unwrap();
+        }
+        assert_eq!(child.wait().unwrap().success(), !stopped);
+        release(&admin);
+        // The server may still carry out the step it was holding. So the
+        // community is there or not, but never in part.
+        let mut found = seeded(&db);
+        if !found.is_empty() && found != SEEDED {
+            // Saved between two of these reads. Half a community would stay.
+            thread::sleep(Duration::from_secs(1));
+            found = seeded(&db);
+        }
+        assert!(found.is_empty() || found == SEEDED, "{found:?}");
+        if found.is_empty() && stopped && steps < 25 {
+            check(&fixture, false);
+        }
+
+        let again = fixture.init(COMMUNITY, "After");
+        check(&fixture, true);
+        assert_eq!(seeded(&db), SEEDED);
+        if again.status.success() {
+            assert!(stopped);
+            assert_eq!(name(&db), "After");
+        } else {
+            refused(again, "already has data");
+            assert_eq!(name(&db), "Before");
+        }
+        if !stopped {
+            break;
+        }
+        clear(&db);
+        steps += 1;
+    }
+    let indexes: usize = COLLECTIONS.iter().map(|entry| entry.indexes.len()).sum();
+    assert_eq!(
+        steps as usize,
+        COLLECTIONS.len() + indexes + SEEDED.len() + 1
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn two_runs_at_once() {
+    let fixture = Fixture::empty(&["enableTestCommands=1"]);
+    let db = fixture.database();
+    let admin = fixture.admin();
+    let pair = |ids: [&str; 2]| {
+        let children = [(ids[0], "One"), (ids[1], "Two")].map(|(id, name)| {
+            fixture
+                .init_command(id, name)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        children.map(|child| child.wait_with_output().unwrap())
+    };
+    // Holding the first insert lets both runs find the community absent before
+    // either writes it. Without that they race through every step.
+    for held in [false, true, false, true] {
+        if held {
+            hold(&admin, &["insert"], 0, 300);
+        }
+        let results = pair([COMMUNITY; 2]);
+        let won: Vec<_> = results.iter().map(|run| run.status.success()).collect();
+        assert!(won[0] != won[1], "{won:?}");
+        let [one, two] = results;
+        refused(if won[0] { two } else { one }, "already has data");
+        assert_eq!(name(&db), if won[0] { "One" } else { "Two" });
+        assert_eq!(seeded(&db), SEEDED);
+        check(&fixture, true);
+
+        clear(&db);
+        // Two communities at once are no conflict.
+        let results = pair([COMMUNITY, OTHER]);
+        assert!(results.iter().all(|run| run.status.success()));
+        check(&fixture, true);
+        for name in SEEDED {
+            let rows = db.collection::<Document>(name);
+            assert_eq!(rows.count_documents(doc! {}).run().checked(), 2);
+        }
+        release(&admin);
+        clear(&db);
+    }
+}

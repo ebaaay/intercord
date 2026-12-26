@@ -1,8 +1,7 @@
 //! Private, synthetic, authenticated replica set. The caller supplies only the
 //! pinned mongod executable, never a URI, existing data directory, or account.
-use intercord_storage_mongo::schema::COLLECTIONS;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Bson, Document},
     options::ClientOptions,
     sync::{Client, Database},
 };
@@ -13,13 +12,16 @@ use std::{
     net::TcpListener,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 pub const ORIGIN: &str = "https://intercord.test";
 pub const COMMUNITY: &str = "0194ad36-298f-7b7a-aee5-a860e50fef23";
+
+pub const NAME: &str = "Retro Games";
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
 pub fn key() -> Document {
     doc! {"origin":ORIGIN,"community":COMMUNITY}
@@ -76,10 +78,22 @@ pub struct Fixture {
     pub dir: PathBuf,
     port: u16,
     server: Option<Child>,
+    parameters: &'static [&'static str],
+    /// Manages users and roles. The worker never receives it.
+    setup: String,
 }
 
 impl Fixture {
+    /// A database with one community, made as an operator makes it.
     pub fn create() -> Self {
+        let fixture = Self::empty(&[]);
+        let output = fixture.init(COMMUNITY, NAME);
+        assert!(output.status.success(), "init failed");
+        fixture
+    }
+
+    /// A server with an account for the worker and nothing else.
+    pub fn empty(parameters: &'static [&'static str]) -> Self {
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -91,6 +105,8 @@ impl Fixture {
             dir,
             port,
             server: None,
+            parameters,
+            setup: String::new(),
         };
         fs::create_dir(fixture.dir.join("data")).unwrap();
         DirBuilder::new()
@@ -136,6 +152,7 @@ impl Fixture {
                 "--unixSocketPrefix",
             ])
             .arg(&self.dir)
+            .args(self.parameters.iter().flat_map(|p| ["--setParameter", p]))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -156,7 +173,7 @@ impl Fixture {
         }
     }
 
-    fn initialize(&self) {
+    fn initialize(&mut self) {
         let socket = self.socket().to_str().unwrap().replace('/', "%2F");
         let admin = client(&format!("mongodb://{socket}/?directConnection=true")).database("admin");
         admin.run_command(doc!{"replSetInitiate":{"_id":"intercord","members":[{"_id":0,"host":format!("localhost:{}",self.port)}]}}).run().checked();
@@ -166,11 +183,9 @@ impl Fixture {
         // the worker receives only the database-scoped readWrite account.
         let bootstrap = random();
         admin.run_command(doc!{"createUser":"setup","pwd":&bootstrap,"roles":[{"db":"admin","role":"userAdminAnyDatabase"}]}).run().checked();
-        let setup = client(&format!(
-            "mongodb://setup:{bootstrap}@{socket}/admin?directConnection=true"
-        ));
+        self.setup = format!("mongodb://setup:{bootstrap}@{socket}/admin?directConnection=true");
         let password = random();
-        setup
+        client(&self.setup)
             .database("intercord")
             .run_command(doc! {"createUser":"intercord_app","pwd":&password,
             "roles":[{"db":"intercord","role":"readWrite"}]})
@@ -182,37 +197,40 @@ impl Fixture {
                 "mongodb://intercord_app:{password}@{socket}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
             ),
         );
+    }
 
-        let db = self.database();
-        for collection in COLLECTIONS {
-            db.create_collection(collection.name).run().checked();
-            for index in collection.indexes {
-                db.collection::<Document>(collection.name)
-                    .create_index(index.model())
+    /// Run `intercord-mongo --init` for one more community.
+    pub fn init(&self, community: &str, name: &str) -> Output {
+        self.init_command(community, name).output().unwrap()
+    }
+
+    pub fn init_command(&self, community: &str, name: &str) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_intercord-mongo"));
+        cmd.env_clear();
+        self.configure(&mut cmd);
+        cmd.env("INTERCORD_COMMUNITY_ID", community)
+            .args(["--init", "--join", "open", "--name", name])
+            .args(["--description", DESCRIPTION]);
+        cmd
+    }
+
+    /// Let the worker's account do only these actions, or give it the built-in
+    /// readWrite role again.
+    pub fn grant(&self, actions: Option<&[&str]>) {
+        let db = client(&self.setup).database("intercord");
+        let role = match actions {
+            None => Bson::from(doc! {"db":"intercord","role":"readWrite"}),
+            Some(actions) => {
+                let name = format!("only-{}", &random()[..12]);
+                let actions: Vec<_> = actions.iter().map(|action| Bson::from(*action)).collect();
+                db.run_command(doc! {"createRole":&name,"roles":[],"privileges":[
+                {"resource":{"db":"intercord","collection":""},"actions":actions}]})
                     .run()
                     .checked();
+                Bson::from(name)
             }
-        }
-        db.collection::<Document>("policies")
-            .insert_one(doc! {"_id":key(),"direct":true,"joins":0_i64})
-            .run()
-            .checked();
-        db.collection::<Document>("community_settings")
-            .insert_one(doc! {"_id":key(),"name":"Retro Games",
-            "description":"A community for classic games, hardware and high scores.",
-            "icon":null,"revision":0_i64})
-            .run()
-            .checked();
-        db.collection::<Document>("chat_counters")
-            .insert_one(doc! {"_id":key(),"next":0_i64})
-            .run()
-            .checked();
-        db.collection::<Document>("role_config")
-            .insert_one(doc! {"_id":key(),"revision":0_i64,
-                "roles":[{"id":"everyone","name":"@everyone","position":0_i32,"color":null,"hoist":false,"permissions":"68608"}],
-                "assignments":[],"channels":[{"id":"general","name":"general","type":"text",
-                    "parentId":null,"position":0_i32,"topic":null,"slowmode":0_i64,
-                    "permissionsMode":"custom","overwrites":[]}]})
+        };
+        db.run_command(doc! {"updateUser":"intercord_app","roles":[role]})
             .run()
             .checked();
     }
@@ -223,10 +241,13 @@ impl Fixture {
         db
     }
 
+    pub fn admin(&self) -> Database {
+        client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
+    }
+
     /// Rename a collection, which keeps its rows and indexes.
     pub fn rename(&self, from: &str, to: &str) {
-        client(&fs::read_to_string(self.dir.join("uri")).unwrap())
-            .database("admin")
+        self.admin()
             .run_command(doc! {
                 "renameCollection": format!("intercord.{from}"), "to": format!("intercord.{to}")
             })

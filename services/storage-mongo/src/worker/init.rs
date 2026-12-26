@@ -1,0 +1,562 @@
+//! `intercord-mongo --init`: create one new community in an operator's database.
+//!
+//! Collections and indexes come from the table in schema.rs. Creating them is
+//! safe to interrupt and repeat, because an empty collection is not a community.
+//! The community's own rows are written last, in one transaction, so `--check`
+//! finds either all of them or none.
+use super::{
+    configured, rows,
+    schema::{Collection, Index, IndexState, COLLECTIONS},
+};
+use crate::Store;
+use intercord_storage::{
+    admission::Scope,
+    roles::{self, Channel, Config, Role},
+};
+use mongodb::{
+    bson::{doc, Bson, Document},
+    error::{Error, ErrorKind, Result as MongoResult, UNKNOWN_TRANSACTION_COMMIT_RESULT},
+    options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
+    sync::ClientSession,
+};
+use std::{collections::HashMap, ffi::OsString, fmt, io::Write};
+
+const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|invite \
+[--description <text>]";
+const MAX_NAME: usize = 100;
+const MAX_DESCRIPTION: usize = 160;
+
+/// Server error codes. The driver does not name them.
+const UNAUTHORIZED: i32 = 13;
+const NAMESPACE_EXISTS: i32 = 48;
+const INDEX_OPTIONS_CONFLICT: i32 = 85;
+const INDEX_KEY_SPECS_CONFLICT: i32 = 86;
+const DUPLICATE_KEY: i32 = 11000;
+
+/// Why no community was created. Never holds a driver error, because those can
+/// contain key material.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Refusal {
+    Usage(&'static str),
+    Config(&'static str),
+    /// Rows of this community exist in the named collection.
+    Exists(&'static str),
+    ObjectsExist,
+    /// The named collection exists, but not as the worker needs it.
+    Unfit(&'static str),
+    Unauthorized,
+    Unavailable,
+    /// The answer to the commit was lost.
+    Unknown,
+    /// The rows were committed, but the final check failed.
+    Unchecked,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Usage(problem) => write!(out, "{problem}\n{USAGE}"),
+            Self::Config(setting) => write!(
+                out,
+                "{setting} is missing or not valid. Use the same settings as for the worker."
+            ),
+            Self::Exists(collection) => write!(
+                out,
+                "This community already has data in the collection {collection}. \
+                 Nothing in it was changed."
+            ),
+            Self::ObjectsExist => write!(
+                out,
+                "INTERCORD_ATTACHMENT_OBJECT_DIR already holds files of this community, but the \
+                 database does not hold its data. Restore the database, or use another directory."
+            ),
+            Self::Unfit(collection) => write!(
+                out,
+                "The collection {collection} exists in a form that the worker does not accept. \
+                 No community was created."
+            ),
+            Self::Unauthorized => write!(
+                out,
+                "The database user lacks a right that --init needs. No community was created."
+            ),
+            Self::Unavailable => write!(
+                out,
+                "MongoDB is not available as a writable primary of the replica set intercord, or \
+                 a request failed. No community was created. It is safe to run --init again."
+            ),
+            Self::Unknown => write!(
+                out,
+                "The connection was lost while saving. Run --check: if it passes, the community \
+                 was created. If it fails, run --init again."
+            ),
+            Self::Unchecked => write!(
+                out,
+                "The community was created, but the final check failed. Run --check."
+            ),
+        }
+    }
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
+            return Self::Unknown;
+        }
+        if let Some(refusal) = error.get_custom::<Self>() {
+            return refusal.clone();
+        }
+        match error.kind.as_ref() {
+            ErrorKind::Command(command) if command.code == UNAUTHORIZED => Self::Unauthorized,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+/// What the operator chooses. Everything else starts the same everywhere.
+#[derive(Debug, PartialEq, Eq)]
+struct Community {
+    name: String,
+    description: Option<String>,
+    /// Whether people can join without an invite.
+    direct: bool,
+}
+
+impl Community {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, Refusal> {
+        let (mut name, mut description, mut join) = (None, None, None);
+        let mut args = args.into_iter();
+        while let Some(flag) = args.next() {
+            let slot = match flag.to_str() {
+                Some("--name") => &mut name,
+                Some("--description") => &mut description,
+                Some("--join") => &mut join,
+                _ => return Err(Refusal::Usage("Unknown argument.")),
+            };
+            let value = args
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .ok_or(Refusal::Usage("An argument has no value."))?;
+            if slot.replace(value).is_some() {
+                return Err(Refusal::Usage("An argument is given twice."));
+            }
+        }
+        let name = name
+            .filter(|name| displayable(name, MAX_NAME))
+            .ok_or(Refusal::Usage(
+                "--name needs 1 to 100 visible characters, without spaces at either end.",
+            ))?;
+        if description
+            .as_deref()
+            .is_some_and(|text| !displayable(text, MAX_DESCRIPTION))
+        {
+            return Err(Refusal::Usage(
+                "--description needs 1 to 160 visible characters, without spaces at either end.",
+            ));
+        }
+        let direct = match join.as_deref() {
+            Some("open") => true,
+            Some("invite") => false,
+            _ => return Err(Refusal::Usage("--join needs open or invite.")),
+        };
+        Ok(Self {
+            name,
+            description,
+            direct,
+        })
+    }
+
+    /// The first rows of a community. Members can see the one channel, read its
+    /// history and post in it.
+    fn rows(&self, scope: Scope) -> [(&'static str, Document); 4] {
+        let key = rows::key(scope);
+        let config = Config {
+            revision: 0,
+            roles: vec![Role {
+                id: "everyone".into(),
+                name: "@everyone".into(),
+                position: 0,
+                color: None,
+                hoist: false,
+                permissions: roles::VIEW_CHANNEL
+                    | roles::SEND_MESSAGES
+                    | roles::READ_MESSAGE_HISTORY,
+            }],
+            assignments: vec![],
+            channels: vec![Channel {
+                id: "general".into(),
+                name: "general".into(),
+                kind: "text".into(),
+                parent_id: None,
+                position: 0,
+                topic: None,
+                slowmode_seconds: 0,
+                permissions_mode: "custom".into(),
+                overwrites: vec![],
+                forum: None,
+            }],
+        };
+        [
+            // First, because two runs for one community meet at this row.
+            (
+                "policies",
+                doc! { "_id": &key, "direct": self.direct, "joins": 0_i64 },
+            ),
+            (
+                "community_settings",
+                doc! { "_id": &key, "name": &self.name,
+                "description": self.description.clone().map_or(Bson::Null, Bson::String),
+                "icon": null, "revision": 0_i64 },
+            ),
+            ("chat_counters", doc! { "_id": &key, "next": 0_i64 }),
+            ("role_config", rows::role_config_row(scope, &config)),
+        ]
+    }
+}
+
+/// A subset of what the worker, the gateway and the client accept. A name that
+/// a client refuses would sign out every member.
+fn displayable(value: &str, max: usize) -> bool {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'
+            )
+            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}')
+            || matches!(
+                c,
+                '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+            )
+            || matches!(c, '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    // Allowed next to a visible character, as in emoji, but blank alone.
+    let blank = |c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{34f}' | '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}'
+            )
+    };
+    value == value.trim()
+        && value.chars().count() <= max
+        && !value.chars().any(hidden)
+        && value.chars().any(|c| !blank(c))
+}
+
+/// Rows of one community. A key holds its scope directly, or one level down in
+/// the audit log. Ranges over the whole key use the index on `_id`, so this
+/// stays fast beside a large community. MaxKey sorts after every other value.
+fn owned_by(scope: Scope) -> Document {
+    let first = rows::key(scope);
+    let mut last = first.clone();
+    last.insert("", Bson::MaxKey);
+    let nested = |field: &str| {
+        doc! { "_id": {
+            "$gte": { field: &first },
+            "$lt": { field: &last, "": Bson::MaxKey },
+        }}
+    };
+    doc! { "$or": [
+        { "_id": { "$gte": &first, "$lt": &last } },
+        nested("scope"),
+        nested("member"),
+    ]}
+}
+
+impl Store<'_> {
+    fn create_community(&self, community: &Community) -> Result<(), Refusal> {
+        self.check_primary()?;
+        // Look at everything first, so that a refusal changes nothing.
+        let mut existing = HashMap::new();
+        for entry in self
+            .db
+            .run_cursor_command(doc! { "listCollections": 1 })
+            .run()?
+        {
+            let entry = entry?;
+            // A view, a capped collection or one with a validator or collation
+            // accepts the worker's reads, but not all of its writes.
+            let plain = entry.get_str("type") == Ok("collection")
+                && entry.get_document("options").is_ok_and(Document::is_empty);
+            let name = entry.get_str("name").map_err(|_| Refusal::Unavailable)?;
+            existing.insert(name.to_owned(), plain);
+        }
+        let mut steps = Vec::new();
+        for collection in COLLECTIONS {
+            let (create, indexes) = match existing.get(collection.name) {
+                None => (true, collection.indexes.iter().collect()),
+                Some(true) => (false, self.missing_indexes(collection)?),
+                Some(false) => return Err(Refusal::Unfit(collection.name)),
+            };
+            steps.push((collection, create, indexes));
+        }
+        let mut session = self.client.start_session().run()?;
+        for collection in COLLECTIONS {
+            self.check_vacant(&mut session, collection)?;
+        }
+
+        for (collection, create, indexes) in steps {
+            if create {
+                self.create_collection(collection)?;
+            }
+            for index in indexes {
+                self.create_index(collection, index)?;
+            }
+        }
+        // Another process may have created something else in the meantime.
+        if let Some(name) = self.unfit()? {
+            return Err(Refusal::Unfit(name));
+        }
+
+        session
+            .start_transaction()
+            .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .and_run(|session| {
+                // Look again: the first look was not part of this snapshot.
+                for collection in COLLECTIONS {
+                    self.check_vacant(session, collection)?;
+                }
+                for (name, row) in community.rows(self.scope) {
+                    self.db
+                        .collection::<Document>(name)
+                        .insert_one(row)
+                        .session(&mut *session)
+                        .run()
+                        .map_err(|error| match code(&error) {
+                            Some(DUPLICATE_KEY) => Error::custom(Refusal::Exists(name)),
+                            _ => error,
+                        })?;
+                }
+                Ok(())
+            })?;
+        self.ready().map_err(|_| Refusal::Unchecked)?;
+        Ok(())
+    }
+
+    /// Indexes to add to an existing collection. One that holds rows is in use
+    /// by another community, so leave it alone or refuse it, as the worker does.
+    fn missing_indexes(
+        &self,
+        collection: &'static Collection,
+    ) -> Result<Vec<&'static Index>, Refusal> {
+        let mut missing = Vec::new();
+        for index in collection.indexes {
+            match self.index_state(collection.name, index)? {
+                IndexState::Accepted => {}
+                IndexState::Missing => missing.push(index),
+                IndexState::Wrong if index.required => return Err(Refusal::Unfit(collection.name)),
+                IndexState::Wrong => {}
+            }
+        }
+        if missing.is_empty() {
+            return Ok(missing);
+        }
+        let used = self
+            .db
+            .collection::<Document>(collection.name)
+            .find_one(doc! {})
+            .run()?
+            .is_some();
+        match used {
+            false => Ok(missing),
+            true if missing.iter().any(|index| index.required) => {
+                Err(Refusal::Unfit(collection.name))
+            }
+            true => Ok(Vec::new()),
+        }
+    }
+
+    fn check_vacant(
+        &self,
+        session: &mut ClientSession,
+        collection: &Collection,
+    ) -> MongoResult<()> {
+        let row = self
+            .db
+            .collection::<Document>(collection.name)
+            .find_one(owned_by(self.scope))
+            .projection(doc! { "_id": 1 })
+            .session(session)
+            .run()?;
+        match row {
+            None => Ok(()),
+            Some(_) => Err(Error::custom(Refusal::Exists(collection.name))),
+        }
+    }
+
+    fn create_collection(&self, collection: &Collection) -> Result<(), Refusal> {
+        match self.db.create_collection(collection.name).run() {
+            // A second run at the same time was faster.
+            Err(error) if code(&error) == Some(NAMESPACE_EXISTS) => Ok(()),
+            result => Ok(result?),
+        }
+    }
+
+    fn create_index(&self, collection: &Collection, index: &Index) -> Result<(), Refusal> {
+        self.db
+            .collection::<Document>(collection.name)
+            .create_index(index.model())
+            .run()
+            .map(|_| ())
+            .map_err(|error| match code(&error) {
+                Some(INDEX_OPTIONS_CONFLICT | INDEX_KEY_SPECS_CONFLICT) => {
+                    Refusal::Unfit(collection.name)
+                }
+                _ => error.into(),
+            })
+    }
+}
+
+fn code(error: &Error) -> Option<i32> {
+    use mongodb::error::WriteFailure;
+    match error.kind.as_ref() {
+        ErrorKind::Command(command) => Some(command.code),
+        ErrorKind::Write(WriteFailure::WriteError(write)) => Some(write.code),
+        _ => None,
+    }
+}
+
+/// Entry point for the operator, never for the gateway. Uses the worker's own
+/// configuration. Returns whether the community was created.
+pub fn run_init(
+    args: impl IntoIterator<Item = OsString>,
+    mut output: impl Write,
+    mut errors: impl Write,
+) -> bool {
+    let result = Community::parse(args).and_then(|community| {
+        configured(|worker| {
+            if let Some(objects) = &worker.attachment_objects {
+                if objects.any().map_err(|_| Refusal::Unavailable)? {
+                    return Err(Refusal::ObjectsExist);
+                }
+            }
+            worker.store.create_community(&community)
+        })
+        .map_err(Refusal::Config)?
+        .map(|()| community)
+    });
+    match result {
+        Ok(community) => {
+            let _ = writeln!(
+                output,
+                "Created the community {}. It is ready for the worker.",
+                community.name
+            );
+            true
+        }
+        Err(refusal) => {
+            let _ = writeln!(errors, "{refusal}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCOPE: Scope = Scope {
+        origin: "https://intercord.test",
+        community_id: "one",
+    };
+
+    fn parse(args: &[&str]) -> Result<Community, Refusal> {
+        Community::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn arguments_are_strict() {
+        assert_eq!(
+            parse(&["--join", "open", "--name", "Retro Games"]).unwrap(),
+            Community {
+                name: "Retro Games".into(),
+                description: None,
+                direct: true
+            }
+        );
+        let full = ["--name", "A", "--join", "invite", "--description", "B"];
+        assert!(!parse(&full).unwrap().direct);
+        assert_eq!(parse(&full).unwrap().description.as_deref(), Some("B"));
+        for bad in [
+            &["--name", "A"][..],
+            &["--join", "open"],
+            &["--name", "A", "--join"],
+            &["--name", "A", "--join", "direct"],
+            &["--name", "A", "--join", "Open"],
+            &["--name", "A", "--join", "open", "--description", ""],
+            &["--name", "A", "--name", "B", "--join", "open"],
+            &["--name", "A", "--join", "open", "extra"],
+            &["--name", "A", "--join", "open", "--icon", "x"],
+            &["--name=A", "--join", "open"],
+        ] {
+            assert!(matches!(parse(bad), Err(Refusal::Usage(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn names_that_a_client_or_reader_cannot_show_are_refused() {
+        let exact = "é".repeat(100);
+        for good in ["A", "Retro Games", "日本語", "👩‍🚀 crew ❤️", "a·b", &exact] {
+            assert!(displayable(good, MAX_NAME), "{good:?}");
+        }
+        let long = "a".repeat(101);
+        for bad in [
+            "",
+            " ",
+            " a",
+            "a ",
+            "a\n",
+            "a\u{0}b",
+            "a\u{85}b",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a\u{200f}b",
+            "a\u{61c}b",
+            "a\u{2028}b",
+            "a\u{2029}b",
+            "\u{feff}",
+            "a\u{feff}",
+            "\u{200b}",
+            "\u{3164}",
+            "\u{200d}",
+            "\u{2800}",
+            "\u{fe0f}",
+            "a\u{e0041}",
+            &long,
+        ] {
+            assert!(!displayable(bad, MAX_NAME), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_worker_accepts_the_first_rows() {
+        let community = parse(&["--name", "A", "--join", "open", "--description", "B"]).unwrap();
+        let [policies, settings, counters, role_config] = community.rows(SCOPE);
+        assert_eq!(
+            [policies.0, settings.0, counters.0, role_config.0],
+            [
+                "policies",
+                "community_settings",
+                "chat_counters",
+                "role_config"
+            ]
+        );
+        let (policy, joins) = rows::policy(SCOPE, &policies.1).ok().unwrap();
+        assert!(policy.allow_direct && joins == 0);
+        let settings = rows::settings(SCOPE, &settings.1).ok().unwrap();
+        assert_eq!(settings.name, "A");
+        assert_eq!(settings.description.as_deref(), Some("B"));
+        let config = rows::role_config(SCOPE, &role_config.1).ok().unwrap();
+        assert_eq!(roles::validate(&config, |_| None), Ok(()));
+    }
+
+    #[test]
+    fn messages_name_no_driver_error() {
+        let hidden = Error::custom("mongodb://intercord_app:secret@socket");
+        assert_eq!(Refusal::from(hidden), Refusal::Unavailable);
+        let kept = Error::custom(Refusal::Exists("policies"));
+        assert_eq!(Refusal::from(kept), Refusal::Exists("policies"));
+    }
+}
