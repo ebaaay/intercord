@@ -11,9 +11,12 @@ const sharing = [
   "one real click gives exactly one capture",
   "scripted click does not arm",
   "cancel gives no capture",
+  "cancel uses up the armed click",
+  "scripted click on a source captures nothing",
   "unarmed request goes to the previous handler",
   "armed click is not usable by another window",
   "armed click is not usable by a frame",
+  "armed click lasts at most 5 seconds",
   "armed click expires",
   "choosing a screen never opens the camera",
   "tracks ended after stop",
@@ -48,6 +51,8 @@ export const profiles = {
     checks: [
       "one real click gives exactly one capture",
       "cancel gives no capture",
+      "cancel uses up the armed click",
+      "scripted click on a source captures nothing",
       "stop with the picker open leaves no track",
       "unload with the picker open leaves no track"
     ]

@@ -112,9 +112,16 @@ async function open(origin, {bare = false} = {}) {
     return length;
   };
   // Works for a picker in its own window and for one inside the page.
-  const choose = async source => {
+  const choose = async (source, {scripted = false} = {}) => {
     const picker = bed.standIn.picker();
-    await until(() => !picker.isLoading() && press(picker, `[data-source="${source}"]`), "the picker button");
+    const selector = `[data-source="${source}"]`;
+    const click = scripted
+      ? () => picker.executeJavaScript(`(button => {
+          button?.click();
+          return Boolean(button);
+        })(document.querySelector(${JSON.stringify(selector)}))`)
+      : () => press(picker, selector);
+    await until(() => !picker.isLoading() && click(), "the picker button");
   };
   return {
     run, snapshot, choose,

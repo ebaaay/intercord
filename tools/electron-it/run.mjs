@@ -42,7 +42,8 @@ function kill(child) {
     if (child.grouped) process.kill(-child.pid, "SIGKILL");
     else child.kill("SIGKILL");
   } catch (error) {
-    if (error.code !== "ESRCH") throw error;
+    // Already gone is fine. Anything else, such as EPERM, must not stop the rest of the cleanup.
+    if (error.code !== "ESRCH") console.error(`Could not end process ${child.pid}: ${error.message}`);
   }
 }
 let stopping = false;
@@ -55,7 +56,8 @@ async function stop() {
   const closed = [...children].map(child => new Promise(resolve => child.once("close", resolve)));
   for (const child of children) kill(child);
   await Promise.race([Promise.all(closed), sleep(5000)]);
-  for (const dir of [...folders]) await discard(dir);
+  // The folders stay listed, so the exit handler removes anything written to them meanwhile.
+  for (const dir of folders) await rm(dir, removal).catch(error => console.error(error.message));
   process.exit(1);
 }
 async function folder() {
@@ -92,6 +94,7 @@ async function launch(profile, checks, appDir = app, pickerDir = picker) {
     ELECTRON_RUN_AS_NODE: undefined
   };
   try {
+    await unlessStopping();
     const child = spawn(binary(profile.package), [join(appDir, "entry.mjs")], {
       env, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, detached: grouped
     });

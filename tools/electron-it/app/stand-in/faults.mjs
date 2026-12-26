@@ -23,6 +23,20 @@ export const faults = [
   {check: "scripted click does not arm", profiles: early, file: page, from: "if (event.isTrusted) await", to: "await"},
   {check: "cancel gives no capture", profiles: all, file, from: "resolve(sources[index]);", to: "resolve(sources[index] ?? sources[0]);"},
   {
+    // Cancelling gives the click back, so the next request opens the picker again.
+    check: "cancel uses up the armed click", profiles: all, file,
+    from: "    armed = undefined;\n    const source = await pick(await getSources(), webContents.fromFrame(request.frame));\n",
+    to: "    const click = armed;\n    armed = undefined;\n    const source = await pick(await getSources(), webContents.fromFrame(request.frame));\n    if (!source) armed = click;\n"
+  },
+  {
+    check: "scripted click on a source captures nothing", profiles: early, file: "picker-preload.cjs",
+    from: "event.isTrusted && ", to: ""
+  },
+  {
+    check: "scripted click on a source captures nothing", profiles: ["discord-44-in-page"], file: page,
+    from: "event.isTrusted && ", to: ""
+  },
+  {
     check: "unarmed request goes to the previous handler", profiles: vesktop, file,
     from: "return handler ? handler(request, callback) : callback(null);", to: "return callback(null);"
   },
@@ -45,6 +59,7 @@ export const faults = [
     check: "armed click is not usable by a frame", profiles: ["discord-45", "vesktop-45"], file,
     from: "details.isMainFrame && ", to: ""
   },
+  {check: "armed click lasts at most 5 seconds", profiles: early, file, from: "ARMED_MS = 5000", to: "ARMED_MS = 60_000"},
   {check: "armed click expires", profiles: early, file, from: " && Date.now() < armed.until", to: ""},
   {check: "host handler works after a capture", profiles: vesktop, file, from: "    stats.granted++;", to: "    stats.granted++;\n    previous.display = [null];"},
   {

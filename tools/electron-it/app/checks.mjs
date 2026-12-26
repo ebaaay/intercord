@@ -52,10 +52,17 @@ export function createChecks(bed) {
   }
 
   // Arms a page, lets someone else ask, then proves that the page was still armed.
+  // On a slow machine the click can expire in between. That attempt proves nothing, so try again.
   async function armedForPageOnly(page, ask, options) {
-    await page.arm();
-    await reachesHost(ask, options);
-    assert.deepEqual(await page.act("raw"), {picker: "opened"}, "The page itself must still be armed");
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const start = Date.now();
+      await page.arm();
+      await reachesHost(ask, options);
+      const outcome = await page.act("raw");
+      if (outcome.picker) return;
+      assert.ok(Date.now() - start >= standIn.armedMs, "The page itself must still be armed");
+    }
+    throw new Error("Too slow: the armed click expired in every attempt");
   }
 
   // Opens a microphone, a camera and a screen capture, and proves all three are live first.
@@ -125,6 +132,24 @@ export function createChecks(bed) {
       assert.equal(standIn.stats.granted, before);
       assert.deepEqual((await page.snapshot()).states, []);
     },
+    async "cancel uses up the armed click"() {
+      const page = await bed.open(APP);
+      refused(await page.share(bed.CANCEL), NO_SOURCE);
+      await reachesHost(() => page.act("raw"));
+    },
+    async "scripted click on a source captures nothing"() {
+      const page = await bed.open(APP);
+      const {granted: before} = standIn.stats;
+      const answer = await page.startSharing();
+      await page.choose(bed.WINDOW, {scripted: true});
+      // Give a wrong picker time to accept the click.
+      for (let i = 0; i < 25 && standIn.picker(); i++) await sleep(20);
+      assert.ok(standIn.picker(), "The picker must ignore the click and stay open");
+      await page.choose(bed.CANCEL);
+      refused(await answer(), NO_SOURCE);
+      assert.equal(standIn.stats.granted, before);
+      assert.deepEqual((await page.snapshot()).states, []);
+    },
     async "unarmed request goes to the previous handler"() {
       const page = await bed.open(APP);
       const {handled} = standIn.stats;
@@ -142,6 +167,10 @@ export function createChecks(bed) {
       const ask = await page.frame(APP);
       await armedForPageOnly(page, () => ask("getDisplayMedia", {video: true}), {frame: true});
     },
+    async "armed click lasts at most 5 seconds"() {
+      assert.ok(standIn.armedMs > 0 && standIn.armedMs <= 5000, `The click stays valid for ${standIn.armedMs} ms`);
+    },
+    // Waits for the real time, so a picker cannot just report a short one.
     async "armed click expires"() {
       const page = await bed.open(APP);
       await page.arm();

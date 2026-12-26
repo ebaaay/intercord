@@ -24,22 +24,18 @@ The two Electron builds need about 750 MB. Set `electron_config_cache` to move t
 
 No npm install script is needed. `npm run electron` calls Electron's own installer, which checks each archive against the SHA-256 list in its npm package. The lockfile pins that package. A build that is already unpacked is not checked again.
 
-### Without root, or on the project's Debian VM
+### On Linux without root
 
-The VM has no Xvfb or GTK installed. Unpacked packages are in `~/swarm/electron-it/root`. Run the tests on top of them:
-
-```sh
-bash with-packages.sh ~/swarm/electron-it/root npm test
-```
-
-To make such a folder elsewhere:
+Unpack the packages into a folder and run the tests on top of it. `apt-get download` needs no root and checks each package against the signed package index.
 
 ```sh
-mkdir -p debs root && cd debs
-apt-get --print-uris -y --no-install-recommends install xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 \
-  | grep "^'" | cut -d"'" -f2 | xargs -n1 curl -fLO
-for deb in *.deb; do dpkg -x "$deb" ../root; done
+packages=$(apt-get -s --no-install-recommends install xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 | awk '/^Inst/ {print $2}')
+mkdir debs && (cd debs && apt-get download $packages)
+for deb in debs/*.deb; do dpkg -x "$deb" root; done
+bash with-packages.sh /path/to/root npm test
 ```
+
+Use a folder outside the repository. The package names are for Debian 13.
 
 ## Profiles
 
@@ -78,7 +74,7 @@ The folder needs these files. `app/stand-in` is the example.
 | --- | --- |
 | `picker()` | The `WebContents` that shows the open picker, or `undefined`. For a picker inside the page, this is the page itself. |
 | `unload()` | Closes the picker, ends all tracks and puts both host handlers back. The bed calls it more than once. |
-| `armedMs` | How long a click stays valid. The expiry check waits this long, so keep it to a few seconds. |
+| `armedMs` | How long a click stays valid, at most 5000. The expiry check waits this long. |
 | `stats.pickers` | Times a picker opened |
 | `stats.granted` | Times a source was handed to Electron |
 | `stats.handled` | Calls to its display-media handler, including forwarded ones |
