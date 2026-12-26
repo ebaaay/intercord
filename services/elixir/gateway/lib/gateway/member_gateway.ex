@@ -191,6 +191,10 @@ defmodule Intercord.Gateway.MemberGateway do
       {:error, code} = refused when code in @refusals ->
         refused
 
+      # Also a refusal: the worker stored nothing and says when to try again.
+      {:error, {:rate_limited, _, _}} = refused ->
+        refused
+
       unclear ->
         end_voice(config)
         unclear

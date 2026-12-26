@@ -1,6 +1,6 @@
 import { useEffect, useState } from "@webpack/common";
 
-import { formatWait, secondsLeft, type ActiveLimit } from "./rateLimit";
+import { formatWait, secondsLeft, untilNextSecond, type ActiveLimit } from "./rateLimit";
 
 // Counts down on the second, and renders nothing in between.
 export function useSecondsLeft(limit: ActiveLimit | undefined) {
@@ -8,9 +8,7 @@ export function useSecondsLeft(limit: ActiveLimit | undefined) {
     const seconds = secondsLeft(limit);
     useEffect(() => {
         if (!limit || !seconds) return;
-        // Timers can fire a moment early, so aim just past the change.
-        const next = Math.max(limit.until - Date.now() - (seconds - 1) * 1000, 0) + 5;
-        const timer = setTimeout(() => tick(count => count + 1), Math.min(next, 1005));
+        const timer = setTimeout(() => tick(count => count + 1), untilNextSecond(limit));
         return () => clearTimeout(timer);
     });
     return seconds;

@@ -13,6 +13,7 @@ export interface RateLimited {
 }
 
 // A wait that began when the refusal arrived, so it never ends before the host's.
+// `until` is on performance.now(), because anyone can change the date meanwhile.
 export interface ActiveLimit extends RateLimit {
     until: number;
 }
@@ -21,7 +22,7 @@ export class RateLimitedResponse extends Error {
     limited: ActiveLimit;
     constructor({ retryAfterMs, slowmode }: RateLimit) {
         super("Rate limited");
-        this.limited = { retryAfterMs, slowmode, until: Date.now() + retryAfterMs };
+        this.limited = { retryAfterMs, slowmode, until: performance.now() + retryAfterMs };
     }
 }
 
@@ -56,10 +57,16 @@ export function unlessLimited<T>(result: T | RateLimited): T {
     return result as T;
 }
 
-// Whole seconds left. A clock that was set back cannot make the wait longer.
-export function secondsLeft(limit: ActiveLimit | undefined, now = Date.now()) {
-    if (!limit) return 0;
-    return Math.ceil(Math.min(Math.max(limit.until - now, 0), limit.retryAfterMs) / 1000);
+// Whole seconds left.
+export function secondsLeft(limit: ActiveLimit | undefined, now?: number) {
+    return limit ? Math.ceil(Math.max(limit.until - (now ?? performance.now()), 0) / 1000) : 0;
+}
+
+// Milliseconds until secondsLeft changes. Timers can fire a moment early, so
+// aim just past it.
+export function untilNextSecond(limit: ActiveLimit) {
+    const left = Math.max(limit.until - performance.now(), 0);
+    return left - (Math.ceil(left / 1000) - 1) * 1000 + 5;
 }
 
 export function formatWait(seconds: number) {

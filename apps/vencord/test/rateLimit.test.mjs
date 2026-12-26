@@ -20,10 +20,10 @@ test("only an exact body or a plain header gives a wait", () => {
     }
 });
 
-test("the countdown rounds up, ends at zero and ignores a clock set back", () => {
+test("the countdown rounds up and ends at zero", () => {
     const limit = { retryAfterMs: 5_000, slowmode: true, until: 105_000 };
-    assert.deepEqual([90_000, 100_000, 100_001, 104_000, 104_999, 105_000, 200_000].map(now => secondsLeft(limit, now)),
-        [5, 5, 5, 1, 1, 0, 0]);
+    assert.deepEqual([100_000, 100_001, 104_000, 104_999, 105_000, 200_000].map(now => secondsLeft(limit, now)),
+        [5, 5, 1, 1, 0, 0]);
     assert.equal(secondsLeft(undefined), 0);
     assert.deepEqual([5, 65, 3_600, 21_600].map(formatWait), ["0:05", "1:05", "1:00:00", "6:00:00"]);
 });
@@ -46,11 +46,12 @@ test("a refused message stays a draft, keeps its nonce and survives editing", as
     assert.equal(clearSentDraft({ ...draft, limited: refusal(1).limited }).limited, undefined);
 });
 
-// A clock that the test moves. Timers run in order as it passes them.
+// A clock that the test moves. Timers run in order as it passes them. `wall` is
+// the computer's date, which a person can change at any moment.
 function clock() {
-    let now = 1_000_000, next = 1;
+    let now = 1_000_000, next = 1, wall = 1_800_000_000_000;
     const timers = new Map();
-    const FakeDate = class extends Date { static now() { return now; } };
+    const FakeDate = class extends Date { static now() { return wall + now; } };
     return {
         globals: {
             Date: FakeDate,
@@ -58,6 +59,8 @@ function clock() {
             clearTimeout: timer => timers.delete(timer)
         },
         now: () => now,
+        date: () => wall + now,
+        setDate(change) { wall += change; },
         async pass(ui, milliseconds) {
             const end = now + milliseconds;
             for (;;) {
@@ -81,7 +84,8 @@ const timer = ui => ui.all(({ props }) => props.role === "timer").map(node => ui
 
 // The view reads the test's clock, so waits must start on it too.
 function mockNow(t, time) {
-    t.mock.method(Date, "now", time.now);
+    t.mock.method(Date, "now", time.date);
+    t.mock.method(performance, "now", time.now);
 }
 
 test("the composer keeps the message, counts down and sends the same one afterwards", async t => {
@@ -122,6 +126,34 @@ test("the composer keeps the message, counts down and sends the same one afterwa
     assert.deepEqual([draft.text, draft.limited], ["", undefined]);
     assert.equal(new Set(sent.map(([, nonce]) => nonce)).size, 1);
     assert.doesNotMatch(ui.text(), /You can send again/);
+});
+
+test("changing the computer's clock neither locks the box nor opens it early", async t => {
+    for (const change of [-3_600_000, 3_600_000]) {
+        const time = clock();
+        mockNow(t, time);
+        const ui = createRuntime({ globals: time.globals });
+        const { Composer } = ui.load("Composer.tsx", "Composer", { Tooltip: ({ children }) => children[0]({}) });
+        const channel = { id: "general", name: "general", type: "text", canSend: true };
+        let draft = { text: "Hello", plain: true };
+        const send = async () => { throw refusal(5_000); };
+        const update = next => { draft = typeof next === "function" ? next(draft) : next; show(); };
+        const show = () => ui.render(Composer, { room: { channel, server, session }, people: [], draft, update, send, sent() {} });
+        show();
+        ui.find("Send message").props.onClick();
+        await ui.settle();
+        await time.pass(ui, 1_010);
+        assert.equal(timer(ui), "0:04");
+        time.setDate(change);
+        await time.pass(ui, 1_000);
+        assert.equal(timer(ui), "0:03", "the countdown goes on");
+        await time.pass(ui, 2_900);
+        assert.equal(ui.find("Send message").props.disabled, true);
+        await time.pass(ui, 110);
+        assert.equal(timer(ui), undefined);
+        assert.equal(ui.find("Send message").props.disabled, false);
+        t.mock.restoreAll();
+    }
 });
 
 test("a refused forum reply keeps its text, and the wait also holds back new posts", async t => {
