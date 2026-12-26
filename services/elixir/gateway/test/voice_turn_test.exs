@@ -1,13 +1,16 @@
 defmodule Intercord.Gateway.VoiceTurnTest do
   use ExUnit.Case, async: true
 
-  alias Intercord.Gateway.VoiceTurn
+  alias Intercord.Gateway.{MemberProof, VoiceSignal, VoiceTurn}
 
   # Windows has no owner-only file mode, so the gateway cannot accept a secret there.
   @no_file_modes match?({:win32, _}, :os.type()) && "needs POSIX file modes"
 
   @secret String.duplicate("0123456789abcdef", 4)
   @urls "turn:turn.example.org:3478?transport=udp,turns:turn.example.org:5349?transport=tcp"
+
+  # The time by which leases are kept, and the time that coturn sees.
+  @clocks {1_000_000, 1_000_000}
 
   setup do
     config = %VoiceTurn{urls: String.split(@urls, ","), secret: @secret}
@@ -25,54 +28,106 @@ defmodule Intercord.Gateway.VoiceTurnTest do
     %{config: config, lease: lease}
   end
 
-  describe "issue/3" do
+  describe "issue/4" do
     test "makes the password coturn derives from the shared secret", %{
       config: config,
       lease: lease
     } do
-      assert {:ok, turn} = VoiceTurn.issue(config, lease, 1_000_000)
-      assert Enum.sort(Map.keys(turn)) == [:credential, :expires_at, :urls, :username]
+      assert {:ok, turn} = VoiceTurn.issue(config, lease, VoiceTurn.new_relay_id(), @clocks)
       assert turn.urls == config.urls
       assert turn.credential == Base.encode64(:crypto.mac(:hmac, :sha, @secret, turn.username))
     end
 
-    test "names nothing but an expiry and a value that is never reused", %{
-      config: config,
-      lease: lease
-    } do
-      names =
-        for _ <- 1..50 do
-          {:ok, %{username: name}} = VoiceTurn.issue(config, lease, 1_000_000)
-          assert name =~ ~r/\A1059:[A-Za-z0-9_-]{22}\z/
-          name
-        end
+    test "fits the ready message that carries it", %{config: config, lease: lease} do
+      now = System.system_time(:millisecond)
+      lease = %{lease | expires_at: now + 60_000}
+      assert {:ok, turn} = VoiceTurn.issue(config, lease, VoiceTurn.new_relay_id())
 
-      assert Enum.uniq(names) == names
+      message = %{version: 1, seq: 1, type: "ready", expires_in_ms: 60_000, turn: turn}
+      assert {:ok, %{"type" => "ready"}} = VoiceSignal.decode(Jason.encode!(message), :gateway, 1)
 
-      # The same seat for someone else has a name of exactly the same shape.
+      # The same check notices a field it does not know.
+      message = put_in(message.turn[:member], lease.member)
+      assert {:error, _} = VoiceSignal.decode(Jason.encode!(message), :gateway, 1)
+    end
+
+    test "names nothing but an expiry and the relay ID", %{config: config, lease: lease} do
+      ids = for _ <- 1..50, do: VoiceTurn.new_relay_id()
+      assert Enum.uniq(ids) == ids
+      assert Enum.all?(ids, &(&1 =~ ~r/\A[A-Za-z0-9_-]{22}\z/))
+      [id | _] = ids
+
+      # Coturn counts by the ID, so a renewal keeps it and only the time moves.
+      assert {:ok, %{username: name}} = VoiceTurn.issue(config, lease, id, @clocks)
+      assert name == "1059:" <> id
+      later = %{lease | expires_at: 1_090_000}
+      assert {:ok, %{username: name}} = VoiceTurn.issue(config, later, id, {1_030_000, 1_030_000})
+      assert name == "1089:" <> id
+
+      # Nothing else about the seat shows.
       other = %{lease | member: "m_other", session: "other", channel: "lounge", seat: "publish"}
-      assert {:ok, %{username: "1059:" <> id}} = VoiceTurn.issue(config, other, 1_000_000)
-      assert byte_size(id) == 22
+      assert VoiceTurn.issue(config, other, id, @clocks) == VoiceTurn.issue(config, lease, id, @clocks)
+    end
+
+    test "refuses anything that is not a relay ID", %{config: config, lease: lease} do
+      id = VoiceTurn.new_relay_id()
+
+      for bad <- [
+            nil,
+            "",
+            lease.member,
+            "m_" <> MemberProof.mint(),
+            "155149108183695360",
+            "1551491081836953601234",
+            binary_part(id, 0, 21),
+            id <> "A",
+            id <> "==",
+            id <> "\n",
+            # Another spelling of the same bytes would count as somebody else.
+            String.duplicate("A", 21) <> "B",
+            String.duplicate(":", 22)
+          ] do
+        assert VoiceTurn.issue(config, lease, bad, @clocks) == {:error, :invalid}
+      end
     end
 
     test "never outlives the lease, counting the whole second coturn still accepts", %{
       config: config,
       lease: lease
     } do
+      id = VoiceTurn.new_relay_id()
+
       for expires_at <- [1_060_000, 1_060_001, 1_060_999] do
-        assert {:ok, turn} = VoiceTurn.issue(config, %{lease | expires_at: expires_at}, 1_000_000)
-        assert turn.expires_at == 1_060_000
+        lease = %{lease | expires_at: expires_at}
+        assert {:ok, turn} = VoiceTurn.issue(config, lease, id, @clocks)
+        assert turn.expires_in_ms == 60_000
         assert String.starts_with?(turn.username, "1059:")
       end
 
-      assert {:ok, %{expires_at: 1_300_000, username: "1299:" <> _}} =
-               VoiceTurn.issue(config, %{lease | expires_at: 9_000_000}, 1_000_000)
+      assert {:ok, %{expires_in_ms: 300_000, username: "1299:" <> _}} =
+               VoiceTurn.issue(config, %{lease | expires_at: 9_000_000}, id, @clocks)
+    end
+
+    test "keeps the remaining time when the system clock has jumped", %{
+      config: config,
+      lease: lease
+    } do
+      id = VoiceTurn.new_relay_id()
+
+      # Ahead of the clock that leases use, and behind it.
+      assert {:ok, %{username: "4659:" <> _, expires_in_ms: 59_500}} =
+               VoiceTurn.issue(config, lease, id, {1_000_000, 4_600_500})
+
+      assert {:ok, %{username: "459:" <> _, expires_in_ms: 60_000}} =
+               VoiceTurn.issue(config, lease, id, {1_000_000, 400_000})
     end
 
     test "refuses an ended lease, an unknown seat and voice that is off", %{
       config: config,
       lease: lease
     } do
+      id = VoiceTurn.new_relay_id()
+
       for {config, lease} <- [
             {config, %{lease | expires_at: 1_000_000}},
             {config, %{lease | expires_at: 999_999}},
@@ -85,7 +140,7 @@ defmodule Intercord.Gateway.VoiceTurnTest do
             {{:off, :unset}, lease},
             {%{urls: config.urls, secret: @secret}, lease}
           ] do
-        assert VoiceTurn.issue(config, lease, 1_000_000) == {:error, :invalid}
+        assert VoiceTurn.issue(config, lease, id, @clocks) == {:error, :invalid}
       end
     end
 

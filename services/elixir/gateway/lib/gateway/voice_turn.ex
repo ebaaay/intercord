@@ -4,8 +4,12 @@ defmodule Intercord.Gateway.VoiceTurn do
 
   Coturn runs with `use-auth-secret`: a user name starts with its expiry, and
   the password is an HMAC of that name under a secret both services hold. The
-  rest of the name is random for every credential, so neither the TURN server
-  nor its log learns which member, Discord account, session or room it serves.
+  rest of the name is a random relay ID, so neither the TURN server nor its log
+  learns which member, Discord account, session or room it serves.
+
+  Coturn counts open relays for each relay ID. The caller makes one ID for each
+  member with `new_relay_id/0` and uses it for all of that member's seats and
+  renewals. With a new ID each time, one member could take every relay.
 
   Coturn checks the expiry when a client opens a relay, not while it keeps one
   open. A credential is therefore never the control that ends a call. Removing
@@ -19,6 +23,7 @@ defmodule Intercord.Gateway.VoiceTurn do
   defstruct [:urls, :secret]
 
   @max_lifetime 300_000
+  @relay_id_bytes 16
   @max_urls 4
   @url ~r/\A(turns?):([a-z0-9.-]{1,253}):([1-9][0-9]{0,4})\?transport=(udp|tcp)\z/
   @label ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
@@ -42,32 +47,61 @@ defmodule Intercord.Gateway.VoiceTurn do
     end
   end
 
-  @doc "Issues a credential that ends with the lease or after five minutes, whichever is first."
-  def issue(config, lease, now \\ System.system_time(:millisecond))
+  @doc """
+  Makes a relay ID for one member. Keep it in memory only, and never build one
+  from a member key, Discord ID or session: a name must not lead back to them.
+  """
+  def new_relay_id,
+    do: Base.url_encode64(:crypto.strong_rand_bytes(@relay_id_bytes), padding: false)
 
-  def issue(%__MODULE__{} = config, %{seat: seat, expires_at: expires_at}, now)
-      when seat in ["listen", "publish"] and is_integer(expires_at) and is_integer(now) do
+  @doc """
+  Issues a credential that ends with the lease or after five minutes, whichever
+  is first. The result has the fields of `turn` in the `ready` message.
+
+  `clocks` is the time by which leases are kept and the time that coturn sees.
+  Erlang corrects its own clock slowly after the system clock jumps, so the two
+  can differ. Only the remaining time is carried over from one to the other.
+  """
+  def issue(config, lease, relay_id, clocks \\ clocks())
+
+  def issue(%__MODULE__{} = config, %{seat: seat, expires_at: expires_at}, relay_id, {now, os_now})
+      when seat in ["listen", "publish"] and is_integer(expires_at) and is_integer(now) and
+             is_integer(os_now) do
     # Coturn compares whole seconds and still accepts the second in the name.
-    last_second = div(min(expires_at, now + @max_lifetime), 1_000) - 1
-    ends_at = (last_second + 1) * 1_000
+    last_second = div(os_now + min(expires_at - now, @max_lifetime), 1_000) - 1
+    remaining = (last_second + 1) * 1_000 - os_now
 
-    if ends_at > now do
-      id = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
-      username = "#{last_second}:#{id}"
+    if remaining > 0 and relay_id?(relay_id) do
+      username = "#{last_second}:#{relay_id}"
 
       {:ok,
        %{
          urls: config.urls,
          username: username,
          credential: Base.encode64(:crypto.mac(:hmac, :sha, config.secret, username)),
-         expires_at: ends_at
+         expires_in_ms: remaining
        }}
     else
       {:error, :invalid}
     end
   end
 
-  def issue(_, _, _), do: {:error, :invalid}
+  def issue(_, _, _, _), do: {:error, :invalid}
+
+  defp clocks, do: {System.system_time(:millisecond), System.os_time(:millisecond)}
+
+  # The exact shape of a new relay ID. No member key or Discord ID has it.
+  defp relay_id?(id) when is_binary(id) do
+    case Base.url_decode64(id, padding: false) do
+      {:ok, bytes} when byte_size(bytes) == @relay_id_bytes ->
+        Base.url_encode64(bytes, padding: false) == id
+
+      _ ->
+        false
+    end
+  end
+
+  defp relay_id?(_), do: false
 
   defp urls(value) when is_binary(value) and byte_size(value) <= 2_048 do
     urls = String.split(value, ",")
