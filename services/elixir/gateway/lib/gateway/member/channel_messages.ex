@@ -180,6 +180,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
            "authors" => authors,
            "messages" => messages,
            "nextBefore" => next_before,
+           "canManage" => manages,
            "change" => change,
            "updated" => updated,
            "deleted" => deleted,
@@ -188,7 +189,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
          before,
          since
        )
-       when map_size(reply) == 7 and is_list(authors) and is_list(messages) and length(messages) <= @page and
+       when map_size(reply) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
               is_list(updated) and length(updated) <= @max_changes and is_list(deleted) and
               length(deleted) <= @max_changes and is_integer(change) and change in 0..@max_revision and
               is_boolean(reset) do

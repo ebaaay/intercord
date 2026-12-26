@@ -91,6 +91,36 @@ Following [Discord threads](https://docs.discord.com/developers/topics/threads) 
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
 - Voice uses a separate authenticated control plane and an isolated SFU/TURN media service. The first slice uses transport encryption through the SFU and does not claim operator-resistant E2EE. See [the voice contract](voice-chat.md).
 
+Members read and change messages below
+`/v1/communities/{community}/channels/{channel}/messages`. A host offers these
+routes with `"memberMessageActions": {"version": 1}` in the community metadata.
+
+- `GET` returns the newest 50 messages, or with `cursor` the 50 before it.
+  Messages can have `replyTo`, `parentDeleted` and `editedAt`. `canManage` says
+  whether the member may delete the messages of others, and `change` is the
+  number of the channel's last edit or deletion. With `since`, the answer also
+  has the current state of every message that changed after that number, in
+  `updated` and `deleted`. `reset` means that the client must drop its older
+  pages.
+- `POST` takes `content`, `nonce`, optional `attachments` and optional `replyTo`.
+- `PATCH /{message}` takes `content` and `nonce`. Only the author may edit.
+- `DELETE /{message}` takes `nonce` and answers 204. The author and members with
+  `MANAGE_MESSAGES` may delete.
+
+Repeating a request with the same nonce changes nothing. A missing or deleted
+message is 404, and 403 refuses one action without ending the session.
+
+On the live socket at `/v1/communities/{community}/channels/live`, a client names
+the channel it shows with `{"op":"watch","channel":"general"}`. The host answers
+`watching`, or `unwatched` if the member may not read the channel, and then sends
+`{"op":"message","channel":"general","kind":"create"}`, or `update` or `delete`.
+These notices have no content, author or message ID. The worker checks the
+session and the channel before each one. Notices that arrive close together are
+combined, up to two times a second and less often on hosts with many clients.
+After a notice or a reconnect the client asks with `since`, so a lost notice
+loses nothing. The older `/v1/channels/{channel}/messages` routes keep their exact
+answers for older clients, without replies, edits or deleted messages.
+
 Private attachments use the same host session and channel permission checks as
 messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
 content-addressed `att-` identifier, and returned only through an authenticated

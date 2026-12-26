@@ -146,6 +146,7 @@ async function ready(route) {
         membership: { version: 1, direct: true },
         historyPagination: { version: 1 },
         messageAttachments: { version: 1 },
+        memberMessageActions: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }
