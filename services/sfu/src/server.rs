@@ -100,7 +100,7 @@ impl Server {
         }
 
         if let Err(Closed(reason)) = self.serve_gateway() {
-            // Live seats keep their grants' expiry. Nobody can open another.
+            self.engine.gateway_lost(Instant::now());
             eprintln!(
                 "sfu: {reason}; {} seats remain",
                 self.engine.seat_ids().len()

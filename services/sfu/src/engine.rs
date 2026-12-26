@@ -18,6 +18,9 @@ use crate::wire::{Event, Open, Place, Reason, Refusal, Reply, Request};
 
 /// A transport that has not connected by then never will.
 const CONNECT_WITHIN: Duration = Duration::from_secs(20);
+/// How long seats outlive the gateway connection. A short interruption drops
+/// nobody, and a kick during a longer one still takes effect soon.
+const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
 /// Opus in 5 ms frames, or 512 kbit/s. Nobody speaking needs more.
 const PACKETS_PER_SECOND: u32 = 200;
 const BYTES_PER_SECOND: u32 = 64_000;
@@ -48,6 +51,8 @@ struct Seat {
     /// The same moment on the monotonic clock, in case the wall clock is set back.
     deadline: Instant,
     connect_by: Instant,
+    /// Set when the gateway is lost, until a later connection keeps the seat.
+    confirm_by: Option<Instant>,
     announced: bool,
     muted: bool,
     deafened: bool,
@@ -69,6 +74,9 @@ impl Seat {
         let mut wake = self.peer.wake().min(self.deadline);
         if !self.peer.is_ready() {
             wake = wake.min(self.connect_by);
+        }
+        if let Some(at) = self.confirm_by {
+            wake = wake.min(at);
         }
         if !self.waiting.is_empty() {
             let rested = slots::next_rested(&self.slots);
@@ -150,7 +158,8 @@ impl Engine {
                 origin,
                 community,
                 before,
-            } => self.close_community(&origin, &community, before, now),
+                keep,
+            } => self.close_community(&origin, &community, before, &keep, now),
             Request::Health => Ok(self.health()),
         };
         result.unwrap_or_else(|code| Reply::Refused { code })
@@ -235,6 +244,7 @@ impl Engine {
             expires_at: grant.expires_at,
             deadline: now.mono + Duration::from_millis(grant.expires_at - now.wall),
             connect_by: now.mono + CONNECT_WITHIN,
+            confirm_by: None,
             announced: false,
             muted: open.muted,
             deafened: open.deafened,
@@ -308,12 +318,19 @@ impl Engine {
         origin: &str,
         community: &str,
         before: u64,
+        keep: &[SeatId],
         now: Clock,
     ) -> Result<Reply, Refusal> {
         let community = self.community(origin, community)?;
         self.ended.end_community(community, before, now);
         for index in (0..self.seats.len()).rev() {
-            if self.seats[index].community == community {
+            let seat = &mut self.seats[index];
+            if seat.community != community {
+                continue;
+            }
+            if keep.contains(&seat.binding.seat_id) {
+                seat.confirm_by = None;
+            } else {
                 self.remove(index, now);
             }
         }
@@ -326,6 +343,14 @@ impl Engine {
             connected: self.seats.iter().filter(|s| s.announced).count(),
             rooms: self.rooms(),
             max_seats: self.limits.seats,
+        }
+    }
+
+    /// No later connection has asked for any seat yet. One that was already
+    /// waiting to be confirmed gets no more time.
+    pub fn gateway_lost(&mut self, now: Instant) {
+        for seat in &mut self.seats {
+            seat.confirm_by.get_or_insert(now + CONFIRM_WITHIN);
         }
     }
 
@@ -390,6 +415,10 @@ impl Engine {
             let seat = &mut self.seats[index];
             if now.mono >= seat.deadline || now.wall >= seat.expires_at {
                 self.end(index, Reason::Expired, now);
+                continue;
+            }
+            if seat.confirm_by.is_some_and(|at| now.mono >= at) {
+                self.end(index, Reason::Unconfirmed, now);
                 continue;
             }
             if now.mono >= seat.peer.wake() {
@@ -589,5 +618,62 @@ mod tests {
             });
             assert_eq!(closed(&mut engine), [Reason::Expired]);
         }
+    }
+
+    #[test]
+    fn seats_outlive_the_gateway_by_ten_seconds_unless_kept() {
+        let signer = SigningKey::from_bytes(&[5; 32]);
+        let start = Clock {
+            mono: Instant::now(),
+            wall: 1_000_000,
+        };
+        let after = |ms: u64| Clock {
+            mono: start.mono + Duration::from_millis(ms),
+            wall: start.wall + ms,
+        };
+        let seat = SeatId::parse(&BASE64URL_NOPAD.encode(&[3; 16])).unwrap();
+        let sync = |engine: &mut Engine, keep: Vec<SeatId>, now: Clock| {
+            let request = Request::CloseCommunity {
+                origin: "o".into(),
+                community: "c".into(),
+                before: now.wall,
+                keep,
+            };
+            assert_eq!(engine.handle(request, now), Reply::Done);
+        };
+
+        // Lost twice, but the first loss counts.
+        let mut unconfirmed = engine(&signer, start.mono);
+        open(&mut unconfirmed, &signer, start);
+        unconfirmed.gateway_lost(after(1_000).mono);
+        unconfirmed.gateway_lost(after(9_000).mono);
+        unconfirmed.tick(after(10_999));
+        assert_eq!(unconfirmed.seats.len(), 1);
+        assert!(unconfirmed.wake().unwrap() <= after(11_000).mono);
+        unconfirmed.tick(after(11_000));
+        assert_eq!(closed(&mut unconfirmed), [Reason::Unconfirmed]);
+
+        // Kept in time. The next loss starts another ten seconds.
+        let mut kept = engine(&signer, start.mono);
+        open(&mut kept, &signer, start);
+        kept.gateway_lost(after(1_000).mono);
+        sync(&mut kept, vec![seat], after(5_000));
+        kept.tick(after(11_000));
+        assert_eq!(kept.seats.len(), 1);
+        kept.gateway_lost(after(12_000).mono);
+        kept.tick(after(19_999));
+        assert_eq!(kept.seats.len(), 1);
+        // Left out, it ends before the reply, without an event.
+        sync(&mut kept, vec![], after(19_999));
+        assert_eq!(kept.seats.len(), 0);
+        assert_eq!(closed(&mut kept), []);
+
+        // An expiry that comes first still counts.
+        let mut expired = engine(&signer, start.mono);
+        open(&mut expired, &signer, start);
+        expired.gateway_lost(after(55_000).mono);
+        expired.seats[0].connect_by = after(90_000).mono;
+        expired.tick(after(60_000));
+        assert_eq!(closed(&mut expired), [Reason::Expired]);
     }
 }

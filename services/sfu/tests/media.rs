@@ -225,7 +225,7 @@ fn closing_a_community_ends_its_seats_and_every_older_grant() {
 
     std::thread::sleep(Duration::from_millis(5));
     let close = json!({
-        "type": "close_community", "origin": ORIGIN, "community": "one", "before": now_ms()
+        "type": "close_community", "origin": ORIGIN, "community": "one", "before": now_ms(), "keep": []
     });
     assert_eq!(gateway.ask(close.clone())["type"], "done");
     assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 2);
@@ -444,4 +444,101 @@ fn an_ice_restart_keeps_the_seat_from_a_new_address() {
     let broken = json!({"type": "restart", "seat_id": clients[0].seat, "sdp": "v=0"});
     assert_eq!(gateway.ask(broken)["code"], "offer");
     assert_eq!(gateway.ask(json!({"type": "health"}))["connected"], 2);
+}
+
+/// Run the clients without a gateway.
+fn alone(clients: &mut [Client], done: &dyn Fn(&[Client]) -> bool) {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !done(clients) {
+        assert!(Instant::now() < end, "timed out");
+        clients.iter_mut().for_each(Client::pump);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_short_gateway_outage_drops_only_the_seats_it_does_not_keep() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+        join(&mut gateway, 3, "one", "voice"),
+        join(&mut gateway, 4, "two", "voice"),
+        join(&mut gateway, 5, "two", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    let cut_off = claims("one", "voice", "publish");
+    drop(gateway);
+    let lost = Instant::now();
+    clients.iter_mut().for_each(|client| client.note = 1);
+    alone(&mut clients, &|c| c[0].count_note(2, 1) >= ENOUGH);
+
+    // The next connection keeps two seats and says nothing about "two".
+    let mut gateway = sfu.gateway();
+    assert_eq!(gateway.events[0]["seats"].as_array().unwrap().len(), 5);
+    let keep = json!({
+        "type": "close_community", "origin": ORIGIN, "community": "one", "before": now_ms(),
+        "keep": [clients[0].seat, clients[1].seat, clients[3].seat, cut_off["seat_id"]]
+    });
+    assert_eq!(gateway.ask(keep)["type"], "done");
+    assert_eq!(gateway.ask(json!({"type": "health"}))["seats"], 4);
+    let (_, offer) = Client::new(6, true);
+    assert_eq!(gateway.open(&cut_off, &offer)["code"], "ended");
+
+    // Naming a seat under another community does not keep it.
+    let unmentioned = [clients[3].seat.clone(), clients[4].seat.clone()];
+    until(&mut gateway, &mut clients, "the deadline", |gateway, _| {
+        unmentioned
+            .iter()
+            .all(|seat| gateway.saw("seat_closed", seat))
+    });
+    let waited = lost.elapsed();
+    let expected = Duration::from_millis(9_500)..Duration::from_millis(11_500);
+    assert!(expected.contains(&waited), "{waited:?}");
+    for seat in &unmentioned {
+        let closed = gateway.last("seat_closed", seat).unwrap();
+        assert_eq!(closed["reason"], "unconfirmed");
+    }
+
+    // The kept call never noticed, and the third seat was gone at once.
+    clients.iter_mut().for_each(|client| client.note = 2);
+    until(&mut gateway, &mut clients, "the kept call", |_, c| {
+        c[0].count_note(2, 2) >= ENOUGH && c[1].count_note(1, 2) >= ENOUGH
+    });
+    assert_eq!(clients[0].count_note(3, 2) + clients[3].count_note(5, 2), 0);
+    let from_two = clients[0].heard.iter().filter(|heard| heard.from == 2);
+    let seqs: Vec<_> = from_two.map(|heard| heard.seq).collect();
+    assert!(seqs.windows(2).all(|pair| pair[1] == pair[0] + 1));
+}
+
+#[test]
+fn a_long_gateway_outage_ends_every_seat() {
+    let sfu = Sfu::start(Limits::default());
+    let mut gateway = sfu.gateway();
+    let mut clients = [
+        join(&mut gateway, 1, "one", "voice"),
+        join(&mut gateway, 2, "one", "voice"),
+    ];
+    connect(&mut gateway, &mut clients);
+    drop(gateway);
+    let lost = Instant::now();
+    alone(&mut clients, &|_| lost.elapsed() > Duration::from_secs(8));
+    clients.iter_mut().for_each(|client| client.note = 1);
+    alone(&mut clients, &|c| {
+        c[0].count_note(2, 1) >= 5 && c[1].count_note(1, 1) >= 5
+    });
+    alone(&mut clients, &|_| {
+        lost.elapsed() > Duration::from_millis(11_500)
+    });
+
+    // The grants had most of a minute left.
+    clients.iter_mut().for_each(|client| client.note = 2);
+    clients.iter_mut().for_each(|client| client.datagrams = 0);
+    alone(&mut clients, &|_| {
+        lost.elapsed() > Duration::from_millis(12_500)
+    });
+    assert_eq!(clients[0].count_note(2, 2) + clients[1].count_note(1, 2), 0);
+    assert_eq!(clients[0].datagrams + clients[1].datagrams, 0);
+    assert_eq!(sfu.gateway().events[0]["seats"], json!([]));
 }
