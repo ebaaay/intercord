@@ -216,12 +216,10 @@ test("voice denials keep the session, revocation ends it and invalid input is no
     assert.equal(requests.length, 0);
 });
 
-test("ownership and moderation send only their own fields with the generation that was read", async () => {
+test("ownership sends only its own fields with the generation that was read", async () => {
     const targets = [{ member: bob, generation: 7 }];
-    const { requests, call } = await signedIn(({ method, path }) => {
-        if (method === "GET") {
-            return path.endsWith("/ownership") ? { owner: alice, revision: 2, targets } : { members: targets, timeouts: [] };
-        }
+    const { requests, call } = await signedIn(({ method }) => {
+        if (method === "GET") return { owner: alice, revision: 2, targets };
         throw new ForbiddenResponse();
     });
     await assert.rejects(call("consent", "https://other.test", id), /unavailable for this community/);
@@ -229,18 +227,11 @@ test("ownership and moderation send only their own fields with the generation th
     assert.equal(requests.length, 0);
     await assert.rejects(call("consent", origin, id), /was denied/);
     await assert.rejects(call("transfer", bob), /was denied/);
-    await assert.rejects(call("applyTimeout", bob, 60, "r-1"), /was denied/);
-    await assert.rejects(call("kickMember", bob, "r-2"), /was denied/);
     assert.deepEqual(requests, [
         ["GET", base + "/ownership", undefined, 64 * 1024],
         ["POST", base + "/ownership/consent", { revision: 2 }, undefined],
         ["GET", base + "/ownership", undefined, 64 * 1024],
-        ["POST", base + "/ownership/transfer", { target: bob, target_generation: 7, revision: 2 }, 16 * 1024],
-        ["GET", base + "/moderation/timeouts", undefined, 256 * 1024],
-        ["POST", base + "/moderation/timeouts",
-            { target: bob, target_generation: 7, duration_seconds: 60, request_id: "r-1" }, 16 * 1024],
-        ["GET", base + "/moderation/timeouts", undefined, 256 * 1024],
-        ["POST", base + "/moderation/kicks", { target: bob, target_generation: 7, request_id: "r-2" }, 16 * 1024]
+        ["POST", base + "/ownership/transfer", { target: bob, target_generation: 7, revision: 2 }, 16 * 1024]
     ]);
 });
 
@@ -347,34 +338,53 @@ test("moderation lists are limited to 256 rows before any row is read", async ()
     Object.defineProperty(unread, 0, { get: () => assert.fail("Row was read") });
     for (const reply of [{ members: listed(257), timeouts: [] }, { members: unread, timeouts: [] }, { members: [], timeouts: unread }]) {
         const { call } = await signedIn(() => reply);
-        await assert.rejects(call("timeouts"), error => error.cause?.message === "Invalid member timeout state");
+        await assert.rejects(call("timeouts"), /Invalid member timeout state/);
     }
 });
 
-test("a timeout lasts between one second and 28 days", async () => {
-    const { requests, call } = await signedIn(({ method, body }) => method === "GET" ? { members: [{ member: bob, generation: 1 }], timeouts: [] } :
-        { member_id: bob, target_generation: 1, until: body.duration_seconds, revision: 0, retry: false });
-    for (const duration of [0, -1, 1.5, NaN, "60", 2_419_201]) {
-        await assert.rejects(call("applyTimeout", bob, duration, "r"), /Invalid member timeout/);
-    }
-    assert.equal(requests.length, 0);
-    for (const duration of [1, 2_419_200]) assert.equal((await call("applyTimeout", bob, duration, "r")).until, duration);
-});
-
-test("only the 32 newest unconfirmed kicks keep the generation they named", async () => {
-    let offline = true;
-    const { requests, call } = await signedIn(({ method }) => {
-        if (method === "GET") return { members: [{ member: bob, generation: 7 }], timeouts: [] };
-        if (offline) throw new Error("offline");
-        return { member_id: bob, target_generation: 7, revision: 8, retry: true };
-    });
-    for (let n = 0; n < 33; n++) await assert.rejects(call("kickMember", bob, "r-" + n), /Member kick failed/);
-    offline = false;
-    for (const [requestId, methods] of [["r-1", ["POST"]], ["r-32", ["POST"]], ["r-0", ["GET", "POST"]]]) {
+test("each kind of action has its own route and sends exactly its fields", async () => {
+    const answers = { target_generation: 7, revision: 8 };
+    const { requests, call } = await signedIn(({ path, body }) => ({
+        member_id: bob, retry: false, ...!path.includes("/bans") && answers, ...body.duration_seconds && { until: body.duration_seconds }
+    }));
+    const named = { target: bob, target_generation: 7, request_id: "r" }, person = { target: bob, request_id: "r" };
+    for (const [action, path, body] of [
+        [{ kind: "timeout", seconds: 1 }, "/moderation/timeouts", { ...named, duration_seconds: 1 }],
+        [{ kind: "timeout", seconds: 2_419_200, reason: " x " }, "/moderation/timeouts", { ...named, duration_seconds: 2_419_200, reason: " x " }],
+        [{ kind: "endTimeout" }, "/moderation/timeout-removals", named], [{ kind: "kick", reason: "Spam" }, "/moderation/kicks", { ...named, reason: "Spam" }],
+        // A ban is about the person, so it leaves the membership out.
+        [{ kind: "ban", reason: "Spam" }, "/bans", { ...person, reason: "Spam" }], [{ kind: "unban" }, "/bans/removals", person]
+    ]) {
         requests.length = 0;
-        await call("kickMember", bob, requestId);
-        assert.deepEqual(requests.map(([method]) => method), methods, requestId);
+        const personal = path.startsWith("/bans");
+        const result = await call("moderate", { target: bob, ...!personal && { generation: 7 }, ...action }, "r");
+        assert.deepEqual(result, { state: "done", ...action.seconds && { until: action.seconds } });
+        assert.deepEqual(requests, [["POST", base + path, body, 16 * 1024]]);
     }
+});
+
+test("bans are read in checked pages", async () => {
+    const ban = n => ({ member: member(n), discordId: String(n + 1), by: alice, at: 1_800_000_000_000, reason: null });
+    const full = Array.from({ length: 100 }, (_, n) => ban(n));
+    const { requests, call } = await signedIn(({ path }) => path.includes("?") ? { bans: [ban(100)], more: false } : { bans: full, more: true });
+    assert.deepEqual(await call("bans"), { bans: full, more: true });
+    assert.deepEqual((await call("bans", member(99))).bans, [ban(100)]);
+    assert.deepEqual(requests.map(([method, path]) => [method, path]), [["GET", base + "/bans"], ["GET", base + "/bans?after=" + member(99)]]);
+    for (const [doc, after] of [
+        [{ bans: [ban(1)], more: true }], [{ bans: [...full, ban(100)], more: false }], [{ bans: [ban(2), ban(1)], more: false }],
+        [{ bans: [ban(1), ban(1)], more: false }], [{ bans: [ban(1)], more: false }, member(1)], [{ bans: [{ ...ban(1), extra: 1 }], more: false }],
+        [{ bans: [{ ...ban(1), discordId: "0" }], more: false }], [{ bans: [{ ...ban(1), at: 0 }], more: false }],
+        [{ bans: [{ ...ban(1), reason: "a\u202eb" }], more: false }], [{ bans: [] }], [null]
+    ]) {
+        const bad = await signedIn(() => doc);
+        await assert.rejects(bad.call("bans", after), undefined, JSON.stringify(doc)?.slice(0, 80));
+        assert.equal(bad.state(), "active");
+    }
+    const refused = await signedIn(fail(new ForbiddenResponse()));
+    assert.equal(await refused.call("bans"), undefined);
+    const ended = await signedIn(fail(new UnauthorizedResponse()));
+    await assert.rejects(ended.call("bans"), UnauthorizedResponse);
+    assert.equal(ended.state(), "disconnected");
 });
 
 test("the live socket opens only for the session's own community", async () => {

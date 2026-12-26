@@ -270,12 +270,12 @@ export function DiscordMessage(props: Props) {
     };
     function menu(event: MouseEvent) {
         const author = (event.target as Element).closest(".ic-quote") ? props.parentMember : member;
-        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find);
+        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find, props.ids);
         if (editing) {
             event.stopPropagation();
             return;
         }
-        openMessageMenu(event, handlers);
+        openMessageMenu(event, handlers, props.ids, author);
     }
 
     // Intercept the native header before its Discord profile and mention handlers.

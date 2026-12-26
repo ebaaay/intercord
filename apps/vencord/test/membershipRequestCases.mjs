@@ -37,7 +37,12 @@ export const requests = [
     ["moderation", "GET", base + "/moderation/timeouts"],
     ["moderation", "POST", base + "/moderation/timeouts",
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
+    ["moderation", "POST", base + "/moderation/timeout-removals", { target: member, target_generation: 1, reason: "x", request_id: "r" }],
     ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
+    ["moderation", "GET", base + "/bans"],
+    ["moderation", "GET", base + "/bans?after=" + member],
+    ["moderation", "POST", base + "/bans", { target: member, reason: "x", request_id: "r" }],
+    ["moderation", "POST", base + "/bans/removals", { target: member, request_id: "r" }],
     ["settings", "GET", base + "/settings"],
     ["settings", "PUT", base + "/settings", { revision: 1, name: "Retro", description: null, direct: true, request_id: "r" }],
     ["ownership", "GET", base + "/ownership"],
@@ -103,7 +108,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "reason"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] }, loose || name === "attachments"];
     }
     for (const value of [undefined, null, [], "body", [body]]) yield ["body is not an object", communityId, method, path, value, false];

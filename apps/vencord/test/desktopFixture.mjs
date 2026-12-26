@@ -256,7 +256,7 @@ function fixture(t, options = {}) {
                 return [200, { members: activeMembers, timeouts: activeTimeouts }];
             }
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
             if (options.timeoutStatus) return error(options.timeoutStatus);
             if (!canModerate(member)) return error(403);
             const target = body.target;
@@ -291,7 +291,7 @@ function fixture(t, options = {}) {
         }
         if (path === base + "/moderation/kicks") {
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["request_id", "target", "target_generation"]);
             if (options.kickStatus) return error(options.kickStatus);
             const target = body.target, staff = moderators.has(target) || admins.has(target);
             if (!canModerate(member) || target === member) return error(403);

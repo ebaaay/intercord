@@ -29,6 +29,7 @@ export interface DirectoryRights {
     manageChannels: boolean;
     moderate: boolean;
     kick: boolean;
+    ban: boolean;
 }
 
 interface Head {
@@ -113,7 +114,8 @@ function parseRole(value: unknown, managed: boolean): Role {
     if ((id === "everyone") !== (position === 0)) invalid("role");
     return {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
-        ...managed && { permissions: permissionBits(doc.permissions) }
+        ...managed && { permissions: permissionBits(doc.permissions) },
+        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
     };
 }
 
@@ -162,7 +164,9 @@ function parseHead(value: unknown): Head {
         // Hosts without community settings do not send it.
         manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
         manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
-        moderate: flag(rights.moderate), kick: flag(rights.kick)
+        moderate: flag(rights.moderate), kick: flag(rights.kick),
+        // Missing from a host that is older than bans.
+        ban: rights.ban !== undefined && flag(rights.ban)
     };
     // Needed to save a change.
     const managed = can.manageRoles || can.manageChannels;

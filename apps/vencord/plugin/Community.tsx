@@ -9,6 +9,7 @@ import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
+import { offerModeration } from "./ModerationMenu";
 import { createSettingsSource, offerSettings } from "./SettingsScreen";
 import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
@@ -176,12 +177,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (!session || !visible.current) return;
         const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
-        const withdraw = offerSettings(address, source);
+        const withdraw = [offerSettings(address, source), offerModeration(ids, source)];
         return () => {
-            withdraw();
+            for (const stop of withdraw) stop();
             source.end();
         };
-    }, [session, address, loaded]);
+    }, [session, address, ids, loaded]);
 
     useEffect(() => {
         let stopped = false;

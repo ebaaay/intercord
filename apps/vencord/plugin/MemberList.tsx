@@ -51,7 +51,7 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
         <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
         {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} selected={isShown}
             className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
-            onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
+            onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids)}
             avatar={<MemberAvatar member={person} size={32} />}
             name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />}
     </Popout>;

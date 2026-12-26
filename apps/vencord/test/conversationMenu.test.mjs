@@ -23,8 +23,10 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
         changeDraftAttachments, attachmentApi: {},
-        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
+        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { const shown = render(); menu = shown.type(shown); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
+        // The menu asks who may act on the author. Without a session, nobody.
+        React: { createElement: (type, props) => ({ type, ...props }) },
         ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {
@@ -53,7 +55,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         const transcript = view.chat.children.find(child => child?.messages);
         transcript.type(transcript);
         function select(member) {
-            openMemberMenu({ preventDefault: stub, stopPropagation: stub }, member, view.members.find);
+            openMemberMenu({ preventDefault: stub, stopPropagation: stub }, member, view.members.find, {});
             const item = menu.children.find(child => child.id === "filter");
             assert.equal(item.label, "Messages by " + member.name);
             item.action();

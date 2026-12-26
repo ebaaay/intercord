@@ -362,13 +362,13 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false,"ban":false});
     for view in [&b, &c] {
         assert_eq!(view.head["can"], none);
         assert_eq!(view.latest, json!({}));
@@ -602,16 +602,18 @@ fn members_who_may_act_on_others_receive_generations() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     let mut view = View::new("dir-member");
-    // Kick, time out, administrator, and two that act on nobody.
+    // Kick, time out, administrator, ban, and three that act on nobody. A ban
+    // names a person and not a membership, so it needs no generation.
     let cases = [
-        ("2", true, false, true),
-        ("1099511627776", true, true, false),
-        ("8", true, true, true),
-        ("16", false, false, false),
-        ("32", false, false, false),
-        ("8192", false, false, false),
+        ("2", true, false, true, false),
+        ("1099511627776", true, true, false, false),
+        ("8", true, true, true, true),
+        ("4", false, false, false, true),
+        ("16", false, false, false, false),
+        ("32", false, false, false, false),
+        ("8192", false, false, false, false),
     ];
-    for (revision, (bits, generations, moderate, kick)) in (0..).zip(cases) {
+    for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
         let roles = json!([everyone(), role("helper", 1, Value::Null, false, bits)]);
         let general = json!([{"id":"general","overwrites":[]}]);
         set_roles(
@@ -626,11 +628,18 @@ fn members_who_may_act_on_others_receive_generations() {
         let community = ["8", "32"].contains(&bits);
         assert_eq!(
             view.head["can"],
-            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {
             assert_eq!(person.get("generation").is_some(), generations, "{bits}");
+        }
+        // Which roles make an administrator, but no other permission.
+        for role in view.head["roles"].as_array().unwrap() {
+            let administrator = role["id"] == "helper" && bits == "8";
+            let expected = (moderate || kick || ban).then_some(json!(administrator));
+            assert_eq!(role.get("administrator"), expected.as_ref(), "{bits}");
+            assert!(role.get("permissions").is_none(), "{bits}");
         }
     }
 }

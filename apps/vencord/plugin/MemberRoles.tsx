@@ -1,3 +1,4 @@
+import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Heading } from "@components/Heading";
 import { copyWithToast } from "@utils/discord";
@@ -7,6 +8,7 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
+import { canModerate, useModerationItems } from "./ModerationMenu";
 
 // The invite view renders Discord's read-only role pills from supplied data.
 // The profile variant instead resolves assignments through GuildRoleStore.
@@ -32,7 +34,7 @@ export function MemberRoles({ ids, member, avatar, find }: Props) {
     }, [ids, member]);
 
     return <Dialog className="ic-member-popout" aria-label={member.name}
-        onContextMenuCapture={event => openMemberMenu(event, member, find)}>
+        onContextMenuCapture={event => openMemberMenu(event, member, find, ids)}>
         <div className="ic-member-heading">
             {avatar}
             <Heading tag="h3" className="ic-ellipsis" style={{ color: member.color }}>
@@ -42,17 +44,23 @@ export function MemberRoles({ ids, member, avatar, find }: Props) {
         {roles.length > 0 && <ErrorBoundary fallback={() => <div>{roles.map(role => role.name).join(", ")}</div>}>
             <RoleList guild={guild} roles={roles} />
         </ErrorBoundary>}
+        {canModerate(ids, member.id) && <Button size="small" variant="secondary" aria-haspopup="menu"
+            onClick={event => openMemberMenu(event, member, find, ids)}>Moderate</Button>}
     </Dialog>;
 }
 
-export function openMemberMenu(event: MouseEvent, member: Member, find: Props["find"]) {
+function MemberMenu({ ids, member, find }: Omit<Props, "avatar">) {
+    const moderation = useModerationItems(ids, member);
+    return <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
+        <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
+        <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
+        <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
+        {moderation}
+    </Menu.Menu>;
+}
+
+export function openMemberMenu(event: MouseEvent, member: Member, find: Props["find"], ids: ViewIds) {
     event.preventDefault();
     event.stopPropagation();
-    ContextMenuApi.openContextMenu(event, () => (
-        <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
-            <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
-            <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
-            <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
-        </Menu.Menu>
-    ));
+    ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} />);
 }

@@ -1,6 +1,10 @@
 import type { Patch } from "@utils/types";
-import { ContextMenuApi } from "@webpack/common";
-import type { MouseEvent, ReactElement } from "react";
+import { ContextMenuApi, React } from "@webpack/common";
+import type { MouseEvent, ReactElement, ReactNode } from "react";
+
+import type { Member } from "./chat";
+import { useModerationItems } from "./ModerationMenu";
+import type { ViewIds } from "./viewIds";
 
 interface Actions {
     edit?: () => void;
@@ -55,9 +59,18 @@ export const messageMenuPatches: Omit<Patch, "plugin">[] = [
     { find: /id:"delete",label:.{0,300}\.confirmDelete\(/, replacement: { match: /^.+$/, replace: source => capture(source, "delete") } }
 ];
 
-export function openMessageMenu(event: MouseEvent, actions: Actions) {
+interface MessageMenuProps { render: Renderer; actions: Actions; ids: ViewIds; author?: Member; }
+
+// Discord's menu with one group more: what this member may do to the author.
+function MessageMenu({ render, actions, ids, author }: MessageMenuProps) {
+    const moderation = useModerationItems(ids, author);
+    const element = render(actions, ContextMenuApi.closeContextMenu, deletion) as ReactElement<{ children?: ReactNode; }>;
+    return moderation ? React.cloneElement(element, {}, element.props.children, moderation) : element;
+}
+
+export function openMessageMenu(event: MouseEvent, actions: Actions, ids: ViewIds, author?: Member) {
     event.preventDefault();
     event.stopPropagation();
     const render = menu;
-    if (render) ContextMenuApi.openContextMenu(event, () => render(actions, ContextMenuApi.closeContextMenu, deletion));
+    if (render) ContextMenuApi.openContextMenu(event, () => <MessageMenu render={render} actions={actions} ids={ids} author={author} />);
 }

@@ -24,8 +24,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         consentOwnership: () => { throw new Error("No ownership consent"); },
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
-        applyTimeout: () => ({ memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false }),
-        kickMember: () => ({ memberId: bob, targetGeneration: 1, revision: 2, retry: false }),
+        moderate: () => ({ state: "done" }),
+        bans: () => ({ bans: [], more: false }),
         ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
@@ -198,7 +198,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 
 function desktop(account, room) {
     const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "moderate", "bans"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -1221,72 +1221,27 @@ test("a failed background ownership read keeps a visit that is still active", as
     assert.equal(first.screen.title, "Couldn't check ownership");
 });
 
-test("member visit validates timeout results and reconciles revoked or expired sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false };
-    const accepted = await activeVisit(t, { applyTimeout: () => valid });
-    assert.deepEqual(JSON.parse(JSON.stringify(await accepted.screen.session.applyTimeout(bob, 60, "req-1"))), valid);
-    accepted.close();
-
-    const malformed = await activeVisit(t, { applyTimeout: () => ({ ...valid, memberId: alice }) });
-    await assert.rejects(malformed.screen.session.applyTimeout(bob, 60, "req-2"), /Invalid member timeout response/);
-    assert.equal(malformed.screen.state, "active");
-    assert.ok(malformed.calls.some(([key]) => key === "status"));
-    malformed.close();
-
-    for (const [status, title] of [
-        [{ state: "disconnected" }, "Disconnected on this device"],
-        [{ state: "expired" }, "Session expired"]
-    ]) {
-        const ui = await activeVisit(t, {
-            applyTimeout: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.applyTimeout(bob, 60, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.state, "prompt");
-        assert.equal(ui.screen.title, title);
-        ui.close();
-    }
-
-    const active = await activeVisit(t, {
-        applyTimeout: () => { throw new Error("Member timeout denied"); },
-        status: () => ({ state: "active", memberId: alice })
-    });
-    await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
-    assert.equal(active.screen.state, "active");
-    active.close();
-});
-
-test("member visit validates kick results and reconciles revoked sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, revision: 2, retry: false };
-    const accepted = await activeVisit(t, { kickMember: () => valid });
-    const kick = accepted.screen.session.kickMember;
-    assert.deepEqual(JSON.parse(JSON.stringify(await kick(bob, "req-1"))), valid);
-    assert.deepEqual(accepted.calls.find(([key]) => key === "kickMember").slice(2), [bob, "req-1"]);
-    accepted.close();
-    await assert.rejects(kick(bob, "req-1"), /No member session/);
-    assert.equal(accepted.calls.filter(([key]) => key === "kickMember").length, 1);
-
-    for (const bad of [
-        null, { ...valid, memberId: alice }, { ...valid, targetGeneration: 0 }, { ...valid, revision: 1 },
-        { ...valid, revision: 3 }, { ...valid, retry: "no" }, { ...valid, extra: true }
-    ]) {
-        const ui = await activeVisit(t, { kickMember: () => bad });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-2"), /Invalid member kick response/);
-        assert.equal(ui.screen.state, "active");
-        ui.close();
-    }
+test("an action goes to the open visit only, and an ended session shows at once", async t => {
+    const action = { kind: "kick", target: bob, generation: 1 };
+    const ui = await activeVisit(t, { moderate: () => ({ state: "done" }), bans: () => ({ bans: [], more: false }) });
+    const { moderate, bans } = ui.screen.session;
+    assert.deepEqual(await moderate(action, "r"), { state: "done" });
+    assert.deepEqual(ui.calls.find(([key]) => key === "moderate").slice(2), [action, "r"]);
+    assert.deepEqual(await bans("after"), { bans: [], more: false });
+    ui.close();
+    assert.deepEqual({ ...await moderate(action, "r") }, { state: "unauthorized" });
+    await assert.rejects(bans(), /No member session/);
+    assert.equal(ui.calls.filter(([key]) => ["moderate", "bans"].includes(key)).length, 2);
 
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
     ]) {
-        const ui = await activeVisit(t, {
-            kickMember: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.title, title);
-        ui.close();
+        const ended = await activeVisit(t, { moderate: () => ({ state: "unauthorized" }), status: () => status });
+        await ended.screen.session.moderate(action, "r");
+        await setImmediate();
+        assert.equal(ended.screen.title, title);
+        ended.close();
     }
 });
 
