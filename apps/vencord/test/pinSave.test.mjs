@@ -18,7 +18,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     const b = { name: "B", address: "b.example/retro", after: 2 };
     const c = { name: "C", address: "c.example/retro", after: 3 };
     let pins = [a, b], writes = 0, closes = 0, position = 0;
-    const state = [];
+    const state = [], forgotten = [];
     const settings = {
         plain: { get pins() { return pins; } },
         store: {
@@ -27,7 +27,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, parseAddress,
+        settings, parseAddress, forgetCommunity: address => forgotten.push(address),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;
@@ -57,6 +57,8 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.equal(recovered.error, undefined);
     recovered.save();
     assert.equal(writes, 1);
+    // The old address is no longer in the sidebar, so its session is over.
+    assert.deepEqual(forgotten, [a.address]);
     assert.equal(closes, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(pins)), [b, { ...a, name: "Updated A", address: c.address }]);
 });

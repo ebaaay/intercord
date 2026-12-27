@@ -58,6 +58,26 @@ export class Client {
     await this.rows.first().waitFor().catch(() => { throw new Error("The community did not open"); });
   }
 
+  // Discord explains its keys once, after the first few Tabs, in a dialog that takes focus. Get it out of
+  // the way before a scenario uses Tab.
+  async dismissKeyboardHelp() {
+    const okay = this.page.getByRole("button", {name: "Okay", exact: true});
+    for (let count = 0; count < 24; count++) {
+      await this.page.keyboard.press(count % 2 ? "Shift+Tab" : "Tab");
+      if (!await okay.waitFor({timeout: 250}).then(() => true, () => false)) continue;
+      await okay.press("Enter");
+      return okay.waitFor({state: "hidden"});
+    }
+    throw new Error("Discord's keyboard help did not open");
+  }
+
+  // For a community whose bridge comes from member.mjs. The sign-in itself is not covered.
+  async signIn(index = 0) {
+    await this.pin(index).click();
+    await this.page.getByRole("button", {name: "Sign in to join"}).click();
+    await this.page.locator(".ic-channel").first().waitFor();
+  }
+
   room(name) {
     return this.page.locator(".ic-channel").filter({hasText: new RegExp(`^\\s*${name}\\s*$`)});
   }

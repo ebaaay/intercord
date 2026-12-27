@@ -13,5 +13,6 @@ export const required = [
   "open-from-friends",
   "read-only-channel",
   "no-data-crosses",
-  "two-hosts"
+  "two-hosts",
+  "forum-scroll"
 ];
