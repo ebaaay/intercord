@@ -1,7 +1,8 @@
 // Compares the lab gateway's Discord-shaped API with its v1 API on the same data.
 // From the repository root on Linux, run MIX_ENV=prod mix compile, then
-// node tools/check-discord-api.mjs [<clean Serein checkout> [--fetch]]
-// With a checkout, Serein also decodes every page and both guild snapshots.
+// node tools/check-discord-api.mjs <clean Serein checkout> [--fetch]
+// Serein decodes every page and both guild snapshots. --without-serein, in place
+// of the checkout, leaves that out. Such a run does not prove the whole check.
 import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
@@ -12,6 +13,9 @@ import {fileURLToPath} from "node:url";
 import {freePort, withGateway} from "./lab-gateway.mjs";
 
 const [checkout, ...options] = process.argv.slice(2);
+if (!checkout || checkout.startsWith("--") && checkout !== "--without-serein" || options.some(option => option !== "--fetch")) {
+  throw new Error("Usage: node tools/check-discord-api.mjs <Serein checkout> [--fetch], or --without-serein");
+}
 const token = randomBytes(32).toString("hex");
 const dir = await mkdtemp(join(tmpdir(), "intercord-discord-api-"));
 const saved = [];
@@ -39,14 +43,18 @@ const operator = {
   }
 };
 const hidden = ["sega", "hardware", "collections"];
+// The sample's channels and messages. A loss in both APIs would otherwise look like agreement.
+const sample = {
+  announcements: 3, introductions: 5, general: 15, "game-of-the-month": 4, "high-scores": 3, nintendo: 3,
+  sega: 3, playstation: 3, arcade: 3, "retro-pc": 3, hardware: 3, collections: 3
+};
 
 try {
   const one = await host("one");
   const two = await host("two");
   const before = await withGateway(one.env, () => withGateway(two.env, async () => {
-    const view = await compare(one);
-    await populate(one, view);
-    const changed = await compare(one, "before");
+    const lost = await populate(one, await compare(one, {expected: sample}));
+    const changed = await compare(one, {expected: {...sample, general: 19}, lost, save: "before"});
     await checkRefusals(one, changed);
     await checkIsolation(changed, two);
     return changed;
@@ -54,14 +62,18 @@ try {
 
   one.env.INTERCORD_RETRO_ROLES_PATH = join(one.dir, "roles.json");
   await writeFile(one.env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify(operator));
-  await withGateway(one.env, async () => checkOperator(one, before, await compare(one, "after")));
+  await withGateway(one.env, async () => {
+    const left = Object.entries({...sample, general: 19}).filter(([name]) => !hidden.includes(name));
+    const lost = before.history.general[0].message_reference.message_id;
+    await checkOperator(one, before, await compare(one, {expected: Object.fromEntries(left), lost, save: "after"}));
+  });
 
-  if (checkout) {
+  if (checkout === "--without-serein") {
+    console.log("NOT COMPLETE: Serein was left out.");
+  } else {
     const serein = fileURLToPath(new URL("./check-serein.mjs", import.meta.url));
     const result = spawnSync(process.execPath, [serein, checkout, ...saved, ...options], {stdio: "inherit"});
     assert.equal(result.status, 0, "Serein did not build, or could not decode the gateway's answers");
-  } else {
-    console.log("Serein was not checked. Pass a clean checkout to include it.");
   }
 } finally {
   await rm(dir, {recursive: true, force: true});
@@ -91,12 +103,14 @@ async function request({url}, path, status = 200, method = "GET", body) {
 }
 
 // Reads everything both ways and returns it, once both agree.
-async function compare(target, save) {
+// lost is the Discord ID that the deleted message had.
+async function compare(target, {expected, lost, save}) {
   const {communities} = await request(target, "/.well-known/communities");
   const {guildSnapshot} = await request(target, "/v1/communities/" + communities.retro);
   const directory = await request(target, `/v1/communities/${communities.retro}/channels`);
   const guild = await request(target, "/api/v10/guilds/" + guildSnapshot.id);
   assert.deepEqual(fromGuild(guild), directory);
+  assert.deepEqual(directory.channels.map(channel => channel.id), Object.keys(expected));
   if (save) await keep(`${save}-guild`, guild);
 
   const users = new Map(directory.members.map(member => [member.discordId, member]));
@@ -104,8 +118,10 @@ async function compare(target, save) {
   for (const channel of directory.channels) {
     const rows = await request(target, v1(channel.id));
     const page = await request(target, v10(channel.discordId));
-    const ids = new Set(rows.map(row => row.id));
-    assert.deepEqual(page.map(row => fromMessage(row, channel, users, ids)).reverse(), rows, "#" + channel.id);
+    assert.equal(rows.length, expected[channel.id], `#${channel.id} has another number of messages`);
+    assert.ok(page.every((row, index) => !index || BigInt(row.id) < BigInt(page[index - 1].id)), `#${channel.id} is out of order`);
+    const ids = new Map(page.map(row => [row.intercord_id, row.id]));
+    assert.deepEqual(page.map(row => fromMessage(row, channel, users, ids, lost)).reverse(), rows, "#" + channel.id);
 
     // Walking back in small steps must give the same page.
     const walked = [];
@@ -128,7 +144,7 @@ async function keep(name, value) {
   saved.push(file);
 }
 
-function fromMessage(row, channel, users, ids) {
+function fromMessage(row, channel, users, ids, lost) {
   assert.equal(row.channel_id, channel.discordId);
   const author = users.get(row.author.id);
   assert.equal(row.author.username, author.id);
@@ -140,6 +156,7 @@ function fromMessage(row, channel, users, ids) {
     message.replyTo = row.message_reference.intercord_id;
     // v1 only drops a deleted parent. No channel here is longer than its window.
     assert.equal(row.referenced_message === null, !ids.has(message.replyTo));
+    assert.equal(row.message_reference.message_id, ids.get(message.replyTo) ?? lost, "A reply points at another message");
   }
   return message;
 }
@@ -181,7 +198,8 @@ function fromGuild(guild) {
 }
 
 // Leaves #general with an edit, a reply and a reply to a deleted message, half
-// of them written through each API. The lab accepts ten posts in ten seconds.
+// of them written through each API. Returns the Discord ID of the deleted one.
+// The lab accepts ten posts in ten seconds.
 async function populate(target, {directory, history}) {
   const general = v10(directory.channels.find(channel => channel.id === "general").discordId);
   const post = (content, parent) => request(target, general, 200, "POST", {
@@ -194,6 +212,7 @@ async function populate(target, {directory, history}) {
   const lost = await request(target, v1("general"), 200, "POST", {content: "lost", nonce: "lost"});
   const orphan = await request(target, v1("general"), 200, "POST", {content: "orphan", nonce: "orphan", replyTo: lost.id});
   await request(target, `${v1("general")}/${orphan.id}`, 200, "PATCH", {content: "orphan, edited"});
+  const {id} = (await request(target, general)).find(row => row.intercord_id === lost.id);
   await request(target, `${v1("general")}/${lost.id}`, 200, "DELETE");
 
   const rows = (await request(target, general)).slice(0, 4);
@@ -203,6 +222,7 @@ async function populate(target, {directory, history}) {
     ["reply", 19, false, false],
     ["parent, edited 🎮", 0, true, false]
   ]);
+  return id;
 }
 
 async function checkRefusals(target, {directory}) {
@@ -217,27 +237,32 @@ async function checkRefusals(target, {directory}) {
 
 // The second host runs the same community with the same local names.
 async function checkIsolation(first, target) {
-  const second = await compare(target);
+  const second = await compare(target, {expected: sample});
   const names = ({directory}) => ["roles", "members", "channels"].flatMap(key => directory[key].map(row => key + row.id));
   assert.deepEqual(names(second), names(first));
   const ids = ({guild}) => [guild, ...guild.roles, ...guild.channels, ...guild.members.map(row => row.user)].map(row => row.id);
   const foreign = new Set(ids(first));
   assert.deepEqual(ids(second).filter(id => foreign.has(id)), []);
 
+  // Message IDs only count within a host, and the sample's are the same on both.
+  // apps/vencord/test/hostRows.test.mjs proves that the client keeps them apart.
   await request(target, "/api/v10/guilds/" + first.guild.id, 404);
   for (const channel of first.directory.channels) await request(target, v10(channel.discordId), 404);
   // Nothing written on the first host shows up here.
-  assert.equal(second.history.general.length, 15);
-  assert.equal(first.history.general.length, 19);
-  console.log("Two hosts with the same local IDs share no Discord ID, channel or message.");
+  const written = first.history.general.slice(0, 4).map(row => row.content);
+  assert.ok(!second.history.general.some(row => written.includes(row.content)));
+  console.log("Two hosts with the same local names share no community, role, member or channel ID, and nothing written on one shows on the other.");
 }
 
 async function checkOperator(target, before, after) {
   const {directory, guild, history} = after;
   for (const name of hidden) {
     const channel = before.directory.channels.find(row => row.id === name);
-    await request(target, v1(name), 403);
-    await request(target, v10(channel.discordId), 403);
+    const cursors = [before.history[name][0].id, "18446744073709551615"].map(id => "before=" + id);
+    const queries = ["", "limit=4", ...cursors, ...cursors.flatMap(cursor => [`limit=4&${cursor}`, `${cursor}&limit=4`])];
+    for (const query of queries) {
+      for (const path of [v1(name), v10(channel.discordId)]) await request(target, path + (query && "?" + query), 403);
+    }
     assert.ok(!JSON.stringify([directory, guild]).includes(channel.discordId), `#${name} is still listed`);
   }
   assert.deepEqual(guild.channels.filter(row => row.type === 4).map(row => row.name), ["Start here", "Community", "Platforms"]);
