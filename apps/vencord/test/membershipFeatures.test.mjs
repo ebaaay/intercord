@@ -19,7 +19,7 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -130,6 +130,7 @@ test("channel actions map each failure to one result, and only a revoked session
     for (const [reply, result, after] of [
         [fail(new ForbiddenResponse()), "denied", "active"], [fail(new NotFoundResponse()), "missing", "active"],
         [fail(new NonceConflict()), "conflict", "active"], [fail(new InvalidResponse()), "invalid", "active"],
+        [fail(new TooLargeResponse()), "full", "active"],
         [fail(new Error("offline")), "indeterminate", "active"], [() => ({ channel: "help" }), "indeterminate", "active"],
         [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
     ]) {

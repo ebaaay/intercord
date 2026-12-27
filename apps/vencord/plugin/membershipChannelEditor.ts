@@ -58,7 +58,7 @@ export type ChannelResult =
     | { state: "saved"; channel: string; }
     | { state: "limited"; seconds: number; }
     // "missing" is also the answer for a channel that this member may not see.
-    | { state: "conflict" | "missing" | "denied" | "invalid" | "unauthorized" | "indeterminate"; };
+    | { state: "conflict" | "missing" | "denied" | "full" | "invalid" | "unauthorized" | "indeterminate"; };
 
 const validId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const optionalId = (value: unknown): value is string | null => value === null || validId(value);
@@ -209,7 +209,8 @@ export function createChannelEditor({ base, status, stop, currentMember, send }:
             if (error instanceof NotFoundResponse) return { state: "missing" };
             if (error instanceof NonceConflict) return { state: "conflict" };
             if (error instanceof RateLimitedResponse) return { state: "limited", seconds: Math.ceil(error.limited.retryAfterMs / 1000) };
-            if (error instanceof InvalidResponse || error instanceof TooLargeResponse) return { state: "invalid" };
+            if (error instanceof TooLargeResponse) return { state: "full" };
+            if (error instanceof InvalidResponse) return { state: "invalid" };
             return { state: "indeterminate" };
         }
     }

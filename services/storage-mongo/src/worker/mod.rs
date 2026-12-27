@@ -32,7 +32,7 @@ mod wire;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
-use dispatch::{Feature, Worker};
+use dispatch::{Feature, Runner, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
 
@@ -62,6 +62,8 @@ enum Failure {
     #[serde(skip)]
     RateLimited(chat::RateLimit),
     Invalid,
+    /// The change is fine, but the community has as much as it can hold.
+    Full,
     Unavailable,
     Unknown,
 }
@@ -146,11 +148,18 @@ const FEATURES: &[Feature] = &[
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
     configured(|host| {
-        let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
+        let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if check {
             return worker.ready() && worker.sound();
         }
-        worker.ready() && wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok()
+        if !worker.ready() {
+            return false;
+        }
+        let runner = Runner::new(worker);
+        wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        })
+        .is_ok()
     })
     .unwrap_or(false)
 }
@@ -165,14 +174,15 @@ struct Configured<'a> {
 
 /// Run with the operator's configuration, or say what is wrong with it. Nothing
 /// is sent to the database before every setting is valid.
-fn configured<T>(run: impl FnOnce(Configured<'_>) -> T) -> Result<T, config::Problem> {
+fn configured<T>(run: impl FnOnce(Configured<'static>) -> T) -> Result<T, config::Problem> {
     use config::Problem::Setting;
     let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
     let community =
         env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
+    // Command threads need the scope for as long as the process lives.
     let scope = Scope {
-        origin: &origin,
-        community_id: &community,
+        origin: origin.leak(),
+        community_id: community.leak(),
     };
     if !valid_member(Member { scope, id: "check" }) {
         return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));

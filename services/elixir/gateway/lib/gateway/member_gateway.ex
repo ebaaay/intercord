@@ -48,6 +48,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    ChannelChange,
     ChannelSettings,
     Directory,
     Fields,
@@ -72,17 +73,35 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
-  something or may have. `:id` stands for one path segment.
+  something or may have. `:id` stands for one path segment. `:transfers` is
+  `:ends_voice` for the ownership transfer, which counts only once. `:channels`
+  ends only the calls that the answer names. See `Member.ChannelChange`.
   """
-  @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
+  @callback changes() :: [
+              {method :: String.t(), path, :ends_voice | :transfers | :channels | :keeps_voice}
+            ]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
 
-  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
-  # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  # Errors that mean nothing changed. `:not_sent` never reached the worker, and
+  # `:not_committed` means that the worker gave up before its commit. The caller
+  # of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [
+    400,
+    401,
+    403,
+    404,
+    409,
+    413,
+    415,
+    422,
+    429,
+    :bad_request,
+    :not_sent,
+    :not_committed
+  ]
 
   @impl true
   def init(opts), do: opts
@@ -205,10 +224,10 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Any other label counts as `:ends_voice`, and any error that is not a known
   # refusal may be a change that was saved.
-  defp serve(conn, config, method, path, _) do
+  defp serve(conn, config, method, path, effect) do
     case dispatch(conn, config, method, path) do
       {:ok, data} ->
-        authority_changed(config, data)
+        authority_changed(config, data, effect)
 
       {:error, code} = refused when code in @refusals ->
         refused
@@ -219,6 +238,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
       unclear ->
         end_voice(config)
+        # A channel may be gone. Nobody learns of that from an ended session.
+        if effect == :channels, do: LiveFeed.publish_catalog(config.origin, config.community)
         unclear
     end
   end
@@ -267,8 +288,29 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Seats end first, whatever happens to the notice. An error from that means
   # they may still be live, so it is not a success.
-  defp authority_changed(config, data) do
-    ended = end_voice(config)
+  #
+  # The former owner can repeat a transfer from any session, long after it. Only
+  # the first answer that arrives here counts, also when it is a repeat because
+  # the one before it was lost.
+  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
+    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
+      {:ok, false} -> {:ok, data}
+      {:ok, true} -> changed(config, data, :ok)
+      error -> changed(config, data, error)
+    end
+  end
+
+  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels) do
+    reply = ChannelChange.reply(data)
+
+    if changed,
+      do: changed(config, reply, VoiceLeases.revoke_channels({config.origin, config.community}, channels)),
+      else: {:ok, reply}
+  end
+
+  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+
+  defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
     with :ok <- ended, do: {:ok, data}
   end

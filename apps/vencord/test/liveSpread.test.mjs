@@ -30,10 +30,14 @@ test("only a live notice waits, and a closed view drops it", async () => {
     const notices = [], waiting = [], reads = { directory: 0, ownership: 0 };
     const notice = () => new Promise(resolve => notices.push(resolve));
     const alice = "m_" + "A".repeat(43), origin = "https://intercord.test";
-    let stopped = 0;
+    let stopped = 0, shown;
     const ui = createRuntime();
     const { Session } = ui.load("Community.tsx", "Session", {
         createSpread: () => ({ run: read => waiting.push(read), stop: () => stopped++ }),
+        refreshWhenShown(refresh) {
+            shown = refresh;
+            return () => {};
+        },
         api: {
             community: async () => {
                 reads.directory++;
@@ -66,6 +70,11 @@ test("only a live notice waits, and a closed view drops it", async () => {
     await ui.settle();
     assert.deepEqual(reads, start);
     assert.equal(waiting.length, 1);
+    // A window that is shown again has a wait of its own, and never this one too.
+    shown();
+    await ui.settle();
+    assert.equal(waiting.length, 1);
+    assert.equal(reads.directory, ++start.directory);
     waiting[0]();
     await ui.settle();
     assert.deepEqual(reads, { directory: start.directory + 1, ownership: start.ownership + 1 });

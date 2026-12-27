@@ -9,7 +9,7 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberStore}
-  alias Intercord.Gateway.Member.{CommunityText, Directory, Fields}
+  alias Intercord.Gateway.Member.{ChannelChange, CommunityText, Directory, Fields}
   import Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -52,14 +52,15 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   def query?(_, _), do: false
 
   # Deleting a voice channel must end its calls. No other change takes a right
-  # from anyone: a moved channel keeps its permissions.
+  # from anyone: a moved channel keeps its permissions, and so do the channels of
+  # a deleted category.
   @impl true
   def changes do
     [
       {"POST", {:community, @prefix}, :keeps_voice},
       {"PATCH", {:community, @prefix <> "/:id"}, :keeps_voice},
       {"POST", {:community, @prefix <> "/:id/move"}, :keeps_voice},
-      {"POST", {:community, @prefix <> "/:id/delete"}, :ends_voice}
+      {"POST", {:community, @prefix <> "/:id/delete"}, :channels}
     ]
   end
 
@@ -78,34 +79,27 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
   end
 
   # Connected members reload when something changed, and when the answer was lost
-  # and something may have. A repeated request wrote nothing.
+  # and something may have.
   defp answer(config, op, id, result) do
-    case result do
-      {:ok, %{"channel" => channel, "retry" => retry} = response}
-      when map_size(response) == 2 and is_boolean(retry) and id in [nil, channel] ->
-        if valid_id?(channel) do
-          if not retry, do: tell(config, op)
-          {:ok, response}
-        else
-          {:error, 503}
-        end
+    case ChannelChange.read(result, id) do
+      # MemberGateway announces a deletion itself, after it has ended the calls.
+      answer when op == "delete_channel" ->
+        answer
+
+      {:ok, %{"changed" => changed} = answer} ->
+        if changed, do: tell(config)
+        {:ok, ChannelChange.reply(answer)}
 
       {:error, 503} = error ->
-        tell(config, op)
+        tell(config)
         error
 
       {:error, _} = error ->
         error
-
-      _ ->
-        tell(config, op)
-        {:error, 503}
     end
   end
 
-  # MemberGateway announces a deletion itself, after it has ended the calls.
-  defp tell(_, "delete_channel"), do: :ok
-  defp tell(config, _), do: LiveFeed.publish_catalog(config.origin, config.community)
+  defp tell(config), do: LiveFeed.publish_catalog(config.origin, config.community)
 
   defp create(%{"name" => name, "type" => type, "parent" => parent, "request_id" => request} = fields)
        when type in @types do

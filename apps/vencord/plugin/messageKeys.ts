@@ -65,7 +65,24 @@ function swallowHeldEscape(window: Window) {
     window.addEventListener("blur", release);
 }
 
-const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
+// Enter and Space can move focus while they are down, for example from a channel
+// into its message box. Their repeats belong to the control that was pressed:
+// anywhere else they would send a saved draft or confirm a new dialog.
+export function guardHeldKeys(window: Window) {
+    const { document } = window;
+    // The key that opened the community may still be down.
+    let pressed: EventTarget | null = document.activeElement;
+    const keydown = (e: KeyboardEvent) => {
+        // An input method reports its first Space as "Process" and the repeats as spaces.
+        // Never do the same for Enter: the one that confirms a word must not go on to send.
+        if (!e.repeat && (e.key === "Enter" || e.key === " " || e.code === "Space")) pressed = e.target;
+        else if ((e.key === "Enter" || e.key === " ") && e.target !== pressed) consume(e);
+    };
+    window.addEventListener("keydown", keydown, true);
+    return () => window.removeEventListener("keydown", keydown, true);
+}
+
+export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {

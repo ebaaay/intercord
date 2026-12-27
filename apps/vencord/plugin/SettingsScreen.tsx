@@ -78,6 +78,8 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
     const [server, setServer] = useState(source.current);
     const [ended, setEnded] = useState(source.ended);
     const [selected, select] = useState(() => section ?? sectionsFor(source.current())[0]?.id);
+    // Only for the first visit. Someone who comes back starts at the beginning.
+    const [goal, setGoal] = useState(target);
     const [held, setHeld] = useState(0);
     const state = useRef({ dirty: false, busy: false, stay: false });
     useEffect(() => {
@@ -115,11 +117,12 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
                 {sections.map(({ id, label }) => <button key={id} type="button" aria-current={id === open.id ? "page" : undefined}
                     onClick={() => id !== open.id && leave(() => {
                         setHeld(0);
+                        setGoal(undefined);
                         select(id);
                     })}>{label}</button>)}
             </nav>}
             <Page key={open.id} session={source.session} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh}
-                target={open.id === section ? target : undefined} />
+                target={open.id === section ? goal : undefined} />
         </div> : <Paragraph role="status">You can no longer change these settings.</Paragraph>}
     </Modal>;
 }

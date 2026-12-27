@@ -46,12 +46,24 @@ fn read(seed: &str, channel: &str) -> Value {
 
 #[track_caller]
 fn done(reply: Value) -> String {
-    assert_eq!(
-        (&reply["ok"], &reply["retry"]),
-        (&json!(true), &json!(false)),
-        "{reply}"
-    );
+    let saved = ["ok", "retry", "changed"].map(|field| reply[field].clone());
+    assert_eq!(saved, [json!(true), json!(false), json!(true)], "{reply}");
     reply["channel"].as_str().unwrap().to_owned()
+}
+
+/// A role that may post, with these permissions, held by Bob.
+fn permit_role(port: &mut Port, db: &Database, bits: u64, channels: Value) {
+    let role = |id: &str, position: u8, bits: u64| {
+        json!({"id":id,"name":id,"position":position,"color":null,"hoist":false,
+            "permissions":bits.to_string()})
+    };
+    let reply = port.send(
+        json!({"op":"replace_roles","session":hash("ann"),"revision":revision(db),
+        "roles":[role("everyone", 0, MEMBER),role("lead", 1, bits)],
+        "assignments":[{"member":member("bob"),"generation":1,"roleIds":["lead"]}],
+        "channels":channels}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
 }
 
 fn failed(error: &str) -> Value {
@@ -557,6 +569,219 @@ fn two_people_keep_each_others_changes_or_hear_of_them() {
     one.reject(rename("ann", &b, "b2", "b3"), "not_found");
 }
 
+/// A category that a manager cannot view is still listed for a channel in it.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_hidden_category_that_is_listed_is_not_the_managers_to_change() {
+    let Host {
+        fixture: _fixture,
+        db,
+        mut one,
+        mut two,
+    } = host();
+    let staff = done(one.send(create("ann", "Staff", "category", None)));
+    let desk = done(one.send(create("ann", "desk", "text", Some(&staff))));
+    let plans = done(one.send(create("ann", "plans", "text", Some(&staff))));
+    let open = done(one.send(create("ann", "open", "text", None)));
+    // `desk` has its own rule that shows it.
+    let show = json!([{"type":"role","id":"lead","generation":null,"allow":"1024","deny":"0"}]);
+    let reply = one.send(json!({"op":"channels","session":hash("ann")}));
+    let mut channels = reply["channels"].as_array().unwrap().clone();
+    for channel in &mut channels {
+        let id = channel["id"].as_str().unwrap().to_owned();
+        let (mode, rules) = if id == desk {
+            ("custom", show.clone())
+        } else if id == staff {
+            ("custom", hide())
+        } else if id == plans {
+            ("category", json!([]))
+        } else {
+            ("custom", json!([]))
+        };
+        *channel = json!({"id":id,"permissionsMode":mode,"overwrites":rules});
+    }
+    permit_role(
+        &mut one,
+        &db,
+        MEMBER | MANAGE_CHANNELS,
+        json!([{"id":"general","overwrites":[]}]),
+    );
+    let reply = one.send(json!({"op":"replace_channels","session":hash("ann"),
+        "revision":revision(&db),"channels":channels}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let seen = tree(&mut two, "bob");
+    assert!(seen.contains(&"Staff".into()) && seen.contains(&"Staff/desk".into()));
+    assert!(!seen.contains(&"Staff/plans".into()));
+
+    for request in [
+        read("bob", &staff),
+        rename("bob", &staff, "Staff", "Mine"),
+        delete("bob", &staff, "Staff"),
+        move_to("bob", &staff, (None, None), (None, None)),
+    ] {
+        assert_eq!(two.send(request), failed("not_found"));
+    }
+    // Neither a new nor another channel goes into it, nor below a hidden one.
+    for request in [
+        create("bob", "spy", "text", Some(&staff)),
+        move_to(
+            "bob",
+            &open,
+            (None, Some("general")),
+            (Some(&staff), Some(&desk)),
+        ),
+        move_to(
+            "bob",
+            &desk,
+            (Some(&staff), None),
+            (Some(&staff), Some(&plans)),
+        ),
+        // The place that was seen must not say more than the member sees.
+        move_to("bob", &desk, (Some(&staff), Some(&plans)), (None, None)),
+    ] {
+        assert_eq!(two.send(request), failed("conflict"));
+    }
+    // What he sees in it is his to change, and may leave.
+    done(two.send(rename("bob", &desk, "desk", "front")));
+    done(two.send(move_to("bob", &desk, (Some(&staff), None), (None, None))));
+}
+
+/// Posting in an announcement channel needs a right of its own.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn only_who_may_announce_can_open_an_announcement_channel_to_all() {
+    let Host {
+        fixture: _fixture,
+        db,
+        mut one,
+        mut two,
+    } = host();
+    let news = done(one.send(create("ann", "news", "announcement", None)));
+    let general = json!([{"id":"general","overwrites":[]}]);
+    let kind = |from: &str, to: &str| json!({"type":{"from":from,"to":to}});
+    permit_role(&mut one, &db, MEMBER | MANAGE_CHANNELS, general.clone());
+    let open = kind("announcement", "text");
+    two.reject(update("bob", &news, open.clone()), "denied");
+    done(two.send(rename("bob", &news, "news", "updates")));
+    let more = MEMBER | MANAGE_CHANNELS | 1 << 13;
+    permit_role(&mut one, &db, more, general);
+    done(two.send(update("bob", &news, open)));
+    done(two.send(update("bob", &news, kind("text", "announcement"))));
+}
+
+/// The owner reads all rules in one answer, so all of them together are limited.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_change_cannot_store_more_than_the_community_can_read() {
+    let Host {
+        fixture: _fixture,
+        db,
+        mut one,
+        ..
+    } = host();
+    let top = done(one.send(create("ann", "Top", "category", None)));
+    let rows = db.collection::<Document>("role_config");
+    let mut row = role_config(&db);
+    // One category with 90 rules, and channels that follow it.
+    let roles = row.get_array_mut("roles").unwrap();
+    let everyone = roles[0].as_document().unwrap().clone();
+    let mut rules = vec![];
+    for n in 1..=90 {
+        let mut role = everyone.clone();
+        role.insert("id", format!("r{n}"));
+        role.insert("name", format!("r{n}"));
+        role.insert("position", n);
+        roles.push(role.into());
+        rules.push(
+            doc! {"type":"role","id":format!("r{n}"),"generation":mongodb::bson::Bson::Null,
+            "allow":"0","deny":"1024"},
+        );
+    }
+    let channels = row.get_array_mut("channels").unwrap();
+    let at = channels
+        .iter()
+        .position(|channel| channel.as_document().unwrap().get_str("id") == Ok(&top))
+        .unwrap();
+    let category = channels[at].as_document_mut().unwrap();
+    category.insert("overwrites", rules);
+    let mut child = channels[1 - at].as_document().unwrap().clone();
+    child.insert("parentId", &top);
+    child.insert("permissionsMode", "category");
+    for n in channels.len()..200 {
+        child.insert("id", format!("x{n}"));
+        child.insert("name", format!("x{n}"));
+        child.insert("position", n as i32);
+        channels.push(child.clone().into());
+    }
+    rows.replace_one(doc! {"_id":key()}, row).run().checked();
+
+    let before = revision(&db);
+    let full = failed("full");
+    assert_eq!(one.send(delete("ann", &top, "Top")), full);
+    assert_eq!(one.send(create("ann", "more", "text", None)), full);
+    assert_eq!(revision(&db), before);
+    // With only 20 channels in it, the category can go.
+    let mut row = role_config(&db);
+    row.get_array_mut("channels").unwrap().truncate(22);
+    rows.replace_one(doc! {"_id":key()}, row).run().checked();
+    done(one.send(delete("ann", &top, "Top")));
+    let roles = one.send(json!({"op":"roles","session":hash("ann")}));
+    assert_eq!(roles["ok"], true);
+    assert!(roles.to_string().len() < 1024 * 1024);
+    // The receipt says which channels lost their category.
+    let receipt = receipts(&db).pop().unwrap();
+    assert_eq!(receipt.get_array("released").unwrap().len(), 20);
+}
+
+/// The first answer to a request belongs to one membership.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repeated_change_is_answered_only_for_the_same_membership() {
+    let Host {
+        fixture: _fixture,
+        db,
+        mut one,
+        mut two,
+    } = host();
+    let lounge = done(one.send(create("ann", "Lounge", "voice", None)));
+    let general = json!([{"id":"general","overwrites":[]}]);
+    permit(&mut one, &db, "ann", MEMBER | MANAGE_CHANNELS, general);
+    let gone = delete("bob", &lounge, "Lounge");
+    let reply = two.send(gone.clone());
+    // The gateway ends the calls in exactly this channel.
+    assert_eq!(reply["voice"], json!([lounge]));
+    let mut other = gone.clone();
+    other["session"] = json!(hash("ann"));
+    one.reject(other, "conflict");
+    // Bob leaves and joins again.
+    let leave = json!({"op":"leave","session":hash("bob")});
+    assert_eq!(two.send(leave)["ok"], true);
+    let state = two.send(proof(&member("bob"), "bob-2", None));
+    let joined = two.send(proof(&member("bob"), "bob-3", state["revision"].as_i64()));
+    assert_eq!(joined["ok"], true, "{joined}");
+    let mut later = gone;
+    later["session"] = json!(hash("bob-3"));
+    two.reject(later, "conflict");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn tags_are_checked_like_every_other_value() {
+    let Host {
+        fixture: _fixture,
+        mut one,
+        ..
+    } = host();
+    let tag = |name: &str| json!({"id":"bug","name":name,"required":false,"restricted":false});
+    let mut forum = create("ann", "Help", "forum", None);
+    forum["forum"] = json!({"guidelines":"Be kind.","tags":[tag("Bug")]});
+    let help = done(one.send(forum));
+    let tags = |from: &str, to: &str| json!({"tags":{"from":[tag(from)],"to":[tag(to)]}});
+    one.reject(update("ann", &help, tags("Old", "New")), "conflict");
+    one.reject(update("ann", &help, tags("Bug", "\u{3164}")), "invalid");
+    done(one.send(update("ann", &help, tags("Bug", "Defect"))));
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_repeated_request_is_done_once_and_changes_are_limited() {
@@ -573,7 +798,7 @@ fn a_repeated_request_is_done_once_and_changes_are_limited() {
     let mut same = create("ann", "once", "text", None);
     let first = done(one.send(same.clone()));
     same["session"] = json!(hash("ann-2"));
-    let again = json!({"ok":true,"channel":first,"retry":true});
+    let again = json!({"ok":true,"channel":first,"retry":true,"changed":false,"voice":[]});
     assert_eq!(two.send(same.clone()), again);
     same["name"] = json!("other");
     two.reject(same, "conflict");
@@ -584,8 +809,16 @@ fn a_repeated_request_is_done_once_and_changes_are_limited() {
     assert_eq!(one.send(gone), again);
     // Nothing to change writes nothing.
     let count = receipts(&db).len();
-    done(one.send(rename("ann", "general", "general", "general")));
-    done(one.send(move_to("ann", "general", (None, None), (None, None))));
+    for nothing in [
+        rename("ann", "general", "general", "general"),
+        move_to("ann", "general", (None, None), (None, None)),
+    ] {
+        let reply = one.send(nothing);
+        assert_eq!(
+            (&reply["ok"], &reply["changed"]),
+            (&json!(true), &json!(false))
+        );
+    }
     assert_eq!(receipts(&db).len(), count);
 
     let mut requests = vec![];

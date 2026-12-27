@@ -11,11 +11,12 @@ const stored = (id, type, parent = null, more = {}) =>
 // The settings window at the channels section, over a host in memory. A test can
 // answer an action itself, or let the host do it.
 async function open(target, answer, slow = false) {
-    const ui = createRuntime();
+    const focused = [], reloads = [];
+    const ui = createRuntime({ globals: { document: { hidden: false, activeElement: null, getElementById: id => ({ focus: () => focused.push(id) }) } } });
     const actions = [], closed = [];
     const host = [
         stored("general", "text"), stored("rules", "announcement"), stored("Games", "category"), stored("Work", "category"),
-        stored("chess", "text", "Games", { topic: "Moves" }), stored("help", "forum", "Games", { slowmode: 7 }), stored("lobby", "voice", "Work")
+        stored("chess", "text", "Games", { topic: "Moves" }), stored("help", "forum", "Games", { slowmode: 7 }), stored("lobby", "voice", "Work"), ...target?.id === "Empty" ? [stored("Empty", "category")] : []
     ];
     const directory = (can = { manageChannels: true }) => ({
         name: "Retro", can, categories: host.filter(({ type }) => type === "category").map(({ id, name }) => ({ id, name })),
@@ -64,14 +65,14 @@ async function open(target, answer, slow = false) {
             return own ?? perform(actions.at(-1));
         }
     };
-    const source = createSettingsSource(session, directory(), () => { if (!slow) source.update(directory()); });
+    const source = createSettingsSource(session, directory(), () => { reloads.push(true); if (!slow) source.update(directory()); });
     openSettings(source, "channels", target);
     ui.render(() => modal.render({ onClose: () => closed.push(true) }), {});
     await ui.settle();
     const act = async run => { run(); await ui.settle(); };
     const input = label => ui.find(label).props;
     return {
-        ui, actions, host, closed, act, session,
+        ui, actions, host, closed, focused, reloads, act, session,
         text: () => ui.text(),
         status: () => ui.text(ui.all(({ props }) => props.role === "status")[0]),
         press: label => act(() => (ui.find(label) ?? ui.button(label)).props.onClick()),
@@ -111,9 +112,20 @@ test("the list shows channels under their categories and moves them one step", a
 
 test("a channel can go to another category, to its end, or to none", async () => {
     const page = await open();
+    // Choosing is not moving: the arrow keys pass every category on their way.
     await page.choose("Category of chess", "Work");
+    assert.deepEqual(page.actions, []);
+    assert.equal(page.value("Category of chess"), "Work");
+    assert.equal(page.ui.find("Category of chess").props.disabled, false);
+    await page.choose("Category of chess", "Games");
+    assert.equal(page.ui.find("Move chess to Games"), undefined);
+    await page.choose("Category of chess", "Work");
+    await page.press("Move chess to Work");
     assert.deepEqual(page.actions[0].to, { parent: "Work", after: "lobby" });
+    assert.equal(page.status(), "Moved chess.");
+    assert.equal(page.ui.find("Move chess to Work"), undefined);
     await page.choose("Category of chess", "");
+    await page.press("Move chess to no category");
     assert.deepEqual([page.actions[1].from, page.actions[1].to], [{ parent: "Work", after: "lobby" }, { parent: null, after: "rules" }]);
     assert.deepEqual(page.order(), ["general", "rules", "chess", "Games", "help", "Work", "lobby"]);
 });
@@ -187,17 +199,113 @@ test("creating asks for what each type needs, and returns to the list", async ()
     assert.deepEqual(page.actions[2].channel, { name: "Later", type: "category", parent: null });
 });
 
-test("a create with a lost answer is repeated as the same request", async () => {
-    const page = await open({ action: "create" }, (count, perform) => {
-        const done = count === 1 ? perform() : { state: "saved", channel: "new" };
-        return count === 1 ? { state: "indeterminate" } : done;
+for (const arrived of [true, false]) {
+    test("a create with a lost answer that " + (arrived ? "arrived" : "never arrived") + " never makes two channels", async () => {
+        const start = async () => {
+            const page = await open({ action: "create" }, (count, perform) => {
+                if (count > 1) return arrived ? { state: "saved", channel: "new" } : undefined;
+                if (arrived) perform();
+                return { state: "indeterminate" };
+            });
+            await page.type("Name", "Go");
+            await page.submit();
+            assert.match(page.status(), /Couldn’t confirm whether this was done/);
+            return page;
+        };
+        const page = await start();
+        // Another name would be another channel, so this one is settled first.
+        assert.equal(page.ui.find("Name").props.readOnly, true);
+        await page.escape();
+        assert.deepEqual(page.closed, []);
+        await page.submit();
+        assert.deepEqual(page.actions[0], page.actions[1]);
+        assert.equal(page.host.filter(({ name }) => name === "Go").length, 1);
+        assert.equal(page.status(), "Created Go.");
+
+        const reset = await start();
+        await reset.press("Reset");
+        assert.match(reset.status(), /Go may have been created\. This is what the community has now/);
+        assert.equal(reset.actions.length, 1);
+        assert.equal(reset.order().includes("Go"), arrived);
     });
+}
+
+test("nothing typed on the create page is lost, also while a channel is created", async () => {
+    const guidelines = await open({ action: "create" });
+    await guidelines.choose("Announcement", "forum");
+    await guidelines.escape();
+    assert.equal(guidelines.closed.length, 1);
+    await guidelines.type("Post guidelines", "One idea each.");
+    await guidelines.escape();
+    assert.equal(guidelines.closed.length, 1);
+    await guidelines.press("Reset");
+    await guidelines.escape();
+    assert.equal(guidelines.closed.length, 2);
+
+    const waiting = Promise.withResolvers();
+    const page = await open({ action: "create" }, (count, perform) => count === 1 ? waiting.promise.then(perform) : undefined);
+    await page.type("Name", "one");
+    await page.submit();
+    await page.type("Name", "one two");
+    await page.act(waiting.resolve);
+    assert.match(page.status(), /Created one\. What you typed since is still here/);
+    assert.equal(page.value("Name"), "one two");
+    await page.submit();
+    assert.equal(page.actions[1].channel.name, "one two");
+    assert.notEqual(page.actions[1].requestId, page.actions[0].requestId);
+});
+
+test("a community that is full says so", async () => {
+    const page = await open({ action: "create" }, () => ({ state: "full" }));
     await page.type("Name", "Go");
     await page.submit();
-    assert.match(page.status(), /Couldn’t confirm whether this was done/);
+    assert.match(page.status(), /The community is full\. It holds 200 channels/);
+    assert.equal(page.value("Name"), "Go");
+});
+
+test("the keyboard continues on the page that opens, and in the list where it was", async () => {
+    const page = await open();
+    assert.deepEqual(page.focused, []);
+    await page.press("Edit chess, Text");
+    await page.press("Back to all channels");
+    assert.deepEqual(page.focused, ["ic-channel-back", "ic-channel-edit-chess"]);
+});
+
+test("an editor says when its channel is gone, and in which category it is now", async () => {
+    const page = await open({ action: "edit", id: "chess" });
+    assert.match(page.text(), /In the category Games/);
+    page.host.find(({ id }) => id === "chess").parent = "Work";
+    await page.refresh();
+    assert.match(page.text(), /In the category Work/);
+    assert.doesNotMatch(page.text(), /was deleted, or you can no longer see it/);
+    page.host.splice(page.host.findIndex(({ id }) => id === "chess"), 1);
+    await page.refresh();
+    assert.match(page.text(), /was deleted, or you can no longer see it/);
+});
+
+test("only who may announce can open an announcement channel to everyone", async () => {
+    const page = await open({ action: "edit", id: "rules" }, () => ({ state: "denied" }));
+    await page.act(() => page.ui.find("Announcement channel").props.onChange(false));
     await page.submit();
-    assert.equal(page.actions[0].requestId, page.actions[1].requestId);
-    assert.equal(page.host.filter(({ name }) => name === "Go").length, 1);
+    assert.match(page.status(), /only be opened to everyone by who may manage messages/);
+    // The rest can still be changed.
+    assert.equal(page.ui.find("Name").props.readOnly, false);
+});
+
+test("an answer that comes after the window has closed changes nothing", async () => {
+    for (const [target, start] of [
+        [{ action: "edit", id: "chess" }, page => page.type("Name", "Go").then(page.submit)],
+        [{ action: "create" }, page => page.type("Name", "Go").then(page.submit)],
+        [{ action: "delete", id: "chess" }, page => page.press("Delete channel")],
+        [undefined, page => page.press("Move help up")]
+    ]) {
+        const waiting = Promise.withResolvers();
+        const page = await open(target, () => waiting.promise);
+        await start(page);
+        page.ui.render(() => null, {});
+        await page.act(() => waiting.resolve({ state: "saved", channel: "chess" }));
+        assert.deepEqual(page.reloads, [], target?.action);
+    }
 });
 
 test("a category that someone deletes meanwhile is not used", async () => {
@@ -260,9 +368,19 @@ test("the same value changed by both is reported, with my edits kept", async () 
     assert.match(page.status(), /Someone else changed the same setting first\. Your changes were not saved and are still here/);
     assert.deepEqual([page.value("Name"), page.value("Topic")], ["Mine", "New topic"]);
     assert.match(page.text(), /Someone else changed this to: Theirs/);
+    assert.equal(page.text().match(/Someone else changed this to/g).length, 1);
     await page.submit();
     assert.deepEqual(page.actions[1].changes, { name: { from: "Theirs", to: "Mine" } });
     assert.equal(page.status(), "Saved.");
+});
+
+test("the other person's topic is shown beside mine", async () => {
+    const page = await open({ action: "edit", id: "chess" });
+    await page.type("Topic", "Mine");
+    page.host.find(({ id }) => id === "chess").topic = "Theirs";
+    await page.submit();
+    assert.match(page.text(), /Someone else changed this to: Theirs/);
+    assert.equal(page.value("Topic"), "Mine");
 });
 
 test("text typed while a save runs is kept", async () => {
@@ -390,7 +508,7 @@ test("deleting says what is lost, asks, and names the channel that was seen", as
     for (const [id, loss] of [
         ["chess", /Nobody will be able to read its messages and files again/], ["help", /read its posts and replies again/],
         ["lobby", /Everyone in it is disconnected/], ["Games", /2 channels in it will stay, without a category, and with the same permissions/],
-        ["Work", /The channel in it will stay/]
+        ["Work", /The channel in it will stay.*So will any that you can’t see/], ["Empty", /You see no channel in it\. If there are any, they stay/]
     ]) {
         const page = await open({ action: "delete", id });
         assert.match(page.text(), loss);
@@ -410,7 +528,10 @@ test("deleting says what is lost, asks, and names the channel that was seen", as
 test("a channel that was renamed or deleted meanwhile is not deleted unseen", async () => {
     const page = await open({ action: "delete", id: "chess" }, () => ({ state: "conflict" }));
     page.host.find(({ id }) => id === "chess").name = "Finals";
+    // The directory knows the new name already. The person has not confirmed it.
+    await page.refresh();
     await page.press("Delete channel");
+    assert.equal(page.actions[0].name, "chess");
     assert.match(page.status(), /Someone else renamed this first, so nothing was deleted/);
     assert.match(page.text(), /Delete channel Finals\?/);
     const gone = await open({ action: "delete", id: "nowhere" });

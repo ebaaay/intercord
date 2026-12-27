@@ -46,10 +46,11 @@ function fixture(preferences = {}) {
     const admin = load("ChannelAdminMenu.tsx");
     const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts"), "./ChannelAdminMenu": admin });
     menuModule.bindChannelMenu(groups => groups["mark-as-read-or-favorite"]);
-    const list = load("GuildChannels.tsx", { "./ChannelMenu": menuModule, "./ChannelAdminMenu": admin, "./viewIds": load("viewIds.ts") });
+    const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./ChannelAdminMenu": admin, "./viewIds": load("viewIds.ts") });
     list.bindList(function () { return row => this.renderRow({ section: 0, row }); });
+    const ids = { category: stub };
     async function open(read, channels, index) {
-        const row = list.GuildChannels({ channels, read, selected: "general" })(index);
+        const row = list.GuildChannels({ channels, read, selected: "general", ids }).children[0](index);
         row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
         const [child] = (await menu).children;
         return { row, item: child.type(child) };
@@ -59,7 +60,7 @@ function fixture(preferences = {}) {
         menuModule.bindChannelMenu(groups => groups["developer-actions"]);
         const targets = [], manage = target => targets.push({ ...target });
         list.bindList(function () { return this; });
-        const view = list.GuildChannels({ ids: { guild: "1", category: key => key }, read: { hideMuted: false, muted: new Set(), pinned: new Set(), unread: new Set() }, selected: "", manage, ...props });
+        const view = list.GuildChannels({ ids: { guild: "1", category: key => key }, read: { hideMuted: false, muted: new Set(), pinned: new Set(), unread: new Set() }, selected: "", manage, ...props }).children[0];
         const event = { preventDefault: stub, stopPropagation: stub };
         async function items(open) {
             menu = undefined;
@@ -110,7 +111,7 @@ function fixture(preferences = {}) {
         visit(await menu);
         return found;
     }
-    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, channels: list.GuildChannels };
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, managed, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
 
 test("the server menu offers the community's settings only to who may change them", async () => {

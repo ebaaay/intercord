@@ -4,6 +4,7 @@ import https from "node:https";
 import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
 const hooks = registerHooks({
@@ -18,19 +19,21 @@ const directory = "/v1/communities/retro/directory";
 
 // `answer` gets the request's headers and returns the answer's headers and bytes.
 function host(t, answer) {
-    const sent = [];
+    const sent = [], responses = [];
     t.mock.method(https, "request", (options, onResponse) => {
         sent.push(options);
         const request = new EventEmitter();
         request.end = () => {
             const { headers = {}, chunks } = answer(options);
-            onResponse(Object.assign(Readable.from(chunks), { statusCode: 200, headers }));
+            const response = Object.assign(Readable.from(chunks), { statusCode: 200, headers });
+            responses.push(response);
+            onResponse(response);
         };
         return request;
     });
     const read = (path = directory, limit = 5 * 1024 * 1024, method = "GET") =>
         route.request("https://host.example", { path, method, limit, credential: "secret", signal: new AbortController().signal });
-    return { sent, read };
+    return { sent, responses, read };
 }
 
 test("only the directory is asked for in packed form, and a plain answer still works", async t => {
@@ -51,18 +54,15 @@ test("a packed directory is unpacked, in any pieces", async t => {
 
 test("the size limit counts unpacked bytes and stops the unpacking", async t => {
     const headers = { "content-encoding": "gzip" };
-    // 64 MiB of spaces pack into 64 KiB.
-    const bomb = gzipSync(Buffer.alloc(64 * 1024 * 1024, " "));
-    let left = 0;
-    const { read } = host(t, () => ({ headers, chunks: (function* () {
-        for (let n = 0; n < bomb.length; n += 1024) {
-            left = bomb.length - n;
-            yield bomb.subarray(n, n + 1024);
-        }
+    // Each part is 16 MiB of spaces in 16 KiB, and more keep coming.
+    const part = gzipSync(Buffer.alloc(16 * 1024 * 1024, " "));
+    const { read, responses } = host(t, () => ({ headers, chunks: (function* () {
+        for (let n = 0; n < 1000; n++) yield part;
     })() }));
     await assert.rejects(read(directory, 512 * 1024), /exceeds 512 KiB/);
-    await new Promise(resolve => setImmediate(resolve));
-    assert.ok(left > bomb.length / 2, "the rest is not read");
+    await setImmediate();
+    assert.equal(responses[0].destroyed, true, "nothing more is read");
+    assert.equal(responses[0].readableEnded, false);
 });
 
 test("a damaged, cut off or unexpected packed answer fails", async t => {

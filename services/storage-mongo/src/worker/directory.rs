@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::HashMap,
-    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -107,18 +107,21 @@ struct Roster {
 /// from another worker. `MAX_AGE` names the changes that can show up late.
 #[derive(Clone, Default)]
 pub(super) struct Cache {
-    roster: Option<Rc<Roster>>,
+    roster: Option<Arc<Roster>>,
     /// Without and with generations.
-    buckets: [Option<Rc<Buckets>>; 2],
+    buckets: [Option<Arc<Buckets>>; 2],
     /// Every accepted message moves this counter.
     messages: i64,
     latest: HashMap<String, i64>,
+    /// Sign-ins so far. A read that began before one is not kept.
+    sign_ins: u64,
 }
 
 impl Cache {
     /// Sign-in can add a Discord ID to an older member row. No counter moves
     /// then, so this clears the cache of the worker that handled the sign-in.
     pub(super) fn bound(&mut self, grant: &Grant) {
+        self.sign_ins += 1;
         let (member, discord_id) = (&grant.member, grant.discord_id.as_deref());
         let stale = self.roster.as_ref().is_some_and(|roster| {
             roster
@@ -127,7 +130,18 @@ impl Cache {
                 .any(|person| person.id == *member && person.discord_id.as_deref() != discord_id)
         });
         if stale && discord_id.is_some() {
-            *self = Self::default();
+            *self = Self {
+                sign_ins: self.sign_ins,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Commands can overlap once one has passed its deadline. A read that began
+    /// before a sign-in may miss the Discord ID that the sign-in stored.
+    pub(super) fn keep(&mut self, read: Self) {
+        if read.sign_ins == self.sign_ins {
+            *self = read;
         }
     }
 }
@@ -207,7 +221,7 @@ impl Store<'_> {
         session: &mut ClientSession,
         cache: &mut Cache,
         departures: i64,
-    ) -> MongoResult<Rc<Roster>> {
+    ) -> MongoResult<Arc<Roster>> {
         let policy = self
             .read(session, "policies", rows::key(self.scope))?
             .ok_or_else(corrupt)?;
@@ -221,7 +235,7 @@ impl Store<'_> {
             }
         }
         let read = Instant::now();
-        let roster = Rc::new(Roster {
+        let roster = Arc::new(Roster {
             joins,
             departures,
             read,
@@ -368,7 +382,7 @@ impl MemberCommand for Directory {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
-        let mut cache = ctx.directory_cache.clone();
+        let mut cache = ctx.directory_cache.lock().unwrap().clone();
         let nothing = NOTHING.repeat(SECTIONS);
         let known = input.known.as_deref().unwrap_or(&nothing);
         let reply = directory_response(ctx, known, &mut cache)?;
@@ -429,7 +443,7 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let buckets = match slot {
         Some(buckets) if buckets.revision == config.revision => buckets.clone(),
         _ => {
-            let fresh = Rc::new(store.buckets(&roster, &config, generations)?);
+            let fresh = Arc::new(store.buckets(&roster, &config, generations)?);
             *slot = Some(fresh.clone());
             fresh
         }
@@ -504,6 +518,7 @@ fn directory_channel(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{now, session::Deadline};
     use super::*;
 
     #[test]
@@ -526,6 +541,47 @@ mod tests {
         ] {
             assert!(read(bad).is_err());
         }
+    }
+
+    /// Another command can still be running when somebody signs in.
+    #[test]
+    fn a_read_from_before_a_sign_in_is_not_kept() {
+        let grant = Grant {
+            member: "a".into(),
+            discord_id: Some("1".into()),
+            revision: 1,
+            deadline: Deadline::new(now() + 60_000, 60_000).ok().unwrap(),
+        };
+        let read = |cache: &Cache, discord_id: Option<&str>| {
+            let mut read = cache.clone();
+            read.roster = Some(Arc::new(Roster {
+                joins: 1,
+                departures: 0,
+                read: Instant::now(),
+                people: vec![Person {
+                    id: "a".into(),
+                    discord_id: discord_id.map(Into::into),
+                    generation: 1,
+                }],
+            }));
+            read
+        };
+        let mut cache = Cache::default();
+        let early = read(&cache, None);
+        cache.bound(&grant);
+        cache.keep(early);
+        assert!(cache.roster.is_none());
+
+        cache.keep(read(&cache, Some("1")));
+        assert!(cache.roster.is_some());
+        cache.bound(&grant);
+        assert!(cache.roster.is_some(), "this sign-in changed nothing");
+
+        cache.keep(read(&cache, None));
+        cache.bound(&grant);
+        assert!(cache.roster.is_none());
+        cache.keep(read(&cache, Some("1")));
+        assert!(cache.roster.is_some());
     }
 
     #[test]
