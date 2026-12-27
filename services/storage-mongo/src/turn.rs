@@ -40,6 +40,8 @@ pub(crate) struct Turn {
     /// before that never competes for it.
     reached: AtomicBool,
     lost: AtomicU32,
+    /// This attempt ends with a refusal.
+    refused: AtomicBool,
 }
 
 impl Turn {
@@ -54,6 +56,17 @@ impl Turn {
             self.lost.fetch_add(1, SeqCst);
         }
         conflict
+    }
+
+    pub(crate) fn refuse(&self) {
+        self.refused.store(true, SeqCst);
+    }
+
+    /// Whether this attempt can end without a commit. It holds the row, so no
+    /// other change was open when it decided to refuse, and it wrote nothing
+    /// but the early count.
+    pub(crate) fn needs_no_commit(&self) -> bool {
+        self.early.load(SeqCst) && self.refused.load(SeqCst)
     }
 }
 
@@ -79,9 +92,15 @@ impl Store<'_> {
         )
     }
 
+    /// The command refuses, in this attempt.
+    pub(crate) fn refuse(&self) {
+        self.turn.refuse();
+    }
+
     /// The first step of every attempt.
     pub(crate) fn begin_turn(&self, session: &mut ClientSession) -> MongoResult<()> {
         self.turn.early.store(false, SeqCst);
+        self.turn.refused.store(false, SeqCst);
         if self.turn.lost.load(SeqCst) >= PATIENCE {
             self.take_turn(session)?;
         }
@@ -98,10 +117,11 @@ impl Store<'_> {
         Ok(())
     }
 
-    /// The last step of every attempt: restore the number if the command wrote
-    /// nothing after all.
+    /// The last step of every attempt: restore the number if the command did not
+    /// count after all, such as the repeat of an earlier request. Ending a
+    /// refused one takes the early write back by itself.
     pub(crate) fn end_turn(&self, session: &mut ClientSession) -> MongoResult<()> {
-        if self.turn.early.swap(false, SeqCst) {
+        if !self.turn.needs_no_commit() && self.turn.early.swap(false, SeqCst) {
             let row = doc! { "_id": rows::key(self.scope) };
             self.write_counter(session, row, doc! { "next": -1_i64 })?;
         }

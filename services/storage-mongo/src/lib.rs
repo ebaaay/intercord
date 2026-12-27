@@ -173,6 +173,12 @@ fn run_transaction<T>(
             .write_concern(WriteConcern::majority())
             .run()?;
         let error = match operation(session) {
+            Ok(value) if turn.needs_no_commit() => {
+                // The answer is decided. MongoDB also ends the transaction by
+                // itself if this does not reach it.
+                let _ = session.abort_transaction().run();
+                return Ok(value);
+            }
             Ok(value) if deadline.begin_commit() => loop {
                 match session.commit_transaction().run() {
                     Ok(()) => return Ok(value),

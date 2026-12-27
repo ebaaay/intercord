@@ -229,3 +229,74 @@ fn a_refused_change_leaves_the_numbers_alone() {
     assert_eq!(first.send(say(&posters()[1]))["ok"], true);
     assert_eq!(numbers(&fixture), (2, 1));
 }
+
+/// Somebody without the right, somebody who repeats a request, and somebody who
+/// is always refused. None of them may slow down those who post.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_thousand_requests_that_change_nothing_cost_the_posts_nothing() {
+    let (fixture, mut first, mut second) = two_workers();
+    let timeout = apply_timeout("owner-2", TARGET, 1, 60, "t");
+    assert_eq!(second.send(timeout.clone())["retry"], false);
+    let member = posters().remove(0);
+    let mut again = proof(&member, "member-2", None);
+    again["proof"] = json!(hash("a second proof"));
+    assert_eq!(second.send(again)["active"], true);
+    let requests = [
+        (timeout, None),
+        (
+            apply_timeout("owner-2", TARGET, 1, 61, "t"),
+            Some("conflict"),
+        ),
+        (
+            apply_timeout("owner-2", TARGET, 9, 60, "u"),
+            Some("conflict"),
+        ),
+        (kick("owner-2", TARGET, 9, "k"), Some("conflict")),
+        (
+            role_replace("owner-2", 5, json!([]), json!([])),
+            Some("conflict"),
+        ),
+        (kick("member-2", TARGET, 1, "k"), Some("denied")),
+        (
+            apply_timeout("member-2", TARGET, 1, 60, "v"),
+            Some("denied"),
+        ),
+        (
+            json!({"op":"leave","session":hash("owner-2")}),
+            Some("denied"),
+        ),
+    ];
+    let before = conflicts(&fixture);
+    let done = AtomicBool::new(false);
+    let posts = thread::scope(|scope| {
+        let done = &done;
+        let posts = scope.spawn(move || {
+            let mut stored = 0;
+            for member in posters().iter().cycle() {
+                stored += i64::from(first.send(say(member))["ok"] == true);
+                if done.load(Relaxed) {
+                    return stored;
+                }
+            }
+            unreachable!()
+        });
+        for (request, expected) in requests.iter().cycle().take(1_000) {
+            let reply = second.send(request.clone());
+            assert_eq!(reply["error"].as_str(), *expected, "{request} {reply}");
+        }
+        done.store(true, Relaxed);
+        posts.join().unwrap()
+    });
+    assert!(posts > 40, "{posts}");
+    assert_eq!(conflicts(&fixture), before, "somebody had to wait");
+    assert_eq!(numbers(&fixture), (posts, 1));
+}
+
+/// Write conflicts since the server started.
+fn conflicts(fixture: &Fixture) -> i64 {
+    let status = fixture.server_status();
+    let metrics = status.get_document("metrics").unwrap();
+    let operation = metrics.get_document("operation").unwrap();
+    operation.get_i64("writeConflicts").unwrap()
+}

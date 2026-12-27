@@ -307,6 +307,9 @@ impl Worker<'_> {
                 Err(refusal) => Ok(Err(refusal)),
             });
             let after = ctx.after;
+            if matches!(result, Ok(Err(_))) {
+                store.refuse();
+            }
             let reply = result.inspect_err(|error| {
                 refused.set(
                     matches!(
