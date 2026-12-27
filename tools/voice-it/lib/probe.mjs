@@ -7,10 +7,25 @@ export function installProbe() {
     const peers = [];
     const context = new AudioContext();
     const state = window.voiceProbe = { policy: null, microphone: null, peers };
+    // Every microphone track and every audio element the page ever used.
+    const captured = [];
+    const elements = [];
+    const play = Audio.prototype.play;
+    Audio.prototype.play = function (...args) {
+        if (!elements.includes(this)) elements.push(this);
+        return play.apply(this, args);
+    };
+    state.live = () => captured.filter(track => track.readyState === "live").length;
+    state.captures = () => captured.length;
+    state.audible = () => elements.filter(element => !element.paused && !element.muted && element.srcObject).length;
 
     const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
     navigator.mediaDevices.getUserMedia = async constraints => {
-        if (!state.microphone) return capture(constraints);
+        if (!state.microphone) {
+            const stream = await capture(constraints);
+            captured.push(...stream.getAudioTracks());
+            return stream;
+        }
         const output = context.createMediaStreamDestination();
         // The proofs change these while the call runs.
         state.tones = state.microphone.map(({ hz, gain }) => {
@@ -22,6 +37,7 @@ export function installProbe() {
             tone.start();
             return { hz: tone.frequency, gain: volume.gain };
         });
+        captured.push(...output.stream.getAudioTracks());
         return output.stream;
     };
 

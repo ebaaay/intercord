@@ -1,11 +1,13 @@
 // TEST ONLY. Stands in for the gateway's voice socket (15E). It speaks the real format in both directions through
-// the real decoder, but checks no member, lease or grant, and enforces no expiry or rate limit.
+// the real decoder and holds a seat whose connection dropped, but checks no member, lease or grant, and enforces no
+// expiry or rate limit.
 import { createHmac, randomBytes } from "node:crypto";
 import { parseVoiceSignalJson } from "../../../packages/protocol/voice.ts";
 
 export const stub = true;
 
 const LEASE_MS = 60_000;
+const HOLD_MS = 10_000;
 const id = bytes => randomBytes(bytes).toString("base64url");
 
 export default function createSignaling({ turnSecret, turnUrls }, sfu) {
@@ -24,6 +26,8 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
         #received = 0;
         #work = Promise.resolve();
         #joined = false;
+        #answered = false;
+        #hold;
         open = true;
         seat = id(16);
         // The slot of each other member at this seat.
@@ -37,6 +41,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
 
         emit(type, fields) {
             if (!this.open) return;
+            if (this.#hold) return;
             const text = JSON.stringify({ version: 1, seq: this.#sent += 1, type, ...fields });
             parseVoiceSignalJson(text, "gateway", this.#sent);
             this.send(text);
@@ -57,10 +62,31 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             for (const call of calls.values()) call.emit("participants", { set: [this.entryFor(call)], left: [] });
         }
 
+        // The connection dropped. The seat stays at the SFU for a while, and the others are told nothing.
+        lost() {
+            if (!this.open || this.#hold) return;
+            if (!this.#answered) return void this.end();
+            this.#hold = setTimeout(() => void this.end(), HOLD_MS);
+            this.#hold.unref();
+            this.closed();
+        }
+
+        // Another connection of the same member takes over the seat with everything that belongs to it.
+        #handOver(next) {
+            clearTimeout(this.#hold);
+            const dropped = Boolean(this.#hold);
+            this.open = false;
+            Object.assign(next, { seat: this.seat, slots: this.slots });
+            next.#answered = true;
+            calls.set(this.user, next);
+            if (!dropped) this.closed();
+        }
+
         // Without a reason the connection just drops, as when the gateway dies.
         async end(reason) {
             if (!this.open) return;
             if (reason) this.emit("closed", { reason });
+            clearTimeout(this.#hold);
             this.open = false;
             if (calls.get(this.user) === this) {
                 calls.delete(this.user);
@@ -79,21 +105,36 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             }).catch(() => this.end("protocol"));
         }
 
-        async on_join({ muted, deafened }) {
+        async on_join({ muted, deafened, resume }) {
             this.#joined = true;
+            const earlier = calls.get(this.user);
+            if (resume && earlier?.open && earlier.#answered) {
+                const changed = earlier.muted !== muted || earlier.deafened !== deafened;
+                earlier.#handOver(this);
+                Object.assign(this, { muted, deafened });
+                this.ready(true);
+                this.emit("participants", { set: [...calls.values()].map(call => call.entryFor(this)), left: [] });
+                this.emit("speaking", { members: [] });
+                if (changed) this.announce();
+                return;
+            }
             // Every call of one user is the same member session here, so "takeover" never matters.
             await calls.get(this.user)?.end("replaced");
             calls.set(this.user, this);
             Object.assign(this, { muted, deafened });
-            // This stub holds no seat after a lost connection, so every join gets a new one.
             this.ready(false);
         }
 
         async on_offer({ sdp }) {
-            const { sdp: answer, hears, heard_by: heardBy } = await sfu.control.admit(this.seat, sdp);
+            const asked = this.#answered ? sfu.control.restart(this.seat, sdp) : sfu.control.admit(this.seat, sdp);
+            const reply = await asked.catch(() => null);
+            if (!reply) return this.end("unavailable");
+            if (this.#answered) return this.emit("answer", { sdp: reply.sdp });
+            const { sdp: answer, hears, heard_by: heardBy } = reply;
             const bySeat = new Map([...calls.values()].map(call => [call.seat, call]));
             for (const { seat, slot } of hears) this.slots.set(bySeat.get(seat)?.member, slot);
             for (const { seat, slot } of heardBy) bySeat.get(seat)?.slots.set(this.member, slot);
+            this.#answered = true;
             this.emit("answer", { sdp: answer });
             this.emit("participants", { set: [...calls.values()].map(call => call.entryFor(this)), left: [] });
             for (const call of calls.values()) if (call !== this) call.emit("participants", { set: [this.entryFor(call)], left: [] });
@@ -127,7 +168,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
                 return { receive() {}, close() {} };
             }
             const call = new Call({ user, send, closed });
-            return { receive: text => call.receive(text), close: () => void call.end() };
+            return { receive: text => call.receive(text), close: () => call.lost() };
         },
         // Resolves when the SFU has acknowledged that the seat is gone.
         async remove(user) {

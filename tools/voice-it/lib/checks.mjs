@@ -12,7 +12,17 @@ export const IMPLEMENTED = [
     "removal_stops_media_at_the_sfu_and_only_for_that_seat",
     "media_returns_after_an_sfu_restart",
     "media_returns_after_a_coturn_restart",
-    "media_returns_after_a_gateway_restart"
+    "media_returns_after_a_gateway_restart",
+    "a_dropped_socket_keeps_the_call",
+    "deafen_stops_playback_and_sending",
+    "undeafen_keeps_an_earlier_mute",
+    "joining_muted_sends_nothing",
+    "packet_loss_and_jitter_leave_the_call_audible",
+    "client_reconnects_by_itself_after_an_sfu_restart",
+    "client_reconnects_by_itself_after_a_coturn_restart",
+    "client_reconnects_by_itself_after_a_gateway_restart",
+    "client_stays_out_after_leaving",
+    "every_end_stops_the_microphone"
 ];
 
 // What docs/voice-chat.md and the milestone 15 audit also require of a real call. Most of it needs the gateway,
@@ -20,9 +30,6 @@ export const IMPLEMENTED = [
 // To implement one, move its name up, add its function in run.mjs and add a fault that it catches.
 export const NOT_IMPLEMENTED = [
     // Controls and what other members see
-    "deafen_stops_playback_and_sending",
-    "undeafen_keeps_an_earlier_mute",
-    "joining_muted_sends_nothing",
     "push_to_talk_sends_only_while_held",
     "speaking_indicators_follow_the_audio",
     "a_freed_slot_never_plays_another_speaker",
@@ -55,17 +62,11 @@ export const NOT_IMPLEMENTED = [
     "a_renewed_session_keeps_the_call",
     "unrelated_community_changes_keep_the_call",
     "a_network_change_keeps_the_call",
-    "packet_loss_and_jitter_leave_the_call_audible",
     "a_long_call_stays_up",
     "a_call_works_over_turn_with_tls_on_tcp",
     "clock_skew_neither_breaks_nor_extends_a_call",
     // Recovery without help from the harness
-    "client_reconnects_by_itself_after_an_sfu_restart",
-    "client_reconnects_by_itself_after_a_coturn_restart",
-    "client_reconnects_by_itself_after_a_gateway_restart",
-    "a_reconnect_uses_a_new_grant",
-    "client_stays_out_after_leaving",
-    "every_end_stops_the_microphone"
+    "a_reconnect_uses_a_new_grant"
 ];
 
 // The replaceable parts. A run names each one exactly once.
