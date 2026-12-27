@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.Application do
           [
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
+            {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
             LiveFeed,
             Endpoint

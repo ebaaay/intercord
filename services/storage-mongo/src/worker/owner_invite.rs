@@ -24,8 +24,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-/// The admission planner refuses an invite with more than 24 hours left. Stay
-/// below that, so that a clock set back a little does not refuse a new one.
+/// A little less than the 24 hours that the operator is told. The admission
+/// planner would accept a longer one.
 const LIFETIME_MS: i64 = 86_400_000 - 300_000;
 
 /// The code itself exists only here and on the operator's screen.

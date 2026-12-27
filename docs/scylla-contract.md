@@ -77,7 +77,10 @@ these places:
 - Change the message before its row in the log becomes visible. Otherwise a
   client reads the old text, moves past the number and misses the change. A
   reader must also stop at the first missing number, because a higher one can
-  become visible earlier.
+  become visible earlier. A writer that dies after it took a number leaves a gap
+  at which every reader would wait for ever. So the repair worker must fill such a
+  number, with the change if its message was changed and with an empty entry
+  otherwise, once the writer can no longer act.
 - `msg-7` does not say in which day's partition the message is. Edits, deletions
   and replies need a lookup from the number to the partition, or IDs that
   contain the time.
