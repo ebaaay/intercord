@@ -21,6 +21,7 @@ const page = (...numbers) => ({
     threads: numbers.map(number => ({ thread: thread(number), starter: message(number * 10) })), nextCursor: null
 });
 const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
+const threadPage = (replies, nextCursor) => ({ thread: thread(1), starter: message(10), messages: replies.map(number => message(number, "Message " + number)), nextCursor });
 const event = { preventDefault() {} };
 
 function setup(globals) {
@@ -251,6 +252,92 @@ test("quiet reads wait as long as the host says", async t => {
     await check(() => lists);
     await forum.press(forum.threads()[0]);
     await check(() => threadReads);
+});
+
+// The longest wait that a host may name.
+const hours = { rateLimited: { retryAfterMs: 21_600_000, slowmode: false } };
+
+test("a refused page of older threads or replies also makes quiet reads wait", async () => {
+    let limited = false, reads = 0;
+    const answer = value => { reads++; return limited ? hours : value; };
+    const forum = await openForum({
+        forumList: async (...args) => answer(args[5].cursor ? page(2) : { ...page(1), nextCursor: "vfc1.aa" }),
+        forumThread: async (...args) => answer(threadPage(args[6] ? [11, 12] : [13, 14], args[6] ? null : "older"))
+    });
+    const { ui, refresh } = forum;
+    const quiet = async () => { const before = reads; refresh.current(true); await ui.settle(); return reads - before; };
+    async function check(label) {
+        assert.equal(await quiet(), 1);
+        limited = true;
+        await forum.press(ui.button(label));
+        limited = false;
+        assert.equal(await quiet(), 0);
+    }
+    await check("Load more threads");
+    // The button is still there, and what it brings ends the wait.
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(await quiet(), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check("Load older replies");
+    await forum.press(ui.all(({ type }) => type === "button").find(button => /older replies|Retry/i.test(ui.text(button))));
+    assert.match(ui.text(), /Message 11/);
+    assert.equal(await quiet(), 1);
+});
+
+test("an answer ends the wait, so an open forum does not stay without quiet reads", async () => {
+    let answer, reads = 0;
+    const read = usual => async (...args) => { reads++; return answer ? answer() : usual(...args); };
+    const forum = await openForum({ forumList: read(() => ({ ...page(1), nextCursor: "vfc1.aa" })), forumThread: read(() => detail(1)) });
+    const { ui, refresh } = forum;
+    const reload = async idle => { const before = reads; refresh.current(idle); await ui.settle(); return reads - before; };
+    // A notice reads the list behind an open thread as well.
+    async function check(perNotice) {
+        answer = () => hours;
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 0);
+        answer = undefined;
+        // The reader presses Retry, or something else happens.
+        assert.equal(await reload(false), perNotice);
+        assert.equal(await reload(true), 1);
+    }
+    await check(1);
+    // The same when it is more threads that arrive. The next failure is retried.
+    answer = () => hours;
+    await forum.press(ui.button("Load more threads"));
+    answer = () => page(2);
+    await forum.press(ui.button("Load more threads"));
+    assert.equal(forum.threads().length, 2);
+    answer = () => { throw new Error("offline"); };
+    assert.equal(await reload(false), 1);
+    answer = undefined;
+    assert.equal(await reload(true), 1);
+
+    await forum.press(forum.threads()[0]);
+    await check(2);
+});
+
+test("a quiet retry of a thread leaves the message and its button in place", async () => {
+    let answer = async () => detail(1);
+    const forum = await openForum({ forumList: async () => page(1), forumThread: () => answer() });
+    const { ui, refresh } = forum;
+    await forum.press(forum.threads()[0]);
+    answer = async () => { throw new Error("offline"); };
+    refresh.current(false);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    const pending = Promise.withResolvers();
+    answer = () => pending.promise;
+    refresh.current(true);
+    await ui.settle();
+    assert.match(ui.text(), /Can’t refresh this thread/);
+    assert.ok(ui.button("Retry"));
+    pending.resolve(detail(1));
+    await ui.settle();
+    assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
 });
 
 test("an open thread is read again when nothing else happens, and after a failure", async () => {

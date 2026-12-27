@@ -77,8 +77,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const canModerate = !!ForumApi && canSend === true && channel.canModerate === true && !!session;
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
+    // Until when the host wants no more reads. Any answer from it ends that.
+    const restUntil = useRef(0);
     useEffect(() => {
-        let latest = 0, stopped = false, failed = false, restUntil = 0;
+        let latest = 0, stopped = false, failed = false;
         async function load(restart = false, quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++latest;
@@ -89,6 +91,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 if (result === "expired") throw new Error("Unexpected forum thread response");
+                restUntil.current = 0;
                 setLoaded(old => ({
                     threadId: thread.id, detail: refreshThread(!restart && old?.threadId === thread.id ? old.detail : undefined, result)
                 }));
@@ -97,13 +100,13 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             } catch (err) {
                 if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
-                if (err instanceof RateLimitedResponse) restUntil = err.limited.until;
+                if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
                 failed = true;
                 setOfflineThreadId(thread.id);
             }
         }
         reload.current = idle => {
-            if (idle && performance.now() < restUntil) return;
+            if (idle && performance.now() < restUntil.current) return;
             if (!idle || failed || !document.hidden) void load(false, idle);
         };
         restart.current = () => load(true);
@@ -145,6 +148,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 return;
             }
             if (!isThreadPage(result)) throw new Error("Forum pages unavailable");
+            restUntil.current = 0;
             const row = firstReply.current;
             anchor.current = row ? { row, top: row.getBoundingClientRect().top, first: result.messages[0]?.id } : undefined;
             setLoaded(old => {
@@ -155,6 +159,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         } catch (err) {
             if (!current.open) return;
             if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
             session.check();
             setOlder({ cursor, state: "failed" });
         }

@@ -21,9 +21,11 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
     const reload = useRef<(idle?: boolean) => void>(() => {});
     const extended = useRef(false);
     const requestGeneration = useRef(0);
+    // Until when the host wants no more reads. Any answer from it ends that.
+    const restUntil = useRef(0);
 
     useEffect(() => {
-        let stopped = false, failed = false, restUntil = 0;
+        let stopped = false, failed = false;
         // Nobody asked for a quiet read, so nothing shows it before its answer.
         async function load(quiet = false) {
             if (!ForumApi || !session) return;
@@ -41,11 +43,12 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
                     { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility }));
                 if (stopped || generation !== requestGeneration.current) return;
                 if (result === "revoked") return revoked();
+                restUntil.current = 0;
                 setState({ key: queryKey, status: "ready", page: parseForumList(result) });
             } catch (error) {
                 if (stopped || generation !== requestGeneration.current) return;
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) return revoked();
-                if (error instanceof RateLimitedResponse) restUntil = error.limited.until;
+                if (error instanceof RateLimitedResponse) restUntil.current = error.limited.until;
                 failed = true;
                 keepPage("offline");
             }
@@ -53,7 +56,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
         // The host sends no notice about forum posts, so look again from time to
         // time. That starts at the first page, and must not drop loaded ones.
         reload.current = idle => {
-            if (idle && performance.now() < restUntil) return;
+            if (idle && performance.now() < restUntil.current) return;
             if (!idle || failed || !document.hidden && !extended.current && !loadingMoreRef.current) void load(idle);
         };
         void load();
@@ -86,6 +89,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             if (parsed.threads.some(({ thread }) => existing.has(thread.id))) {
                 throw new Error("Duplicate forum thread");
             }
+            restUntil.current = 0;
             extended.current = true;
             setState({ key: queryKey, status: "ready", page: {
                 threads: [...page.threads, ...parsed.threads], nextCursor: parsed.nextCursor
@@ -93,6 +97,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
         } catch (error) {
             if (generation !== requestGeneration.current) return;
             if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) return revoked();
+            if (error instanceof RateLimitedResponse) restUntil.current = error.limited.until;
             setState({ key: queryKey, status: "offline", page });
         } finally {
             if (generation === requestGeneration.current) {
