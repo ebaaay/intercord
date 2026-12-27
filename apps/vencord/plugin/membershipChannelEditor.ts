@@ -1,4 +1,4 @@
-import { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } from "./chat";
+import { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } from "./chat";
 import { type ForumConfig, type ForumTag, parseForumConfig } from "./forum";
 import { type FeatureSession, fields, noBody, requestTable, type RequestRule, validRequestId } from "./membershipFeature";
 import { textProblem } from "./protocol";
@@ -209,8 +209,8 @@ export function createChannelEditor({ base, status, stop, currentMember, send }:
             if (error instanceof NotFoundResponse) return { state: "missing" };
             if (error instanceof NonceConflict) return { state: "conflict" };
             if (error instanceof RateLimitedResponse) return { state: "limited", seconds: Math.ceil(error.limited.retryAfterMs / 1000) };
-            if (error instanceof TooLargeResponse) return { state: "full" };
-            if (error instanceof InvalidResponse) return { state: "invalid" };
+            if (error instanceof FullResponse) return { state: "full" };
+            if (error instanceof InvalidResponse || error instanceof TooLargeResponse) return { state: "invalid" };
             return { state: "indeterminate" };
         }
     }
