@@ -28,8 +28,11 @@ defmodule Intercord.Gateway.Member.Directory do
     end
   end
 
-  def dispatch(_, config, "GET", "/.well-known/communities"),
-    do: {:ok, Gateway.discovery(config.origin, "retro", %{"retro" => config.community})}
+  def dispatch(_, config, "GET", "/.well-known/communities") do
+    slug = Map.get(config, :slug, "retro")
+    communities = %{"retro" => config.community, slug => config.community}
+    {:ok, Gateway.discovery(config.origin, slug, communities)}
+  end
 
   def dispatch(_, config, "GET", {:community, ""}) do
     with {:ok, policy} <- policy_state(config),

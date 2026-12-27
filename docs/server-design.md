@@ -4,7 +4,7 @@ This is a proposed protocol for the Vencord plugin. The examples use reserved do
 
 ## Joining by name
 
-A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation.
+A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation. A single-community host may choose its slug at setup, while retaining `retro` as a compatibility alias for links made by older releases.
 
 Example discovery response
 
@@ -22,6 +22,10 @@ Example discovery response
 1. Fetch anonymously. Use a fixed path and HTTPS on port 443, a short timeout, a 16 KiB limit and no redirects. Reject malformed hosts, credentials, IP literals and unsupported versions. Normalize international names to ASCII and display the canonical domain. Restrict connections to public addresses, including after resolution changes. Enforce the address policy where the connection is actually made. A renderer-only URL check cannot guarantee this.
 2. Validate the origin as a bare HTTPS origin under the same network rules. Derive /v1 and wss://chat.host.example/v1/gateway from that origin. Fetch public community metadata at /v1/communities/{id} and verify the ID. Show the domain, operator origin and community name before consent. Discovery never grants membership.
 3. Key local data by account, canonical discovery domain and immutable community ID. Treat the slug as mutable. Bind login assertions to the approved origin and community ID. Never forward credentials on redirects. Use separate credentials for each host. Require fresh approval on origin changes. A changed ID means a different community. For stronger continuity across domain transfers, pin a community signing key on first join and require a signed rotation or explicit trust reset.
+
+Sidebar entries, bookmarks and invite links may retain an older slug. A host
+that changes its configured name continues to publish `retro` as an alias for
+the same community ID, so those addresses do not create a second identity.
 4. Cache discovery for up to five minutes. If lookup fails, keep the community in the sidebar as offline. Never silently switch to another directory entry.
 
 Only publish communities intended to be discoverable. For private groups, use an unlisted ID and an expiring invite secret in a link fragment. Redeem the secret through a POST body after consent. Keep it out of discovery, logs and referrers. Enforce use limits atomically. A leaked ID conveys no privileges.

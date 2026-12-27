@@ -24,12 +24,12 @@ Install and set up as root. `sign-in.pub` is the 32-byte public key of the sign-
 
 ```sh
 deploy/host/intercord-host.sh install /home/you/intercord-build /path/to/mongod
-deploy/host/intercord-host.sh setup https://community.example https://id.example sign-in.pub
+deploy/host/intercord-host.sh setup https://community.example https://id.example sign-in.pub community
 deploy/host/intercord-host.sh mongo --init --name "Retro Games" --join open
 systemctl enable --now intercord-db intercord-host
 ```
 
-`setup` makes every key and password itself, starts the database and chooses the ID of the community. It refuses to run twice. If it was interrupted, run it again.
+`setup` makes every key and password itself, starts the database and chooses the ID of the community. The optional final argument is the lowercase address slug, from 1 to 64 ASCII letters, numbers or hyphens. It defaults to `community`. The previous `retro` name remains valid for existing saved links. Re-running setup or installing an update does not change the stored slug.
 
 `mongo` runs [`intercord-mongo`](../../services/storage-mongo/README.md#create-a-community) with the settings of this host. `--init` shows the owner invite once. Whoever uses it first owns the community. `mongo --owner-invite` makes a new one, and `mongo --check` checks the database.
 

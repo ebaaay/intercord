@@ -45,6 +45,7 @@ defmodule Intercord.Gateway.MemberCase do
     config = %{
       origin: @origin,
       community: community,
+      slug: "retro",
       issuer: @issuer,
       public: public,
       key: :crypto.strong_rand_bytes(32)

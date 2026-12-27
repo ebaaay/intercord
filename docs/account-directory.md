@@ -40,7 +40,7 @@ An account record contains a stable account reference held by the directory and 
 }
 ```
 
-The directory never stores a community member identifier, bearer credential, invite, session, message or permission. Origin and community ID form the immutable bookmark key in the current contract. A changed origin or ID creates a new bookmark and requires fresh consent until signed community migration is implemented.
+The directory never stores a community member identifier, bearer credential, invite, session, message or permission. Origin and community ID form the immutable bookmark key in the current contract. The slug is only the address spelling and may change without changing this key. A changed origin or ID creates a new bookmark and requires fresh consent until signed community migration is implemented.
 
 ## Join, leave and recovery
 

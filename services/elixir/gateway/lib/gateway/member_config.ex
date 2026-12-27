@@ -3,11 +3,15 @@ defmodule Intercord.Gateway.MemberConfig do
 
   alias Intercord.Gateway.MembershipAdmission
 
-  @derive {Inspect, only: [:origin, :community, :issuer]}
-  defstruct [:origin, :community, :issuer, :public, :key, :executable, :media_socket]
+  @derive {Inspect, only: [:origin, :community, :slug, :issuer]}
+  defstruct [:origin, :community, :slug, :issuer, :public, :key, :executable, :media_socket]
+
+  @default_slug "community"
+  @legacy_slug "retro"
 
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
     INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
+    INTERCORD_COMMUNITY_SLUG
     INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET)
 
   # An incomplete member deployment must not quietly start the public demo.
@@ -28,9 +32,18 @@ defmodule Intercord.Gateway.MemberConfig do
   defp profile!(env) do
     origin = env.("INTERCORD_ORIGIN")
     community = env.("INTERCORD_COMMUNITY_ID")
+    # Host setup writes the neutral default. A missing value is an old host,
+    # whose saved /retro addresses must continue to work after an upgrade.
+    slug = env.("INTERCORD_COMMUNITY_SLUG") || @legacy_slug
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
     media_socket = env.("INTERCORD_MEDIA_SOCKET")
+
+    unless slug?(slug),
+      do:
+        raise(
+          "INTERCORD_COMMUNITY_SLUG must contain 1 to 64 lowercase ASCII letters, numbers or hyphens"
+        )
 
     with true <- community_id?(community),
          true <- MembershipAdmission.valid_scope?({origin, community}),
@@ -47,6 +60,7 @@ defmodule Intercord.Gateway.MemberConfig do
       %__MODULE__{
         origin: origin,
         community: community,
+        slug: slug,
         issuer: issuer,
         public: public,
         key: key,
@@ -65,6 +79,15 @@ defmodule Intercord.Gateway.MemberConfig do
     do: Regex.match?(~r/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, id)
 
   def community_id?(_), do: false
+
+  @doc "Whether a configured discovery slug is a bounded lowercase ASCII name."
+  def slug?(slug) when is_binary(slug),
+    do: Regex.match?(~r/\A[a-z0-9-]{1,64}\z/, slug)
+
+  def slug?(_), do: false
+
+  @doc false
+  def default_slug, do: @default_slug
 
   # Require an owner-only, read-only regular file. Never follow a symbolic
   # link to an unrelated readable file or accept an exposed admission key.

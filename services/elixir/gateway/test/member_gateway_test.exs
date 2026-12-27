@@ -969,10 +969,19 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     assert MemberConfig.load!(fn _ -> nil end) == nil
     profile = MemberConfig.load!(&Map.get(env, &1))
     assert profile.key == secret
+    assert profile.slug == "retro"
     refute inspect(profile) =~ inspect(secret)
     assert profile.media_socket == nil
     media = Map.put(env, "INTERCORD_MEDIA_SOCKET", "/run/intercord-media.sock")
     assert MemberConfig.load!(&Map.get(media, &1)).media_socket == "/run/intercord-media.sock"
+    configured = Map.put(env, "INTERCORD_COMMUNITY_SLUG", "arcade")
+    assert MemberConfig.load!(&Map.get(configured, &1)).slug == "arcade"
+
+    assert_raise RuntimeError, ~r/INTERCORD_COMMUNITY_SLUG/, fn ->
+      invalid = Map.put(env, "INTERCORD_COMMUNITY_SLUG", "Arcade")
+      MemberConfig.load!(&Map.get(invalid, &1))
+    end
+
     File.chmod!(key, 0o644)
     assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(env, &1)) end
     File.chmod!(key, 0o400)
@@ -989,7 +998,11 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_MEDIA_SOCKET" => "/" <> String.duplicate("a", 107)},
           %{"INTERCORD_COMMUNITY_ID" => nil},
           %{"INTERCORD_COMMUNITY_ID" => "different"},
-          %{"INTERCORD_COMMUNITY_ID" => String.upcase(id())}
+          %{"INTERCORD_COMMUNITY_ID" => String.upcase(id())},
+          %{"INTERCORD_COMMUNITY_SLUG" => ""},
+          %{"INTERCORD_COMMUNITY_SLUG" => "Arcade"},
+          %{"INTERCORD_COMMUNITY_SLUG" => String.duplicate("a", 65)},
+          %{"INTERCORD_COMMUNITY_SLUG" => "arcade/club"}
         ] do
       config = Map.merge(env, changes)
       assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(config, &1)) end
