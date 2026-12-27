@@ -16,8 +16,10 @@ mod directory;
 mod dispatch;
 mod forum;
 mod forum_commands;
+mod grants;
 mod host;
 mod init;
+mod invites;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -55,10 +57,14 @@ enum Failure {
     Denied,
     NotFound,
     Unauthorized,
+    /// Only for a renewal: it ended a sign-in that two parties used.
+    Reused,
     Conflict,
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// A limit on how many may exist. Waiting alone does not help.
+    TooMany,
     Invalid,
     Unavailable,
     Unknown,
@@ -131,6 +137,7 @@ const FEATURES: &[Feature] = &[
     directory::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
+    invites::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,

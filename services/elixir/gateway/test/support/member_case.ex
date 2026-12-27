@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberCase do
   import ExUnit.Assertions
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, UploadSlots, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -52,6 +52,7 @@ defmodule Intercord.Gateway.MemberCase do
 
     Process.register(self(), MemberStore)
     ExUnit.Callbacks.start_supervised!(VoiceLeases)
+    ExUnit.Callbacks.start_supervised!({UploadSlots, []})
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:gateway, :membership) end)
@@ -245,7 +246,8 @@ defmodule Intercord.Gateway.MemberCase do
       member: member,
       revision: 1,
       active: true,
-      expires: System.system_time(:millisecond) + 900_000
+      expires: System.system_time(:millisecond) + 900_000,
+      sign_in: sha(member)
     }
 
   def encode(bytes), do: Base.url_encode64(bytes, padding: false)

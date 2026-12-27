@@ -477,7 +477,10 @@ fn two_members_and_restart() {
     assert!(resume["active"] == true && resume["member"] == b && resume["revision"] == 1);
     assert!(fresh.send(history("restartB")) == after_revoke);
 
-    let authorized = fresh.send(json!({"op":"auth","session":hash("restartB")}));
+    let mut authorized = fresh.send(json!({"op":"auth","session":hash("restartB")}));
+    // Only `auth` also names the sign-in, for the gateway.
+    let sign_in = authorized.as_object_mut().unwrap().remove("sign_in");
+    assert!(sign_in.is_some_and(|id| id.as_str().is_some_and(|id| id.len() == 64)));
     assert!(authorized == resume, "B auth after resume");
 
     pending["session"] = json!(hash("restartB"));

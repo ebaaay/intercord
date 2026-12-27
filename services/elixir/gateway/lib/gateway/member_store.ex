@@ -20,11 +20,14 @@ defmodule Intercord.Gateway.MemberStore do
   @max_directory_reply 5 * 1024 * 1024
   @errors %{
     "unauthorized" => 401,
+    "reused" => :reused,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
-    "unavailable" => :not_committed
+    "unavailable" => :not_committed,
+    # Too many exist already, so there is no time to wait for.
+    "too_many" => 429
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)

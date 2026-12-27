@@ -548,6 +548,30 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     end
   end
 
+  test "invite support is announced only when the worker has it" do
+    base = %{origin: @origin, communityId: id(), direct: false}
+
+    for {ping, status} <- [
+          {base, 200},
+          {Map.put(base, :invites, 1), 200},
+          {Map.put(base, :invites, 2), 503}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, ping)
+
+      if status == 200,
+        do: answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+
+      reply = Task.await(task)
+      assert reply.status == status
+
+      if status == 200 do
+        expected = if ping[:invites], do: %{"version" => 1}
+        assert json_response(reply, 200)["invites"] == expected
+      end
+    end
+  end
+
   test "attachment limits are additive and require message attachment support" do
     limits = %{"version" => 1, "maxFileBytes" => 4096, "maxFilesPerMessage" => 2}
     base = %{origin: @origin, communityId: id(), direct: true, historyPagination: 1}
@@ -587,7 +611,7 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
       state = %{
         origin: @origin,
         community: id(),
-        session: session,
+        sign_in: session,
         epoch: "e",
         seq: 0,
         monitor: make_ref()

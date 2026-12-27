@@ -10,6 +10,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/membership/resume"}, :keeps_voice},
     {"POST", {:community, "/membership/join"}, :keeps_voice},
     {"DELETE", {:community, "/membership/session"}, :keeps_voice},
+    {"POST", {:community, "/membership/session/renew"}, :keeps_voice},
     {"DELETE", {:community, "/membership"}, :ends_voice},
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
@@ -17,6 +18,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
+    {"POST", {:community, "/invites"}, :keeps_voice},
+    {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
     {"POST", {:community, "/forums/:id/threads"}, :keeps_voice},
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
@@ -121,6 +124,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       |> Map.merge(%{id: att, size: 2, sha256: String.duplicate("b", 64), createdAt: time})
       |> Map.put(:channelId, "general")
 
+    invite = "inv-" <> String.duplicate("a", 32)
+
+    made = %{id: invite, inviter: me, created: 1, expires: 60_001, remaining: 1, maxUses: 1}
+
     {:ok, proof} = MemberProof.verify(config, issue(key, me).token)
     offer = MemberProof.offer(config, proof, 0)
     asked = [active(me)]
@@ -129,9 +136,14 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/membership/resume"}, %{proof: issue(key, me).token}, asked, :not_told},
       {"POST", {:community, "/membership/join"}, %{admission: offer, revision: 0}, asked, :told},
       {"DELETE", {:community, "/membership/session"}, nil, [%{}], :not_told},
+      {"POST", {:community, "/membership/session/renew"}, %{next: sha("next")}, asked, :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
-      {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
+      {"POST", {:community, "/invites"}, %{max_age: 60, max_uses: 1, request_id: "r"},
+       [%{retry: false, code: true, invite: made}], :not_told},
+      {"POST", {:community, "/invites/revoke"}, %{id: invite, request_id: "r"}, [%{invite: invite, retry: false}],
+       :not_told},
+      {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
