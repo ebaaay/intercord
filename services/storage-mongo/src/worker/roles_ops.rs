@@ -269,7 +269,6 @@ impl MemberCommand for Roles {
 impl MemberCommand for ReplaceRoles {
     type Input = Config;
     type Policy = OwnerOnly;
-    const CHANGES_RIGHTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Config), Failure> {
         let config = config_from_wire(self.revision, self.roles, self.assignments, self.channels)?;

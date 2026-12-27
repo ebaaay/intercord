@@ -279,7 +279,6 @@ impl MemberCommand for Channels {
 impl MemberCommand for ReplaceChannels {
     type Input = Self;
     type Policy = OwnerOnly;
-    const CHANGES_RIGHTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(0..=roles::MAX_REVISION).contains(&self.revision)

@@ -73,7 +73,6 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for ApplyTimeout {
     type Input = Self;
     type Policy = ActOnMember;
-    const CHANGES_RIGHTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)
@@ -139,7 +138,6 @@ impl MemberCommand for ApplyTimeout {
 impl MemberCommand for Kick {
     type Input = Self;
     type Policy = ActOnMember;
-    const CHANGES_RIGHTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)

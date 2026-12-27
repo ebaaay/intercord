@@ -83,12 +83,6 @@ pub(super) trait MemberCommand: Request {
     /// commit may be a kick or timeout of this member.
     const NEEDS_SETTLED: bool = false;
 
-    /// Whether the command changes what somebody may do. It then writes the
-    /// shared counter as soon as it is allowed, because it reads for longer
-    /// than a post and would lose to a stream of them. This is about speed: a
-    /// wrong value never lets anyone keep a right.
-    const CHANGES_RIGHTS: bool = false;
-
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
     fn prepare(self) -> Result<(Digest, Self::Input), Failure>;
@@ -298,12 +292,7 @@ impl Worker<'_> {
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
-                Ok(granted) => {
-                    if C::CHANGES_RIGHTS {
-                        ctx.store.take_turn(ctx.session)?;
-                    }
-                    C::run(input, &mut ctx, granted)
-                }
+                Ok(granted) => C::run(input, &mut ctx, granted),
                 Err(refusal) => Ok(Err(refusal)),
             });
             let after = ctx.after;

@@ -6,10 +6,13 @@
 //! takes it away, and nothing here changes it. But the one that reads for longer
 //! before its write loses every time against a stream of short ones.
 //!
-//! So a command can write the row early: a change of rights as soon as it is
-//! allowed, and any command as its very first step after it has lost twice. The
+//! So a command that has lost twice writes the row as its very first step. This
 //! early write counts one message ahead, and the command's own write takes that
 //! back. The stored numbers are the same as without it.
+//!
+//! A command loses only at that row, and gets there only after its permission
+//! check and all other refusals. So a request that is refused or repeated writes
+//! nothing and makes nobody wait.
 use crate::{changed, rows, Store};
 use mongodb::{
     bson::{doc, Document},
@@ -102,14 +105,7 @@ impl Store<'_> {
         self.turn.early.store(false, SeqCst);
         self.turn.refused.store(false, SeqCst);
         if self.turn.lost.load(SeqCst) >= PATIENCE {
-            self.take_turn(session)?;
-        }
-        Ok(())
-    }
-
-    /// Write the row now. Until this transaction ends, no other one can.
-    pub(crate) fn take_turn(&self, session: &mut ClientSession) -> MongoResult<()> {
-        if !self.turn.early.load(SeqCst) {
+            // Until this transaction ends, no other one can write the row.
             let row = doc! { "_id": rows::key(self.scope) };
             self.write_counter(session, row, doc! { "next": 1_i64 })?;
             self.turn.early.store(true, SeqCst);
