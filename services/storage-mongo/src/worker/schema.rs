@@ -107,6 +107,24 @@ impl Index {
             }
     }
 
+    /// The command that creates it in the MongoDB shell.
+    fn shell_command(&self, collection: &str) -> String {
+        let keys = self
+            .keys
+            .iter()
+            .map(|(field, order)| format!("\"{field}\": {order}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let options = match self.kind {
+            Kind::Plain => String::new(),
+            Kind::Expiry => ", { expireAfterSeconds: 0 }".into(),
+            Kind::UniqueString(field) => format!(
+                ", {{ unique: true, partialFilterExpression: {{ \"{field}\": {{ $type: \"string\" }} }} }}"
+            ),
+        };
+        format!("db.{collection}.createIndex({{ {keys} }}{options})")
+    }
+
     fn state(&self, found: &[IndexModel]) -> IndexState {
         let accepted = found.iter().filter(|entry| self.accepts(entry)).count();
         // Documents are equal in any order of their keys.
@@ -221,6 +239,24 @@ impl Store<'_> {
         Ok(None)
     }
 
+    /// The commands that create the missing indexes without which the worker runs,
+    /// but reads far more rows than it needs. For `--check`.
+    pub(super) fn slow_without(&self) -> MongoResult<Vec<String>> {
+        let names = self.db.list_collection_names().run()?;
+        let mut commands = Vec::new();
+        for collection in collections() {
+            if !names.iter().any(|name| name == collection.name) {
+                continue;
+            }
+            for index in collection.indexes.iter().filter(|index| !index.required) {
+                if self.index_state(collection.name, index)? != IndexState::Accepted {
+                    commands.push(index.shell_command(collection.name));
+                }
+            }
+        }
+        Ok(commands)
+    }
+
     /// The proof ledger alone, before each sign-in spends a proof.
     pub(super) fn check_ledger(&self) -> MongoResult<()> {
         for collection in collections()
@@ -301,6 +337,18 @@ mod tests {
                 assert!(!index.accepts(&swapped), "{}", collection.name);
             }
         }
+    }
+
+    #[test]
+    fn the_shell_command_names_the_keys_and_options() {
+        assert_eq!(
+            index("proofs").shell_command("proofs"),
+            r#"db.proofs.createIndex({ "expires": 1 }, { expireAfterSeconds: 0 })"#
+        );
+        assert_eq!(
+            index("members").shell_command("members"),
+            r#"db.members.createIndex({ "_id.origin": 1, "_id.community": 1, "discord_id": 1 }, { unique: true, partialFilterExpression: { "discord_id": { $type: "string" } } })"#
+        );
     }
 
     #[test]

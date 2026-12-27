@@ -48,9 +48,8 @@ fn add_neighbours(db: &Database) {
                     .collect::<Vec<_>>()
             })
             .collect();
-        if !copies.is_empty() {
-            rows.insert_many(copies).run().checked();
-        }
+        assert!(!copies.is_empty(), "no {} row to copy", collection.name);
+        rows.insert_many(copies).run().checked();
     }
 }
 
@@ -75,7 +74,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         .unwrap()
         .push(json!({"id":"talk","name":"talk","type":"voice",
         "parentId":null,"position":2,"topic":null,"slowmode":0,"overwrites":[]}));
-    // Ann owns the community. Every collection that a command reads gets rows.
+    // Ann owns the community. Every collection gets a row, so that a walk over any
+    // of them shows up.
     for ch in ['a', 'b', 'c', 'd', 'e'] {
         let joined = port.send(proof(&id(ch), &ch.to_string(), Some(0)));
         assert_eq!(joined["revision"], 1, "{joined}");
@@ -85,7 +85,13 @@ fn no_command_reads_the_rows_of_other_communities() {
         assert_eq!(reply["ok"], true, "{request}: {reply}");
         reply
     };
-    ok(replace_channels("a", 0, channels.clone()));
+    let mut before = channels.clone();
+    before.as_array_mut().unwrap().push(
+        json!({"id":"old","name":"old","type":"text","parentId":null,"position":3,
+            "topic":null,"slowmode":0,"overwrites":[]}),
+    );
+    ok(replace_channels("a", 0, before));
+    ok(replace_channels("a", 1, channels.clone()));
     let upload = |nonce: &str, data: &str| {
         attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
     };
@@ -142,8 +148,8 @@ fn no_command_reads_the_rows_of_other_communities() {
         invite("i-2"),
         by("invites", "a"),
         revoke,
-        role_replace("a", 1, json!([]), json!([])),
-        replace_channels("a", 2, channels),
+        role_replace("a", 2, json!([]), json!([])),
+        replace_channels("a", 3, channels),
         proof(&id('f'), "f", Some(0)),
         proof(&id('b'), "b-2", None),
         apply_timeout("a", &id('c'), 1, 60, "timeout-2"),
@@ -167,8 +173,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         });
         for entry in &entries {
             let read = (number(entry, "docsExamined"), number(entry, "keysExamined"));
-            if read.0 > MOST || read.1 > MOST {
-                let plan = entry.get_str("planSummary").unwrap_or_default();
+            let plan = entry.get_str("planSummary").unwrap_or_default();
+            // A scan that stops at the first match can be short by luck.
+            if read.0 > MOST || read.1 > MOST || plan.contains("COLLSCAN") {
                 let ns = entry.get_str("ns").unwrap();
                 wide.push(format!("{op} {ns} {plan}: {read:?} rows and keys"));
             }

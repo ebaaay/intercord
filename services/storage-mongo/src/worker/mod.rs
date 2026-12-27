@@ -144,18 +144,33 @@ const FEATURES: &[Feature] = &[
 
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Returning false is fatal. Startup and --check never create missing data.
-pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
+/// `advice` gets what `--check` recommends when nothing is wrong.
+pub fn run_port(
+    check: bool,
+    input: impl io::Read,
+    output: impl io::Write,
+    mut advice: impl io::Write,
+) -> bool {
     configured(|host| {
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
             return false;
         }
+        if check {
+            for command in worker.slow_without() {
+                let _ = writeln!(
+                    advice,
+                    "An index is missing. Everything works without it, but some commands read the \
+                     rows of every community. Create it in the MongoDB shell: {command}"
+                );
+            }
+            return true;
+        }
         let runner = Runner::new(worker);
-        check
-            || wire::serve(input, output, |within, op, body| {
-                runner.run(within, op, body)
-            })
-            .is_ok()
+        wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        })
+        .is_ok()
     })
     .unwrap_or(false)
 }

@@ -150,6 +150,13 @@ pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
 }
 
 impl Store<'_> {
+    /// The scope as separate fields. Use this only together with the other fields
+    /// of an index that starts with these two. Alone, no index serves it and it
+    /// reads every community: use `rows::of_community` for all rows of this one.
+    pub(super) fn scope_filter(&self) -> Document {
+        doc! {"_id.origin":self.scope.origin, "_id.community":self.scope.community_id}
+    }
+
     pub(super) fn member_count(&self, session: &mut ClientSession) -> MongoResult<u64> {
         self.db
             .collection::<Document>("members")
@@ -535,12 +542,9 @@ impl Store<'_> {
         }
         let now = DateTime::now();
         // The fields of the index that serves the write limits.
-        let written = doc! {
-            "_id.origin": self.scope.origin,
-            "_id.community": self.scope.community_id,
-            "_id.channel": channel,
-            "author": author
-        };
+        let mut written = self.scope_filter();
+        written.insert("_id.channel", channel);
+        written.insert("author", author);
         let slowmode_seconds = if bypass_slowmode { 0 } else { slowmode_seconds };
         if let Some(limit) =
             self.write_limited(session, "messages", &written, slowmode_seconds, now)?

@@ -2,7 +2,8 @@
 //! refuses, and what is left when it is stopped or runs twice.
 use super::fixture::OnTerminal;
 use super::{
-    check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
+    advice, check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port,
+    COMMUNITY,
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
@@ -371,7 +372,18 @@ fn the_worker_requires_all_but_three_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, name == "messages");
+            if name == "messages" {
+                let advice = advice(&fixture);
+                assert_eq!(advice.lines().count(), 1, "{advice}");
+                // The printed command makes the index that was missing.
+                let keys = model.keys.iter();
+                let keys = keys.map(|(field, order)| format!("\"{field}\": {order}"));
+                let keys = keys.collect::<Vec<_>>().join(", ");
+                let command = format!("db.messages.createIndex({{ {keys} }})\n");
+                assert!(advice.ends_with(&command), "{advice}");
+            } else {
+                check(&fixture, false);
+            }
             rows.create_index(model).run().checked();
         }
     }
