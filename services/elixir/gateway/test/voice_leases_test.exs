@@ -167,6 +167,53 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     assert_received {:voice_cancel, %{target: :community, seats: []}}
   end
 
+  test "a review lists the live seats of its scope and ends the refused ones" do
+    now = System.system_time(:millisecond)
+    fields = %{session_expires: now + 60_000}
+    [gone, kept] = for session <- ["a", "b"], do: admit(@scope, session, now, fields)
+    foreign = admit(@other, "a", now, fields)
+    {:ok, _, _} = VoiceLeases.subscribe(@scope)
+
+    assert {:ok, seats} = VoiceLeases.begin_review(@scope)
+    listed = &%{token: &1.token, member: "m_member", generation: 3, channel: "voice", seat: "listen"}
+    assert Enum.sort(seats) == Enum.sort([listed.(gone), listed.(kept)])
+    refute_received {:voice_cancel, _}
+
+    # Neither a foreign seat nor one that has ended meanwhile matters.
+    assert :ok = VoiceLeases.finish_review(@scope, [gone.token, foreign.token, "unknown"])
+    assert_received {:voice_cancel, event}
+    assert event == %{scope: @scope, target: :seats, reason: :authority, seats: [entry(gone)]}
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, gone.token, "a")
+    assert {:ok, _} = VoiceLeases.lookup(@scope, kept.token, "b")
+    assert {:ok, _} = VoiceLeases.lookup(@other, foreign.token, "a")
+
+    assert :ok = VoiceLeases.finish_review(@scope, [])
+    refute_received {:voice_cancel, _}
+  end
+
+  test "a review marks the admissions in flight in its scope only" do
+    now = System.system_time(:millisecond)
+    fields = %{session_expires: now + 60_000}
+    {:ok, before} = VoiceLeases.reserve(@scope, "a", now)
+    {:ok, foreign} = VoiceLeases.reserve(@other, "a", now)
+    assert {:ok, []} = VoiceLeases.begin_review(@scope)
+    {:ok, later} = VoiceLeases.reserve(@scope, "a", now)
+
+    assert {:error, :changed} = VoiceLeases.admit(before, seat(fields), now)
+    # It is used up, and it is over for good after a revocation or its time.
+    assert {:error, :revoked} = VoiceLeases.admit(before, seat(fields), now)
+    assert {:ok, _} = VoiceLeases.admit(foreign, seat(fields), now)
+    assert {:ok, _} = VoiceLeases.admit(later, seat(fields), now)
+
+    {:ok, marked} = VoiceLeases.reserve(@scope, "a", now)
+    {:ok, _} = VoiceLeases.begin_review(@scope)
+    assert {:error, :revoked} = VoiceLeases.admit(marked, seat(fields), now + 10_000)
+    {:ok, marked} = VoiceLeases.reserve(@scope, "a", now)
+    {:ok, _} = VoiceLeases.begin_review(@scope)
+    :ok = VoiceLeases.revoke_scope(@scope)
+    assert {:error, :revoked} = VoiceLeases.admit(marked, seat(fields), now)
+  end
+
   test "expiry cancels a seat without any later request" do
     now = System.system_time(:millisecond)
     {:ok, _, server} = VoiceLeases.subscribe(@scope)
@@ -259,7 +306,10 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
           VoiceLeases.revoke(@scope, "token", "session-a"),
           VoiceLeases.revoke_session(@scope, "session-a"),
           VoiceLeases.revoke_scope(@scope),
-          VoiceLeases.revoke_transfer(@scope, 1, false),
+          VoiceLeases.begin_review(@scope),
+          VoiceLeases.finish_review(@scope, ["token"]),
+          VoiceLeases.reviewed_transfer(@scope),
+          VoiceLeases.transfer_reviewed(@scope, 1),
           VoiceLeases.subscribe(@scope)
         ] do
       assert result == unavailable

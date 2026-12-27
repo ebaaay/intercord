@@ -12,6 +12,12 @@ defmodule Intercord.Gateway.VoiceLeases do
   reservation, so an answer from before a kick cannot become a lease after it.
   `release/1` returns the place when the worker does not admit.
 
+  A change that may take rights away is followed by a review (`VoiceReview`).
+  `begin_review/1` lists the live seats and marks every reservation: the
+  worker may have answered it before the change, so `admit/3` refuses it as
+  `:changed` and the caller asks again. A lease recorded before that moment is in
+  the list. So no seat escapes the question whether it is still allowed.
+
   Every function returns `{:error, :unavailable}` when this process does not
   answer in time. The exit itself is not passed on, because it would carry the
   lease token and session digest into a log. A revocation that times out stays
@@ -85,15 +91,25 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   @doc """
-  End every seat after ownership moved to `revision`.
-
-  A former owner can repeat a completed transfer forever. A `repeat` ends seats
-  only if this process has not ended them for that revision or a later one, as
-  when the first answer was lost. Returns whether seats were ended.
+  The live seats that a committed change may have taken the right from. Each has
+  `token`, `member`, `generation`, `channel` and `seat`.
   """
-  def revoke_transfer(scope, revision, repeat) do
-    call({:revoke_transfer, scope, revision, repeat})
-  end
+  def begin_review(scope), do: call({:begin_review, scope})
+
+  @doc "End the seats that the worker no longer allows."
+  def finish_review(scope, tokens), do: call({:finish_review, scope, tokens})
+
+  @doc """
+  The newest transfer whose seats were reviewed here, or `nil`.
+
+  A former owner can repeat a completed transfer forever. A repeat needs a review
+  only if none has been made for that revision or a later one, as when the first
+  answer was lost.
+  """
+  def reviewed_transfer(scope), do: call({:reviewed_transfer, scope})
+
+  @doc "Record a transfer once its review is complete."
+  def transfer_reviewed(scope, revision), do: call({:transfer_reviewed, scope, revision})
 
   @doc """
   Send the calling process every later cancellation in `scope`.
@@ -126,7 +142,8 @@ defmodule Intercord.Gateway.VoiceLeases do
       {:reply, {:error, :busy}, state}
     else
       reservation = make_ref()
-      entry = %{scope: scope, session: session, expires_at: now + @reservation_ms}
+      expires_at = now + @reservation_ms
+      entry = %{scope: scope, session: session, expires_at: expires_at, changed: false}
       {:reply, {:ok, reservation}, put_in(state.reservations[reservation], entry)}
     end
   end
@@ -152,7 +169,7 @@ defmodule Intercord.Gateway.VoiceLeases do
              seat in ["listen", "publish"] and is_integer(session_expires) and is_integer(now) do
     {entry, state} = pop_in(state, [:reservations, reservation])
 
-    if entry && entry.expires_at > now && session_expires > now do
+    if entry && entry.expires_at > now && session_expires > now && not entry.changed do
       token = random(@token_bytes)
 
       lease = %{
@@ -170,7 +187,8 @@ defmodule Intercord.Gateway.VoiceLeases do
       Process.send_after(self(), {:expire, token}, lease.expires_at - now)
       {:reply, {:ok, Map.put(lease, :token, token)}, put_in(state.leases[token], lease)}
     else
-      {:reply, {:error, :revoked}, state}
+      changed = entry && entry.changed && entry.expires_at > now
+      {:reply, {:error, if(changed, do: :changed, else: :revoked)}, state}
     end
   end
 
@@ -220,7 +238,7 @@ defmodule Intercord.Gateway.VoiceLeases do
     state =
       state
       |> drop_reservations(&(&1.scope == scope and &1.session == session))
-      |> end_session(scope, session)
+      |> end_leases(scope, :session, fn _, lease -> lease.session == session end)
 
     {:reply, :ok, state}
   end
@@ -229,16 +247,35 @@ defmodule Intercord.Gateway.VoiceLeases do
     {:reply, :ok, end_scope(state, scope)}
   end
 
-  def handle_call({:revoke_transfer, scope, revision, repeat}, _from, state)
-      when is_integer(revision) and is_boolean(repeat) do
-    if repeat and revision <= Map.get(state.transfers, scope, -1) do
-      {:reply, {:ok, false}, state}
-    else
-      # A restored backup can bring back lower revisions, so do not keep the
-      # highest one but the newest.
-      state = put_in(state.transfers[scope], revision)
-      {:reply, {:ok, true}, end_scope(state, scope)}
-    end
+  def handle_call({:begin_review, scope}, _from, state) do
+    reservations =
+      Map.new(state.reservations, fn
+        {key, %{scope: ^scope} = entry} -> {key, %{entry | changed: true}}
+        other -> other
+      end)
+
+    seats =
+      for {token, %{scope: ^scope} = lease} <- state.leases do
+        lease |> Map.take([:member, :generation, :channel, :seat]) |> Map.put(:token, token)
+      end
+
+    {:reply, {:ok, seats}, %{state | reservations: reservations}}
+  end
+
+  def handle_call({:finish_review, scope, tokens}, _from, state) do
+    refused = MapSet.new(tokens)
+    state = end_leases(state, scope, :authority, fn token, _ -> token in refused end)
+    {:reply, :ok, state}
+  end
+
+  def handle_call({:reviewed_transfer, scope}, _from, state) do
+    {:reply, {:ok, state.transfers[scope]}, state}
+  end
+
+  # A restored backup can bring back lower revisions, so do not keep the highest
+  # one but the newest.
+  def handle_call({:transfer_reviewed, scope, revision}, _from, state) when is_integer(revision) do
+    {:reply, :ok, put_in(state.transfers[scope], revision)}
   end
 
   def handle_call({:subscribe, scope}, {pid, _}, state) do
@@ -289,13 +326,13 @@ defmodule Intercord.Gateway.VoiceLeases do
     state
   end
 
-  defp end_session(state, scope, session) do
+  defp end_leases(state, scope, reason, ends?) do
     {ended, leases} =
-      Enum.split_with(state.leases, fn {_, lease} ->
-        lease.scope == scope and lease.session == session
+      Enum.split_with(state.leases, fn {token, lease} ->
+        lease.scope == scope and ends?.(token, lease)
       end)
 
-    if ended != [], do: notify(state, scope, :seats, :session, ended)
+    if ended != [], do: notify(state, scope, :seats, reason, ended)
     %{state | leases: Map.new(leases)}
   end
 

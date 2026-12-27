@@ -116,6 +116,25 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     claims
   end
 
+  # Somebody else in the same call.
+  defp other(context) do
+    token = MemberProof.mint()
+    %{context | token: token, session: MemberProof.digest(token), member: "m_" <> MemberProof.mint()}
+  end
+
+  # Answer one review as the worker would. `allowed?` gets each seat.
+  defp review(allowed?) do
+    {from, %{"op" => "voice_review", "seats" => seats} = command} = command()
+    assert map_size(command) == 2
+    respond(from, %{allowed: Enum.map(seats, allowed?)})
+    seats
+  end
+
+  # The seats of one member have lost their right.
+  defp without(context), do: &(&1["member"] != context.member)
+
+  defp live, do: for(seat <- subscribe().seats, do: seat.seat_id)
+
   defp subscribe do
     {:ok, snapshot, _} = VoiceLeases.subscribe(scope())
     snapshot
@@ -350,20 +369,126 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     ]
   end
 
-  test "a kick, timeout, role, channel or owner change cancels before it reports", context do
+  test "a kick, timeout, role, channel or owner change ends exactly the seats without a right", context do
     owner = MemberProof.mint()
 
     for {method, path, body, reply} <- authority_changes() do
       {lease, claims} = join(context)
+      neighbour = other(context)
+      {kept, kept_claims} = join(neighbour)
       subscribe()
       task = call(method, owner, path, body)
       {from, _} = command()
       respond(from, reply)
+
+      seats = review(without(context))
+      asked = &%{"member" => &1.member, "generation" => 3, "channel" => "voice", "seat" => "publish"}
+      assert Enum.sort(seats) == Enum.sort([asked.(context), asked.(neighbour)])
+
+      # The seat has ended before the answer, and the other one goes on.
       assert %{status: 200} = Task.await(task)
-      assert_cancelled(claims, :community, :authority)
+      assert_cancelled(claims, :seats, :authority)
+      refute_received {:voice_cancel, _}
       assert voice(:post, context.token, "/grant", %{lease: lease}) |> Task.await() |> response(403)
+      assert grant(neighbour, kept)["seat_id"] == kept_claims["seat_id"]
+      assert live() == [kept_claims["seat_id"]]
       start_fresh()
     end
+  end
+
+  test "a change that takes nothing from anybody in a call ends no seat", context do
+    for {method, path, body, reply} <- authority_changes() do
+      {_, claims} = join(context)
+      subscribe()
+      task = call(method, MemberProof.mint(), path, body)
+      {from, _} = command()
+      respond(from, reply)
+      review(fn _ -> true end)
+      assert Task.await(task).status == 200
+      refute_received {:voice_cancel, _}
+      assert live() == [claims["seat_id"]]
+
+      # Without anybody in a call, the worker is not asked.
+      start_fresh()
+      task = call(method, MemberProof.mint(), path, body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(task).status == 200
+      refute_received {:"$gen_call", _, _}
+      start_fresh()
+    end
+  end
+
+  test "a review without a clear answer ends every seat", context do
+    [{method, path, body, reply} | _] = authority_changes()
+
+    unclear = [
+      nil,
+      :not_sent,
+      refuse("unavailable"),
+      refuse("unknown"),
+      # A worker from before this command.
+      refuse("invalid"),
+      %{},
+      %{allowed: [true]},
+      %{allowed: [true, true, true]},
+      %{allowed: [true, 1]},
+      %{allowed: [true, nil]},
+      %{allowed: [true, true], more: 1}
+    ]
+
+    for answer <- unclear do
+      join(context)
+      join(other(context))
+      subscribe()
+      task = call(method, MemberProof.mint(), path, body)
+      {from, _} = command()
+      respond(from, reply)
+      {from, %{"op" => "voice_review"}} = command()
+      if is_map(answer), do: respond(from, answer), else: GenServer.reply(from, answer)
+      # The change itself was saved, and nobody is left in a call.
+      assert Task.await(task).status == 200, inspect(answer)
+      assert_received {:voice_cancel, %{target: :community, reason: :authority, seats: [_, _]}}
+      assert live() == []
+      start_fresh()
+    end
+  end
+
+  test "a long list is reviewed in parts, and one unclear part ends every seat", context do
+    seat = %{generation: 3, channel: "voice", seat: "listen"}
+    expires = System.system_time(:millisecond) + 60_000
+
+    fill = fn ->
+      for n <- 1..70 do
+        {:ok, reservation} = VoiceLeases.reserve(scope(), "session-#{n}")
+        {:ok, _} = VoiceLeases.admit(reservation, Map.merge(seat, %{member: "m_#{n}", session_expires: expires}))
+      end
+    end
+
+    [{method, path, body, reply} | _] = authority_changes()
+
+    change = fn ->
+      task = call(method, context.token, path, body)
+      {from, _} = command()
+      respond(from, reply)
+      task
+    end
+
+    fill.()
+    task = change.()
+    gone = ["m_7", "m_70"]
+    parts = for _ <- 1..2, do: review(&(&1["member"] not in gone))
+    assert Enum.map(parts, &length/1) == [64, 6]
+    assert parts |> Enum.concat() |> Enum.uniq() |> length() == 70
+    assert Task.await(task).status == 200
+    assert length(live()) == 68
+
+    task = change.()
+    review(fn _ -> true end)
+    {from, _} = command()
+    respond(from, refuse("unavailable"))
+    assert Task.await(task).status == 200
+    assert live() == []
   end
 
   test "a change whose outcome is unknown cancels, and a refused one does not", context do
@@ -400,24 +525,65 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     assert seat.seat_id == claims["seat_id"]
   end
 
-  test "an admission authorized before a kick or logout leaves no lease after it", context do
+  test "an admission authorized before a change is decided again after it", context do
     owner = MemberProof.mint()
-    logout = {:delete, "/membership/session", nil, %{}}
 
-    for {method, path, body, reply} <- [logout | authority_changes()] do
+    for {method, path, body, reply} <- authority_changes(), {answer, status} <- [{:denied, 403}, {:admitted, 200}] do
       # The worker has allowed the seat, but its answer is still on the way.
       admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
-      {admission_from, %{"op" => "voice_admit"}} = command()
+      {admission_from, %{"op" => "voice_admit"} = first} = command()
 
-      actor = if path == "/membership/session", do: context.token, else: owner
+      change = call(method, owner, path, body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(change).status == 200
+      respond(admission_from, admitted(context))
+
+      # The old answer does not count, whatever the change was.
+      {from, second} = command()
+      assert second == first
+      assert live() == []
+      respond(from, if(answer == :denied, do: refuse("denied"), else: admitted(context)))
+      assert Task.await(admission).status == status
+      assert length(live()) == if(answer == :denied, do: 0, else: 1)
+      start_fresh()
+    end
+  end
+
+  test "an admission gives up when rights keep changing", context do
+    [{method, path, body, reply} | _] = authority_changes()
+    admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
+
+    for _ <- 1..3 do
+      {admission_from, %{"op" => "voice_admit"}} = command()
+      change = call(method, MemberProof.mint(), path, body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(change).status == 200
+      respond(admission_from, admitted(context))
+    end
+
+    assert Task.await(admission).status == 409
+    refute_received {:"$gen_call", _, _}
+    assert live() == []
+  end
+
+  test "an admission authorized before a logout or an unclear change leaves no lease after it", context do
+    [{method, path, body, _} | _] = authority_changes()
+    logout = {:delete, context.token, "/membership/session", nil, %{}, 204}
+    unclear = {method, MemberProof.mint(), path, body, refuse("unknown"), 503}
+
+    for {method, actor, path, body, reply, status} <- [logout, unclear] do
+      admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
+      {admission_from, %{"op" => "voice_admit"}} = command()
       change = call(method, actor, path, body)
       {from, _} = command()
       respond(from, reply)
-      assert Task.await(change).status in [200, 204]
+      assert Task.await(change).status == status
 
       respond(admission_from, admitted(context))
       assert Task.await(admission).status == 409
-      assert subscribe().seats == []
+      assert live() == []
       start_fresh()
     end
   end
@@ -431,6 +597,7 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     kick = call(method, MemberProof.mint(), path, body)
     {from, _} = command()
     respond(from, reply)
+    review(without(context))
     assert Task.await(kick).status == 200
 
     respond(renewal_from, admitted(context))
@@ -600,8 +767,10 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     refute_received {:voice_cancel, _}
 
     :sys.resume(VoiceLeases)
-    for task <- changes, do: assert(Task.await(task).status == 200)
-    assert_cancelled(claims, :community, :authority)
+    # Each change that still finds the seat asks about it.
+    answer_reviews(changes, without(context))
+    assert Enum.all?(changes, &(Task.await(&1).status == 200))
+    assert_cancelled(claims, :seats, :authority)
     refuse_lease(context, lease)
   end
 
@@ -667,28 +836,68 @@ defmodule Intercord.Gateway.VoiceGatewayTest do
     {second_from, _} = command()
 
     respond(second_from, reply2)
+    review(without(context))
     assert Task.await(second).status == 200
-    assert_cancelled(claims, :community, :authority)
+    assert_cancelled(claims, :seats, :authority)
 
     # The first change is still open. One seat is admitted, another is on its way.
     {lease, claims} = join(context)
-    admission = voice(:post, context.token, "/admit", %{channel_id: "voice", seat: "publish"})
+    neighbour = other(context)
+    admission = voice(:post, neighbour.token, "/admit", %{channel_id: "voice", seat: "publish"})
     {admission_from, _} = command()
 
     respond(first_from, reply)
+    review(without(context))
     assert Task.await(first).status == 200
-    assert_cancelled(claims, :community, :authority)
-    respond(admission_from, admitted(context))
-    assert Task.await(admission).status == 409
+    assert_cancelled(claims, :seats, :authority)
+    respond(admission_from, admitted(neighbour))
+    {again, %{"op" => "voice_admit"}} = command()
+    respond(again, admitted(neighbour))
+    assert Task.await(admission).status == 200
     refuse_lease(context, lease)
+    assert length(live()) == 1
 
-    # Both answers at the same moment.
+    # Both answers at the same moment. Each review sees the seats that are left.
     {_, _} = join(context)
     tasks = for _ <- 1..2, do: call(method, MemberProof.mint(), path, body)
     froms = for _ <- tasks, do: elem(command(), 0)
     for from <- froms, do: respond(from, reply)
-    for task <- tasks, do: assert(Task.await(task).status == 200)
-    assert subscribe().seats == []
+    answer_reviews(tasks, without(context))
+    assert Enum.map(tasks, &Task.await(&1).status) == [200, 200]
+    assert length(live()) == 1
+  end
+
+  test "a seat whose review is under way cannot be renewed past it", context do
+    {lease, _} = join(context)
+    [{method, path, body, reply} | _] = authority_changes()
+    change = call(method, MemberProof.mint(), path, body)
+    {from, _} = command()
+    respond(from, reply)
+    {review_from, %{"op" => "voice_review"}} = command()
+
+    # The worker answered this renewal before the change.
+    renewal = voice(:post, context.token, "/renew", %{lease: lease})
+    {renewal_from, %{"op" => "voice_admit"}} = command()
+    respond(renewal_from, admitted(context))
+    assert Task.await(renewal).status == 200
+
+    respond(review_from, %{allowed: [false]})
+    assert Task.await(change).status == 200
+    refuse_lease(context, lease)
+    assert live() == []
+  end
+
+  # Answer every review until all `tasks` are done.
+  defp answer_reviews(tasks, allowed?) do
+    receive do
+      {:"$gen_call", from, {_, bytes, _}} ->
+        %{"op" => "voice_review", "seats" => seats} = Jason.decode!(bytes)
+        respond(from, %{allowed: Enum.map(seats, allowed?)})
+        answer_reviews(tasks, allowed?)
+    after
+      50 ->
+        if Enum.any?(tasks, &Process.alive?(&1.pid)), do: answer_reviews(tasks, allowed?), else: :ok
+    end
   end
 
   # Neither a new grant nor a renewal, and the worker is not even asked.

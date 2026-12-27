@@ -19,8 +19,9 @@ defmodule Intercord.Gateway.MemberGateway do
        Every other request with one is refused before its origin is checked.
     4. In `changes/0`, list every route with a method other than GET. A route
        that is not listed answers 404. Mark it `:ends_voice` if it can take
-       rights from a member, otherwise `:keeps_voice`. This file then ends voice
-       seats and tells connected clients to reload. A `:keeps_voice` route can
+       rights from a member, otherwise `:keeps_voice`. This file then ends the
+       voice seats that are no longer allowed and tells connected clients to
+       reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
@@ -43,7 +44,8 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     RequestBody,
-    VoiceLeases
+    VoiceLeases,
+    VoiceReview
   }
 
   alias Intercord.Gateway.Member.{
@@ -69,7 +71,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @callback query?(method :: String.t(), path) :: boolean
 
   @doc """
-  Every route that is not a GET, and whether voice seats end when it changed
+  Every route that is not a GET, and whether voice seats can end when it changed
   something or may have. `:id` stands for one path segment. `:transfers` is
   `:ends_voice` for the ownership transfer, which counts only once.
   """
@@ -275,7 +277,9 @@ defmodule Intercord.Gateway.MemberGateway do
   defp matches?(_, _), do: false
 
   # The worker may have committed a change whose answer was lost, so nothing
-  # is published. Voice seats must still not outlive a kick or timeout.
+  # is published. Voice seats must still not outlive a kick or timeout. Nobody
+  # can say which ones are concerned, and the commit may still be on its way, so
+  # all of them end.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
   # Seats end first, whatever happens to the notice. An error from that means
@@ -285,14 +289,25 @@ defmodule Intercord.Gateway.MemberGateway do
   # the first answer that arrives here counts, also when it is a repeat because
   # the one before it was lost.
   defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
-    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
-      {:ok, false} -> {:ok, data}
-      {:ok, true} -> changed(config, data, :ok)
-      error -> changed(config, data, error)
+    scope = {config.origin, config.community}
+
+    case VoiceLeases.reviewed_transfer(scope) do
+      {:ok, newest} when repeat and is_integer(newest) and revision <= newest ->
+        {:ok, data}
+
+      {:ok, _} ->
+        # Record it last, so that a review that failed is made by the repeat.
+        reviewed =
+          with :ok <- VoiceReview.run(config), do: VoiceLeases.transfer_reviewed(scope, revision)
+
+        changed(config, data, reviewed)
+
+      error ->
+        changed(config, data, error)
     end
   end
 
-  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+  defp authority_changed(config, data, _), do: changed(config, data, VoiceReview.run(config))
 
   defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
@@ -336,8 +351,8 @@ defmodule Intercord.Gateway.MemberGateway do
           else: VoiceLeases.revoke_session({config.origin, config.community}, session)
 
       case result do
-        # Leaving ends every seat in the community, so `serve/5` reports a
-        # lease process that does not answer.
+        # `serve/5` reviews the seats after leaving, which finds the member's
+        # other sessions and reports a lease process that does not answer.
         {:ok, response} when map_size(response) == 0 and op == "leave" ->
           {:ok, :empty}
 

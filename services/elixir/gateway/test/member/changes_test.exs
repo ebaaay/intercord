@@ -184,7 +184,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     end
   end
 
-  test "every route that ends voice seats does so when it changed something or may have" do
+  test "every route that can end voice seats has them reviewed, and ends all when the outcome is unclear" do
     ends = for {method, route, effect} <- listed(), effect != :keeps_voice, do: {method, route}
     assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
@@ -192,9 +192,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
 
-      # Saved: seats end and connected clients are told.
+      # Saved: the worker says whether the seat may stay, and connected clients
+      # are told in any case. Without a clear answer the seat ends.
       status = if method == "DELETE", do: 204, else: 200
-      assert outcome(method, route, body, reply) == {status, 0, :told}, label
+      assert outcome(method, route, body, [reply, %{allowed: [false]}]) == {status, 0, :told}, label
+      assert outcome(method, route, body, [reply, %{allowed: [true]}]) == {status, 1, :told}, label
+      assert outcome(method, route, body, [reply, nil]) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
       for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
@@ -212,13 +215,16 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
     target = "m_" <> random()
 
-    transfer = fn revision, reply ->
+    transfer = fn revision, replies ->
       body = %{target: target, target_generation: 3, revision: revision - 1, request_id: "t-#{revision}"}
-      outcome("POST", {:community, "/ownership/transfer"}, body, [reply])
+      outcome("POST", {:community, "/ownership/transfer"}, body, replies)
     end
 
-    first = &transfer.(&1, %{member: target, revision: &1, retry: false})
-    repeat = &transfer.(&1, %{member: target, revision: &1, retry: true})
+    ended = %{allowed: [false]}
+    first = &transfer.(&1, [%{member: target, revision: &1, retry: false}, ended])
+    # One that counts asks for a review, and one that does not asks nothing.
+    repeat = &transfer.(&1, [%{member: target, revision: &1, retry: true}])
+    counted = &transfer.(&1, [%{member: target, revision: &1, retry: true}, ended])
 
     # The first answer arrived. The former owner can repeat the request forever.
     assert first.(5) == {200, 0, :told}
@@ -227,19 +233,56 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     # It was lost. Seats end at once, and again when the repeat is answered: the
     # commit may have come after the loss, and a seat in between.
-    assert transfer.(6, nil) == {503, 0, :not_told}
-    assert repeat.(6) == {200, 0, :told}
+    assert transfer.(6, [nil]) == {503, 0, :not_told}
+    assert counted.(6) == {200, 0, :told}
     for revision <- [6, 5, 6], do: assert(repeat.(revision) == {200, 1, :not_told})
 
     # After a restart this gateway has seen no answer.
     restart.()
-    assert repeat.(6) == {200, 0, :told}
+    assert counted.(6) == {200, 0, :told}
     assert repeat.(6) == {200, 1, :not_told}
 
     # A real transfer always counts, even if a restored backup counts lower.
     assert first.(2) == {200, 0, :told}
     assert repeat.(2) == {200, 1, :not_told}
-    assert repeat.(3) == {200, 0, :told}
+    assert counted.(3) == {200, 0, :told}
+  end
+
+  test "a transfer whose review did not finish is reviewed again when it is repeated" do
+    body = %{target: "m_" <> random(), target_generation: 3, revision: 6, request_id: "t-7"}
+    path = {:community, "/ownership/transfer"}
+
+    transfer = fn ->
+      dispatch(auth(random()), @endpoint, "POST", url(path), Jason.encode!(body)).status
+    end
+
+    answer = %{member: body.target, revision: 7}
+    seats_after(fn -> %{status: 200} end)
+
+    first = Task.async(transfer)
+    {from, _} = command()
+    respond(from, Map.put(answer, :retry, false))
+    {from, %{"op" => "voice_review"}} = command()
+    # The lease process hangs, so nobody knows whether the seat has ended.
+    :sys.suspend(VoiceLeases)
+    respond(from, %{allowed: [false]})
+    assert Task.await(first, 8_000) == 503
+    :sys.resume(VoiceLeases)
+
+    seats_after(fn -> %{status: 200} end)
+    repeat = Map.put(answer, :retry, true)
+    task = Task.async(transfer)
+    {from, _} = command()
+    respond(from, repeat)
+    {from, %{"op" => "voice_review"}} = command()
+    respond(from, %{allowed: [true]})
+    assert Task.await(task) == 200
+
+    task = Task.async(transfer)
+    {from, _} = command()
+    respond(from, repeat)
+    assert Task.await(task) == 200
+    refute_received {:"$gen_call", _, _}
   end
 
   # Runs `request` while another member is in a call, and counts the seats left.
@@ -384,7 +427,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, reply} <- samples() do
       status = if method == "DELETE", do: 204, else: 200
-      assert outcome(method, route, body, reply) == {status, 0, :not_told}, "#{method} #{inspect(route)}"
+      replies = [reply, %{allowed: [false]}]
+      assert outcome(method, route, body, replies) == {status, 0, :not_told}, "#{method} #{inspect(route)}"
     end
   end
 end

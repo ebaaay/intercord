@@ -8,18 +8,17 @@ defmodule Intercord.Gateway.Member.Voice do
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
+  # How often one admission asks the worker while others keep changing rights.
+  @attempts 3
 
   @impl true
   def dispatch(conn, config, "POST", {:community, "/voice/admit"}) do
     scope = {config.origin, config.community}
 
-    # Reserve before asking. A kick, timeout or logout that finishes while the
-    # worker's answer is on its way removes the reservation.
     with {:ok, session} <- bearer(conn),
          {:ok, %{"channel_id" => channel, "seat" => seat} = fields} when map_size(fields) == 2 <- body(conn),
          true <- valid_voice_id?(channel) and seat in ["listen", "publish"],
-         {:ok, reservation} <- VoiceLeases.reserve(scope, session),
-         {:ok, lease} <- admit_voice(reservation, authorize_voice(session, channel, seat)) do
+         {:ok, lease} <- admit(scope, session, channel, seat, @attempts) do
       {:ok, voice_lease_response(lease)}
     else
       {:error, :revoked} -> {:error, 409}
@@ -90,6 +89,19 @@ defmodule Intercord.Gateway.Member.Voice do
     do: Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, value)
 
   defp valid_voice_id?(_), do: false
+
+  # Reserve before asking. A logout that finishes while the worker's answer is
+  # on its way removes the reservation. Any other change marks it, because the
+  # answer may be older than the change. Then ask again: most changes concern
+  # somebody else.
+  defp admit(_, _, _, _, 0), do: {:error, :revoked}
+
+  defp admit(scope, session, channel, seat, attempts) do
+    with {:ok, reservation} <- VoiceLeases.reserve(scope, session),
+         {:error, :changed} <- admit_voice(reservation, authorize_voice(session, channel, seat)) do
+      admit(scope, session, channel, seat, attempts - 1)
+    end
+  end
 
   defp admit_voice(reservation, {:ok, admitted}), do: VoiceLeases.admit(reservation, admitted)
 
