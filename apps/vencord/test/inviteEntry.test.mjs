@@ -73,6 +73,34 @@ test("sidebar checks verified aliases and lets distinct or unverified addresses 
     }
 });
 
+test("sidebar lookup flags the default community as a duplicate in both address forms", async t => {
+    const domain = "games.example", origin = "https://" + domain;
+    const { resolveCommunity } = createRuntime({ globals: { URL } }).load("discover.ts");
+    for (const [saved, address] of [[pin.address, domain], [domain, pin.address]]) await t.test(address, async () => {
+        const requests = [];
+        const { ui, Editor, store, looked } = plugin([{ ...pin, address: saved }], selected =>
+            resolveCommunity(selected, async (host, path) => {
+                requests.push([host, path]);
+                if (path === "/.well-known/communities") return { version: 1, origin, default: "retro", communities: { retro: "games" } };
+                assert.equal(path, "/v1/communities/games");
+                return { id: "games", name: "Retro" };
+            }));
+        ui.render(Editor, { modal: { onClose() {} } });
+        ui.find("Server name").props.onChange("Retro");
+        ui.find("Address").props.onChange(address);
+        await ui.settle();
+        ui.button("Look up server").props.onClick();
+        await ui.settle();
+        assert.deepEqual(looked, [address]);
+        assert.deepEqual(requests, [[domain, "/.well-known/communities"], [domain, "/v1/communities/games"]]);
+        assert.match(ui.text(), /already in your sidebar/);
+        const add = ui.button("Add to sidebar");
+        assert.equal(add.props.disabled, true);
+        add.props.onClick();
+        assert.deepEqual(Array.from(store.pins, p => p.address), [saved]);
+    });
+});
+
 test("the server menu creates and lists invites only for a signed-in visit", () => {
     const { serverMenu, menus, opened, memberVisits } = plugin([pin]);
     serverMenu({}, pin);
