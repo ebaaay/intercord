@@ -78,14 +78,14 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
     useEffect(() => {
-        let latest = 0, stopped = false, failed = false;
-        async function load(restart = false) {
+        let latest = 0, stopped = false, failed = false, restUntil = 0;
+        async function load(restart = false, quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++latest;
             failed = false;
-            setOfflineThreadId(undefined);
+            if (!quiet) setOfflineThreadId(undefined);
             try {
-                const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
+                const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit));
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 if (result === "expired") throw new Error("Unexpected forum thread response");
@@ -97,11 +97,15 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             } catch (err) {
                 if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+                if (err instanceof RateLimitedResponse) restUntil = err.limited.until;
                 failed = true;
                 setOfflineThreadId(thread.id);
             }
         }
-        reload.current = idle => { if (!idle || failed || !document.hidden) void load(); };
+        reload.current = idle => {
+            if (idle && performance.now() < restUntil) return;
+            if (!idle || failed || !document.hidden) void load(false, idle);
+        };
         restart.current = () => load(true);
         void load();
         return () => { stopped = true; reload.current = () => {}; restart.current = async () => {}; };
@@ -131,7 +135,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         setPaged(true);
         setOlder({ cursor, state: "loading" });
         try {
-            const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
+            const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor));
             if (!current.open) return;
             if (result === "revoked") return revoked();
             // This place in the thread is lost, so go on from the newest page.

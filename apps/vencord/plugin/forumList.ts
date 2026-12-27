@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "@webpack/common";
 import { forum as ForumApi } from "./api";
 import { ForbiddenResponse, UnauthorizedResponse, type Member } from "./chat";
 import { parseForumList, type ForumPage, type ForumVisibility } from "./forum";
+import { RateLimitedResponse, unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
 
 export function forumMemberName(members: Member[], id: string) {
@@ -22,8 +23,9 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
     const requestGeneration = useRef(0);
 
     useEffect(() => {
-        let stopped = false, failed = false;
-        async function load() {
+        let stopped = false, failed = false, restUntil = 0;
+        // Nobody asked for a quiet read, so nothing shows it before its answer.
+        async function load(quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++requestGeneration.current;
             failed = extended.current = false;
@@ -33,16 +35,17 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             const keepPage = (status: "loading" | "offline") => setState(old => ({
                 key: queryKey, status, page: old?.key === queryKey ? old.page : undefined
             }));
-            keepPage("loading");
+            if (!quiet) keepPage("loading");
             try {
-                const result = await ForumApi.forumList(address, origin, id, channel.id, session.visit,
-                    { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility });
+                const result = unlessLimited(await ForumApi.forumList(address, origin, id, channel.id, session.visit,
+                    { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility }));
                 if (stopped || generation !== requestGeneration.current) return;
                 if (result === "revoked") return revoked();
                 setState({ key: queryKey, status: "ready", page: parseForumList(result) });
             } catch (error) {
                 if (stopped || generation !== requestGeneration.current) return;
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) return revoked();
+                if (error instanceof RateLimitedResponse) restUntil = error.limited.until;
                 failed = true;
                 keepPage("offline");
             }
@@ -50,7 +53,8 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
         // The host sends no notice about forum posts, so look again from time to
         // time. That starts at the first page, and must not drop loaded ones.
         reload.current = idle => {
-            if (!idle || failed || !document.hidden && !extended.current && !loadingMoreRef.current) void load();
+            if (idle && performance.now() < restUntil) return;
+            if (!idle || failed || !document.hidden && !extended.current && !loadingMoreRef.current) void load(idle);
         };
         void load();
         return () => {
@@ -68,12 +72,13 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
 
     async function loadMore() {
         if (!available || !page?.nextCursor || loading || loadingMoreRef.current) return;
-        const generation = requestGeneration.current;
+        // A quiet read under way starts at the first page, so its answer is too late.
+        const generation = ++requestGeneration.current;
         loadingMoreRef.current = true;
         setLoadingMore(true);
         try {
-            const result = await ForumApi!.forumList(address, origin, id, channel.id, session!.visit,
-                { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility, cursor: page.nextCursor });
+            const result = unlessLimited(await ForumApi!.forumList(address, origin, id, channel.id, session!.visit,
+                { ...currentTag && { tag: currentTag }, sort, ...archived && { archived: true }, visibility, cursor: page.nextCursor }));
             if (generation !== requestGeneration.current) return;
             if (result === "revoked") return revoked();
             const parsed = parseForumList(result);

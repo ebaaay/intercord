@@ -1,6 +1,9 @@
 //! Ownership transfers whose reply was lost.
 use super::*;
-use std::{thread, time::Duration};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const NEXT: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -114,13 +117,30 @@ fn a_transfer_with_a_lost_commit_reply_happens_once() {
             "writeConcernError": {"code": 91, "errmsg": "shutting down"}
         },
     );
-    let reply = port.send(transfer("owner", NEXT, 0, "move-1"));
-    assert_eq!(reply["ok"], true);
+    // The driver takes the server for gone and needs about ten seconds to find
+    // it again. The deadline comes first. By then the commit has been sent, so
+    // the worker must not claim that nothing was changed.
+    let request = transfer("owner", NEXT, 0, "move-1");
+    let reply = port.send(request.clone());
+    assert_eq!(reply, json!({"ok":false,"error":"unknown"}));
     assert_eq!(transfers(&fixture), 1);
+
+    let started = Instant::now();
+    let repeat = loop {
+        let reply = port.send(request.clone());
+        if reply["ok"] == true {
+            break reply;
+        }
+        // Nothing else can go wrong while the server is being found.
+        assert_eq!(reply["error"], "unavailable");
+        assert!(started.elapsed() < Duration::from_secs(40), "never found");
+        thread::sleep(Duration::from_millis(200));
+    };
     assert_eq!(
-        port.send(transfer("owner", NEXT, 0, "move-1"))["retry"],
-        true
+        (&repeat["retry"], &repeat["revision"]),
+        (&json!(true), &json!(1))
     );
+    assert_eq!(transfers(&fixture), 1);
 }
 
 /// Two workers receive the same request at the same moment.

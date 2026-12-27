@@ -299,6 +299,7 @@ function fixture(t, options = {}) {
             };
             return [200, "kickResponse" in options ? options.kickResponse : response];
         }
+        if (options.directory && path.startsWith(base + "/directory")) return options.directory({ path, member });
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
             if (options.attachment) channels[0].canSend = true;
@@ -322,7 +323,7 @@ function fixture(t, options = {}) {
         if (options.attachment && (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) {
             return options.attachment({ path, method, body });
         }
-        const refused = method === "POST" && options.refuse?.();
+        const refused = (method === "POST" || forumEnabled && /\/(?:forums|threads)\//.test(path)) && options.refuse?.();
         if (refused) return refused;
         if (forumEnabled) {
             const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);

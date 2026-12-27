@@ -44,6 +44,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     RequestBody,
+    UploadSlots,
     VoiceLeases
   }
 
@@ -52,6 +53,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Directory,
     Fields,
     Forum,
+    Invites,
     MemberDirectory,
     Messages,
     Moderation,
@@ -82,9 +84,23 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
 
-  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
-  # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  # Errors that mean nothing changed. `:not_sent` never reached the worker, and
+  # `:not_committed` means that the worker gave up before its commit. The caller
+  # of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [
+    400,
+    401,
+    403,
+    404,
+    409,
+    413,
+    415,
+    422,
+    429,
+    :bad_request,
+    :not_sent,
+    :not_committed
+  ]
 
   @impl true
   def init(opts), do: opts
@@ -137,7 +153,18 @@ defmodule Intercord.Gateway.MemberGateway do
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
+        |> complete()
     end
+  after
+    UploadSlots.release()
+  end
+
+  defp complete(%{state: :upgraded} = conn), do: conn
+
+  # The answer is sent. A body that nobody wants must not hold the slot.
+  defp complete(conn) do
+    UploadSlots.release()
+    RequestBody.discard(conn)
   end
 
   # The one community this gateway serves comes from its configuration. Its
@@ -159,6 +186,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels" | _] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
+      ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
