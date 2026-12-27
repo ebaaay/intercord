@@ -81,7 +81,8 @@ CREATE TABLE read_states (
     window_at timestamp STATIC,
     writes int STATIC,
     last_read bigint,
-    manual_revision bigint,
+    changed_revision bigint,
+    marked_unread boolean,
     PRIMARY KEY ((origin, community, member), channel)
 );
 ```

@@ -230,8 +230,16 @@ active generations, revision and the exact consent in one transaction. It
 atomically deletes the consent, updates ownership and inserts one
 `ownership_transferred` audit event. A stale or otherwise denied owner attempt
 also consumes a matching consent, so the owner must obtain a fresh recipient
-decision. Repeating the exact request after a committed response returns the
-same revision without another event or consent check. A recipient departure
+decision. A transfer may carry a `request_id` of 1 to 128 letters, digits, `_`
+or `-`. The worker then stores a receipt in the same transaction. The former
+owner can repeat the exact request after a lost reply or a restart, from any
+session of the same membership generation, and gets the same revision with
+`retry: true`. Reusing the ID for another transfer answers `conflict` to the
+owner and `denied` to anyone else. Without a `request_id`, only the session that
+made the transfer can repeat it, and only until the worker restarts. Adding a
+`request_id` to such a repeat stores no receipt, so that is also denied after a
+restart. A repeat ends voice seats only if this gateway has seen no answer to
+the transfer since it started. A recipient departure
 removes any pending consent, so a rejoin requires a fresh decision. A timeout
 removes it too. Consent takes the same write fence as timeouts, departures and
 transfers. One that races a timeout or departure of the same member either
@@ -303,7 +311,7 @@ Threads carry a required `visibility` of `public` or `private`, and posting or l
 
 `forum_thread_page` returns the starter and up to 50 replies strictly older than the optional positive `before`, or the newest ones without it, in ascending order. `nextBefore` is the first of them if older replies exist, otherwise null. It checks the thread, its visibility and the channel for every page, so a position alone gives no access. The gateway signs it into a cursor for one member and thread. Ping reports `forumPagination: 1`. `forum_thread` still returns the first 200 messages for older clients. Both read a range of whole `_id` values in `forum_messages`, which the automatic `_id` index serves, so neither needs another index. Filters on `_id.thread` or `_id.seq` would scan the collection.
 
-New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner and administrators skip slowmode, as in text channels, but not the burst limit. The worker answers `rate_limited` and stores nothing. The reply also has `retryAfterMs`, the wait until the same write would pass, and `slowmode`, true if slowmode ends last. Text channels answer the same way. A row stamped ahead of the clock never makes the wait longer than its limit, so the wait can then be too short, and the next refusal names the rest. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
+New posts and replies are limited per member and forum channel, with one shared allowance for both: ten writes in ten seconds, then the channel's slowmode since that member's last post or reply. The owner, administrators and members with `BYPASS_SLOWMODE` (bit 52) in that channel skip slowmode, as in text channels, but not the burst limit. As in Discord since 23 February 2026, `MANAGE_MESSAGES`, `MANAGE_CHANNELS` and `MANAGE_THREADS` do not skip it. The worker answers `rate_limited` and stores nothing. The reply also has `retryAfterMs`, the wait until the same write would pass, and `slowmode`, true if slowmode ends last. Text channels answer the same way. A row stamped ahead of the clock never makes the wait longer than its limit, so the wait can then be too short, and the next refusal names the rest. Exact retries return their receipt first, so they are never limited or counted, and pin, lock and archive updates do not count either. The check reads the member's `forum_post_created` and `forum_reply_created` audit rows inside the write transaction, so a restart, a new session or a rejoin does not reset it, and concurrent writes conflict on the scope counter and check again. Audit rows hold the real time of the write. A message, its thread and its outbox event may be stamped later, because they never go before the thread's last activity. Keep forum audit rows for at least the longest slowmode (six hours).
 
 Deployments made before `--init` must create the empty `forum_threads`, `forum_messages`, `forum_nonces`, `outbox`, `attachments` and `attachment_nonces` collections before readiness succeeds and before upgrading to a worker that serves forum or attachment commands. `intercord-mongo --check` fails closed when any required collection is absent; it never provisions, migrates or repairs collections. Create them in the scoped database with the schema below, leave them empty, and verify with `--check`. There is no automatic forum or attachment backfill or repair.
 
@@ -351,7 +359,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
-| read_states | origin, community, member | Generation, revision, start and count of the current write window, and the last read sequence of each channel |
+| read_states | origin, community, member | Generation, revision, start and count of the current write window, and for each channel the last read sequence, the revision at which it last moved, and whether that was "mark unread" |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
 | community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
@@ -359,7 +367,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, ownership_transfer_receipt, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
