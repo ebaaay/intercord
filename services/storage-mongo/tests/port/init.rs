@@ -502,10 +502,10 @@ fn refuses_collections_the_worker_cannot_use() {
     let before = contents(&db)["messages"].clone();
     assert!(fixture.init(COMMUNITY, "A").status.success());
     assert_eq!(contents(&db)["messages"], before);
-    // The operator is told how to add the two that `messages` lacks.
+    // The operator is told how to add the four that `messages` lacks.
     let advice = advice(&fixture);
     let commands = advice.matches("db.messages.createIndex(").count();
-    assert_eq!((commands, advice.lines().count()), (2, 2), "{advice}");
+    assert_eq!((commands, advice.lines().count()), (4, 4), "{advice}");
 }
 
 /// Hold the matching commands at the server after letting `skip` pass.
