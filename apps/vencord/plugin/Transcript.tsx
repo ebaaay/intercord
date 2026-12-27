@@ -11,6 +11,8 @@ import { observeReadTail, type useReadState } from "./readState";
 import type { FindMessages } from "./MemberRoles";
 import type { Channel, Member, Message } from "./chat";
 import { DiscordMessage } from "./DiscordMessage";
+import { RowNavigatorProvider, useRowNavigator } from "./listNavigator";
+import { createRowMemory, focusComposer, limitTabStops } from "./rowFocus";
 import { MessageAttachments, type LoadAttachment } from "./MessageAttachments";
 import type { Reads } from "./memberReads";
 import { matchesSearch } from "./transcriptSearch";
@@ -45,7 +47,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
     const spacing = useStateFromStores([AccessibilityStore], () => AccessibilityStore.messageGroupSpacing);
     const dateLabel = useMemo(() => new Intl.DateTimeFormat(LocaleStore.locale, { dateStyle: "long" }), []);
     const atEnd = useRef(true);
-    const firstRow = useRef<HTMLDivElement>(null);
+    const firstRow = useRef<HTMLLIElement>(null);
     const prependAnchor = useRef<{ row: HTMLElement; bottom: number; } | null>(null);
     const [openGallery, setOpenGallery] = useState<string>();
     const authors = useMemo(() => new Map(people.map(m => [m.id, m])), [people]);
@@ -73,6 +75,49 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
         if (atEnd.current) viewport.current?.scrollToBottom({ animate: false });
     }, [messages, needle, authorId, older]);
 
+    const rows = useRef<HTMLOListElement | null>(null);
+    const memory = useMemo(createRowMemory, []);
+    const navigator = useRowNavigator({
+        id: "intercord-messages", scroller: viewport,
+        // Discord's list also continues into the message box.
+        onNavigateNextAtEnd: () => { focusComposer(rows.current); }
+    });
+    function limitTabs() {
+        if (rows.current) limitTabStops(rows.current, entry.current !== null);
+    }
+    // Pressing Shift changes every toolbar at once. One pass covers them all.
+    const limiting = useRef(false);
+    function limitTabsSoon() {
+        if (limiting.current) return;
+        limiting.current = true;
+        Promise.resolve().then(() => {
+            limiting.current = false;
+            limitTabs();
+        });
+    }
+    // Where Tab enters the list: at the row in use, at the newest message, or, after
+    // scrolling away from both, at a row that Discord picks from those in view.
+    const newest = visible.at(-1)?.id;
+    const entry = useRef<string | null | undefined>(undefined);
+    function enterAt(id: string | null) {
+        if (entry.current === id) return;
+        entry.current = id;
+        navigator.setFocus(id && "ic-message-" + ids.message(record.id, id));
+        limitTabs();
+    }
+    useLayoutEffect(() => {
+        if (newest && atEnd.current && !memory.used()) enterAt(newest);
+    }, [newest]);
+    function scrolled() {
+        atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48;
+        if (rows.current?.contains(document.activeElement)) return;
+        enterAt(atEnd.current && newest ? newest : null);
+    }
+    useLayoutEffect(() => {
+        memory.restore(rows.current);
+        limitTabs();
+    });
+
     const tail = useRef<HTMLDivElement>(null);
     useLayoutEffect(() => {
         const latest = messages.at(-1)?.id;
@@ -93,14 +138,14 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
         const row = firstRow.current;
         if (row) prependAnchor.current = { row, bottom: row.getBoundingClientRect().bottom };
     }
-    return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log"
+    return <div className={classes("ic-history", list.messagesWrapper, "group-spacing-" + spacing)} role="log" aria-live="off"
         aria-label={`Messages in ${channel.name}`}>
         <ScrollerAuto className={list.scroller} ref={viewport}
-            onScroll={() => atEnd.current = (viewport.current?.getDistanceFromBottom() ?? 0) < 48}>
+            onScroll={scrolled}>
         <div className={list.scrollerContent}>
-        <ol className={list.scrollerInner}>
-            {loadOlder && <li className="ic-status">
-                <Button size="small" variant="secondary" disabled={older === "loading" || older === "end"}
+        <div className={list.scrollerInner}>
+            {loadOlder && <div className="ic-status">
+                <Button size="small" variant="secondary" aria-disabled={older === "loading" || older === "end"}
                     onClick={() => {
                         if (older !== "loading" && older !== "end") loadOlder(capturePosition);
                     }}>
@@ -109,7 +154,7 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 <span role="status">{older === "loading" ? "Loading…" : older === "end" ? "Beginning of channel" :
                     older === "failed" ? "Couldn’t load older messages." :
                         older === "restarted" ? "This list started again from the newest messages." : ""}</span>
-            </li>}
+            </div>}
             {needle && <div className="ic-status" role="status">
                 <span>{authorId && <>Messages by <bdi>{filter}</bdi>: </>}{visible.length} of {messages.length} recent messages</span>
             </div>}
@@ -117,6 +162,16 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 <h2>Welcome to #<bdi>{channel.name}</bdi>!</h2>
                 <bdi>{channel.topic || "This is the beginning of the channel."}</bdi>
             </div>}
+            <RowNavigatorProvider navigator={navigator}>
+            <ol className="ic-rows" aria-label={`Messages in ${channel.name}`} tabIndex={visible.length ? navigator.containerProps.tabIndex : undefined}
+                onKeyDown={navigator.containerProps.onKeyDown}
+                ref={(node: HTMLOListElement | null) => { rows.current = navigator.containerProps.ref.current = node; }}
+                onFocusCapture={e => {
+                    memory.focused(e.currentTarget, e.target);
+                    entry.current = undefined;
+                    limitTabStops(e.currentTarget);
+                }}
+                onBlurCapture={e => memory.left(e.currentTarget, e.relatedTarget)}>
             {visible.map((message, index) => {
                 const before = visible[index - 1];
                 const date = new Date(message.createdAt);
@@ -125,19 +180,23 @@ export function Transcript({ ids, record, messages, channel, people, filter, aut
                 const grouped = !needle && !newDay && !isNew && !message.replyTo && !startGroup(undefined, groupingRecord(before), groupingRecord(message));
                 if (!grouped) groupId = message.id;
                 const parent = message.replyTo && !message.parentDeleted ? messages.find(m => m.id === message.replyTo) : undefined;
-                return <div key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
+                const attachmentsId = loadAttachment && message.attachments ? "ic-attachments-" + message.id : undefined;
+                return <li key={message.id} ref={index === 0 ? firstRow : undefined} id={"ic-post-" + message.id}>
                     {(newDay || isNew) && <DateDivider isBeforeGroup isUnread={isNew}>{newDay ? dateLabel.format(date) : undefined}</DateDivider>}
                     <DiscordMessage ids={ids} channel={record} find={find} actions={actions} message={message}
-                        member={authors.get(message.authorId)} groupId={groupId} parent={parent}
+                        member={authors.get(message.authorId)} groupId={groupId} parent={parent} attachmentsId={attachmentsId}
+                        limitTabs={limitTabsSoon} restoreFocus={() => memory.afterDialog(rows.current)}
                         parentMember={parent && authors.get(parent.authorId)} />
-                    {loadAttachment && message.attachments && <MessageAttachments files={message.attachments} load={loadAttachment}
+                    {loadAttachment && message.attachments && <MessageAttachments id={attachmentsId} files={message.attachments} load={loadAttachment}
                         galleryOpen={openGallery === message.id}
                         toggleGallery={() => setOpenGallery(open => open === message.id ? undefined : message.id)} />}
-                </div>;
+                </li>;
             })}
+            </ol>
+            </RowNavigatorProvider>
             <div ref={tail} aria-hidden style={{ height: 1, flexShrink: 0 }} />
             <div className={list.scrollerSpacer} />
-        </ol>
+        </div>
         </div>
         </ScrollerAuto>
     </div>;

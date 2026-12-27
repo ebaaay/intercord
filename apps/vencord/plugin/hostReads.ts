@@ -201,15 +201,6 @@ export function createHostReads(host: ReadsHost, notify: () => void) {
             moveLine(channel);
             notify();
         },
-        markAllUnread() {
-            for (const [channel, number] of latest) {
-                if (!loaded || unread(channel)) continue;
-                held.add(channel);
-                mark(channel, number, true, 0);
-                moveLine(channel);
-            }
-            notify();
-        },
         opened(channel: string) {
             held.delete(channel);
             line = { channel, after: loaded ? position(channel) : undefined, fresh: true };

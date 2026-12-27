@@ -15,6 +15,8 @@ import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./dra
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import type { Room } from "./room";
 import { useHistory } from "./history";
+import { Announcements } from "./Announcements";
+import { focusHeading } from "./rowFocus";
 import { Transcript } from "./Transcript";
 import { Composer } from "./Composer";
 
@@ -64,10 +66,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
         retryFocusScope.current = undefined;
         const title = titleText.current;
         if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
-        const heading = title.closest<HTMLElement>('h1,h2,h3,h4,h5,h6,[role="heading"]');
-        if (!heading) return;
-        if (!heading.hasAttribute("tabindex")) heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
+        focusHeading(title);
     }, [scope, offline, messages]);
     const actions = !room.session && server.canSend && canPost(channel) ? {
         edit, remove, reply: (message: Message) => {
@@ -94,7 +93,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
             {channel.topic && <bdi className="ic-topic ic-ellipsis" title={channel.topic}>{channel.topic}</bdi>}
         </Header>;
     return <ChannelView record={record} header={header} members={expanded && <MemberList channel={record} ids={ids} find={setFilter} people={server.members} />}
-        chat={<main className={chat.chatContent}>
+        chat={<main className={chat.chatContent} aria-label={channel.name + " (channel)"}>
                 {offline && <div ref={bindHistoryAlert} className="ic-status" role="alert">
                     Can’t refresh messages. <Button size="small" onClick={refresh}>Retry</Button>
                 </div>}
@@ -106,5 +105,7 @@ export function Conversation({ markRead, arrived, newAfter, room, draft, update,
                 <Composer room={room} people={people} draft={draft} update={update} send={send}
                     clearSearch={hasReplyTarget(draft, messages) ? () => setFilter("") : undefined}
                     sent={() => setFilter("")} />
+                {/* Lab clients share one guest, so another client's posts count as the reader's own. */}
+                <Announcements messages={messages} people={people} own={room.session?.memberId ?? "guest"} />
             </main>} />;
 }

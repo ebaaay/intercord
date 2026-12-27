@@ -128,7 +128,7 @@ test("the line for new messages comes before the first unread one, not in a sear
     });
     const show = (newAfter, filter = "", numbers = [3, 4, 5]) => {
         ui.render(Transcript, {
-            ids: {}, record: {}, messages: numbers.map(message), channel: text("general"), people: [], filter, newAfter,
+            ids: { message: id => id }, record: {}, messages: numbers.map(message), channel: text("general"), people: [], filter, newAfter,
             markRead() {}, find() {}
         });
         return ui.all(({ type }) => type === "divider").map(({ props }) => [!!props.isUnread, props.children[0] !== undefined]);

@@ -167,7 +167,7 @@ test("a mark from before the other device's mark unread does not undo it", async
     assert.equal(host.requests.length, 1, "and not sent again while the channel stays open");
 });
 
-test("the whole community is marked as read and unread in one request", async t => {
+test("the whole community is marked as read in one request", async t => {
     const tick = clock(t), host = createHost();
     const latest = Object.fromEntries(Array.from({ length: 200 }, (_, n) => ["c" + n, n + 1]));
     const phone = device(t, host, { ...latest, empty: 0 });
@@ -179,11 +179,7 @@ test("the whole community is marked as read and unread in one request", async t 
     await tick(0);
     assert.equal(host.requests.length, 1);
     assert.equal(host.requests[0][1].length, 200);
-    phone.snapshot().markAllUnread();
-    assert.equal(phone.unread().length, 200);
-    await tick(5000);
-    assert.equal(host.requests.length, 2);
-    assert.equal(host.read("c0"), 0);
+    assert.equal(host.read("c199"), 200);
 });
 
 test("the last click wins while an earlier one is being sent", async t => {

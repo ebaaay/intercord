@@ -12,7 +12,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     now, rows,
-    schema::collection,
+    schema::optional,
     valid_id,
     wire::{request, Digest},
     Failure, Reply, MAX_GENERATION,
@@ -78,7 +78,8 @@ request!(
 
 pub(super) const FEATURE: Feature = Feature {
     commands: &[member::<MarkRead>(), member::<ReadState>()],
-    collections: &[collection(COLLECTION)],
+    // Without it, nobody has read anything yet.
+    collections: &[optional(COLLECTION)],
 };
 
 struct Mark {

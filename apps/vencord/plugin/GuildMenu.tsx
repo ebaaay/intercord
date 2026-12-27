@@ -72,10 +72,7 @@ function ExternalMenu(props: Actions) {
         const { id, label: text } = child.props;
         switch (id) {
             case "mark-guild-read":
-                return <>
-                    <Menu.MenuItem id={id} label={text} disabled={!read?.unread.size} action={read?.markAll} />
-                    {read?.markAllUnread && <Menu.MenuItem id="mark-guild-unread" label={label("RpE9k7")} action={read.markAllUnread} />}
-                </>;
+                return <Menu.MenuItem id={id} label={text} disabled={!read?.unread.size} action={read?.markAll} />;
             case "invite-people":
                 return <Menu.MenuItem id={id} label={label("Sd8Ixw")} action={props.invite} />;
             case "hide-muted-channels": {
