@@ -18,7 +18,12 @@ test("only a signed-in member who is not the owner may leave", () => {
 });
 
 test("leaving asks in Discord's own dialog, and closing it leaves nothing", () => {
-    const ui = createRuntime(), opened = [], closed = [], calls = [];
+    const frames = [], timers = [];
+    const ui = createRuntime({ globals: {
+        requestAnimationFrame: call => frames.push(call), cancelAnimationFrame() {}, clearTimeout() {},
+        setTimeout: (call, wait) => { assert.equal(wait, 500); return timers.push(call); }
+    } });
+    const opened = [], closed = [], calls = [];
     const { LeaveDialog } = ui.load("Membership.tsx", "LeaveDialog", {
         openModal: (render, options) => { opened.push({ render, options }); return "key"; }, closeModal: key => closed.push(key)
     });
@@ -29,6 +34,12 @@ test("leaving asks in Discord's own dialog, and closing it leaves nothing", () =
         assert.deepEqual([role, title], ["alertdialog", "Leave 'Retro'"]);
         assert.equal(/re-invited/.test(subtitle), !direct);
         assert.deepEqual(Array.from(actions, ({ text, variant }) => [text, variant]), [["Cancel", "secondary"], ["Leave Server", "critical-primary"]]);
+        // The second of two quick presses of Enter reaches the last button.
+        actions[1].onClick();
+        frames.pop()();
+        actions[1].onClick();
+        assert.equal(calls.at(-1) === "leave", false);
+        timers.pop()();
         for (const { onClick } of actions) onClick();
         options.onCloseCallback();
     }
