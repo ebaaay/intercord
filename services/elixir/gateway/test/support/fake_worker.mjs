@@ -1,4 +1,8 @@
 // Speaks the storage worker's framing and answers by operation.
+import { existsSync } from "node:fs";
+
+// The first argument says how it answers a ping.
+const mode = process.argv[2];
 let input = Buffer.alloc(0);
 
 function reply(value) {
@@ -11,8 +15,24 @@ function reply(value) {
 function answer(text) {
     const frame = JSON.parse(text);
     const { op } = frame.command ?? frame;
+    if (op === "ping")
+        reply({
+            ok: true,
+            origin: "https://intercord.test",
+            communityId: mode === "other" ? "d" : "c",
+            direct: true,
+            ...(mode === "deadlines" && { deadlines: 1 })
+        });
+    if (op === "exit") process.exit();
     if (op === "echo") reply({ ok: true, received: text });
-    if (op === "slow") setTimeout(() => reply({ ok: true }), 400);
+    if (op === "hold") {
+        const { until } = frame.command ?? frame;
+        const timer = setInterval(() => {
+            if (!existsSync(until)) return;
+            clearInterval(timer);
+            reply({ ok: true });
+        }, 5);
+    }
     if (op === "unavailable" || op === "unknown") reply({ ok: false, error: op });
 }
 

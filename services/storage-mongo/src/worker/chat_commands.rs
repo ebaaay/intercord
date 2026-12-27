@@ -162,6 +162,8 @@ impl Policy for TextChannel {
 impl MemberCommand for Post {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
@@ -208,6 +210,8 @@ impl MemberCommand for Post {
 impl MemberCommand for History {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -231,6 +235,8 @@ impl MemberCommand for History {
 impl MemberCommand for HistoryPage {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {

@@ -360,6 +360,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Directory {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))

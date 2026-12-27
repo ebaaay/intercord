@@ -381,28 +381,28 @@ Creating and revoking each write one `audit` row, `invite_created` and `invite_r
 
 ## Deadlines and lost answers
 
-The gateway waits at most five seconds for a command, including its time in the queue. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
 
 The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
 
 | Outcome | Meaning |
 | --- | --- |
 | not sent | The worker never received the command. |
-| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
+| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. The one exception is a sign-in: its proof is spent, so it needs a new one. |
 | `unknown` | The commit was under way. Repeat the exact request to learn the result. |
 
 A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
 
-After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
+After an `unknown` answer, that commit may stay open for a while. If it belongs to a kick, a timeout, a departure, an ownership transfer or a change of roles or channels, it may take a right away. The gateway then ends every running call. The worker gives and renews no seat until that commit has ended, or for 60 seconds if it never learns the result. After that time MongoDB gives up a transaction by default (`transactionLifetimeLimitSeconds`). Any other command, such as a post, blocks no seat, and running calls go on.
 
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
 
-- **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
+- **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Set `NEEDS_SETTLED` to `true` only if the answer stays valid after the check, as a voice seat does. Set `MAY_TAKE_RIGHTS` to `false` if the command cannot take a right away from anybody. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
 - **Access.** `MemberCommand` does not compile without a policy. [Dispatch](src/worker/dispatch.rs) checks the session and then the policy inside the command's transaction, and only then calls the handler. The handler reaches the database through the context that it receives and gets what the policy read as its last argument. Use a policy from [`access.rs`](src/worker/access.rs) or write one next to the feature. `AnyMember` checks no permission, so a test names the commands that use it.
 - **Fence.** A command that writes must also write a row that role changes, kicks and timeouts write, usually with `departure_fence`. Without it, a member can lose a right between the check and the commit and the write still goes through. The access tests cannot see a missing fence. Test it by holding the command while another worker takes the right away, as [`invites.rs`](tests/port/invites.rs) does.
-- **Effects outside the database.** The driver may run a handler again. Set `ctx.after` to end sessions once the transaction has committed.
+- **Effects outside the database.** A transaction that has to start over runs its handler again. Set `ctx.after` to end sessions once the transaction has committed.
 - **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.
 
