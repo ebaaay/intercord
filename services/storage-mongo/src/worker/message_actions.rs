@@ -110,6 +110,8 @@ request!(
 impl MemberCommand for ChannelRead {
     type Input = String;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, String), Failure> {
         if !valid_id(&self.channel) {
