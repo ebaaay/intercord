@@ -42,12 +42,17 @@ discovery() {
         -H 'X-Forwarded-Proto: https' http://localhost/.well-known/communities
 }
 assert_default() {
-    discovery | grep -qF '"default":"'$1'"' || fail "discovery default is not $1"
-    if [[ ${2:-} == old ]]; then
-        discovery | grep -qF '"retro"' || fail 'retro compatibility alias is missing'
-    else
-        if discovery | grep -qF '"retro"'; then fail 'new host published retro without an old-slug setting'; fi
-    fi
+    local id
+    id=$(sed -n 's/^INTERCORD_COMMUNITY_ID=//p' "$etc/host.env")
+    discovery | "$node" -e '
+        const { deepStrictEqual } = require("node:assert/strict");
+        const { readFileSync } = require("node:fs");
+        const [origin, id, slug, ...old] = process.argv.slice(1);
+        deepStrictEqual(JSON.parse(readFileSync(0, "utf8")), {
+            version: 1, origin, default: slug,
+            communities: Object.fromEntries([slug, ...old].map(name => [name, id]))
+        });
+    ' "$origin" "$id" "$@"
 }
 person() { "$node" "$here/people.mjs" "$work/id-key" $etc/host.env "$work/person" "$@"; }
 secrets() { (cd $etc && sha256sum db-keyfile db-password member-key mongo-uri host.env); }
@@ -77,6 +82,10 @@ systemd-analyze verify /etc/systemd/system/intercord-{db,host}.service
 refused 'setup first' "${tool[@]}" mongo --check
 refused 'different addresses' "${tool[@]}" setup $origin $origin "$work/id-public"
 refused 'community slug' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" BadSlug
+refused 'community slug' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" ""
+for old in 'retro,' ',retro' 'retro,,previous' $'retro\nprevious'; do
+    refused 'old community slugs' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" community "$old"
+done
 [[ ! -e $etc ]] || fail 'a refused setup left something behind'
 # A setup that stops before its end. The database runs then, without any user.
 mkdir "$work/bin"
@@ -145,10 +154,10 @@ systemctl start intercord-host
 settle healthy || fail 'the host does not answer'
 assert_default community
 # A rename publishes both the new name and the explicitly retained old name.
-sed -i 's/^INTERCORD_COMMUNITY_SLUG=.*/INTERCORD_COMMUNITY_SLUG=arcade/; /^INTERCORD_COMMUNITY_OLD_SLUGS=/c\INTERCORD_COMMUNITY_OLD_SLUGS=retro' "$etc/host.env"
+sed -i 's/^INTERCORD_COMMUNITY_SLUG=.*/INTERCORD_COMMUNITY_SLUG=arcade/; /^INTERCORD_COMMUNITY_OLD_SLUGS=/c\INTERCORD_COMMUNITY_OLD_SLUGS=community' "$etc/host.env"
 systemctl restart intercord-host
 settle healthy || fail 'the renamed host does not answer'
-assert_default arcade old
+assert_default arcade community
 person join "$code"
 person post 'before the restart'
 for unit in intercord-db intercord-host; do
@@ -349,7 +358,7 @@ before=$(readlink /opt/intercord-host/current)
 "${tool[@]}" install "$build" "$mongod"
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
-assert_default retro old
+assert_default retro
 good=$(current)
 person resume
 person read 'after a crash'

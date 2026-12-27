@@ -7,7 +7,7 @@ const { rememberInvite, waitingInvite } = modules["./inviteCodes"];
 const code = "c".repeat(42) + "A", pin = { name: "Retro", address: "games.example/retro", after: 0 };
 
 // The real plugin entry, with the settings, the dialogs and the rail captured.
-function plugin(pins = []) {
+function plugin(pins = [], discover = () => ({ name: "Retro", domain: "games.example", origin: "https://games.example" })) {
     const ui = createRuntime(), looked = [], opened = [], menus = [];
     const store = { pins };
     const definition = { store, plain: store, use: () => store }, account = { id: "101" };
@@ -15,7 +15,7 @@ function plugin(pins = []) {
     const element = (type, props, ...children) => ({ type, key: props?.key, props: { ...props, children } });
     const exports = ui.load("index.tsx", "Editor, Rail, serverMenu, invite, unpin", {
         __esModule: true, default: Object.assign(value => value, { customEntries: [] }), definePluginSettings: () => definition, OptionType: {}, configured: true,
-        api: { discover: async address => { looked.push(address); return { name: "Retro", domain: "games.example", origin: "https://games.example" }; } },
+        api: { discover: async address => { looked.push(address); return discover(address); } },
         Modal: props => [props.title, props.notice?.message, ...(props.actions ?? []).map(({ text, onClick, disabled }) => element("button", { key: text, onClick, disabled }, text)), props.children],
         Flex: ({ children }) => children, openModal: render => opened.push(render), getIntlMessageFromHash: () => "Invite to Server", copyWithToast() {},
         useStateFromStores: (_stores, read) => read(), useCallback: run => run, UserStore: { getCurrentUser: () => account },
@@ -46,6 +46,30 @@ test("a pasted invite shows where it leads, and only the address is looked up", 
         await paste(typed);
         assert.match(ui.text(), text);
         assert.match(ui.text(), /can look like others/);
+    }
+});
+
+test("sidebar checks verified aliases and lets distinct or unverified addresses share a domain", async () => {
+    for (const [slug, aliases] of [["arcade", [pin.address, "games.example/arcade"]], ["other", undefined], ["offline", undefined]]) {
+        const { ui, Editor, store, looked } = plugin([pin], () => {
+            if (slug === "offline") throw new Error("Lookup failed");
+            return { name: "Arcade", domain: "games.example", origin: "https://games.example", aliases };
+        });
+        const address = "games.example/" + slug;
+        ui.render(Editor, { modal: { onClose() {} } });
+        ui.find("Server name").props.onChange("Arcade");
+        ui.find("Address").props.onChange(address);
+        await ui.settle();
+        assert.deepEqual(looked, []);
+        ui.button("Look up server").props.onClick();
+        await ui.settle();
+        assert.deepEqual(looked, [address]);
+        if (slug === "offline") assert.match(ui.text(), /Could not verify/);
+        const add = ui.button("Add to sidebar");
+        assert.equal(add.props.disabled, !!aliases);
+        if (aliases) assert.match(ui.text(), /already in your sidebar/);
+        else add.props.onClick();
+        assert.deepEqual(Array.from(store.pins, p => p.address), aliases ? [pin.address] : [pin.address, address]);
     }
 });
 

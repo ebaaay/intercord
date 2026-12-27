@@ -76,6 +76,7 @@ password() { printf %s "$(openssl rand -hex 32)"; }
 
 setup() {
     local origin=$1 issuer=$2 public=$3 slug=community old_slugs= address socket mongosh tools
+    local LC_ALL=C old
     (( $# < 4 )) || slug=$4
     (( $# < 5 )) || old_slugs=$5
     [[ -e $opt/current ]] || fail 'Run intercord-host.sh install first.'
@@ -89,13 +90,12 @@ setup() {
     [[ $slug =~ ^[a-z0-9-]{1,64}$ ]] ||
         fail 'The community slug must contain 1 to 64 lowercase ASCII letters, numbers or hyphens.'
     if [[ -n $old_slugs ]]; then
+        local -a old_array=()
+        [[ $old_slugs =~ ^[a-z0-9-]{1,64}(,[a-z0-9-]{1,64}){0,4}$ ]] ||
+            fail 'Use up to 5 old community slugs separated by commas. Each must contain 1 to 64 lowercase ASCII letters, numbers or hyphens.'
         IFS=',' read -ra old_array <<<"$old_slugs"
-        (( ${#old_array[@]} <= 5 )) ||
-            fail 'The old community slugs must contain at most 5 names.'
-        declare -A old_seen=()
+        local -A old_seen=()
         for old in "${old_array[@]}"; do
-            [[ $old =~ ^[a-z0-9-]{1,64}$ ]] ||
-                fail 'Each old community slug must contain 1 to 64 lowercase ASCII letters, numbers or hyphens.'
             [[ $old != "$slug" && -z ${old_seen[$old]+seen} ]] ||
                 fail 'Old community slugs must be distinct from the current slug and from each other.'
             old_seen[$old]=1

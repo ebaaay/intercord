@@ -179,13 +179,15 @@ defmodule Intercord.Gateway.MemberCommunityTest do
   test "a new address does not publish an unconfigured old name", %{community: community} do
     config = %{origin: @origin, community: community, slug: "arcade", old_slugs: []}
 
-    assert {:ok, %{communities: %{"arcade" => ^community}, default: "arcade"}} =
+    assert {:ok, %{communities: communities, default: "arcade"}} =
              Intercord.Gateway.Member.Directory.dispatch(
                nil,
                config,
                "GET",
                "/.well-known/communities"
              )
+
+    assert communities == %{"arcade" => community}
   end
 
   test "a role change reaches only the configured community's live stream", %{

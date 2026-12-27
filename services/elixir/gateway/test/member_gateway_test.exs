@@ -1006,9 +1006,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_COMMUNITY_SLUG" => "Arcade"},
           %{"INTERCORD_COMMUNITY_SLUG" => String.duplicate("a", 65)},
           %{"INTERCORD_COMMUNITY_SLUG" => "arcade/club"},
-          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "arcade"},
-          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "retro,retro"},
-          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => String.duplicate("a,", 5) <> "a"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "retro"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "previous,previous"},
+          %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "a,b,c,d,e,f"},
           %{"INTERCORD_COMMUNITY_OLD_SLUGS" => "Retro"}
         ] do
       config = Map.merge(env, changes)
