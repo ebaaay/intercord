@@ -5,12 +5,12 @@
 use super::{chat_commands::LIVE_MESSAGES, corrupt, rows, FEATURES};
 use crate::Store;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, from_document, Bson, Document},
     error::{Error, Result as MongoResult},
     options::IndexOptions,
     IndexModel,
 };
-use std::time::Duration;
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
 
 pub struct Collection {
     pub name: &'static str,
@@ -227,7 +227,7 @@ impl Store<'_> {
         self.counter(&mut session)?;
         // Each ping looks again, so a new index is used without a restart.
         let live = self.index_state("messages", &LIVE_MESSAGES)?;
-        self.live_index.set(live == IndexState::Accepted);
+        self.live_index.store(live == IndexState::Accepted, Relaxed);
         Ok(policy.allow_direct)
     }
 
@@ -275,12 +275,20 @@ impl Store<'_> {
     }
 
     pub(super) fn index_state(&self, collection: &str, index: &Index) -> MongoResult<IndexState> {
-        let found = self
+        // Plain `listIndexes` names an index as soon as its build starts, and
+        // queries cannot use it before the end. Asked for the builds, the
+        // server lists those without `key` at the top level.
+        let entries = self
             .db
-            .collection::<Document>(collection)
-            .list_indexes()
-            .run()?
-            .collect::<MongoResult<Vec<_>>>()?;
+            .run_cursor_command(doc! {"listIndexes": collection, "includeBuildUUIDs": true})
+            .run()?;
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.contains_key("key") {
+                found.push(from_document(entry).map_err(|_| corrupt())?);
+            }
+        }
         Ok(index.state(&found))
     }
 }

@@ -9,15 +9,21 @@ defmodule Intercord.Gateway.RequestBody do
   this module remembers it for the request, and `finish/1` puts it back.
   """
 
+  @piece 65_536
+  @discard_ms 15_000
+
   @doc "Forget the earlier request on this connection. Call it first for every request."
   def start(conn) do
     Process.delete(__MODULE__)
     conn
   end
 
-  @doc "At most `limit` bytes, or `:too_large`. Call it once for a request."
+  @doc """
+  At most `limit` bytes, or `:too_large`. A second call for the same request
+  finds an empty body, never the start of the next request.
+  """
   def read(conn, limit) do
-    case Plug.Conn.read_body(conn, length: limit, read_length: limit) do
+    case Plug.Conn.read_body(finish(conn), length: limit, read_length: limit) do
       {:error, _} ->
         :error
 
@@ -32,6 +38,31 @@ defmodule Intercord.Gateway.RequestBody do
     case Process.get(__MODULE__) do
       nil -> conn
       adapter -> %{conn | adapter: adapter}
+    end
+  end
+
+  @doc """
+  Read and drop what is left of the body, after the response is sent.
+
+  The web server does this itself, but it first collects up to 8 MB in memory,
+  also for a request that was refused without a look at its body.
+  """
+  def discard(conn, limit_ms \\ @discard_ms) do
+    discard_until(conn, System.monotonic_time(:millisecond) + limit_ms)
+  end
+
+  defp discard_until(conn, deadline) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    if left <= 0 do
+      # The web server closes the connection.
+      raise Bandit.HTTPError, message: "Request body took too long", plug_status: :request_timeout
+    end
+
+    case Plug.Conn.read_body(conn, length: @piece, read_length: @piece, read_timeout: left) do
+      {:more, _, conn} -> discard_until(conn, deadline)
+      {:ok, _, conn} -> conn
+      {:error, _} -> conn
     end
   end
 end

@@ -8,7 +8,7 @@
 use super::{
     attachment,
     chat::{exact_key, rate_limit, Message, MessageId, RateLimit, BURST_MS, BURST_WRITES},
-    corrupt, ClientSession, DateTime, Document, MongoResult, Store,
+    corrupt, ClientSession, DateTime, Document, Error, MongoResult, Store, StoreError,
 };
 use mongodb::bson::{doc, oid::ObjectId, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -69,6 +69,14 @@ impl<'de> Deserialize<'de> for Marker {
             .filter(|marker| marker.to_string() == raw)
             .ok_or_else(|| D::Error::custom("invalid change marker"))
     }
+}
+
+/// `ObjectId::new()` holds the time and a count of all IDs that this process
+/// made, so two of them would say something about other channels.
+fn random_mark() -> MongoResult<ObjectId> {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).map_err(|_| Error::custom(StoreError::Unavailable))?;
+    Ok(ObjectId::from_bytes(bytes))
 }
 
 #[derive(Clone, Copy)]
@@ -212,7 +220,7 @@ impl Store<'_> {
             .collection::<Document>(CHANGES)
             .insert_one(
                 doc! {"_id":self.change_key(channel, change), "seq":seq, "kind":kind,
-                "mark":ObjectId::new(), "createdAt":now},
+                "mark":random_mark()?, "createdAt":now},
             )
             .session(session)
             .run()?;

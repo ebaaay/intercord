@@ -7,6 +7,9 @@ defmodule Intercord.Gateway.MemberStore do
   use GenServer
 
   @timeout 5_000
+  # The worker answers by the deadline that it was given. Allow for the pipe.
+  @grace 250
+  @max_waiting 32
   @max_request 262_144
   @max_reply 1_048_576
   @max_attachment_request 12 * 1024 * 1024
@@ -15,22 +18,30 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
-  @unavailable {:error, 503}
   @errors %{
     "unauthorized" => 401,
     "denied" => 403,
     "not_found" => 404,
     "conflict" => 409,
-    "invalid" => 422
+    "invalid" => 422,
+    "unavailable" => :not_committed,
+    # Too many exist already, so there is no time to wait for.
+    "too_many" => 429
   }
 
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
   @doc """
-  Send one command. `{:error, :not_sent}` means the worker never received it,
-  so nothing can have changed. `{:error, 503}` means the outcome is unknown.
-  Clients see both as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}` is a
-  429 whose wait is known.
+  Send one command and wait at most five seconds, queue included. Without an
+  answer from the worker's own rules there are three outcomes:
+
+    * `{:error, :not_sent}`: the worker never received it.
+    * `{:error, :not_committed}`: the worker gave up before the commit. Like
+      `:not_sent`, this changed nothing.
+    * `{:error, 503}`: the commit may have happened.
+
+  Clients see all three as 503. `{:error, {:rate_limited, wait_ms, slowmode?}}`
+  is a 429 whose wait is known.
   """
   def request(command) do
     max_request = request_limit(command)
@@ -39,15 +50,17 @@ defmodule Intercord.Gateway.MemberStore do
     with {:ok, bytes} <- Jason.encode(command),
          true <- byte_size(bytes) <= max_request,
          pid when is_pid(pid) <- Process.whereis(__MODULE__),
-         {:message_queue_len, n} when n < 32 <- Process.info(pid, :message_queue_len) do
+         # A stuck process must not collect messages. The exact limit is
+         # enforced inside, where callers cannot race each other.
+         {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
       deadline = System.monotonic_time(:millisecond) + @timeout
 
-      case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 500) do
+      case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 2 * @grace) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
-        _ -> @unavailable
+        _ -> {:error, 503}
       end
     else
       false -> {:error, 413}
@@ -55,7 +68,7 @@ defmodule Intercord.Gateway.MemberStore do
     end
   catch
     :exit, {:noproc, _} -> {:error, :not_sent}
-    :exit, _ -> @unavailable
+    :exit, _ -> {:error, 503}
   end
 
   # A worker from before waits names only the error.
@@ -65,29 +78,36 @@ defmodule Intercord.Gateway.MemberStore do
 
   defp rate_limit(_), do: 429
 
+  # One command is with the worker at a time (`current`). The others wait here,
+  # so the process always sees every caller and can refuse the 33rd.
   @impl true
   def init(config) do
     Process.flag(:trap_exit, true)
     send(self(), :connect)
-    {:ok, Map.put(config, :port, nil)}
+
+    {:ok,
+     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false})}
   end
 
   @impl true
   def handle_info(:connect, %{port: nil} = state) do
-    port = open(state.executable)
-    reply = if port, do: exchange(port, ~s({"op":"ping"}), @timeout)
+    case open(state.executable) do
+      nil -> {:noreply, disconnect(state)}
+      port -> {:noreply, start(%{state | port: port}, :connect, ~s({"op":"ping"}), @max_reply, @timeout)}
+    end
+  end
 
-    case reply do
-      %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct} = ping
-      when origin == state.origin and id == state.community and is_boolean(direct) ->
-        case Map.fetch(ping, "historyPagination") do
-          :error -> {:noreply, %{state | port: port}}
-          {:ok, 1} -> {:noreply, %{state | port: port}}
-          _ -> {:noreply, disconnect(%{state | port: port})}
-        end
+  def handle_info(
+        {port, {:data, data}},
+        %{port: port, current: %{max_reply: max_reply} = current} = state
+      )
+      when byte_size(data) <= max_reply do
+    Process.cancel_timer(current.timer)
+    state = %{state | current: nil}
 
-      _ ->
-        {:noreply, disconnect(%{state | port: port})}
+    case Jason.decode(data) do
+      {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> answered(current.from, reply, state)
+      _ -> failed(current.from, state)
     end
   end
 
@@ -99,21 +119,92 @@ defmodule Intercord.Gateway.MemberStore do
   def handle_info({:EXIT, port, _}, %{port: port} = state) when is_port(port),
     do: {:noreply, disconnect(state)}
 
+  def handle_info({:expired, id}, %{current: %{id: id}} = state),
+    do: {:noreply, disconnect(state)}
+
   def handle_info(_, state), do: {:noreply, state}
 
   @impl true
-  def handle_call({deadline, bytes, max_reply}, _from, state) do
-    remaining = deadline - System.monotonic_time(:millisecond)
+  def handle_call({deadline, _, _} = command, from, state) do
+    cond do
+      state.port == nil or remaining(deadline) <= 0 ->
+        {:reply, :not_sent, state}
 
-    if state.port && remaining > 0 do
-      case exchange(state.port, bytes, remaining, max_reply) do
-        failed when failed in [nil, :not_sent] -> {:reply, failed, disconnect(state)}
-        reply -> {:reply, reply, state}
-      end
-    else
-      {:reply, :not_sent, state}
+      :queue.len(state.waiting) >= @max_waiting ->
+        {:reply, :not_sent, state}
+
+      true ->
+        {:noreply, next(%{state | waiting: :queue.in({from, command}, state.waiting)})}
     end
   end
+
+  defp answered(:connect, reply, state) do
+    case reply do
+      %{"ok" => true, "origin" => origin, "communityId" => id, "direct" => direct} = ping
+      when origin == state.origin and id == state.community and is_boolean(direct) and
+             (not is_map_key(ping, "historyPagination") or
+                :erlang.map_get("historyPagination", ping) == 1) ->
+        {:noreply, next(%{state | deadlines: ping["deadlines"] == 1})}
+
+      _ ->
+        {:noreply, disconnect(state)}
+    end
+  end
+
+  # An older worker also said `unavailable` when it could not tell whether its
+  # commit had happened.
+  defp answered(from, %{"error" => "unavailable"} = reply, %{deadlines: false} = state),
+    do: answered(from, %{reply | "error" => "unknown"}, state)
+
+  defp answered(from, reply, state) do
+    GenServer.reply(from, reply)
+    {:noreply, next(state)}
+  end
+
+  defp failed(from, state) do
+    if from != :connect, do: GenServer.reply(from, nil)
+    {:noreply, disconnect(state)}
+  end
+
+  # Send the next command whose caller still waits.
+  defp next(%{current: nil, port: port} = state) when port != nil do
+    case :queue.out(state.waiting) do
+      {:empty, _} ->
+        state
+
+      {{:value, {from, {deadline, bytes, max_reply}}}, waiting} ->
+        state = %{state | waiting: waiting}
+
+        case remaining(deadline) do
+          left when left > 0 ->
+            start(state, from, timed(bytes, left, state), max_reply, left)
+
+          _ ->
+            GenServer.reply(from, :not_sent)
+            next(state)
+        end
+    end
+  end
+
+  defp next(state), do: state
+
+  defp start(state, from, bytes, max_reply, left) do
+    if send_frame(state.port, bytes) do
+      id = make_ref()
+      timer = Process.send_after(self(), {:expired, id}, left + @grace)
+      %{state | current: %{from: from, id: id, timer: timer, max_reply: max_reply}}
+    else
+      if from != :connect, do: GenServer.reply(from, :not_sent)
+      disconnect(state)
+    end
+  end
+
+  defp timed(bytes, left, %{deadlines: true}),
+    do: [~s({"within_ms":), Integer.to_string(left), ~s(,"command":), bytes, "}"]
+
+  defp timed(bytes, _, _), do: bytes
+
+  defp remaining(deadline), do: deadline - System.monotonic_time(:millisecond)
 
   defp open(path) do
     Port.open({:spawn_executable, String.to_charlist(path)}, [
@@ -124,28 +215,6 @@ defmodule Intercord.Gateway.MemberStore do
     ])
   rescue
     _ -> nil
-  end
-
-  defp exchange(port, bytes, timeout, max_reply \\ @max_reply) do
-    if send_frame(port, bytes) do
-      receive do
-        {^port, {:data, data}} when byte_size(data) <= max_reply ->
-          case Jason.decode(data) do
-            {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> reply
-            _ -> nil
-          end
-
-        {^port, _} ->
-          nil
-
-        {:EXIT, ^port, _} ->
-          nil
-      after
-        timeout -> nil
-      end
-    else
-      :not_sent
-    end
   end
 
   # A closed port raises and a busy one returns false. Neither took the frame.
@@ -166,9 +235,17 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(%{op: "directory"}), do: @max_directory_reply
   defp reply_limit(_), do: @max_reply
 
+  # The current command may have been carried out. The waiting ones were not.
   defp disconnect(state) do
     if state.port && Port.info(state.port), do: Port.close(state.port)
+
+    if state.current do
+      Process.cancel_timer(state.current.timer)
+      if state.current.from != :connect, do: GenServer.reply(state.current.from, nil)
+    end
+
+    for {from, _} <- :queue.to_list(state.waiting), do: GenServer.reply(from, :not_sent)
     Process.send_after(self(), :connect, 1_000)
-    %{state | port: nil}
+    %{state | port: nil, current: nil, waiting: :queue.new(), deadlines: false}
   end
 end

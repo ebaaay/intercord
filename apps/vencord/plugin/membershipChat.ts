@@ -1,6 +1,7 @@
 import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "./attachment";
 import { parseMemberHistoryCursor, parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
+import { allowedDirectoryPath } from "./memberDirectory";
 import { type MemberRequest, noBody, requestTable, type RequestRule, route, validRequestId } from "./membershipFeature";
 import { record } from "./validation";
 
@@ -79,6 +80,7 @@ export const chatRequests = requestTable(
     messageRoute("PATCH", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["content", "nonce"])),
     messageRoute("DELETE", /^\/msg-[1-9][0-9]{0,18}$/, writeBody(["nonce"])),
     route("GET", "/channels", noBody),
+    { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },
     {
         method: "POST",

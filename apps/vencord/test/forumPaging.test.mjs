@@ -201,7 +201,7 @@ test("the thread opens on the newest replies and keeps the reader's place", asyn
     for (let page = 0; page < 3; page++) await view.press("Load older replies");
     assert.deepEqual(view.shown(), sequence(2, 210));
     assert.equal(view.top(158), place);
-    assert.equal(view.ui.button("Load older replies").props.disabled, true, "it stays, as in text channels");
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], true, "it stays, as in text channels");
     assert.match(view.ui.text(), /Beginning of thread/);
     const short = await open(async () => serve(20));
     assert.equal(short.ui.button("Load older replies"), undefined);
@@ -212,13 +212,13 @@ test("an older page that lost its place changes neither the replies nor the scro
     const pending = Promise.withResolvers();
     const view = await open((...args) => args[6] ? pending.promise : Promise.resolve(serve(last)));
     await view.press("Load older replies");
-    assert.equal(view.ui.button("Load older replies").props.disabled, true);
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], true);
     last = 300;
     await view.refresh();
     pending.resolve(serve(207, 158));
     await view.ui.settle();
     assert.deepEqual(view.shown(), [2, ...sequence(251, 300)]);
-    assert.equal(view.ui.button("Load older replies").props.disabled, false);
+    assert.equal(view.ui.button("Load older replies").props["aria-disabled"], false);
     view.scroller.scrollTop = 900;
     last = 301;
     await view.refresh();
@@ -268,7 +268,7 @@ test("an expired cursor frees the button, also when the host gives out the same 
     const view = await open(async (...args) => { reads.push(args[6]); return args[6] && refuse ? "expired" : serve(207, args[6] && below(args[6])); });
     for (let i = 1; i <= 2; i++) {
         await view.press("Load older replies");
-        assert.equal(view.ui.button("Load older replies").props.disabled, false);
+        assert.equal(view.ui.button("Load older replies").props["aria-disabled"], false);
         assert.equal(reads.filter(Boolean).length, i, "one read for each click");
     }
     refuse = false;

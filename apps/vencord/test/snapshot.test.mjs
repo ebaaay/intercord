@@ -168,7 +168,7 @@ test("matching snapshot IDs keep history authors, role presentation and visibili
     const b = await chat.community("other.example");
     const member = server => [server.members[0].roleId, server.members[0].color];
     assert.deepEqual(member(a), ["mod", "#0000FF"]);
-    assert.deepEqual(member(b), ["everyone", "#000000"]);
+    assert.deepEqual(member(b), ["everyone", "#C0C5CE"]);
 
     const first = [address, a.origin, a.id];
     const next = ["other.example", b.origin, b.id];
@@ -225,13 +225,16 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         runInNewContext(outputText, { exports, React, require: name => modules[name] ?? host });
         return exports;
     }
-    const list = load("MemberList.tsx", { "./MemberRoles": load("MemberRoles.tsx") });
+    const list = load("MemberList.tsx", {
+        "./MemberRoles": load("MemberRoles.tsx"),
+        "./listNavigator": { useListItem: () => ({}), useRowNavigator: () => ({}), useKeptFocus: () => {} }
+    });
     let view;
     list.bindMemberList(function () { view = this; });
     function check(server, ids, color) {
         list.MemberList({ people: server.members, ids, channel: server.channels[0] });
         const sections = Array.from(view.props.groups, (_, section) => view.renderSection({ section }));
-        assert.deepEqual(sections.map(s => [s.key, s.title, s.count]), [
+        assert.deepEqual(sections.map(({ key, children: [group] }) => [key, group.title, group.count]), [
             ["owner", "Team", 1], ["member", "Team", 2], ["everyone", "Members", 1]
         ]);
         function row(section, index) {
@@ -239,7 +242,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
             const popout = item.type(item);
             const { name } = popout.children[0]({}, { isShown: false });
             const slot = popout.renderPopout();
-            const pills = slot.type(slot).children[1]?.children?.[0];
+            const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
             return { name: name.children[0], color: name.style.color, pills };
         }
         const kit = row(1, 0);
