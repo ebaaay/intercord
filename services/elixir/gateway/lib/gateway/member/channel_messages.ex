@@ -10,7 +10,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   @behaviour Intercord.Gateway.MemberGateway
 
   alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberHistory, MemberStore}
-  alias Intercord.Gateway.Member.{Fields, Messages}
+  alias Intercord.Gateway.Member.{Fields, Messages, Reactions}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -65,12 +65,10 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
 
   defp page(conn, config, channel) do
     with {:ok, session} <- bearer(conn),
-         {:ok, before, since} <- query(conn.query_string, config, channel),
-         command = %{op: "message_page", session: session, channel: channel},
-         command = if(before, do: Map.put(command, :before, before), else: command),
-         command = if(since, do: Map.put(command, :since, since), else: command),
+         {:ok, asked} <- query(conn.query_string, config, channel),
+         command = Map.merge(asked, %{op: "message_page", session: session, channel: channel}),
          {:ok, reply} <- MemberStore.request(command),
-         true <- valid_page?(reply, before, since) do
+         true <- valid_page?(reply, asked[:before], asked[:since], asked[:with] || []) do
       cursor = reply["nextBefore"] && MemberHistory.encode(reply["nextBefore"], config, channel)
       {:ok, reply |> Map.delete("nextBefore") |> Map.put("nextCursor", cursor)}
     else
@@ -79,21 +77,26 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     end
   end
 
-  # At most one `cursor` and one `since`, in any order. A page always has 50.
-  defp query("", _, _), do: {:ok, nil, nil}
+  # At most one `cursor`, one `since` and one `with`, in any order. A page
+  # always has 50. `with` names what a page adds to its messages, so that older
+  # clients never see a field they do not know.
+  defp query("", _, _), do: {:ok, %{}}
 
   defp query(query, config, channel) when byte_size(query) <= 512 do
-    Enum.reduce_while(String.split(query, "&"), {:ok, nil, nil}, fn
-      "cursor=" <> token, {:ok, nil, since} ->
+    Enum.reduce_while(String.split(query, "&"), {:ok, %{}}, fn
+      "cursor=" <> token, {:ok, asked} when not is_map_key(asked, :before) ->
         case MemberHistory.decode(token, config, channel) do
-          {:ok, before} -> {:cont, {:ok, before, since}}
+          {:ok, before} -> {:cont, {:ok, Map.put(asked, :before, before)}}
           error -> {:halt, error}
         end
 
-      "since=" <> marker, {:ok, before, nil} ->
+      "since=" <> marker, {:ok, asked} when not is_map_key(asked, :since) ->
         if marker =~ @marker,
-          do: {:cont, {:ok, before, marker}},
+          do: {:cont, {:ok, Map.put(asked, :since, marker)}},
           else: {:halt, {:error, :bad_request}}
+
+      "with=reactions", {:ok, asked} when not is_map_key(asked, :with) ->
+        {:cont, {:ok, Map.put(asked, :with, ["reactions"])}}
 
       _, _ ->
         {:halt, {:error, :bad_request}}
@@ -189,7 +192,8 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
            "reset" => reset
          } = reply,
          before,
-         since
+         since,
+         extras
        )
        when map_size(reply) == 8 and is_boolean(manages) and is_list(authors) and is_list(messages) and length(messages) <= @page and
               is_list(updated) and length(updated) <= @max_changes and is_list(deleted) and
@@ -197,7 +201,7 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
               is_boolean(reset) do
     shown = messages ++ updated
 
-    with true <- Enum.all?(shown, &valid_message?/1),
+    with true <- Enum.all?(shown, &valid_row?(&1, extras)),
          numbers = Enum.map(messages, &sequence(&1["id"])),
          changed = Enum.map(updated, &sequence(&1["id"])),
          gone = Enum.map(deleted, &sequence/1),
@@ -215,7 +219,13 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
     end
   end
 
-  defp valid_page?(_, _, _), do: false
+  defp valid_page?(_, _, _, _), do: false
+
+  # A message without reactions does not mention them.
+  defp valid_row?(%{"reactions" => reactions} = message, ["reactions"]),
+    do: reactions != [] and Reactions.valid_list?(reactions) and valid_message?(Map.delete(message, "reactions"))
+
+  defp valid_row?(message, _), do: valid_message?(message)
 
   @doc "A message with the optional fields for replies and edits."
   def valid_message?(%{} = message) do
@@ -230,6 +240,9 @@ defmodule Intercord.Gateway.Member.ChannelMessages do
   end
 
   def valid_message?(_), do: false
+
+  @doc "Whether text is the ID of a channel message."
+  def message_id?(id), do: sequence(id) != nil
 
   defp sequence("msg-" <> digits) do
     with true <- Regex.match?(~r/\A[1-9][0-9]{0,18}\z/, digits),

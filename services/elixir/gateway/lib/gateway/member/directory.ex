@@ -59,6 +59,11 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if policy.message_reactions,
+          do: Map.put(metadata, :memberMessageReactions, %{version: 1}),
+          else: metadata
+
+      metadata =
         if policy.member_directory,
           do: Map.put(metadata, :memberDirectory, %{version: 1}),
           else: metadata
@@ -145,6 +150,9 @@ defmodule Intercord.Gateway.Member.Directory do
         with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
              true <- Map.get(reply, "messageActions", 1) === 1,
+             # Reactions are part of the pages that came with message actions.
+             true <- not Map.has_key?(reply, "messageReactions") or
+                       (reply["messageReactions"] === 1 and Map.has_key?(reply, "messageActions")),
              true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
              # Departed authors are only in the pages, not in this directory.
              true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
@@ -155,6 +163,7 @@ defmodule Intercord.Gateway.Member.Directory do
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
              message_actions: Map.has_key?(reply, "messageActions"),
+             message_reactions: Map.has_key?(reply, "messageReactions"),
              forum_pagination: Map.has_key?(reply, "forumPagination"),
              member_directory: directory === 1,
              attachment_limits: limits

@@ -99,7 +99,7 @@ routes with `"memberMessageActions": {"version": 1}` in the community metadata.
 - `GET` returns the newest 50 messages, or with `cursor` the 50 before it.
   Messages can have `replyTo`, `parentDeleted` and `editedAt`. `canManage` says
   whether the member may delete the messages of others, and `change` is an
-  opaque marker of the channel's last edit or deletion. With that marker in
+  opaque marker of the channel's last edit, deletion or changed reaction. With that marker in
   `since`, the answer also has the current state of every message that changed
   after it, in
   `updated` and `deleted`. `reset` means that the client must drop its older
@@ -108,6 +108,24 @@ routes with `"memberMessageActions": {"version": 1}` in the community metadata.
 - `PATCH /{message}` takes `content` and `nonce`. Only the author may edit.
 - `DELETE /{message}` takes `nonce` and answers 204. The author and members with
   `MANAGE_MESSAGES` may delete.
+
+Reactions are below `/{message}/reactions`, on hosts with
+`"memberMessageReactions": {"version": 1}`. An emoji in a path is
+percent-encoded.
+
+- `GET` on the messages takes `with=reactions`. A message with reactions then has
+  `"reactions": [{"emoji": "👍", "count": 2, "me": true}]`, in the order of first
+  use. Without `with`, nothing mentions them.
+- `PUT /{emoji}/@me` and `DELETE /{emoji}/@me` add and remove the member's own
+  reaction, without a body. The first use of an emoji on a message needs
+  `ADD_REACTIONS`. With 20 different emoji on the message, another is 409.
+- `DELETE /{emoji}/{member}`, `DELETE /{emoji}` and `DELETE` on `/reactions`
+  itself need `MANAGE_MESSAGES` and take `nonce`.
+- `GET /{emoji}` names up to 100 `members` who reacted. If `more` is true, pass the
+  last of them in `after`.
+
+Each write answers with the message's reactions, and is announced as an `update`
+if it changed something.
 
 Repeating a request with the same nonce changes nothing. A missing or deleted
 message is 404, 429 says how long to wait, and 403 refuses one action without ending the session.
