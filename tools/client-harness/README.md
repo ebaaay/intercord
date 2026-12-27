@@ -18,7 +18,7 @@ You need Node.js 24, Elixir 1.18 with OTP 27, Git and OpenSSL. Downloads, builds
 - The repository's real gateway, once per host, with its own store and guest token.
 - The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. One scenario also covers Vencord Web, where the browser contacts the operator itself over TLS.
 
-It does not cover `native.ts`, Electron, Vesktop, member sessions or a real account's data.
+It does not cover `native.ts`, Electron, Vesktop, real member sessions or a real account's data. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
 
 ## Network rules
 
@@ -58,7 +58,7 @@ export async function run({client, operators: [operator]}) {
 }
 ```
 
-`run` also receives `openSecond()` for another desktop client of the same operators, and `openWeb()` for Vencord Web. Optional exports are `hosts` for more than one operator, `start` (`"channel"` or `"friends"`), `limit` in milliseconds for a scenario that needs more than three minutes, and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
+`run` also receives `openSecond()` for another desktop client of the same operators, and `openWeb()` for Vencord Web. Optional exports are `hosts` for more than one operator, `extend`, which adds or replaces methods of the desktop bridge, `start` (`"channel"` or `"friends"`), `limit` in milliseconds for a scenario that needs more than three minutes, and `holdModule`, which delays the Discord script containing a text. Wait for conditions and never for a fixed time. Check the effect of an action, not only that a control exists, and try the scenario on a plugin you broke on purpose. [client.mjs](lib/client.mjs) has the shared actions.
 
 ## When it fails without a change here
 
