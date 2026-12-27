@@ -129,9 +129,10 @@ while reads and posts of others were answered as usual. After a message only the
 sockets that watch its channel wait for a turn. After a change of roles, channels
 or members every socket that watches a channel does.
 
-The turn goes round the channels in which someone waits, and within a channel
-round the members. The sockets of one member only wait for each other. A client
-that has just named a channel goes ahead, but at most every second time.
+Turns go in rounds. In one round each channel gets at most one turn, and so does
+each member, however many sockets and channels they have. What is left over waits
+for the next round, and nobody is passed over for good. A client that has just
+named a channel goes ahead, but at most every second time.
 
 **What still shows between channels.** A notice waits for about one check, a
 thirtieth of a second, for each other channel in which someone waits at that
