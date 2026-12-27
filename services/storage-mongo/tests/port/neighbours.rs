@@ -95,10 +95,17 @@ fn no_command_reads_the_rows_of_other_communities() {
     let upload = |nonce: &str, data: &str| {
         attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
     };
-    let file = ok(upload("file-1", "YQ=="))["attachment"]["id"].clone();
-    let thread = ok(forum_post("b", "help", "t-1", "Title", &["bug"], "Text"));
+    let file = ok(upload(&test_nonce(), "YQ=="))["attachment"]["id"].clone();
+    let thread = ok(forum_post(
+        "b",
+        "help",
+        &test_nonce(),
+        "Title",
+        &["bug"],
+        "Text",
+    ));
     let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
-    ok(forum_reply("b", &thread, "r-1", "Reply"));
+    ok(forum_reply("b", &thread, &test_nonce(), "Reply"));
     ok(post("b", "Hello"));
     ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
     ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
@@ -111,7 +118,7 @@ fn no_command_reads_the_rows_of_other_communities() {
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
     let mut again = post("b", "Again");
-    again["nonce"] = json!("again");
+    again["nonce"] = json!(test_nonce());
     let mut admit = by("voice_admit", "a");
     admit["channel"] = json!("talk");
     admit["seat"] = json!("listen");
@@ -135,14 +142,14 @@ fn no_command_reads_the_rows_of_other_communities() {
         history("b"),
         history_page("b", None),
         again,
-        upload("file-2", "Yg=="),
+        upload(&test_nonce(), "Yg=="),
         attachment_get("b", file.as_str().unwrap()),
         forum_list("b", "help"),
-        forum_post("b", "help", "t-2", "Other", &["bug"], "Text"),
-        forum_reply("b", &thread, "r-2", "Reply"),
+        forum_post("b", "help", &test_nonce(), "Other", &["bug"], "Text"),
+        forum_reply("b", &thread, &test_nonce(), "Reply"),
         forum_thread("b", &thread),
         forum_thread_page("b", &thread, None),
-        forum_update("a", &thread, "u-1", Some(true), None, None),
+        forum_update("a", &thread, &test_nonce(), Some(true), None, None),
         observe_timeouts("a"),
         admit,
         invite("i-2"),
