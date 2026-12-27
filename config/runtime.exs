@@ -19,9 +19,18 @@ end
 port = System.get_env("PORT", "4000") |> String.to_integer()
 unless port in 1..65_535, do: raise("PORT must be between 1 and 65535")
 
+# Any user of the machine can take a free port and receive the sessions meant for
+# the gateway. Nobody else can create a socket in a folder of the gateway's user.
+http =
+  case System.get_env("INTERCORD_GATEWAY_SOCKET") do
+    nil -> [ip: {127, 0, 0, 1}, port: port]
+    "/" <> _ = path -> [ip: {:local, path}, port: 0]
+    _ -> raise "INTERCORD_GATEWAY_SOCKET must be an absolute path"
+  end
+
 config :gateway, Intercord.Gateway.Endpoint,
   url: [scheme: "https", host: host, port: 443],
-  http: [ip: {127, 0, 0, 1}, port: port]
+  http: http
 
 if config_env() != :test do
   config :gateway, :retro_roles_path, System.get_env("INTERCORD_RETRO_ROLES_PATH")
