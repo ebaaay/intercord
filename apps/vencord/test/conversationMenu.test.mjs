@@ -16,6 +16,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
         useMemo: make => make(), useRef: current => ({ current }), useStateFromStores: stub,
+        useRowNavigator: () => ({ containerProps: { ref: {} } }), RowNavigatorProvider: "navigator",
         useLayoutEffect: stub, useEffect: stub, LocaleStore: { locale: "en" },
         useState(initial) {
             const index = cursor++;

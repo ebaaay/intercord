@@ -167,13 +167,16 @@ impl MemberCommand for AttachmentGet {
 mod tests {
     use super::super::dispatch::{commands, offline};
     use super::*;
+    use crate::attempt::Attempt;
     use serde_json::json;
+    use std::time::Duration;
 
     /// Decoding a large file takes long, so it must not happen for a caller
     /// without a session.
     #[test]
     fn a_file_is_decoded_only_for_a_session() {
         offline(|worker| {
+            let attempt = Attempt::within(Duration::from_secs(5));
             let command = commands().find(|command| command.op == "attachment_upload");
             let mut request = (command.unwrap().example)();
             for (field, value, error) in [
@@ -181,7 +184,11 @@ mod tests {
                 ("filename", "", "invalid"),
             ] {
                 request[field] = json!(value);
-                let reply = worker.dispatch("attachment_upload", request.to_string().as_bytes());
+                let reply = worker.dispatch(
+                    &attempt,
+                    "attachment_upload",
+                    request.to_string().as_bytes(),
+                );
                 assert_eq!(reply.unwrap_or_else(Failure::reply)["error"], error);
             }
         });

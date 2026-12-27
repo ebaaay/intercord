@@ -1,12 +1,13 @@
 import { classes } from "@utils/misc";
 import { findByCodeLazy, findComponentByCodeLazy, findCssClassesLazy } from "@webpack";
-import { AccessibilityStore, Popout, useCallback, useMemo, useRef, useStateFromStores } from "@webpack/common";
+import { Popout, useMemo, useRef } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
+import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 
 export const memberListPatch = {
@@ -27,9 +28,7 @@ const members = findCssClassesLazy("membersGroup", "membersGroupName", "containe
 const rowStyle = findCssClassesLazy("member", "memberInner", "username");
 const Group = findComponentByCodeLazy("roleId:", "new Intl.NumberFormat(", "imageUrl:", ".UNKNOWN?");
 const Row = findComponentByCodeLazy("nameplate:", "avatarClassName:", "selectedClassName:");
-const useListNavigator = findByCodeLazy("focusLastVisibleItem()", "focusedItemId()");
-const ListNavigatorProvider = findComponentByCodeLazy(".Provider,{value:", "containerProps:{onKeyDown:", ".useMemo(");
-const useListItem = findByCodeLazy('role:"listitem"', ".useContext(", ".useLayoutEffect(", ".useState(-1)");
+const rowState = findCssClassesLazy("nameplated", "highlighted", "selected", "clickable");
 const space = findByCodeLazy("getComputedStyle(document.documentElement).getPropertyValue(`--space-");
 
 interface Props {
@@ -49,8 +48,10 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
     const target = useRef<HTMLDivElement>(null);
     return <Popout targetElementRef={target} position="left" renderPopout={() =>
         <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
-        {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} selected={isShown}
-            className={classes(members.member, rowStyle.member)} innerClassName={rowStyle.memberInner}
+        {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} data-ic-member={person.id}
+            // A list item may be neither selected nor expanded, so show the open row by its style alone.
+            aria-expanded={undefined} aria-haspopup="dialog"
+            className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
             avatar={<MemberAvatar member={person} size={32} />}
             name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />}
@@ -68,16 +69,8 @@ export function MemberList({ ids, people, find, channel }: Props) {
         }).sort((a, b) => b.position - a.position);
     }, [people]);
     const listRef = useRef<MemberScroller>(null);
-    const isEnabled = useStateFromStores([AccessibilityStore], () => AccessibilityStore.keyboardModeEnabled);
-    const scroll = useCallback((edge: "scrollToTop" | "scrollToBottom") => new Promise<void>(resolve => {
-        if (!listRef.current) return resolve();
-        listRef.current[edge]({ callback: () => requestAnimationFrame(() => resolve()) });
-    }), []);
-    const navigator = useListNavigator({
-        id: "intercord-members", isEnabled,
-        scrollToStart: useCallback(() => scroll("scrollToTop"), [scroll]),
-        scrollToEnd: useCallback(() => scroll("scrollToBottom"), [scroll])
-    });
+    const navigator = useRowNavigator({ id: "intercord-members", scroller: listRef });
+    useKeptFocus(navigator, "data-ic-member", groups.flatMap(({ users }) => users.map(({ id }) => id)));
     if (!render) throw new Error("Discord member list renderer unavailable");
     // Only run the list's render method. Its lifecycle subscribes to Discord's
     // gateway and reports visible members, and its scroll handler repeats both.
@@ -87,7 +80,8 @@ export function MemberList({ ids, people, find, channel }: Props) {
         handleScroll: () => {},
         renderSection: ({ section }: { section: number; }) => {
             const { id, title, count } = groups[section];
-            return <Group key={id} title={title} count={count} className={members.membersGroup} />;
+            // A list may only hold list items. The heading stays inside one.
+            return <div key={id} role="listitem"><Group title={title} count={count} className={members.membersGroup} /></div>;
         },
         renderRow: ({ section, row, rowIndex }: { section: number; row: number; rowIndex: number; }) => {
             const person = groups[section].users[row];
@@ -95,8 +89,8 @@ export function MemberList({ ids, people, find, channel }: Props) {
         }
     });
     return <div className={classes(members.container, "ic-members")}>
-        <ListNavigatorProvider navigator={navigator}>
+        <RowNavigatorProvider navigator={navigator}>
             {people.length ? list : <div className="ic-status">No members listed</div>}
-        </ListNavigatorProvider>
+        </RowNavigatorProvider>
     </div>;
 }

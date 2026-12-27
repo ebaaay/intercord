@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.RequestBodyTest do
   # notice when a request and the next one on its connection get out of step.
   use ExUnit.Case, async: false
   import Intercord.Gateway.MemberCase, only: [member_gateway: 1]
-  alias Intercord.Gateway.Retro
+  alias Intercord.Gateway.{LabStore, RequestBody, Retro}
 
   @token String.duplicate("A", 43)
 
@@ -44,6 +44,29 @@ defmodule Intercord.Gateway.RequestBodyTest do
     assert exchange(socket, "POST", path, ~s({"content":7})) == 422
     assert next(socket, "/.well-known/communities") == 200
     assert next(socket, "/.well-known/communities") == 200
+  end
+
+  test "the next request is intact after a post that the demo accepts", %{socket: socket} do
+    path = Path.join(System.tmp_dir!(), "request-body-#{System.unique_integer([:positive])}")
+    hash = :crypto.hash(:sha256, @token)
+    opts = [origin: "https://intercord.test", token_hash: hash, path: path, limit: 10]
+    Application.put_env(:gateway, :lab, opts)
+
+    on_exit(fn ->
+      Application.delete_env(:gateway, :lab)
+      File.rm(path)
+    end)
+
+    start_supervised!({LabStore, opts})
+    body = ~s({"content":"hello","nonce":"request-body-test"})
+    assert exchange(socket, "POST", "/v1/channels/general/messages", body) == 200
+    assert next(socket, "/.well-known/communities") == 200
+  end
+
+  test "a second read finds an empty body, not the next request" do
+    conn = Plug.Test.conn("POST", "/", "first") |> RequestBody.start()
+    assert RequestBody.read(conn, 100) == {:ok, "first"}
+    assert RequestBody.read(conn, 100) == {:ok, ""}
   end
 
   # The body follows in a packet of its own, as it does for most clients.

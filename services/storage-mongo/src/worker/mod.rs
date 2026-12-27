@@ -31,7 +31,7 @@ mod wire;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
-use dispatch::{Feature, Worker};
+use dispatch::{Feature, Runner, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
 pub use upgrade::{run_upgrade, Mismatch};
@@ -159,7 +159,7 @@ pub fn run_port(
     mut errors: impl io::Write,
 ) -> Ended {
     configured(|host| {
-        let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
+        let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
             return match worker.upgrade_mismatch() {
                 Some(mismatch) => {
@@ -169,7 +169,13 @@ pub fn run_port(
                 None => Ended::Failed,
             };
         }
-        if check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok() {
+        let runner = Runner::new(worker);
+        let served = check
+            || wire::serve(input, output, |within, op, body| {
+                runner.run(within, op, body)
+            })
+            .is_ok();
+        if served {
             Ended::Done
         } else {
             Ended::Failed
@@ -178,8 +184,9 @@ pub fn run_port(
     .unwrap_or(Ended::Failed)
 }
 
-/// The operator's configuration. `--init`, `--owner-invite` and
-/// `--upgrade` use the store directly. The gateway cannot reach them: its requests go through `Worker`.
+/// The operator's configuration. `--init`, `--owner-invite` and `--upgrade` use
+/// the store directly. The gateway cannot reach them: its requests go through
+/// `Worker`.
 struct Configured<'a> {
     store: Store<'a>,
     attachment_limits: config::AttachmentLimits,
@@ -188,14 +195,15 @@ struct Configured<'a> {
 
 /// Run with the operator's configuration, or say what is wrong with it. Nothing
 /// is sent to the database before every setting is valid.
-fn configured<T>(run: impl FnOnce(Configured<'_>) -> T) -> Result<T, config::Problem> {
+fn configured<T>(run: impl FnOnce(Configured<'static>) -> T) -> Result<T, config::Problem> {
     use config::Problem::Setting;
     let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
     let community =
         env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
+    // Command threads need the scope for as long as the process lives.
     let scope = Scope {
-        origin: &origin,
-        community_id: &community,
+        origin: origin.leak(),
+        community_id: community.leak(),
     };
     if !valid_member(Member { scope, id: "check" }) {
         return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));

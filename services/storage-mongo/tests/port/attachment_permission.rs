@@ -559,6 +559,24 @@ fn a_large_upload_finishes_beside_a_busy_worker() {
     assert_eq!(objects(), 2);
 }
 
+/// The file is on disk and nothing is in the database when time runs out. The
+/// answer must say so: after "unknown" a client may not simply try again.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_upload_that_ran_out_of_time_stored_nothing() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    join(&mut port, &member('a'), "owner");
+    let request = upload_to("owner", "general", &test_nonce(), "aGVsbG8=");
+    let limited = json!({"within_ms":1_000,"command":request.clone()});
+    // Its first write is held for longer than that.
+    let reply = fixture.during("insert", || port.send(limited), || {});
+    assert_eq!(reply["error"], "unavailable", "{reply}");
+    let db = fixture.database();
+    assert_counts(&db, &[("attachments", 0), ("attachment_nonces", 0)]);
+    assert_eq!(accepted(&mut port, request)["replay"], false);
+}
+
 /// Posting opens a file to the channel, so both must be saved or neither.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
