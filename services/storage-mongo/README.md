@@ -227,7 +227,7 @@ The output holds no names, IDs or content. One lost row can cause several proble
 A line that starts with `Note` is not damage:
 
 - `files without an upload` are left by an upload that failed. They are also what remains if the rows of an upload that nobody posted are lost.
-- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). If this community never ran such a version, treat the note as a loss.
+- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). An upload that is newer than one with a receipt, and a removed channel with a message that is newer than the first upload or thread, count as damage instead. If this community never ran such a version, treat the note as a loss.
 
 It cannot notice a loss that nothing else records:
 

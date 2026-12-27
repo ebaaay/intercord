@@ -12,6 +12,9 @@ use std::{
     io,
 };
 
+/// A counter below this has gone up by one or two at a time.
+const COUNTED: i64 = 1 << 53;
+
 /// The collection that is damaged, and how.
 type Problem = (&'static str, &'static str);
 
@@ -38,8 +41,11 @@ impl Survey<'_> {
     /// still accepts.
     fn older_data(&self) -> Vec<Problem> {
         let mut found = Vec::new();
-        let without_receipt = self.uploads_without_receipt();
-        for _ in without_receipt.filter(|upload| upload.may_lack_receipt()) {
+        for _ in self
+            .uploads_without_receipt()
+            .iter()
+            .filter(|older| **older)
+        {
             found.push(("attachments", "older data, uploads without a receipt"));
         }
         for _ in self.channels_without_tombstone() {
@@ -410,18 +416,31 @@ impl Survey<'_> {
                 Some(_) => {}
             }
         }
-        let without_receipt = self.uploads_without_receipt();
-        for _ in without_receipt.filter(|upload| !upload.may_lack_receipt()) {
+        for _ in self
+            .uploads_without_receipt()
+            .iter()
+            .filter(|older| !**older)
+        {
             problems.push(("attachment_nonces", "uploads without a receipt"));
         }
         problems
     }
 
-    fn uploads_without_receipt(&self) -> impl Iterator<Item = &Upload> {
+    /// Uploads that have none, and whether each can be from before receipts.
+    /// Those workers kept every file in its row, under an ID made from its
+    /// content. Once one upload has a receipt, all later ones must have one.
+    fn uploads_without_receipt(&self) -> Vec<bool> {
         let receipts = self.upload_receipts.iter();
         let answered: HashSet<_> = receipts.map(|receipt| receipt.file.as_str()).collect();
-        let uploads = self.uploads.iter();
-        uploads.filter_map(move |(file, upload)| (!answered.contains(&**file)).then_some(upload))
+        let (with, without): (Vec<_>, Vec<_>) =
+            (self.uploads.iter()).partition(|(file, _)| answered.contains(file.as_str()));
+        let first = with.into_iter().map(|(_, upload)| upload.created_at).min();
+        let older = |upload: &Upload| {
+            !upload.in_file
+                && upload.named_by_content
+                && first.is_none_or(|first| upload.created_at <= first)
+        };
+        without.iter().map(|(_, upload)| older(upload)).collect()
     }
 
     fn forum(&self) -> Vec<Problem> {
@@ -572,15 +591,16 @@ impl Survey<'_> {
         }
 
         // Every message and forum write advanced the counter in its own
-        // transaction: a new thread by two, everything else by one. A counter
-        // that is too low would give the next thread an ID already in use.
+        // transaction: a new thread by two, everything else by one or more. A
+        // counter that is too low would give the next thread an ID in use.
         let used =
             self.messages.len() + 2 * self.threads.len() + revisions.values().sum::<i64>() as usize;
         match self.counter {
             Some(counter) if counter < order.max(used as i64) => {
                 problems.push(("chat_counters", "a counter lower than the rows it counted"));
             }
-            Some(counter) if counter > used as i64 => {
+            // Numbers that follow the clock have gaps, so they count nothing.
+            Some(counter) if counter < COUNTED && counter > used as i64 => {
                 problems.push(("messages", "messages or forum writes that are missing"));
             }
             _ => {}
@@ -688,12 +708,6 @@ impl ForumWrite {
 }
 
 impl Upload {
-    /// Workers from before upload receipts kept every file in its row, under an
-    /// ID made from its content.
-    fn may_lack_receipt(&self) -> bool {
-        !self.in_file && self.named_by_content
-    }
-
     pub(super) fn requests(&self, data: &str) -> MongoResult<[String; 2]> {
         let Details {
             filename,

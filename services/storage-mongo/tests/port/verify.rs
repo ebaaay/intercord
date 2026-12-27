@@ -396,6 +396,30 @@ fn a_community_in_use_is_sound() {
     });
     assert!(written > 0);
     sound(&fixture);
+    drop(other);
+
+    // Forum numbers may also be as large as Discord's IDs, with gaps.
+    let counter = db.collection::<Document>("chat_counters");
+    let large = doc! {"$set":{"next":1_500_000_000_000_000_000_i64}};
+    let changed = counter.update_one(doc! {"_id":key()}, large).run();
+    assert_eq!(changed.checked().modified_count, 1);
+    let mut port = Port::start(&fixture);
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply
+    };
+    // Neither has used up a limit above.
+    send(proof(&member('c'), "cara-3", None));
+    send(proof(&member('b'), "bob-3", None));
+    let new = forum_post("cara-3", "help", &test_nonce(), "Later", &["bug"], CONTENT);
+    let thread = send(new)["thread"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(thread, "thread-1500000000000000001");
+    send(forum_reply("cara-3", &thread, &test_nonce(), CONTENT));
+    let mut message = post("bob-3", CONTENT);
+    message["nonce"] = json!(test_nonce());
+    send(message);
+    sound(&fixture);
 }
 
 #[test]
@@ -804,7 +828,6 @@ fn each_kind_of_damage_is_found() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn changed_details_are_found() {
     let fixture = Fixture::create();
-    fixture.skip_final_check("it changes rows by hand");
     drop(populate(&fixture));
     let db = fixture.database();
     let each = |name: &str,
@@ -1229,6 +1252,19 @@ fn older_data_is_not_damage() {
     let upload_note = "Note attachments: older data, uploads without a receipt: 1";
     let report = sound(&fixture);
     assert!(report.contains(upload_note) && report.contains(channel_note));
+    // Once a newer worker has written a receipt, every later upload needs one.
+    // The worker writes a missing one when it sees the same request again.
+    let [second, third] = ["Yg==", "Yw=="].map(|data| {
+        attachment_upload("ann", "general", &test_nonce(), "b.txt", "text/plain", data)
+    });
+    send(second);
+    send(third.clone());
+    assert!(sound(&fixture).contains(upload_note));
+    let last = doc! {"_id.nonce": third["nonce"].as_str().unwrap()};
+    assert_eq!(receipts.delete_one(last).run().checked().deleted_count, 1);
+    damaged(&fixture, "attachment_nonces: uploads without a receipt: 1");
+    send(third);
+    assert!(sound(&fixture).contains(upload_note));
 
     // Before #207, timeouts started again from zero when a member came back.
     send(apply_timeout("ann", &bob, 1, 3600, "one"));

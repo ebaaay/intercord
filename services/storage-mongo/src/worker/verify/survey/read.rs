@@ -168,6 +168,7 @@ pub(in crate::worker) fn attachments(survey: &mut Survey<'_>, row: &Document) ->
         in_file,
         named_by_content,
         revoked: flag(row, "revoked")?,
+        created_at,
         requests: None,
     };
     // Also if nobody has posted there yet.
@@ -321,7 +322,7 @@ fn forum_write(
     let (write, details, place) = match event {
         POST_CREATED => {
             // One write takes a number for the thread and the next for its text.
-            require(text(row, "starterId")? == format!("fmsg-{}", thread + 1))?;
+            require(text(row, "starterId")? == format!("fmsg-{}", thread.saturating_add(1)))?;
             (ForumWrite::Post { thread }, 1, Some(thread))
         }
         REPLY_CREATED => {

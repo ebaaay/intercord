@@ -116,6 +116,7 @@ struct Upload {
     /// made from the request.
     named_by_content: bool,
     revoked: bool,
+    created_at: DateTime,
     /// The hash of the request that made it, without and with the scoped flag.
     requests: Option<[String; 2]>,
 }
