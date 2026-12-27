@@ -52,6 +52,9 @@ function publicRequest(origin: string, request: MemberRequest) {
         path, method, hostname, port: 443, lookup: publicLookup, agent: false, rejectUnauthorized: true, signal,
         headers: {
             Accept: "application/json",
+            // A large directory shrinks to less than half. Answers that could hold a
+            // secret are never packed, because their size would tell about it.
+            ...method === "GET" && /\/directory(?:\?|$)/.test(path) && { "Accept-Encoding": "gzip" },
             ...credential && { Authorization: `Bearer ${credential}` },
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
