@@ -148,23 +148,21 @@ systemctl daemon-reload
 systemctl restart intercord-turn
 echo 'ok: the journal does not name a client whose connection broke'
 
-# Take dumps as apport and systemd-coredump do: through a pipe, which ignores
-# LimitCORE. Without the filter the same search finds the secret.
+# Take dumps as apport and systemd-coredump do: through a pipe. The unit allows
+# none. With the usual settings the same crash writes the secret down.
 printf '#!/bin/sh\ncat >%s/core\nmv %s/core %s/core-%s\n' "$work" "$work" "$work" done >"$work/save-core"
 chmod 755 "$work/save-core"
 pattern=$(cat /proc/sys/kernel/core_pattern)
 echo "|$work/save-core" >/proc/sys/kernel/core_pattern
-secret_in_dump() {
-    rm -f "$work/core-done"
-    kill -ABRT "$(main_pid)"
-    settle test -s "$work/core-done" || fail 'there was no dump to search'
-    grep -caF "$(cat "$work/secret")" "$work/core-done" || true
-}
-[[ $(secret_in_dump) == 0 ]] || fail 'a crash writes the shared secret to disk'
-printf '[Service]\nCoredumpFilter=default\n' >/run/systemd/system/intercord-turn.service.d/test.conf
+kill -ABRT "$(main_pid)"
+sleep 2
+[[ ! -e $work/core && ! -e $work/core-done ]] || fail 'a crash writes a dump to disk'
+printf '[Service]\nLimitCORE=0\nCoredumpFilter=default\n' >/run/systemd/system/intercord-turn.service.d/test.conf
 systemctl daemon-reload
 systemctl restart intercord-turn
-[[ $(secret_in_dump) != 0 ]] || fail 'the search does not find the secret without the filter either'
+kill -ABRT "$(main_pid)"
+settle test -s "$work/core-done" || fail 'there is no dump with other settings either'
+grep -aF "$(cat "$work/secret")" "$work/core-done" >/dev/null || fail 'the dump does not hold the secret with other settings either'
 echo "$pattern" >/proc/sys/kernel/core_pattern
 rm "$work/core-done" /run/systemd/system/intercord-turn.service.d/test.conf
 systemctl daemon-reload

@@ -61,9 +61,11 @@ TasksMax=64
 # it could be killed on a host without swap, and every call would end.
 LimitNOFILE=8192
 MemoryMax=1G
-# A crash must not write the shared secret to disk. Ubuntu's apport and
-# systemd-coredump ignore the limit, so leave memory out of a dump too.
-LimitCORE=0
+# A crash must not write the shared secret to disk.
+# With exactly 1 the kernel makes no dump at all, also not for Ubuntu's apport and
+# systemd-coredump, which ignore every other limit. If one was made anyway, the
+# filter leaves the memory out.
+LimitCORE=1
 CoredumpFilter=0
 
 [Install]

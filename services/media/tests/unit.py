@@ -46,7 +46,7 @@ HARMLESS_DEVICES = {
 
 # Runs in place of the program, inside the same sandbox, and tries what it must not do.
 PROBE = r"""
-import ctypes, json, os, socket, sys
+import ctypes, json, os, resource, socket, sys
 
 report = {"uid": os.getuid(), "done": []}
 def attempt(name, action):
@@ -84,6 +84,7 @@ attempt("read process 1", lambda: open("/proc/1/cmdline").read())
 if report["uid"] != 0:
     report["oom"] = open("/proc/self/oom_score_adj").read().strip()
     report["dump"] = open("/proc/self/coredump_filter").read()
+    report["dump size"] = resource.getrlimit(resource.RLIMIT_CORE)
     names = os.listdir("/proc")
     report["proc"] = [name for name in names if name != str(os.getpid())]
     report["sys read-only"] = bool(os.statvfs("/sys").f_flag & os.ST_RDONLY)
@@ -273,7 +274,8 @@ def check_sandbox():
     assert inside["uid"] != 0
     assert inside["done"] == []
     assert inside["oom"] == "1000"
-    # What a crash may write to disk: no memory at all.
+    # With this limit the kernel makes no dump of a crash.
+    assert inside["dump size"] == [1, 1]
     assert int(inside["dump"], 16) == 0
     assert int(pathlib.Path("/proc/self/coredump_filter").read_text(), 16) != 0
     assert set(inside["proc"]) <= {"self", "thread-self"}
