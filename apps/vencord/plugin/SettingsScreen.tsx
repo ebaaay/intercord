@@ -121,7 +121,7 @@ export function SettingsScreen({ modal, source, section, target, onLeave }: Scre
                         select(id);
                     })}>{label}</button>)}
             </nav>}
-            <Page key={open.id} session={source.session} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh}
+            <Page key={open.id} session={source.session} source={source} server={server} guard={{ ...guard, held, ended }} onSaved={source.refresh}
                 target={open.id === section ? goal : undefined} />
         </div> : <Paragraph role="status">You can no longer change these settings.</Paragraph>}
     </Modal>;

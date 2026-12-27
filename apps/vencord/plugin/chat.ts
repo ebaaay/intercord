@@ -24,6 +24,8 @@ export interface Role {
     hoist: boolean;
     // A member receives these only if they may manage roles.
     permissions?: string;
+    // Known to members who may act on others. Nobody can time these out.
+    administrator?: boolean;
 }
 
 export interface PermissionOverwrite {

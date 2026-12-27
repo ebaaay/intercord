@@ -152,7 +152,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
        when is_list(roles) and length(roles) in 1..250 and is_list(channels) and
               length(channels) <= 200 do
     MemberProof.member?(owner) and valid_can?(can) and valid_revision?(head, can) and
-      Enum.all?(roles, &valid_role?(&1, can["manageRoles"])) and unique?(roles, & &1["id"]) and
+      Enum.all?(roles, &valid_role?(&1, can)) and unique?(roles, & &1["id"]) and
       unique?(roles, & &1["position"]) and Enum.any?(roles, &(&1["id"] == "everyone")) and
       Enum.all?(channels, &valid_channel?/1) and unique?(channels, & &1["id"]) and
       valid_parents?(channels)
@@ -168,12 +168,13 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
            "editChannels" => channels,
            "managePermissions" => permissions,
            "moderate" => moderate,
-           "kick" => kick
+           "kick" => kick,
+           "ban" => ban
          } =
            can
        ),
-       do: map_size(can) == 7 and
-           Enum.all?([community, roles, replace, channels, permissions, moderate, kick], &is_boolean/1)
+       do: map_size(can) == 8 and
+           Enum.all?([community, roles, replace, channels, permissions, moderate, kick, ban], &is_boolean/1)
 
   defp valid_can?(_), do: false
 
@@ -188,15 +189,16 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_role?(
          %{"id" => id, "name" => name, "position" => position, "color" => color, "hoist" => hoist} = role,
-         permissions
+         can
        ) do
+    acts = can["moderate"] or can["kick"] or can["ban"]
+
     valid_id?(id) and valid_text?(name, 100) and is_integer(position) and position in 0..249 and
       (id == "everyone") == (position == 0) and is_boolean(hoist) and
       (is_nil(color) or (is_binary(color) and Regex.match?(~r/\A#[0-9A-Fa-f]{6}\z/, color))) and
-      if(permissions,
-        do: map_size(role) == 6 and valid_permissions?(role["permissions"]),
-        else: map_size(role) == 5
-      )
+      map_size(role) == 5 + Enum.count([can["manageRoles"], acts], & &1) and
+      (not can["manageRoles"] or valid_permissions?(role["permissions"])) and
+      (not acts or is_boolean(role["administrator"]))
   end
 
   defp valid_role?(_, _), do: false

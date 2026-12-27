@@ -405,6 +405,10 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let holds =
         |permission| roles::holds(&config, (&grant.member, grant.revision), bound, permission);
     let kick = holds(roles::KICK_MEMBERS);
+    let ban = holds(roles::BAN_MEMBERS);
+    // Nobody can time out an administrator. A moderator sees which roles make
+    // one, so that their client does not offer what would be refused.
+    let acts = moderate || kick || ban;
     // The worker accepts role changes from the owner only. Widen this together
     // with that rule, never before it.
     let owns = viewer == Some(bound);
@@ -425,12 +429,15 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
             "manageChannels": owns,
             "editChannels": holds(roles::MANAGE_CHANNELS),
             "managePermissions": holds(roles::MANAGE_CHANNELS) && holds(roles::MANAGE_ROLES),
-            "moderate": moderate, "kick": kick},
+            "moderate": moderate, "kick": kick, "ban": ban},
         "roles": config.roles.iter().map(|role| {
             let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
                 "color": role.color, "hoist": role.hoist});
             if owns {
                 value["permissions"] = json!(role.permissions.to_string());
+            }
+            if acts {
+                value["administrator"] = json!(role.permissions & roles::ADMINISTRATOR != 0);
             }
             value
         }).collect::<Vec<_>>(),

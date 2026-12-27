@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import {
     membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
-    type KickResult, type TimeoutResult, type TimeoutState
+    type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { dropDrafts } from "./draftStore";
@@ -17,6 +17,7 @@ import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ChannelPermissions } from "./channelRules";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
+import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
 type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
@@ -78,26 +79,6 @@ function timeoutStateResponse(doc: unknown): TimeoutState {
     return { members, timeouts };
 }
 
-function timeoutResultResponse(doc: unknown, target: string): TimeoutResult {
-    if (!record(doc) || Object.keys(doc).length !== 5 || doc.memberId !== target) {
-        throw new Error("Invalid member timeout response");
-    }
-    const targetGeneration = doc.targetGeneration, until = doc.until, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(until, 1) || !timeoutInteger(revision, 0) ||
-        typeof retry !== "boolean") throw new Error("Invalid member timeout response");
-    return { memberId: target, targetGeneration, until, revision, retry };
-}
-
-function kickResultResponse(doc: unknown, target: string): KickResult {
-    if (!record(doc) || Object.keys(doc).length !== 4 || doc.memberId !== target) {
-        throw new Error("Invalid member kick response");
-    }
-    const targetGeneration = doc.targetGeneration, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(revision, 2) || revision !== targetGeneration + 1 ||
-        typeof retry !== "boolean") throw new Error("Invalid member kick response");
-    return { memberId: target, targetGeneration, revision, retry };
-}
-
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -114,8 +95,8 @@ export interface MemberVisit {
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
     timeouts: () => Promise<TimeoutState | undefined>;
-    applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
-    kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    moderate: (action: ModerationAction, requestId: string) => Promise<ModerationResult>;
+    bans: (after?: string) => Promise<BanPage | undefined>;
     // The community's name changed while this visit is open.
     renamed: (name: string) => void;
     readChannel: (id: string) => Promise<StoredChannel | undefined>;
@@ -312,26 +293,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
-        async function submitTimeout(target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.applyTimeout(visit, target, durationSeconds, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return timeoutResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
-        async function submitKick(target: string, requestId: string): Promise<KickResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.kickMember(visit, target, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return kickResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -434,8 +395,17 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 });
             },
             timeouts: readTimeouts,
-            applyTimeout: submitTimeout,
-            kickMember: submitKick,
+            async moderate(action: ModerationAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.moderate(visit, action, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            bans(after?: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.bans(visit, after).catch(reconcileSession);
+            },
             renamed(name: string) {
                 if (current !== screen || !destination || destination.name === name) return;
                 destination = { ...destination, name };

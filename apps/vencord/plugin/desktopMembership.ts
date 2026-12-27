@@ -12,7 +12,7 @@ import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
-import { createModeration } from "./membershipModeration";
+import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
@@ -572,19 +572,17 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.revokeInvite(status.memberId, id, requestId);
         },
-        applyTimeout(sender: Sender, visit: string, target: string, durationSeconds: number, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        moderate(sender: Sender, visit: string, action: ModerationAction, requestId: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
-            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.moderate(status.memberId, action, requestId);
         },
-        kickMember(sender: Sender, visit: string, target: string, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        bans(sender: Sender, visit: string, after?: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.kickMember(status.memberId, target, requestId);
+            return session.bans(status.memberId, after);
         },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);

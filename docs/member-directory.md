@@ -10,6 +10,7 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | --- | --- |
 | Name, colour, position and hoist of every role, and who has it | Every member, as in Discord |
 | Permission bits of roles | Only a member who may manage roles. Today that is the owner |
+| Whether a role is an administrator role | Members who may time out, kick or ban. Nobody can time out an administrator |
 | The owner's member ID | Every member |
 | Member key (`m_…`) and Discord user ID | Every member |
 | `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
@@ -39,7 +40,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false, "ban": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},

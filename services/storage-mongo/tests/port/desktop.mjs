@@ -91,7 +91,7 @@ function network({ gatewayCA, gatewayPort }) {
     };
 }
 
-async function ready(route) {
+async function ready(route, name) {
     assert.deepEqual(await inspect(route, "/.well-known/communities"), {
         version: 1, origin: "https://" + host, default: "retro", communities: { retro: id }
     });
@@ -103,7 +103,7 @@ async function ready(route) {
         policy = await inspect(route, community);
     }
     assert.deepEqual(policy, {
-        id, name: "Retro Games",
+        id, name,
         branding: { version: 1, description: "A community for classic games, hardware and high scores." },
         membership: { version: 1, direct: true },
         signIn: { version: 1, issuer: "https://id.intercord.test" },
@@ -142,18 +142,20 @@ async function run() {
             } });
         process.stdout.write("issuer\n");
 
-        for (const phase of ["before", "after"]) {
+        // The message scenario has no third phase.
+        for (const phase of ["before", "after", ...desktop.moderation ? ["moderated"] : []]) {
             const { value } = await commands.next();
-            const match = /^(before|after) ([1-9]\d{0,4})$/.exec(value);
+            const match = /^(before|after|moderated) ([1-9]\d{0,4})$/.exec(value);
             assert.equal(match?.[1], phase);
             traffic.backend = Number(match[2]);
             assert.ok(traffic.backend <= 65535);
-            await ready(route);
+            await ready(route, phase === "moderated" ? "Arcade \u{1f3ae}" : "Retro Games");
             process.stdout.write("discovery\n");
             if (phase === "before") {
                 await desktop.beforeRestart();
                 assert.ok(traffic.liveSockets > 0);
-            } else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
+            } else if (phase === "after") await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
+            else await desktop.moderation();
             checkTraffic(issuer.secrets);
             traffic.backend = undefined;
             process.stdout.write(phase + "\n");

@@ -6,6 +6,7 @@ import type { ComponentType, FormEvent, ReactNode, RefObject } from "react";
 
 import type { MemberVisit } from "./Membership";
 import type { Directory } from "./room";
+import type { SettingsSource } from "./SettingsScreen";
 
 export interface SettingsGuard {
     // `stay` keeps a page on the screen after its right has gone, so that its
@@ -23,6 +24,9 @@ export interface SettingsGuard {
 
 export interface SettingsPageProps {
     session: MemberVisit;
+    // For a window that the page opens: it follows the community by itself, also
+    // after the page has gone.
+    source: SettingsSource;
     // The newest directory. A page gets a new one as soon as the host sends it.
     server: Directory;
     guard: SettingsGuard;

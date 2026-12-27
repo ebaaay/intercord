@@ -30,6 +30,7 @@ export interface DirectoryRights {
     managePermissions: boolean;
     moderate: boolean;
     kick: boolean;
+    ban: boolean;
 }
 
 interface Head {
@@ -114,7 +115,8 @@ function parseRole(value: unknown, managed: boolean): Role {
     if ((id === "everyone") !== (position === 0)) invalid("role");
     return {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
-        ...managed && { permissions: permissionBits(doc.permissions) }
+        ...managed && { permissions: permissionBits(doc.permissions) },
+        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
     };
 }
 
@@ -166,7 +168,9 @@ function parseHead(value: unknown): Head {
         managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
         manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
         manageRoles: flag(rights.manageRoles),
-        moderate: flag(rights.moderate), kick: flag(rights.kick)
+        moderate: flag(rights.moderate), kick: flag(rights.kick),
+        // Missing from a host that is older than bans.
+        ban: rights.ban !== undefined && flag(rights.ban)
     };
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
