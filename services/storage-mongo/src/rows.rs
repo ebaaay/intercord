@@ -8,6 +8,7 @@ use super::{
 use intercord_storage::admission::{
     Invite, InviteDigest, Member, Membership, Method, Policy, Request, Scope,
 };
+use intercord_storage::moderation::valid_reason;
 use intercord_storage::ownership::{Consent, Owner};
 use intercord_storage::roles::{
     Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
@@ -31,7 +32,6 @@ pub(super) struct OwnerInvite {
 pub(super) const MAX_MEMBER_VALUE: i64 = (1_i64 << 53) - 1;
 pub(super) const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
 const TIMEOUT_EVENT: &str = "timeout_applied";
-const KICK_EVENT: &str = "member_kicked";
 const TRANSFER_EVENT: &str = "ownership_transfer_receipt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,16 +52,41 @@ pub(super) struct TimeoutReceipt {
     pub duration_seconds: i64,
     pub until: i64,
     pub revision: i64,
+    pub reason: Option<String>,
     pub request_id: String,
 }
 
+/// An action whose receipt needs no more than who, whom and the new revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ActionEvent {
+    Kicked,
+    TimeoutRemoved,
+    Banned,
+    Unbanned,
+}
+
+impl ActionEvent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Kicked => "member_kicked",
+            Self::TimeoutRemoved => "timeout_removed",
+            Self::Banned => "member_banned",
+            Self::Unbanned => "member_unbanned",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct KickReceipt {
+pub(super) struct ActionReceipt {
+    pub event: ActionEvent,
     pub actor: String,
     pub actor_generation: i64,
     pub target: String,
     pub target_generation: i64,
+    /// The timeout's revision for a removed timeout, otherwise the target's
+    /// generation afterwards: the next one if the action ended a membership.
     pub revision: i64,
+    pub reason: Option<String>,
     pub request_id: String,
 }
 
@@ -416,6 +441,23 @@ pub(super) fn key(scope: Scope) -> Document {
     doc! { "origin": scope.origin, "community": scope.community_id }
 }
 
+/// The keys that start with this community, from the first one up to but not
+/// including the second. MaxKey sorts after every other value.
+pub(super) fn key_bounds(scope: Scope) -> [Document; 2] {
+    let first = key(scope);
+    let mut last = first.clone();
+    last.insert("", Bson::MaxKey);
+    [first, last]
+}
+
+/// Selects the rows of one community. Always use this when nothing narrower is
+/// known. The range uses the index on `_id`. A filter on `_id.origin` and
+/// `_id.community` cannot, and reads the rows of every other community too.
+pub(super) fn of_community(scope: Scope) -> Document {
+    let [first, last] = key_bounds(scope);
+    doc! { "_id": { "$gte": first, "$lt": last } }
+}
+
 pub(super) fn member_key(member: Member) -> Document {
     let mut id = key(member.scope);
     id.insert("member", member.id);
@@ -512,8 +554,8 @@ pub(super) fn timeout_receipt(
     row: &Document,
 ) -> Result<TimeoutReceipt, StoreError> {
     let expected = timeout_receipt_key(scope, request_id);
-    if row.len() != 9
-        || !valid_request_id(request_id)
+    let reason = receipt_reason(row, 9)?;
+    if !valid_request_id(request_id)
         || !row
             .get_document("_id")
             .is_ok_and(|id| id.iter().eq(expected.iter()))
@@ -547,12 +589,31 @@ pub(super) fn timeout_receipt(
         duration_seconds,
         until,
         revision,
+        reason,
         request_id: request_id.to_owned(),
     })
 }
 
+/// A receipt has a fixed number of fields, and one more if it has a reason.
+fn receipt_reason(row: &Document, fields: usize) -> Result<Option<String>, StoreError> {
+    match row.get("reason") {
+        None if row.len() == fields => Ok(None),
+        Some(Bson::String(reason)) if row.len() == fields + 1 && valid_reason(reason) => {
+            Ok(Some(reason.clone()))
+        }
+        _ => Err(Corrupt),
+    }
+}
+
+fn with_reason(mut row: Document, reason: Option<&String>) -> Document {
+    if let Some(reason) = reason {
+        row.insert("reason", reason);
+    }
+    row
+}
+
 pub(super) fn timeout_receipt_row(scope: Scope, receipt: &TimeoutReceipt) -> Document {
-    doc! {
+    let row = doc! {
         "_id": timeout_receipt_key(scope, &receipt.request_id),
         "event": TIMEOUT_EVENT,
         "actor": &receipt.actor,
@@ -562,28 +623,30 @@ pub(super) fn timeout_receipt_row(scope: Scope, receipt: &TimeoutReceipt) -> Doc
         "durationSeconds": receipt.duration_seconds,
         "until": receipt.until,
         "revision": receipt.revision
-    }
+    };
+    with_reason(row, receipt.reason.as_ref())
 }
 
-pub(super) fn kick_receipt_key(scope: Scope, request_id: &str) -> Document {
+pub(super) fn action_receipt_key(scope: Scope, event: ActionEvent, request_id: &str) -> Document {
     let mut id = key(scope);
-    id.insert("event", KICK_EVENT);
+    id.insert("event", event.name());
     id.insert("request", request_id);
     id
 }
 
-pub(super) fn kick_receipt(
+pub(super) fn action_receipt(
     scope: Scope,
+    event: ActionEvent,
     request_id: &str,
     row: &Document,
-) -> Result<KickReceipt, StoreError> {
-    let expected = kick_receipt_key(scope, request_id);
-    if row.len() != 7
-        || !valid_request_id(request_id)
+) -> Result<ActionReceipt, StoreError> {
+    let expected = action_receipt_key(scope, event, request_id);
+    let reason = receipt_reason(row, 7)?;
+    if !valid_request_id(request_id)
         || !row
             .get_document("_id")
             .is_ok_and(|id| id.iter().eq(expected.iter()))
-        || row.get_str("event") != Ok(KICK_EVENT)
+        || row.get_str("event") != Ok(event.name())
     {
         return Err(Corrupt);
     }
@@ -592,35 +655,103 @@ pub(super) fn kick_receipt(
     let target = row.get_str("target").map_err(|_| Corrupt)?;
     let target_generation = row.get_i64("targetGeneration").map_err(|_| Corrupt)?;
     let revision = row.get_i64("revision").map_err(|_| Corrupt)?;
+    let valid_revision = match event {
+        ActionEvent::Kicked => {
+            target_generation < MAX_MEMBER_VALUE && revision == target_generation + 1
+        }
+        // The first timeout has revision zero, so its removal has at least one.
+        ActionEvent::TimeoutRemoved => (1..=MAX_MEMBER_VALUE).contains(&revision),
+        ActionEvent::Banned => {
+            (target_generation..=target_generation.saturating_add(1)).contains(&revision)
+        }
+        ActionEvent::Unbanned => revision == target_generation,
+    };
     if !valid_pairwise_member(actor)
         || !valid_pairwise_member(target)
         || actor == target
         || !(1..=MAX_MEMBER_VALUE).contains(&actor_generation)
-        || !(1..MAX_MEMBER_VALUE).contains(&target_generation)
-        || revision != target_generation + 1
+        || !(1..=MAX_MEMBER_VALUE).contains(&target_generation)
+        || !valid_revision
     {
         return Err(Corrupt);
     }
-    Ok(KickReceipt {
+    Ok(ActionReceipt {
+        event,
         actor: actor.to_owned(),
         actor_generation,
         target: target.to_owned(),
         target_generation,
         revision,
+        reason,
         request_id: request_id.to_owned(),
     })
 }
 
-pub(super) fn kick_receipt_row(scope: Scope, receipt: &KickReceipt) -> Document {
-    doc! {
-        "_id": kick_receipt_key(scope, &receipt.request_id),
-        "event": KICK_EVENT,
+pub(super) fn action_receipt_row(scope: Scope, receipt: &ActionReceipt) -> Document {
+    let row = doc! {
+        "_id": action_receipt_key(scope, receipt.event, &receipt.request_id),
+        "event": receipt.event.name(),
         "actor": &receipt.actor,
         "actorGeneration": receipt.actor_generation,
         "target": &receipt.target,
         "targetGeneration": receipt.target_generation,
         "revision": receipt.revision
+    };
+    with_reason(row, receipt.reason.as_ref())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Ban {
+    pub member: String,
+    /// Missing only for someone who never signed in with a proof that has it.
+    pub discord_id: Option<String>,
+    pub actor: String,
+    pub created_at: i64,
+    pub reason: Option<String>,
+}
+
+pub(super) fn ban(scope: Scope, row: &Document) -> Result<Ban, StoreError> {
+    let key = row.get_document("_id").map_err(|_| Corrupt)?;
+    let member = key.get_str("member").map_err(|_| Corrupt)?;
+    let expected = member_key(Member { scope, id: member });
+    let text = |field: &str, valid: fn(&str) -> bool| match row.get(field) {
+        None => Ok(None),
+        Some(Bson::String(value)) if valid(value) => Ok(Some(value.clone())),
+        Some(_) => Err(Corrupt),
+    };
+    let discord_id = text("discord_id", valid_discord_id)?;
+    let reason = text("reason", valid_reason)?;
+    let actor = row.get_str("actor").map_err(|_| Corrupt)?;
+    let created_at = row.get_i64("createdAt").map_err(|_| Corrupt)?;
+    let optional = usize::from(discord_id.is_some()) + usize::from(reason.is_some());
+    if row.len() != 3 + optional
+        || !key.iter().eq(expected.iter())
+        || !valid_pairwise_member(member)
+        || !valid_pairwise_member(actor)
+        || actor == member
+        || !(1..=MAX_MEMBER_VALUE).contains(&created_at)
+    {
+        return Err(Corrupt);
     }
+    Ok(Ban {
+        member: member.to_owned(),
+        discord_id,
+        actor: actor.to_owned(),
+        created_at,
+        reason,
+    })
+}
+
+pub(super) fn ban_row(scope: Scope, ban: &Ban) -> Document {
+    let mut row = doc! {
+        "_id": member_key(Member { scope, id: &ban.member }),
+        "actor": &ban.actor,
+        "createdAt": ban.created_at
+    };
+    if let Some(discord_id) = &ban.discord_id {
+        row.insert("discord_id", discord_id);
+    }
+    with_reason(row, ban.reason.as_ref())
 }
 
 /// One completed transfer, found by the request that asked for it.

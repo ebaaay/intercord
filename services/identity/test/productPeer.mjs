@@ -62,6 +62,24 @@ export function browser(client) {
     return { page, jar };
 }
 
+// Start a sign-in in the app and return its one-time code.
+export async function pairingCode(client, target = scope) {
+    const body = JSON.stringify({ origin: target.origin, community_id: target.community_id, challenge: challenge(random()), intent: "join" });
+    const result = await local(client, "/v1/native/attempts", { "content-type": "application/json" }, body);
+    assert.equal(result.status, 200);
+    return JSON.parse(result.body).pairing_handle;
+}
+
+// Open the page, enter the code and return the page before Discord. Opening it
+// takes nothing: the service sets no cookie before it has seen a live code.
+export async function enterCode(b, code) {
+    const blank = await b.page("/pair");
+    assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !blank.headers["set-cookie"]);
+    const chosen = await b.page("/pair", { handle: code });
+    assert.ok(chosen.status === 303 && chosen.location === "/pair");
+    return b.page("/pair");
+}
+
 // A browser supplies a test account only to the simulated authorization server.
 // The product transport has no configurable provider, fixture switch or user.
 export async function provider(t, clientId, site = issuer) {

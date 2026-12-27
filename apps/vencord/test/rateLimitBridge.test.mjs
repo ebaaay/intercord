@@ -31,13 +31,17 @@ test("the desktop bridge returns the host's wait as data and keeps the session",
         () => native.forumPost(event, address, origin, id, "help", post, aliceVisit),
         () => native.forumReply(event, address, origin, id, "help", "thread-1", { nonce: "n", content: "c" }, aliceVisit)
     ];
-    for (const write of writes) {
+    const reads = [
+        () => native.forumList(event, address, origin, id, "help", aliceVisit),
+        () => native.forumThread(event, address, origin, id, "help", "thread-1", aliceVisit)
+    ];
+    for (const write of [...writes, ...reads]) {
         // Electron copies the result, so it must be plain data.
         assert.deepEqual(structuredClone(await write()), { rateLimited: { retryAfterMs: 4_321, slowmode: true } });
     }
     for (const bad of [{ error: "Too Many Requests" }, body(-1), { ...body(5), pad: "x".repeat(2_000) }]) {
         answer = [429, bad];
-        for (const write of writes) await assert.rejects(write(), /Member request failed/);
+        for (const write of [...writes, ...reads]) await assert.rejects(write(), /Member request failed/);
     }
     assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
     answer = undefined;

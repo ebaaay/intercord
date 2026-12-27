@@ -76,12 +76,91 @@ defmodule Intercord.Gateway.RequestBodyTest do
     assert RequestBody.read(conn, 100) == {:ok, ""}
   end
 
+  describe "a file on a slow line" do
+    # Reads as an upload does, with shorter times: a second for each piece, and
+    # five in all, or half of one.
+    defmodule Slow do
+      def init(opts), do: opts
+
+      def call(conn, _) do
+        conn = RequestBody.start(conn)
+
+        time = if conn.request_path == "/short", do: 500, else: 5_000
+
+        answer =
+          case RequestBody.read_slowly(conn, 2_000_000, time, 1_000) do
+            {:ok, data} -> Integer.to_string(byte_size(data))
+            other -> inspect(other)
+          end
+
+        conn |> RequestBody.finish() |> Plug.Conn.send_resp(200, answer)
+      end
+    end
+
+    setup do
+      server =
+        start_supervised!({Bandit, plug: Slow, ip: :loopback, port: 0, startup_log: false},
+          id: :slow
+        )
+
+      {:ok, {_, port}} = ThousandIsland.listener_info(server)
+      {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false, nodelay: true])
+      %{socket: socket}
+    end
+
+    # Pieces of 512 KiB, the last one shorter, with a pause before each.
+    defp send_file(socket, size, pause) do
+      send_head(socket, "POST", "/", ["content-length: #{size}\r\n"])
+
+      for at <- 0..div(size - 1, 524_288) do
+        Process.sleep(pause)
+        :gen_tcp.send(socket, String.duplicate("x", min(524_288, size - at * 524_288)))
+      end
+
+      {:ok, answer} = :gen_tcp.recv(socket, 0, 3_000)
+      answer
+    end
+
+    test "arrives whole if it keeps coming, and the connection goes on", %{socket: socket} do
+      # In all longer than one piece may take.
+      for size <- [2_000_000, 1_572_864, 3] do
+        assert send_file(socket, size, 300) =~ ~r/\r\n\r\n#{size}\z/
+      end
+    end
+
+    test "is refused at the first byte too many", %{socket: socket} do
+      assert send_file(socket, 2_000_001, 0) =~ ":too_large"
+    end
+
+    test "ends if it stops for too long", %{socket: socket} do
+      started = System.monotonic_time(:millisecond)
+      send_head(socket, "POST", "/", ["content-length: 2000000\r\n"])
+      assert {:ok, "HTTP/1.1 408" <> _} = :gen_tcp.recv(socket, 0, 4_000)
+      assert System.monotonic_time(:millisecond) - started < 4_000
+    end
+
+    test "ends after its time in all, although it keeps coming", %{socket: socket} do
+      send_head(socket, "POST", "/short", ["content-length: 2000000\r\n"])
+
+      for _ <- 1..4 do
+        Process.sleep(250)
+        :gen_tcp.send(socket, String.duplicate("x", 500_000))
+      end
+
+      # The answer can be lost, because the connection closes with bytes unread.
+      case :gen_tcp.recv(socket, 0, 3_000) do
+        {:ok, answer} -> assert "HTTP/1.1 408" <> _ = answer
+        {:error, reason} -> assert reason != :timeout
+      end
+    end
+  end
+
   describe "a body that nobody wants" do
-    # Answers at once and then drops the body, for at most 300 ms, or 0 ms.
+    # Answers at once and then drops the body for a limited time.
     def init(opts), do: opts
 
     def call(conn, _) do
-      limit = if conn.request_path == "/late", do: 0, else: 300
+      limit = %{"/" => 5_000, "/stalled" => 300, "/late" => 0}[conn.request_path]
       conn |> Plug.Conn.send_resp(200, "ok") |> RequestBody.discard(limit)
     end
 
@@ -104,6 +183,7 @@ defmodule Intercord.Gateway.RequestBodyTest do
       assert next(socket, "/") == 200
     end
 
+    @tag path: "/stalled"
     test "closes the connection if it stops coming", %{socket: socket} do
       :ok = :gen_tcp.send(socket, String.duplicate(" ", 100_000))
       assert {:error, reason} = :gen_tcp.recv(socket, 0, 3_000)
