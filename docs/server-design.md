@@ -138,7 +138,9 @@ thirtieth of a second, for each other channel in which someone waits at that
 moment, and for as many again while clients open channels. That includes channels
 that the member may not see. Someone who measures the delay of many notices can
 therefore learn that something happens elsewhere on the host, but not where, what,
-or how many people watch. Requests that share the storage worker show the same.
+or how many people watch. Measured with one hidden busy channel and 40 watchers:
+usually 94 instead of 33 milliseconds, and 128 at most. Requests that share the
+storage worker show the same.
 
 A member can have 20 live sockets, all sign-ins together. One more is closed with
 1013. The client then reads by polling and tries again, each time later, up to
