@@ -71,8 +71,8 @@ export async function signIn({ sender }: Event, visit: string, origin: string, i
     return membership.action(sender, visit, "resume", origin, id);
 }
 
-export async function join({ sender }: Event, visit: string, origin: string, id: string, invite?: string) {
-    return membership.action(sender, visit, "join", origin, id, invite);
+export async function join({ sender }: Event, visit: string, origin: string, id: string, invite?: string, alias?: string) {
+    return membership.action(sender, visit, "join", origin, id, invite, alias);
 }
 
 export async function status({ sender }: Event, visit: string) {

@@ -77,8 +77,11 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.ok(!JSON.stringify(pins).includes(code));
     draw().setInput("b.example/retro#" + code);
     assert.equal(draw().error, "This server is already in your sidebar. Open it and paste the invite there.");
+    draw().setInput("b.example/new-name");
+    assert.equal(draw().error, undefined, "an unknown same-domain identity is not treated as a duplicate");
     draw().setInput("d.example/retro#" + code.slice(1));
     assert.match(draw().error, /invite is incomplete/);
+
 });
 
 const lookupStart = source.indexOf("type Preview =");

@@ -37,6 +37,23 @@ refused() {
 show() { systemctl show -p "$2" --value "$1"; }
 settle() { for _ in {1..600}; do if "$@" >/dev/null 2>&1; then return; fi; sleep 0.1; done; return 1; }
 healthy() { [[ $(curl -fsS --max-time 5 --unix-socket $socket http://localhost/health) == *'"storage":"mongo"'* ]]; }
+discovery() {
+    curl -fsS --max-time 5 --unix-socket "$socket" -H "Host: ${origin#https://}" \
+        -H 'X-Forwarded-Proto: https' http://localhost/.well-known/communities
+}
+assert_default() {
+    local id
+    id=$(sed -n 's/^INTERCORD_COMMUNITY_ID=//p' "$etc/host.env")
+    discovery | "$node" -e '
+        const { deepStrictEqual } = require("node:assert/strict");
+        const { readFileSync } = require("node:fs");
+        const [origin, id, slug, ...old] = process.argv.slice(1);
+        deepStrictEqual(JSON.parse(readFileSync(0, "utf8")), {
+            version: 1, origin, default: slug,
+            communities: Object.fromEntries([slug, ...old].map(name => [name, id]))
+        });
+    ' "$origin" "$id" "$@"
+}
 person() { "$node" "$here/people.mjs" "$work/id-key" $etc/host.env "$work/person" "$@"; }
 secrets() { (cd $etc && sha256sum db-keyfile db-password member-key mongo-uri host.env); }
 current() { readlink -f /opt/intercord-host/current; }
@@ -64,6 +81,11 @@ cp "$mongod" "$work/mongod-8"
 systemd-analyze verify /etc/systemd/system/intercord-{db,host}.service
 refused 'setup first' "${tool[@]}" mongo --check
 refused 'different addresses' "${tool[@]}" setup $origin $origin "$work/id-public"
+refused 'community slug' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" BadSlug
+refused 'community slug' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" ""
+for old in 'retro,' ',retro' 'retro,,previous' $'retro\nprevious'; do
+    refused 'old community slugs' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public" community "$old"
+done
 [[ ! -e $etc ]] || fail 'a refused setup left something behind'
 # A setup that stops before its end. The database runs then, without any user.
 mkdir "$work/bin"
@@ -103,6 +125,7 @@ secret_files >"$work/first-secrets"
 secret_files | cmp - "$work/first-secrets" || fail 'a repeated setup changed a key'
 [[ $(sort -u "$work/folders") == '700 root' ]] || fail "somebody could read a secret: $(sort -u "$work/folders")"
 secrets >"$work/secrets"
+grep -qx 'INTERCORD_COMMUNITY_SLUG=community' "$etc/host.env" || fail 'setup did not save the neutral slug'
 refused 'already set up' "${tool[@]}" setup $origin https://id.unregisteredzone "$work/id-public"
 secrets | cmp - "$work/secrets" || fail 'a refused setup changed something'
 [[ $(stat -c '%a %U' /var/lib/intercord-host) == '700 intercord-host' ]] || fail 'the data folder is open'
@@ -129,6 +152,12 @@ mv "$work/real-mongo" "$(current)/intercord-mongo"
 echo '== the first message'
 systemctl start intercord-host
 settle healthy || fail 'the host does not answer'
+assert_default community
+# A rename publishes both the new name and the explicitly retained old name.
+sed -i 's/^INTERCORD_COMMUNITY_SLUG=.*/INTERCORD_COMMUNITY_SLUG=arcade/; /^INTERCORD_COMMUNITY_OLD_SLUGS=/c\INTERCORD_COMMUNITY_OLD_SLUGS=community' "$etc/host.env"
+systemctl restart intercord-host
+settle healthy || fail 'the renamed host does not answer'
+assert_default arcade community
 person join "$code"
 person post 'before the restart'
 for unit in intercord-db intercord-host; do
@@ -321,10 +350,15 @@ person read 'after a crash'
 [[ $(show intercord-host MainPID) == "$gateway" ]] || fail 'the gateway was restarted'
 
 echo '== update and go back'
+# An old host has no slug setting. Its saved /retro links must survive the
+# first install of a version that supports configurable slugs.
+sed -i '/^INTERCORD_COMMUNITY_SLUG=/d; /^INTERCORD_COMMUNITY_OLD_SLUGS=/d' "$etc/host.env"
+secrets >"$work/secrets"
 before=$(readlink /opt/intercord-host/current)
 "${tool[@]}" install "$build" "$mongod"
 [[ $(readlink /opt/intercord-host/current) != "$before" ]] || fail 'no new version'
 runs_current || fail 'an old program still runs after an update'
+assert_default retro
 good=$(current)
 person resume
 person read 'after a crash'

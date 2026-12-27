@@ -448,6 +448,7 @@ test("an invite for another community is not sent to this one", async t => {
     const code = Buffer.alloc(32, 9).toString("base64url");
     const lab = hostFixture(t, { invite: code });
     lab.metadata.membership.direct = false;
+    lab.discovery.communities.other = "unrelated";
     const [domain] = address.split("/");
     const ui = desktop("101");
     await settle(ui);
@@ -475,6 +476,48 @@ test("an invite for another community is not sent to this one", async t => {
     assert.equal(ui.screen.session?.memberId, alice);
     assert.equal(sent(), 1);
     ui.close();
+});
+
+test("a discovered alias accepts the invite and an unlisted name sends nothing", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    lab.discovery.communities.arcade = id;
+    lab.discovery.default = "arcade";
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    const before = lab.requests.length;
+    ui.action("Join with invite", "intercord.test/unknown#" + code)();
+    await settle(ui);
+    assert.match(ui.screen.problem, /unknown.*It was not sent/);
+    assert.equal(lab.requests.length, before);
+    ui.action("Join with invite", "intercord.test/arcade#" + code)();
+    await settle(ui);
+    assert.equal(ui.screen.session?.memberId, alice);
+    assert.equal(lab.requests.filter(request => request.body?.invite === code).length, 1);
+    ui.close();
+});
+
+test("an invite through a discovered alias stays private if it can no longer be verified", async t => {
+    for (const discoveryFails of [false, true]) await t.test(discoveryFails ? "lookup fails" : "alias moves", async t => {
+        const code = Buffer.alloc(32, 9).toString("base64url");
+        const lab = hostFixture(t, { invite: code });
+        lab.discovery.communities.arcade = id;
+        lab.metadata.membership.direct = false;
+        const ui = desktop("101");
+        await settle(ui);
+        ui.action("Sign in")();
+        await settle(ui);
+        if (discoveryFails) lab.discovery.version = 2;
+        else lab.discovery.communities.arcade = "unrelated";
+        ui.action("Join with invite", "intercord.test/arcade#" + code)();
+        await settle(ui);
+        assert.equal(ui.screen.state, "prompt");
+        assert.equal(lab.requests.some(request => request.body?.invite === code), false);
+        ui.close();
+    });
 });
 
 test("a pasted code is gone after joining without it, and with another Discord account", async t => {

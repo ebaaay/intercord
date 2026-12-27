@@ -14,7 +14,8 @@ units=(intercord-host.service intercord-db.service)
 usage() {
     fail 'Usage: intercord-host.sh COMMAND
   install BUILD MONGOD              copy a finished build and a mongod, then switch to them
-  setup ORIGIN ISSUER PUBLIC-KEY    make the keys, the settings and the database user, once
+  setup ORIGIN ISSUER PUBLIC-KEY [SLUG] [OLD-SLUGS]
+                                    make the keys, the settings and the database user, once
   mongo ARGUMENTS                   run intercord-mongo with the settings of this host,
                                     such as: mongo --init --name "Retro Games" --join open
   rollback                          switch back to the last version that worked
@@ -74,7 +75,10 @@ secret() { # NAME COMMAND...
 password() { printf %s "$(openssl rand -hex 32)"; }
 
 setup() {
-    local origin=$1 issuer=$2 public=$3 address socket mongosh tools
+    local origin=$1 issuer=$2 public=$3 slug=community old_slugs= address socket mongosh tools
+    local LC_ALL=C old
+    (( $# < 4 )) || slug=$4
+    (( $# < 5 )) || old_slugs=$5
     [[ -e $opt/current ]] || fail 'Run intercord-host.sh install first.'
     [[ ! -e $etc/host.env ]] || fail "$etc is already set up. Nothing was changed."
     mongosh=$(command -v mongosh) || fail 'mongosh is needed for this step only. Get it from mongodb.com.'
@@ -83,6 +87,20 @@ setup() {
     done
     [[ $origin != "$issuer" ]] || fail 'The community and the sign-in service need different addresses.'
     [[ $(wc -c <"$public") == 32 ]] || fail "$public is not the 32-byte public key of the sign-in service."
+    [[ $slug =~ ^[a-z0-9-]{1,64}$ ]] ||
+        fail 'The community slug must contain 1 to 64 lowercase ASCII letters, numbers or hyphens.'
+    if [[ -n $old_slugs ]]; then
+        local -a old_array=()
+        [[ $old_slugs =~ ^[a-z0-9-]{1,64}(,[a-z0-9-]{1,64}){0,4}$ ]] ||
+            fail 'Use up to 5 old community slugs separated by commas. Each must contain 1 to 64 lowercase ASCII letters, numbers or hyphens.'
+        IFS=',' read -ra old_array <<<"$old_slugs"
+        local -A old_seen=()
+        for old in "${old_array[@]}"; do
+            [[ $old != "$slug" && -z ${old_seen[$old]+seen} ]] ||
+                fail 'Old community slugs must be distinct from the current slug and from each other.'
+            old_seen[$old]=1
+        done
+    fi
 
     umask 022
     own_folder "$etc"
@@ -111,8 +129,8 @@ setup() {
         fail 'The database user could not be made. Run setup again.'
     secret mongo-uri printf %s "mongodb://intercord_app:$(<"$etc/db-password")@${socket//\//%2F}/intercord?authSource=intercord&replicaSet=intercord&directConnection=true"
     # Last, because this file marks a finished setup.
-    printf 'INTERCORD_ORIGIN=%s\nINTERCORD_ID_ISSUER=%s\nINTERCORD_COMMUNITY_ID=%s\n' \
-        "$origin" "$issuer" "$(</proc/sys/kernel/random/uuid)" >"$etc/.host.env"
+    printf 'INTERCORD_ORIGIN=%s\nINTERCORD_ID_ISSUER=%s\nINTERCORD_COMMUNITY_ID=%s\nINTERCORD_COMMUNITY_SLUG=%s\nINTERCORD_COMMUNITY_OLD_SLUGS=%s\n' \
+        "$origin" "$issuer" "$(</proc/sys/kernel/random/uuid)" "$slug" "$old_slugs" >"$etc/.host.env"
     mv "$etc/.host.env" "$etc/host.env"
     echo "Set up $etc. Now create the community with: ${0##*/} mongo --init"
 }
@@ -142,6 +160,8 @@ delete_data() {
 case "${1:-} $#" in
 'install 3') install_release "$2" "$3" ;;
 'setup 4') setup "$2" "$3" "$4" ;;
+'setup 5') setup "$2" "$3" "$4" "$5" ;;
+'setup 6') setup "$2" "$3" "$4" "$5" "$6" ;;
 'mongo 1') usage ;;
 mongo\ *) mongo "${@:2}" ;;
 'rollback 1') rollback ;;

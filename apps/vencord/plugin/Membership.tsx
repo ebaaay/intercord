@@ -242,11 +242,11 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
                     : { label: "Join with invite", invite: true, code, run: input => {
-                        const pasted = pastedInvite(input ?? "", address);
+                        const pasted = pastedInvite(input ?? "", address, host.aliases);
                         if ("refused" in pasted) return display({ ...screen as Prompt, problem: pasted.refused });
                         // It works once at most, whatever the answer is.
                         forgetInvite(address);
-                        void exchange(host, memberId, pasted.code);
+                        void exchange(host, memberId, pasted.code, pasted.alias);
                     } }, true);
             watch(screen, 5000, verify);
             return;
@@ -460,7 +460,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         const check = watch(screen, 5000, verify);
     }
 
-    async function exchange(host: Destination, joining?: string, invite?: string) {
+    async function exchange(host: Destination, joining?: string, invite?: string, alias?: string) {
         admissionFocus?.cancel();
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
@@ -488,8 +488,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 ended(["Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over."]);
             }
         }
+        const inviteArgs: [code?: string, alias?: string] = alias === undefined ? [invite] : [invite, alias];
         const status = await (joining
-            ? bridge.join(visit, host.origin, host.id, invite)
+            ? bridge.join(visit, host.origin, host.id, ...inviteArgs)
             : bridge.signIn(visit, host.origin, host.id)).catch(() => ({ state: "failed" as const }));
         if (current !== screen) return;
         if (status.state === "pending") watch(screen, 750, result);
