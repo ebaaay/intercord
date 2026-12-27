@@ -291,7 +291,7 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 ## Read state
 
-`read_states` has one row per member: the last read message sequence of each channel, at most 200. `read_state` returns it and `mark_read` changes it, both for the signed-in member only. [The read state document](../../docs/read-state.md) has the rules. Existing deployments must create the empty `read_states` collection before upgrading, because readiness fails closed without it. A worker from before this version ignores the collection, so old and new workers can run together.
+`read_states` has one row per member: the last read message sequence of each channel, at most 200. `read_state` returns it and `mark_read` changes it, both for the signed-in member only. [The read state document](../../docs/read-state.md) has the rules. The worker runs without this collection, which means that nobody has read anything, and MongoDB creates it with the first mark or departure. Operators have nothing to do. A worker from before this version ignores the collection, so old and new workers can run together.
 
 A mark writes only this row and never `chat_counters`, so it cannot conflict with a post. Leaving and kicks replace the row with an empty one for the next generation. A mark that races them conflicts with that write and then finds an ended membership. An older worker does not empty the row when a member leaves, but its generation keeps a later membership from seeing it. Positions of a deleted channel are dropped with the member's next mark, and are never returned before that.
 

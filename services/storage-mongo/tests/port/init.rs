@@ -356,9 +356,10 @@ fn the_worker_requires_all_but_three_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection.
+        // The first join creates the ownership collection, and the first mark
+        // or departure the one for read state.
         fixture.rename(name, "elsewhere");
-        check(&fixture, name == "ownership");
+        check(&fixture, ["ownership", "read_states"].contains(&name));
         fixture.rename("elsewhere", name);
         // Without the two on messages, queries are only slower.
         for index in indexes {

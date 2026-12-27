@@ -2,6 +2,7 @@
 //! sees it, and marking never touches what a post needs.
 use super::{
     consent_race::{consent_during, server_admin},
+    two_communities::WORKER_RIGHTS,
     *,
 };
 use mongodb::sync::Client;
@@ -150,6 +151,57 @@ fn a_second_device_and_a_restart_show_the_same() {
     let reply = state(&mut port, "tablet");
     assert_eq!((&reply["revision"], positions(&reply)), (&json!(3), latest));
     assert_eq!(positions(&state(&mut port, "owner-2")), json!({}));
+}
+
+/// An upgraded community has no such collection, and the worker's account may
+/// have only the rights that the README lists.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn the_first_marks_create_the_collection() {
+    const ROUNDS: usize = 30;
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let exists = || {
+        let names = db.list_collection_names().run().checked();
+        names.iter().any(|name| name == "read_states")
+    };
+    fixture.rename("read_states", "before");
+    fixture.grant(Some(WORKER_RIGHTS));
+    check(&fixture, true);
+    let (mut left, mut right) = community(&fixture);
+    say(&mut left, "owner", "general", 1);
+    assert_eq!(right.send(proof(OWNER, "owner-2", None))["active"], true);
+    assert_eq!(
+        state(&mut left, "phone"),
+        json!({"ok":true,"revision":0,"positions":[]})
+    );
+    assert!(!exists(), "reading creates nothing");
+
+    // Two workers write the first rows at once: two members, and then two
+    // devices of one member, whose marks may be one change.
+    let one = [mark("general", "msg-1")];
+    let read = json!({"general":"msg-1"});
+    for round in 0..ROUNDS {
+        let other = ["owner", "phone"][round % 2];
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| left.send(marks(other, 0, &one)));
+            let second = right.send(marks("laptop", 0, &one));
+            (first.join().unwrap(), second)
+        });
+        assert_eq!(positions(&first), read, "{round}");
+        assert_eq!(positions(&second), read, "{round}");
+        let changes = [&first, &second].map(|reply| usize::from(reply["changed"] == true));
+        assert_eq!(changes[0] + changes[1], 2 - round % 2, "{round}");
+        assert_eq!(positions(&state(&mut left, "phone")), read);
+        fixture.rename("read_states", &format!("round-{round}"));
+    }
+
+    // Leaving works without it as well.
+    assert!(!exists());
+    let leave = json!({"op":"leave","session":hash("phone")});
+    assert_eq!(left.send(leave), json!({"ok":true}));
+    assert_eq!(stored(&db, READER).unwrap().get_i64("generation"), Ok(2));
+    check(&fixture, true);
 }
 
 #[test]

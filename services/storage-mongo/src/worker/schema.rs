@@ -57,6 +57,15 @@ pub(super) const fn indexed(name: &'static str, indexes: &'static [Index]) -> Co
     }
 }
 
+/// A collection that MongoDB creates with its first row.
+pub(super) const fn optional(name: &'static str) -> Collection {
+    Collection {
+        name,
+        required: false,
+        indexes: &[],
+    }
+}
+
 /// Every collection of every feature, in alphabetical order.
 pub fn collections() -> Vec<&'static Collection> {
     let mut all = FEATURES
