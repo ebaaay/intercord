@@ -71,11 +71,11 @@ function chat({ setting = { useSetting: () => true }, load } = {}) {
                 if (!elements.has(index)) elements.set(index, { at: 0, closest: () => ({}), getBoundingClientRect() { return { top: this.at, bottom: this.at }; } });
                 props.ref.current ??= elements.get(index);
             }
-            for (const { props } of all(({ props }) => props.className === "ic-picture-open")) props.ref.current = { focus: () => focused++ };
         }
     });
     const { MessageAttachments } = ui.load("MessageAttachments.tsx", "", {
-        getUserSettingLazy: () => setting, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key)
+        getUserSettingLazy: () => setting, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key),
+        returnToRow: () => focused++
     });
     const answer = id => {
         asked.push(id);
@@ -171,13 +171,17 @@ test("a refused, changed, broken or huge picture says so, can be tried again and
         await page.scroll(0, 0);
         assert.equal(page.shown().length, name === "huge" ? 1 : 2, name);
     }
-    const page = chat({ load: async () => good });
-    page.show([good]);
-    await page.scroll(0);
-    page.ui.all(({ type }) => type === "img")[0].props.onError();
-    await page.ui.settle();
-    assert.ok(page.ui.button("Try again"));
-    assert.deepEqual(page.revoked, ["blob:0"]);
+    // Good first bytes, but nothing that can be drawn. Chromium reports some of these only on decoding.
+    const undecodable = isConnected => ({ currentTarget: { isConnected, decode: () => Promise.reject(new Error("EncodingError")) } });
+    for (const [name, event, fails] of [["onError", undefined, true], ["onLoad", undecodable(true), true], ["onLoad", undecodable(false), false]]) {
+        const page = chat({ load: async () => good });
+        page.show([good]);
+        await page.scroll(0);
+        page.ui.all(({ type }) => type === "img")[0].props[name](event);
+        await page.ui.settle();
+        assert.equal(!!page.ui.button("Try again"), fails);
+        assert.deepEqual(page.revoked, fails ? ["blob:0"] : []);
+    }
 });
 
 test("a click opens Discord's viewer with nothing but the local picture, and it closes with the picture", async () => {

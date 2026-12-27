@@ -6,6 +6,7 @@ import { closeModal, useLayoutEffect, useRef, useState } from "@webpack/common";
 import { decodeAttachment } from "./attachment";
 import type { AttachmentReference } from "./chat";
 import { isPreviewableImage } from "./imagePreview";
+import { returnToRow } from "./rowFocus";
 import { knownSize, loadMatchingAttachment, type LoadAttachment, usePicture } from "./picture";
 
 type AttachmentProps = { file: AttachmentReference; load: LoadAttachment; };
@@ -92,7 +93,7 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
             shouldHideMediaOptions: true,
             onClose() {
                 viewing.current = false;
-                button.current?.focus({ preventScroll: true });
+                returnToRow(button.current);
             }
         } as Parameters<typeof openImageModal>[1]);
     }
@@ -105,7 +106,8 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
             <Button size="small" variant="secondary" onClick={retry}>Try again</Button>
         </div> : <button type="button" ref={button} className="ic-picture-open" aria-label={"Open picture " + file.filename}
             aria-disabled={picture.state !== "ready"} onClick={open}>
-            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken} />}
+            {picture.state === "ready" && <img src={picture.url} alt="" decoding="async" draggable={false} onError={broken}
+                onLoad={({ currentTarget: image }) => image.decode().catch(() => { if (image.isConnected) broken(); })} />}
         </button>}
         <AttachmentDownload file={file} load={load} />
     </div>;
