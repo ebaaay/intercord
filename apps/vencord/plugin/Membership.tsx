@@ -169,9 +169,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false, bare = false): View {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel: boolean | "restart" = false, bare = false): View {
         const screen: Prompt = {
-            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel,
+            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel: !!cancel,
             action: action && {
                 ...action,
                 run: invite => { if (current === screen) action.run(invite); }
@@ -180,7 +180,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return;
                 if (cancel) bridge.cancel(visit).catch(() => {});
                 close();
-                onClose();
+                // Stopping a sign-in leads back to the sign-in screen, on a new visit.
+                if (cancel === "restart") retry();
+                else onClose();
             }
         };
         show(screen);
@@ -468,7 +470,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there. You have two minutes. " +
                 "If no page opened, or it opened with the wrong Discord account, type " +
                 (host.issuer ? host.issuer + "/pair" : "the address from the desktop prompt") +
-                " into the browser where the right account is signed in, and paste the code there.", undefined, true);
+                " into the browser where the right account is signed in, and paste the code there.", undefined, "restart");
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();
