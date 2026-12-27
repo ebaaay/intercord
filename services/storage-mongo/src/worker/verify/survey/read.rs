@@ -1,20 +1,21 @@
 //! One function for each collection, in alphabetical order. Each is named in
 //! the table in schema.rs.
 use super::{
-    Answer, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Message, MessageReceipt,
-    Origin, Owner, Person, Shown, State, Survey, Thread, Transfer, Upload, UploadReceipt,
+    Answer, Change, Consent, Details, ForumMessage, ForumWrite, Hash, Invited, Message,
+    MessageReceipt, Origin, Owner, Person, Shown, State, Survey, Thread, Transfer, Upload,
+    UploadReceipt,
 };
 use crate::{
     rows,
     worker::{
         attachment, chat, corrupt,
         forum::{self, Visibility, POST_CREATED, REPLY_CREATED, THREAD_UPDATED},
-        pairwise, valid_id, MAX_GENERATION,
+        invites, pairwise, valid_id, MAX_GENERATION,
     },
     Store,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use intercord_storage::admission::{InviteDigest, Member, Membership};
+use intercord_storage::admission::{InviteDigest, Member, Membership, MAX_INVITE_MS};
 use mongodb::{
     bson::{doc, Bson, DateTime, Document},
     error::{Error, Result as MongoResult},
@@ -256,12 +257,51 @@ pub(in crate::worker) fn audit(survey: &mut Survey<'_>, row: &Document) -> Mongo
             let receipt = rows::kick_receipt(scope, text(key, "request")?, row);
             survey.kicks.push(receipt.map_err(Error::custom)?);
         }
+        event @ (invites::CREATED | invites::REVOKED) => invite_event(survey, row, event)?,
         event @ (POST_CREATED | REPLY_CREATED | THREAD_UPDATED) => {
             let (write, origin) = forum_write(survey, row, event, None)?;
             survey.audited.insert(write, origin);
         }
         _ => survey.problem("audit", UNKNOWN_EVENT),
     }
+    Ok(())
+}
+
+fn invite_event(survey: &mut Survey<'_>, row: &Document, event: &str) -> MongoResult<()> {
+    let request = text(id(row)?, "request")?;
+    let key = survey.key(&[("event", event.into()), ("request", request.into())]);
+    exact(row, &key)?;
+    let (actor, generation) = (text(row, "actor")?, number(row, "actorGeneration")?);
+    let created = time(row, "createdAt")?.timestamp_millis();
+    let invite = text(row, "invite")?.to_owned();
+    require(valid_id(request) && pairwise(actor) && generation > 0)?;
+    if event == invites::REVOKED {
+        // An invite that an operator made by hand has no inviter.
+        let inviter = row.get("inviter").ok_or_else(corrupt)?;
+        let made = *inviter != Bson::Null;
+        require(
+            row.len() == 7
+                && rows::valid_invite_id(&invite)
+                && (!made || inviter.as_str().is_some_and(pairwise)),
+        )?;
+        survey.invites_revoked.insert(invite, made);
+        return Ok(());
+    }
+    let max_age = number(row, "maxAge")?;
+    let max_uses = row.get_i32("maxUses").map_err(|_| corrupt())?;
+    require(
+        row.len() == 8
+            && invite == invites::requested_id(survey.store.scope, request)
+            && (invites::MIN_AGE_SECONDS..=MAX_INVITE_MS / 1_000).contains(&max_age)
+            && (1..=rows::MAX_INVITE_USES).contains(&max_uses),
+    )?;
+    let invited = Invited {
+        inviter: survey.name(actor),
+        max_uses,
+        created,
+        expires: created + max_age * 1_000,
+    };
+    survey.invites_created.insert(invite, (invited, generation));
     Ok(())
 }
 
@@ -486,6 +526,20 @@ pub(in crate::worker) fn invites(survey: &mut Survey<'_>, row: &Document) -> Mon
     let digest = InviteDigest(digest.as_slice().try_into().map_err(|_| corrupt())?);
     exact(row, &rows::invite_key(survey.store.scope, digest))?;
     rows::invite(survey.store.scope, digest, row).map_err(Error::custom)?;
+    let expires = number(row, "expires")?;
+    let invite = match rows::invite_origin(row).map_err(Error::custom)? {
+        None => (invites::operator_id(digest), None),
+        Some(origin) => {
+            let invited = Invited {
+                inviter: survey.name(&origin.inviter),
+                max_uses: origin.max_uses,
+                created: origin.created,
+                expires,
+            };
+            (origin.id, Some(invited))
+        }
+    };
+    survey.invites.push(invite);
     Ok(())
 }
 

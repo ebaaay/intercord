@@ -3,11 +3,12 @@ use serde::{
     de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor},
     Deserialize, Deserializer,
 };
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 use std::{
     cell::RefCell,
     fmt,
     io::{self, Read, Write},
+    time::Duration,
 };
 
 const MAX_FRAME: usize = 12 * 1024 * 1024;
@@ -109,10 +110,37 @@ fn operation(body: &[u8]) -> Option<String> {
     found.into_inner()
 }
 
+/// For a gateway that sends no deadline. It gives up after five seconds.
+const DEFAULT_WITHIN: Duration = Duration::from_millis(4_750);
+const MAX_WITHIN_MS: u32 = 60_000;
+
+/// The time that the gateway still has for a command, and the command itself:
+/// `{"within_ms":4200,"command":{"op":"ping"}}`. A bare command has the default.
+fn timed(body: &[u8]) -> Option<(Duration, &[u8])> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Timed<'a> {
+        within_ms: u32,
+        #[serde(borrow)]
+        command: &'a RawValue,
+    }
+
+    if !body.starts_with(br#"{"within_ms":"#) {
+        return Some((DEFAULT_WITHIN, body));
+    }
+    let Timed { within_ms, command } = serde_json::from_slice(body).ok()?;
+    (1..=MAX_WITHIN_MS).contains(&within_ms).then(|| {
+        (
+            Duration::from_millis(within_ms.into()),
+            command.get().as_bytes(),
+        )
+    })
+}
+
 pub(super) fn serve(
     mut input: impl Read,
     mut output: impl Write,
-    mut dispatch: impl FnMut(&str, &[u8]) -> Reply,
+    mut dispatch: impl FnMut(Duration, &str, &[u8]) -> Reply,
 ) -> io::Result<()> {
     // One request in flight, no unsolicited replies or output before a frame.
     loop {
@@ -127,9 +155,10 @@ pub(super) fn serve(
         }
         let mut body = vec![0; len];
         input.read_exact(&mut body)?;
-        let result = operation(&body)
+        let result = timed(&body)
+            .and_then(|(within, command)| Some((within, operation(command)?, command)))
             .ok_or(Failure::Invalid)
-            .and_then(|op| dispatch(&op, &body))
+            .and_then(|(within, op, command)| dispatch(within, &op, command))
             .unwrap_or_else(Failure::reply);
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_FRAME {
@@ -167,6 +196,7 @@ mod tests {
         testing::{accepted, parse},
         *,
     };
+    use crate::attempt::Attempt;
     use crate::worker::{
         catalog::{Channels, ReplaceChannels},
         chat_commands::HistoryPage,
@@ -402,7 +432,7 @@ mod tests {
         bytes.extend(payload.as_bytes());
         let mut replies = vec![];
         let mut dispatched = None;
-        serve(bytes.as_slice(), &mut replies, |op, body| {
+        serve(bytes.as_slice(), &mut replies, |_, op, body| {
             assert_eq!(op, "resume");
             let Resume { discord_id, .. } = Resume::parse(body).unwrap();
             dispatched = Some(discord_id);
@@ -431,8 +461,8 @@ mod tests {
         bytes.extend(payload.as_bytes());
         let mut replies = vec![];
         offline(|worker| {
-            serve(bytes.as_slice(), &mut replies, |op, body| {
-                worker.dispatch(op, body)
+            serve(bytes.as_slice(), &mut replies, |within, op, body| {
+                worker.dispatch(&Attempt::within(within), op, body)
             })
             .unwrap();
         });
@@ -455,7 +485,7 @@ mod tests {
             bytes.extend(payload.as_bytes());
         }
         let mut replies = vec![];
-        serve(bytes.as_slice(), &mut replies, |_, _| {
+        serve(bytes.as_slice(), &mut replies, |_, _, _| {
             Ok(json!({"ok":true}))
         })
         .unwrap();
@@ -469,7 +499,31 @@ mod tests {
         }
         assert!(input.is_empty());
         for bad in [vec![0, 0], vec![0, 0, 0, 1], vec![0, 0, 64, 1]] {
-            assert!(serve(bad.as_slice(), vec![], |_, _| unreachable!()).is_err());
+            assert!(serve(bad.as_slice(), vec![], |_, _, _| unreachable!()).is_err());
         }
+    }
+
+    #[test]
+    fn a_command_may_carry_the_time_that_is_left() {
+        let ping = br#"{"op":"ping"}"#.as_slice();
+        assert_eq!(timed(ping), Some((DEFAULT_WITHIN, ping)));
+        assert_eq!(
+            timed(br#"{"within_ms":1200,"command":{"op":"ping"}}"#),
+            Some((Duration::from_millis(1_200), ping))
+        );
+        for bad in [
+            r#"{"within_ms":0,"command":{"op":"ping"}}"#,
+            r#"{"within_ms":60001,"command":{"op":"ping"}}"#,
+            r#"{"within_ms":-1,"command":{"op":"ping"}}"#,
+            r#"{"within_ms":1.5,"command":{"op":"ping"}}"#,
+            r#"{"within_ms":"5","command":{"op":"ping"}}"#,
+            r#"{"within_ms":5,"within_ms":5,"command":{"op":"ping"}}"#,
+            r#"{"within_ms":5,"command":{"op":"ping"},"extra":1}"#,
+            r#"{"within_ms":5}"#,
+        ] {
+            assert_eq!(timed(bad.as_bytes()), None, "{bad}");
+        }
+        // A command cannot carry its own time next to its fields.
+        assert!(!accepted(r#"{"op":"ping","within_ms":5}"#));
     }
 }

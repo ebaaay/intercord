@@ -59,6 +59,15 @@ struct Consent {
     revision: i64,
 }
 
+/// An invite as its row and its creation record both describe it.
+#[derive(PartialEq, Eq)]
+struct Invited {
+    inviter: Name,
+    max_uses: i32,
+    created: i64,
+    expires: i64,
+}
+
 /// Members with their generations.
 #[derive(PartialEq, Eq)]
 struct Transfer {
@@ -201,6 +210,12 @@ pub(in crate::worker) struct Survey<'a> {
     /// one made.
     transfer_receipts: Vec<(i64, Transfer)>,
     role_changes: BTreeSet<i64>,
+    /// By public ID. An invite that an operator made by hand has no details.
+    invites: Vec<(String, Option<Invited>)>,
+    /// Also names the generation of the member who made it.
+    invites_created: HashMap<String, (Invited, i64)>,
+    /// Whether a member had made it.
+    invites_revoked: HashMap<String, bool>,
     timeout_receipts: HashMap<String, rows::TimeoutReceipt>,
     kicks: Vec<rows::KickReceipt>,
     messages: HashMap<(Name, i64), Message>,
@@ -249,6 +264,9 @@ impl<'a> Survey<'a> {
             transfers: BTreeMap::new(),
             transfer_receipts: Vec::new(),
             role_changes: BTreeSet::new(),
+            invites: Vec::new(),
+            invites_created: HashMap::new(),
+            invites_revoked: HashMap::new(),
             timeout_receipts: HashMap::new(),
             kicks: Vec::new(),
             messages: HashMap::new(),

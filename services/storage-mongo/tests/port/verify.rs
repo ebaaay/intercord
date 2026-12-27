@@ -164,6 +164,24 @@ pub fn populate(fixture: &Fixture) -> Port {
         "private",
     ));
 
+    // One invite that works, and one that was revoked.
+    for request in ["keep", "drop"] {
+        send(
+            json!({"op":"invite_create","session":hash("ann"),"digest":hash(request),
+            "max_age":3600,"max_uses":2,"request_id":request}),
+        );
+    }
+    let revoked = db.collection::<Document>("audit");
+    let revoked = revoked
+        .find_one(doc! {"event":"invite_created","_id.request":"drop"})
+        .run()
+        .checked()
+        .unwrap();
+    send(
+        json!({"op":"invite_revoke","session":hash("ann"),"invite":revoked.get_str("invite").unwrap(),
+        "request_id":"revoke"}),
+    );
+
     send(apply_timeout("ann", &dan, 1, 3600, "first"));
     send(apply_timeout("ann", &dan, 1, 7200, "second"));
     send(kick("ann", &dan, 1, "kick"));
@@ -338,9 +356,19 @@ fn a_community_in_use_is_sound() {
         .checked();
     assert_eq!(sound(&fixture), report);
 
-    // Every write is seen whole or not at all.
+    // Every write is seen whole or not at all, also beside two workers.
     let done = atomic::AtomicBool::new(false);
+    let mut other = Port::start(&fixture);
+    assert_eq!(other.send(proof(&member('c'), "cara-2", None))["ok"], true);
     let written = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(atomic::Ordering::Relaxed) {
+                let mut message = post("cara-2", CONTENT);
+                message["nonce"] = json!(test_nonce());
+                let reply = other.send(message);
+                assert!(reply["ok"] == true || reply["error"] == "rate_limited");
+            }
+        });
         let writer = scope.spawn(|| {
             let (mut written, mut generation) = (0, 4);
             while !done.load(atomic::Ordering::Relaxed) {
@@ -405,7 +433,8 @@ fn each_kind_of_damage_is_found() {
                 .run()
                 .checked();
             // A departure can change the roles without an audit row, so a lost
-            // one cannot be told apart.
+            // one cannot be told apart. An invite that is gone was also used up
+            // or expired, if nothing says that it was revoked.
             let found = found.unwrap();
             // A transfer may have no receipt, and an upload in the database can
             // be older than upload receipts.
@@ -413,6 +442,7 @@ fn each_kind_of_damage_is_found() {
             if unrecorded.contains(&collection)
                 || found.get_str("event") == Ok("roles")
                 || found.get_str("event") == Ok("ownership_transfer_receipt")
+                || found.get_str("event") == Ok("invite_revoked")
                 || found.get_str("attachment") == Ok(&inline)
             {
                 continue;
@@ -1040,6 +1070,39 @@ fn changed_details_are_found() {
             set_key("request", "another")(&mut copy);
             rows.push(copy);
         },
+    );
+    let made = |row: &Document| row.contains_key("maxUses");
+    let differs = "invites: invites that differ from the audit history";
+    each("invites", differs, &made, &set("maxUses", 9_i32.into()));
+    each(
+        "invites",
+        differs,
+        &made,
+        &set("inviter", member('b').into()),
+    );
+    each("invites", differs, &made, &set("expires", 9_i64.into()));
+    let created = event("invite_created");
+    let unmade = "audit: new invites that are missing";
+    spoil(&fixture, &db, "audit", unmade, |rows| {
+        rows.retain(|row| !created(row))
+    });
+    // An invite from before it was revoked, and one whose maker has left.
+    let back = "invites: invites that were revoked or replaced";
+    let revoked = db.collection::<Document>("audit");
+    let revoked = revoked.find_one(doc! {"event":"invite_revoked"}).run();
+    let revoked = revoked
+        .checked()
+        .unwrap()
+        .get_str("invite")
+        .unwrap()
+        .to_owned();
+    each("invites", back, &made, &set("id", revoked.into()));
+    let gone = "invites: invites of someone who has left";
+    each(
+        "audit",
+        gone,
+        &created,
+        &set("actorGeneration", 9_i64.into()),
     );
     let kicked = event("kicked");
     let departure = "audit: kicks without their departure";

@@ -137,7 +137,7 @@ intercord-mongo --check
 | Argument | Value |
 | --- | --- |
 | `--name` | 1 to 100 characters. Most emoji count as two or more. |
-| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an invite, and nothing in the product creates ordinary invites yet. |
+| `--join` | Applies after the owner has joined. `open` lets anyone join. `invite` requires an [invite](#invites), which the owner can create after joining. |
 | `--description` | Optional, 1 to 160 characters, counted in the same way |
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
@@ -204,7 +204,7 @@ intercord-mongo --verify
 It reads all rows as they were at one moment, so the community can stay in use, and it never writes. It needs the `find`, `listCollections` and `listIndexes` rights. It looks for:
 
 - a missing collection or index, a row that the worker cannot read, and rows of this community in a collection that this version does not know,
-- the owner, roles, timeouts, consents and removed channels, compared with the members and the audit history,
+- the owner, roles, timeouts, consents, invites and removed channels, compared with the members and the audit history, for example an invite that was revoked but exists,
 - joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
 - messages, uploads, forum text and threads that differ from their receipt, for example a private thread that became public, and a thread that is not in the state its last update left,
@@ -231,7 +231,7 @@ A line that starts with `Note` is not damage:
 
 It cannot notice a loss that nothing else records:
 
-- an invite, used or not, or one that has its uses back,
+- an invite that is gone, or one that has its uses back, and the audit row of one that was revoked,
 - a pending ownership consent, a spent sign-in proof, the receipt of an ownership transfer, the audit row of a role or channel change, or a removed channel that had no messages,
 - older community settings, or a Discord ID that is missing or belongs to another member,
 - the time of a chat message, as long as the day is right,
@@ -331,7 +331,7 @@ message and nonce reference before enabling a future ScyllaDB dual-write. The
 worker accepts legacy rows during the transition, but new writes include both
 fields and malformed parity fields fail closed.
 
-This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. `MANAGE_MESSAGES` is also Discord's permission to delete other people's messages, which this port does not support yet. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps that right to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
+This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. `MANAGE_MESSAGES` is also Discord's permission to delete other people's messages, which this port does not support yet. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps that right to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion or backup repair in this port.
 
 The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 
@@ -385,12 +385,53 @@ For rollback, switch the issuer back to legacy `icp1` emission first while dual-
 
 Retire dual-read only in a later controlled release after inventorying all legacy emitters and confirming there are no live `icp1`/`ica1` proofs or offers. Drain at least the 120-second proof and offer lifetime; operationally allow at least one full release train (24 hours). Update the worker and gateway atomically before removing legacy readers, and never drop persisted canonical mappings. See the [identity wire contract](../identity/discord-identity.md) and [maintenance policy](../../docs/maintaining.md).
 
+## Invites
+
+Members create, list and revoke invites through the gateway:
+
+| Route under `/v1/communities/{id}` | Who may use it |
+| --- | --- |
+| `POST /invites` with `max_age` (60 to 604800 seconds), `max_uses` (1 to 1000) and `request_id` | Owner, `ADMINISTRATOR`, `CREATE_INSTANT_INVITE` (bit 0) |
+| `GET /invites` | The same members, for the invites that they made. Owner, `ADMINISTRATOR` and `MANAGE_GUILD` (bit 5), for every invite |
+| `POST /invites/revoke` with `id` and `request_id` | As for `GET` |
+
+**Upgrades.** An upgrade changes no role, but a stored role may already hold one of the two bits, because the worker has always accepted any number. Discord's usual `@everyone` includes bit 0, so a community that copied that number lets every member invite from now on. Check the roles before the upgrade. In a community that `--init` made, only the owner and administrators can invite until the owner grants more.
+
+- **The code** is 256 random bits. The gateway returns it once and stores only its SHA-256 digest, so neither the list nor a copy of the database can show it. The list names invites by a separate ID.
+- **Lost replies.** Repeat the exact request with the same `request_id`, and only after the first one has ended. Of two that are sent at once, one returns a code that no longer works. The reply names the same invite. If nobody has used it, it gets a new code, and the first one stops working. Otherwise `code` is null, and the code in use keeps working.
+- **Limits.** 100 working invites for each community, 20 for each member, and 10 new ones for each member in 10 minutes. Beyond that the answer is 429. For the last limit it names the time to wait. The other two end only when an invite expires, is used up or is revoked.
+- **Joining** spends one use in the same transaction as the membership. A wrong, expired, used up or revoked code gets the same 403, and there is no route that tells a stranger about a code.
+- **Leaving and kicks** end the invites that the member made, so nobody lets themselves back in. Any other valid invite still lets them join again, as in Discord. A timeout keeps applying.
+- **Roles.** An invite keeps working when its creator loses the permission. Revoke it if it should not.
+- **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked. `remaining` must be an `Int32` and `expires` a `Long`. `mongosh` writes other numbers by default, and such a row admits nobody and is not listed. The same goes for an invite that a member made, if someone raises its `remaining` above `maxUses`: the list and a join accept the same rows.
+- **Rollback.** An older worker does not end a member's invites when it kicks them, and cannot read the invites that members made.
+- **Backups.** A restored backup brings back invites that were revoked or used up since. Revoke all of them after a restore.
+
+Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
+
+## Deadlines and lost answers
+
+The gateway waits at most five seconds for a command, including its time in the queue. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+
+The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
+
+| Outcome | Meaning |
+| --- | --- |
+| not sent | The worker never received the command. |
+| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
+| `unknown` | The commit was under way. Repeat the exact request to learn the result. |
+
+A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
+
+After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
+
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
 
 - **Command.** Add a struct with `#[serde(deny_unknown_fields)]`, name it with `request!` together with an example, implement `MemberCommand` and list it in the feature's `commands`. Tests take every command from that list and check that it refuses unknown, repeated and missing fields and callers without access.
 - **Access.** `MemberCommand` does not compile without a policy. [Dispatch](src/worker/dispatch.rs) checks the session and then the policy inside the command's transaction, and only then calls the handler. The handler reaches the database through the context that it receives and gets what the policy read as its last argument. Use a policy from [`access.rs`](src/worker/access.rs) or write one next to the feature. `AnyMember` checks no permission, so a test names the commands that use it.
+- **Fence.** A command that writes must also write a row that role changes, kicks and timeouts write, usually with `departure_fence`. Without it, a member can lose a right between the check and the commit and the write still goes through. The access tests cannot see a missing fence. Test it by holding the command while another worker takes the right away, as [`invites.rs`](tests/port/invites.rs) does.
 - **Effects outside the database.** The driver may run a handler again. Set `ctx.after` to end sessions once the transaction has committed.
 - **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.
@@ -409,8 +450,8 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
-| invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, ownership_transfer_receipt, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, kick or invite request, or scoped forum event key | event: joined, left, kicked, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |

@@ -26,6 +26,7 @@ impl Survey<'_> {
             self.people(),
             self.owner(),
             self.moderation(),
+            self.invites(),
             self.messages(),
             self.uploads(),
             self.forum(),
@@ -256,6 +257,39 @@ impl Survey<'_> {
         for (departure, change) in &self.changes {
             if *change == Change::Kicked && !kicks.contains(departure) {
                 problems.push(("audit", "kicks without their receipt"));
+            }
+        }
+        problems
+    }
+
+    /// Making an invite and revoking one are in the audit history. Revoking it
+    /// and the departure of its maker both remove the row. So does cleaning up
+    /// after it was used or expired, so nothing can be said about one that is
+    /// gone.
+    fn invites(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        let mut seen = HashSet::new();
+        for (id, invite) in &self.invites {
+            if self.invites_revoked.contains_key(id) || !seen.insert(id) {
+                problems.push(("invites", "invites that were revoked or replaced"));
+            }
+            let Some(invite) = invite else {
+                continue;
+            };
+            match self.invites_created.get(id) {
+                None => problems.push(("audit", "new invites that are missing")),
+                Some((created, _)) if created != invite => {
+                    problems.push(("invites", "invites that differ from the audit history"));
+                }
+                Some((_, generation)) if !self.is_active(invite.inviter, *generation) => {
+                    problems.push(("invites", "invites of someone who has left"));
+                }
+                Some(_) => {}
+            }
+        }
+        for (id, made) in &self.invites_revoked {
+            if *made && !self.invites_created.contains_key(id) {
+                problems.push(("audit", "new invites that are missing"));
             }
         }
         problems

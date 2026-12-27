@@ -463,7 +463,7 @@ impl Store<'_> {
         ))
     }
 
-    fn nth_newest(
+    pub(super) fn nth_newest(
         &self,
         session: &mut ClientSession,
         collection: &str,
