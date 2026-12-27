@@ -73,7 +73,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 
 ### Rules
 
-1. **Who.** The bearer must belong to a live sign-in. The worker checks in one transaction, as for every command, that the member is still active in the same generation with the same Discord account and is not timed out. Renewal needs no permission. Whatever ends the generation, such as a kick, is refused by the same check, and bans must work that way too.
+1. **Who.** The bearer must belong to a live sign-in. The worker checks in one transaction, as for every command, that the member is still active in the same generation with the same Discord account. A timeout does not matter. Renewal needs no permission. Whatever ends the generation, such as a kick, is refused by the same check, and bans must work that way too.
 2. **How long.** Each renewal gives 15 minutes from now, but the sign-in ends 7 days after its identity proof was accepted. Then a new proof is needed. The host measures every deadline with both a wall clock and a monotonic clock, and the earlier one counts.
 3. **Overlap.** The replaced bearer still works for 30 seconds, for requests already on their way. A retry never extends that.
 4. **Exact retry.** A replaced bearer that repeats the same `next` gets the same answer and changes nothing, even after the overlap, for as long as `next` is still the current bearer.
@@ -86,7 +86,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 | Case | Answer | The old session |
 | --- | --- | --- |
 | Renewed, or an exact retry | 200 | Works for the rest of its 30 seconds |
-| Signed out, left, kicked, banned, timed out, Discord account changed, 7 days over, unknown bearer | 401 | Over |
+| Signed out, left, kicked, banned, Discord account changed, 7 days over, unknown bearer | 401 | Over |
 | Reuse (rule 5) | 401 | Over, with every newer bearer of the sign-in |
 | Wrong form, or `next` in use | 422 | Unchanged |
 | Too early | 429 | Unchanged |
@@ -110,7 +110,7 @@ Live sockets and voice leases must outlive a renewal. The worker gives each sign
 
 - **A stolen bearer** is noticed when both parties go on using the *same* sign-in: whoever comes second with a replaced bearer ends it for both. Signing in again does **not** end a stolen sign-in, because it starts another one, and neither does signing out of the new one. If the person's app does not use the old sign-in any more, a thief can renew until the 7 days are over. Until then only leaving the community, a kick, a ban, a host restart or ten newer sign-ins end it. A command to sign out everywhere and a list of a member's sign-ins are planned as slices of their own. Binding each request to a key in the client ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) would close the gap, and is not planned.
 - **A copied database or worker reply** holds no bearer. Sessions are never stored, so a host restart ends them all.
-- **One worker per community.** Each worker process keeps its own sign-ins, so the limit of ten counts per worker. A second worker for the same community learns of a kick, a ban or a timeout from the database at the next request, not at once. So a session there that nobody used during a short timeout works again afterwards, while the worker that applied the timeout has ended it.
+- **One worker per community.** Each worker process keeps its own sign-ins, so the limit of ten counts per worker. A second worker for the same community learns of a kick or a ban from the database at the next request, not at once.
 - **Known limit:** if the computer sleeps with a request half sent, that request can arrive after the overlap and end the sign-in. The person then signs in again.
 
 [RFC 9700, 4.14.2](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2) asks for rotation with reuse detection for clients like this one. The overlap follows the [OWASP session guide](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). That the client makes the next bearer is our own variant, so that a lost answer needs no second new token.

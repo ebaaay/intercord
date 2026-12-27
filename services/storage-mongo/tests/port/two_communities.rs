@@ -574,7 +574,7 @@ fn communities_sharing_a_database_stay_separate() {
         two.send(apply_timeout("ann-2", &dan, 1, 3600, "request"))["ok"],
         true
     );
-    two.reject(read("dan-2", "general"), "unauthorized");
+    two.reject(say("dan-2", "general", &test_nonce(), "no"), "denied");
     assert_eq!(one.send(read("dan-1", "general"))["ok"], true);
     // Gus is banned there, and stays a member here.
     let gus = format!("m_{}", "g".repeat(43));
@@ -728,7 +728,8 @@ fn communities_sharing_a_database_stay_separate() {
         (&kicked["active"], &kicked["revision"]),
         (&json!(false), &json!(2))
     );
-    two.reject(proof(&dan, "dan-4", None), "denied");
+    assert_eq!(two.send(proof(&dan, "dan-4", None))["active"], true);
+    two.reject(say("dan-4", "general", &test_nonce(), "no"), "denied");
     for seed in ["ann-3", "bob-3", "cara-3"] {
         foreign_session(&mut two, seed);
     }

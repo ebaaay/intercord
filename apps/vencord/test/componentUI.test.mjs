@@ -475,6 +475,82 @@ test("the composer in an announcement channel follows the host's answer", () => 
     assert.match(ui.text(), /You don’t have permission to send messages in this channel/);
 });
 
+test("a timed-out member sees until when, keeps the draft and writes again as soon as it is over", async t => {
+    const until = Date.parse("2026-03-04T05:06:00.000Z");
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: until - 60_000 });
+    const { ui, session, directory } = setup({ Date, setTimeout: (...args) => setTimeout(...args), clearTimeout: timer => clearTimeout(timer) });
+    session.ownership = async () => undefined;
+    let muted = false, reads = 0;
+    const { Session } = ui.load("Community.tsx", "Session", {
+        findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
+        directoryLive: undefined, live: undefined,
+        api: {
+            async community() {
+                reads++;
+                const general = { id: "general", name: "general", category: "", topic: "", type: "text", canSend: !muted };
+                return { ...directory(general), ...muted && { timedOutUntil: until } };
+            },
+            history: () => new Promise(() => {}),
+            send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status 403"); }
+        }
+    });
+    const editor = () => ui.all(({ props }) => props.onSubmit)[0];
+    const time = () => ui.all(({ type }) => type === "time")[0];
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    editor().props.onChange(undefined, "Half a thought");
+    await ui.settle();
+    muted = true;
+    await editor().props.onSubmit();
+    await ui.settle();
+    assert.equal(editor(), undefined);
+    assert.equal(time().props.dateTime, "2026-03-04T05:06:00.000Z");
+    // In the time zone and words of the person who reads it.
+    const local = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(until);
+    assert.ok(ui.text().includes("You are timed out until " + local + ". You can still read here."));
+    assert.doesNotMatch(ui.text(), /don’t have permission/);
+    // Reads that other parts still owe come first.
+    t.mock.timers.tick(10_000);
+    await ui.settle();
+    const before = reads;
+    t.mock.timers.tick(49_999);
+    await ui.settle();
+    assert.equal(reads, before);
+    // This clock is ahead of the host's, which decides. So it asks again.
+    t.mock.timers.tick(101);
+    await ui.settle();
+    assert.equal(reads, before + 1);
+    assert.ok(time());
+    muted = false;
+    t.mock.timers.tick(5000);
+    await ui.settle();
+    assert.equal(reads, before + 2);
+    assert.equal(time(), undefined);
+    assert.equal(editor().props.textValue, "Half a thought");
+    t.mock.timers.tick(60_000);
+    await ui.settle();
+    assert.equal(reads, before + 2, "nothing is left to ask");
+});
+
+test("someone who is timed out may remove their messages but not correct them", async () => {
+    const own = { id: "msg-1", authorId: alice, content: "Mine", createdAt: at };
+    for (const timedOutUntil of [undefined, Date.parse(at)]) {
+        const { ui, room } = setup();
+        let actions;
+        const { Conversation } = ui.load("Conversation.tsx", "Conversation", {
+            Transcript(props) { ({ actions } = props); return null; }, Composer: () => null,
+            useHistory: () => ({ messages: [own], edit: async () => {}, remove: async () => {} })
+        });
+        const opened = room({ id: "general", name: "general", type: "text", canSend: timedOutUntil === undefined });
+        opened.server = { ...opened.server, timedOutUntil, memberMessageActions: { version: 1 } };
+        ui.render(Conversation, { room: opened, expanded: false, toggle() {}, markRead() {}, draft: { text: "" }, update() {}, send() {} });
+        await ui.settle();
+        assert.equal(typeof actions.remove, "function");
+        assert.equal(typeof actions.edit, timedOutUntil === undefined ? "function" : "undefined");
+        assert.equal(typeof actions.reply, timedOutUntil === undefined ? "function" : "undefined");
+    }
+});
+
 test("a refused post reads the permissions again, but other failures do not", async () => {
     // The last refusal has another cause, so the member may still post.
     for (const [status, reads, allowed] of [[403, 2, false], [503, 1, true], [403, 2, true]]) {

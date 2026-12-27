@@ -85,14 +85,10 @@ fn renewal_needs_a_member_in_good_standing() {
         .run()
         .checked();
     port.send(json!({"op":"revoke","session":hash("signed-out")}));
-    for seed in [
-        "kicked",
-        "left",
-        "timed-out",
-        "moved",
-        "signed-out",
-        "nobody",
-    ] {
+    // A timeout ends no session.
+    let renewed = port.send(renew("timed-out", "timed-out-2"));
+    assert_eq!(renewed["active"], true, "{renewed}");
+    for seed in ["kicked", "left", "moved", "signed-out", "nobody"] {
         let next = format!("{seed}-2");
         port.reject(renew(seed, &next), ENDED);
         port.reject(auth(&next), ENDED);

@@ -543,13 +543,12 @@ fn a_timeout_outlasts_a_ban_and_its_removal() {
     assert_eq!(timeout(), stored);
     // They join again and still have to wait. Then a moderator ends it.
     assert_eq!(port.send(proof(&target, "back", Some(2)))["revision"], 3);
-    port.reject(history("back"), "unauthorized");
-    port.reject(proof(&target, "waiting", None), "denied");
+    assert_read_only(&mut port, "back");
     let end = json!({"op":"remove_timeout","session":hash("owner"),"target":target,
         "target_generation":3,"request_id":"end"});
     let ended = port.send(end);
     assert_eq!(ended["ok"], true, "{ended}");
-    assert_eq!(port.send(history("back"))["ok"], true);
+    assert_eq!(port.send(post("back", "again"))["ok"], true);
 }
 
 #[test]

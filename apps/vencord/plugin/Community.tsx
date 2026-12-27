@@ -23,6 +23,7 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
+import { useTimeoutEnd } from "./TimeoutNotice";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
 import { VoiceConversation } from "./VoiceConversation";
@@ -113,6 +114,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
+    useTimeoutEnd(server?.timedOutUntil, () => refreshDirectory.current());
     // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
     useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
 

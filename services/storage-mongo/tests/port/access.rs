@@ -88,9 +88,12 @@ fn every_command_refuses_a_member_without_access() {
             Access::Member | Access::Permission => "unauthorized",
             Access::Owner => "denied",
         };
-        for seed in ["timed-out", "kicked"] {
-            let reply = port.send(request(command, seed));
-            assert_eq!(reply, refused(ended), "{} from {seed}", command.op);
+        let reply = port.send(request(command, "kicked"));
+        assert_eq!(reply, refused(ended), "{} from kicked", command.op);
+        // `timeout_rights.rs` has the commands that work during a timeout.
+        if !command.during_timeout {
+            let reply = port.send(request(command, "timed-out"));
+            assert_eq!(reply, refused("denied"), "{} timed out", command.op);
         }
         if command.access != Access::Member {
             let reply = port.send(request(command, "plain"));

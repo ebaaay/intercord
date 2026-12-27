@@ -69,7 +69,7 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         let resumed = right.send(proof(id, &format!("{name}-2"), None));
         assert_eq!(resumed["active"], true);
     }
-    let refused = json!({"ok": false, "error": "unauthorized"});
+    let refused = json!({"ok": false, "error": "denied"});
 
     // There is no consent to delete yet, so only the fence can make these
     // transactions meet.
@@ -115,7 +115,7 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         assert_eq!(departed["ok"], true, "{seed}: {departed}");
         assert_eq!(
             (reply, met, consents(&db, id)),
-            (refused.clone(), true, 0),
+            (json!({"ok": false, "error": "unauthorized"}), true, 0),
             "{seed}"
         );
     }
@@ -178,7 +178,7 @@ fn a_repeated_consent_writes_nothing() {
     // still removed and still usable only once.
     let timeout = left.send(apply_timeout("owner", &target, 1, 1, &test_nonce()));
     assert_eq!(timeout["ok"], true, "{timeout}");
-    right.reject(consent("target-2", 0), "unauthorized");
+    right.reject(consent("target-2", 0), "denied");
     assert_eq!((departures(&db), consents(&db, &target)), (start + 2, 0));
     std::thread::sleep(Duration::from_millis(1_300));
     assert_eq!(right.send(consent("target-2", 0)), accepted);
@@ -239,7 +239,7 @@ fn a_consent_racing_a_timeout_never_outlives_it() {
         assert_eq!(timeout["ok"], true, "round {round}: {timeout}");
         let ok = consented["ok"] == true;
         assert!(
-            ok || consented["error"] == "unauthorized",
+            ok || consented["error"] == "denied",
             "round {round}: {consented}"
         );
         if !repeated && began < finished && started < ended {

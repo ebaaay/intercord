@@ -317,11 +317,24 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             const applied = await owner.moderate(...timeout);
             assert.equal(applied.state, "done");
             assert.deepEqual(await owner.moderate(...timeout), applied);
-            await revoked(member);
             assert.deepEqual((await owner.timeouts()).timeouts, [{ member: bob, generation, until: applied.until, revision: 0 }]);
-            assert.ok(!["active", "inactive"].includes(await turnedAway(second, 1, name)));
+            // Bob stays, sees until when, and still reads what arrives. He can't write, also after a new sign-in.
+            const muted = await member.watch(server => server.timedOutUntil === applied.until);
+            assert.ok(muted.channels.some(entry => entry.id === channel) && muted.channels.every(entry => !entry.canSend && !entry.canPost));
+            for (const again of [false, true]) {
+                if (again) member = await enter(bob);
+                const text = "Read this, " + (again ? "again" : "Bob");
+                const { id: sent } = await owner.send(text, randomUUID());
+                assert.equal((await member.history()).find(message => message.id === sent)?.content, text);
+                await assert.rejects(member.send("Let me in", randomUUID()));
+                assert.equal((await member.status()).state, "active");
+            }
+            assert.equal((await owner.directory()).timedOutUntil, undefined);
+            // Lifted: the same session writes as soon as it hears of it.
             assert.deepEqual(await owner.moderate({ kind: "endTimeout", target: bob, generation }, randomUUID()), { state: "done" });
-            member = await enter(bob);
+            await member.watch(server => server.timedOutUntil === undefined);
+            const { id: back } = await member.send("Thanks", randomUUID());
+            assert.ok((await owner.history()).some(message => message.id === back));
 
             const kick = [{ kind: "kick", target: bob, generation, reason: "Off topic" }, randomUUID()];
             assert.deepEqual(await owner.moderate(...kick), { state: "done" });

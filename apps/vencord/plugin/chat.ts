@@ -78,6 +78,8 @@ export interface Directory {
     // Set for signed-in members. Includes categories without channels.
     categories?: Category[];
     can?: DirectoryRights;
+    // Set while this member is timed out. The host's own time in milliseconds.
+    timedOutUntil?: number;
 }
 
 export interface Message {

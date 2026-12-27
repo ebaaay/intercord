@@ -189,8 +189,9 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
     let request = test_nonce();
     let applied = port.send(apply_timeout("staff", &target, 1, 600, &request));
     assert_eq!(applied["ok"], true, "{applied}");
-    second.reject(history("target-2"), "unauthorized");
-    port.reject(proof(&target, "too-early", None), "denied");
+    assert_read_only(&mut second, "target-2");
+    assert_eq!(port.send(proof(&target, "early", None))["active"], true);
+    assert_read_only(&mut port, "early");
 
     // The role frees them at once, on an old session and on a new one.
     assign(
@@ -257,9 +258,8 @@ fn a_running_timeout_has_no_effect_on_an_administrator() {
 
     // Without the role it applies again until it expires or is ended.
     assign(&mut port, "owner", &[staff, ("target", 1, &["senior"])]);
-    port.reject(history("target-3"), "unauthorized");
-    second.reject(history("target-2"), "unauthorized");
-    port.reject(proof(&target, "too-late", None), "denied");
+    assert_read_only(&mut port, "target-3");
+    assert_read_only(&mut second, "target-2");
 
     // An administrator's timeout can be ended for good. After that there is
     // nothing left to shorten, so every timeout is refused again.

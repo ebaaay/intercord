@@ -305,12 +305,8 @@ impl<'a> Store<'a> {
             }
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
-                Membership::Active { generation, .. } => {
-                    if active_timeout(&state.timeout, DateTime::now().timestamp_millis()) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    State::Active(generation)
-                }
+                // Also during a timeout, which only limits what they may do.
+                Membership::Active { generation, .. } => State::Active(generation),
             })
         })
     }
@@ -815,12 +811,7 @@ impl<'a> Store<'a> {
             let now = DateTime::now().timestamp_millis();
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
-                Some(Plan::Retry { generation, .. }) => {
-                    if active_timeout(&state.timeout, now) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    Ok(Admission::Retry(generation))
-                }
+                Some(Plan::Retry { generation, .. }) => Ok(Admission::Retry(generation)),
                 Some(Plan::Commit {
                     receipt,
                     generation,

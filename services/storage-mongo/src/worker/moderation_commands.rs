@@ -148,26 +148,14 @@ impl MemberCommand for ApplyTimeout {
                 until,
                 revision,
                 retry,
-                active_generation,
-            } => {
-                if active_generation {
-                    // Other workers reject stale grants from durable state on
-                    // the target's next authorized operation. Locally, retire
-                    // the affected exact-generation sessions as soon as an
-                    // active timeout is observed, including when this worker
-                    // lost an exact retry race to another worker. A retry for
-                    // an older generation must not retire a newer active one.
-                    ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
-                }
-                Ok(json!({
-                    "ok": true,
-                    "member": &input.target,
-                    "generation": input.target_generation,
-                    "until": until,
-                    "revision": revision,
-                    "retry": retry
-                }))
-            }
+            } => Ok(json!({
+                "ok": true,
+                "member": &input.target,
+                "generation": input.target_generation,
+                "until": until,
+                "revision": revision,
+                "retry": retry
+            })),
             moderation::TimeoutOutcome::Denied => Err(Failure::Denied),
             moderation::TimeoutOutcome::Conflict => Err(Failure::Conflict),
         })
