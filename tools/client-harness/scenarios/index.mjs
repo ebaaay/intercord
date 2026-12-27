@@ -8,6 +8,7 @@ export const required = [
   "send-reply-edit-delete",
   "lost-acknowledgement",
   "second-client-post",
+  "idle-requests",
   "escape-returns",
   "open-from-friends",
   "read-only-channel",

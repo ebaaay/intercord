@@ -9,8 +9,8 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { httpsOrigin } from "../../apps/vencord/plugin/protocol.ts";
-import { downloadVencord, installLocked, vencord } from "../plugin-types/vencord.mjs";
-import { checkedSums, files, newFolder } from "./checks.mjs";
+import { downloadVencord, gitEnv, installLocked, vencord } from "../plugin-types/vencord.mjs";
+import { checkedSums, files, newFolder, uncommitted } from "./checks.mjs";
 
 const repository = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
 const plugin = join(repository, "apps/vencord/plugin");
@@ -25,11 +25,12 @@ function run(command, args, options) {
 // Only committed files, so that the noted commit describes the build.
 function committedPlugin() {
   const sources = ["apps/vencord", "package-lock.json", "tools/plugin-types", "tools/test-client"];
-  const changed = run("git", ["status", "--porcelain", "--", ...sources], { cwd: repository });
-  if (changed) throw new Error(`Commit or undo these changes first:\n${changed}`);
+  const git = (...args) => run("git", args, { cwd: repository, env: gitEnv() });
+  const changed = uncommitted(git, sources, "apps/vencord/plugin");
+  if (changed.length) throw new Error(`Commit, undo or remove these first:\n${changed.join("\n")}`);
   const source = readFileSync(join(plugin, "signInOrigin.ts"), "utf8");
   if (source.split(unset).length !== 2) throw new Error("The repository must not set a sign-in service");
-  const [commit, time] = run("git", ["log", "-1", "--format=%H %ct"], { cwd: repository }).split(" ");
+  const [commit, time] = git("log", "-1", "--format=%H %ct").split(" ");
   return { source, commit, time };
 }
 

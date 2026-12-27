@@ -30,7 +30,7 @@ export async function diagnose({operators, sessions, patience = 5000}) {
   for (const [index, {page, loading, log}] of sessions.entries()) {
     let timer;
     const state = await Promise.race([
-      page.evaluate(look).catch(error => error.message.split("\n")[0]),
+      page ? page.evaluate(look).catch(error => error.message.split("\n")[0]) : "the page was never created",
       new Promise(resolve => { timer = setTimeout(() => resolve("the page does not respond"), patience); })
     ]);
     clearTimeout(timer);

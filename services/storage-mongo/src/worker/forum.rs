@@ -108,10 +108,10 @@ impl Access<'_> {
         )
     }
 
-    /// The same members as in text channels: the owner and administrators.
-    fn bypasses_slowmode(&self) -> bool {
-        self.member == self.owner
-            || roles::administrator(self.config, Some((self.member, self.generation)))
+    /// The same rule as in text channels.
+    fn bypasses_slowmode(&self, channel: &str) -> MongoResult<bool> {
+        let member = (self.member, self.generation);
+        roles::skips_slowmode(self.config, member, self.owner, channel).map_err(|_| corrupt())
     }
 }
 
@@ -923,7 +923,7 @@ impl Store<'_> {
             "actor": access.member,
             "event": {"$in": [POST_CREATED, REPLY_CREATED]}
         };
-        let slowmode_seconds = if access.bypasses_slowmode() {
+        let slowmode_seconds = if access.bypasses_slowmode(&entry.id)? {
             0
         } else {
             entry.slowmode_seconds
