@@ -1387,29 +1387,33 @@ fn an_index_counts_only_once_it_is_built() {
                 ["msg-1"]
             );
         });
-        reads[0].get_str("planSummary").unwrap().to_owned()
+        let read = &reads[0];
+        let sorted = read.contains_key("hasSortStage");
+        (read.get_str("planSummary").unwrap().to_owned(), sorted)
     };
     let hold = "hangAfterStartingIndexBuild";
     fixture.fail_point(hold, "alwaysOn", doc! {});
-    thread::scope(|scope| {
+    let (named, unfinished, during) = thread::scope(|scope| {
         let build = scope.spawn(|| messages.create_index(index).run().checked());
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !messages
-            .list_index_names()
-            .run()
-            .checked()
-            .iter()
-            .any(|name| name == live)
-        {
-            assert!(Instant::now() < deadline, "the build never started");
+        let mut named = false;
+        while !named && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(50));
+            let names = messages.list_index_names().run().checked();
+            named = names.iter().any(|name| name == live);
         }
-        assert!(!build.is_finished());
-        assert_eq!(plan(&mut port), "IXSCAN { _id: 1 }");
+        // Judge it only after the build may go on, or a failure would wait for
+        // the build for ever.
+        let during = thread::scope(|scope| scope.spawn(|| plan(&mut port)).join());
+        let unfinished = !build.is_finished();
         fixture.fail_point(hold, "off", doc! {});
         build.join().unwrap();
+        (named, unfinished, during)
     });
-    assert!(plan(&mut port).contains("_id.seq: -1"));
+    assert!(named && unfinished, "the build was not held");
+    // Along the index on `_id`, without sorting the whole channel.
+    assert_eq!(during.unwrap(), ("IXSCAN { _id: 1 }".to_owned(), false));
+    assert!(plan(&mut port).0.contains("_id.seq: -1"));
 }
 
 /// Every member who reads a channel gets its marks. They must not tell what

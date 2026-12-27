@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const address = "intercord.test/retro", origin = "https://intercord.test";
 const id = "0194ad36-298f-7b7a-aee5-a860e50fef23", channel = "general";
+export const acceptanceTarget = { address, origin, id, channel };
 const actors = ["alice", "bob"];
 const mounting = new Map();
 
@@ -20,7 +21,7 @@ export function takeTestRoute(key) {
     return route;
 }
 
-async function loadDesktop(route) {
+export async function loadDesktop(route) {
     const key = randomUUID();
     const directory = new URL("../plugin/", import.meta.url).href;
     const entry = directory + "native.ts?" + key;
@@ -47,7 +48,7 @@ async function loadDesktop(route) {
     }
 }
 
-async function client(native, slot, expectedMember) {
+export async function client(native, slot, expectedMember) {
     const event = { sender: new EventEmitter() };
     const visit = randomUUID();
     const accountId = String(slot + 1);
@@ -84,7 +85,7 @@ async function client(native, slot, expectedMember) {
         assert.equal(server.canSend, true);
         assert.ok(server.channels.some(entry => entry.id === channel));
         return {
-            memberId, directory, close,
+            memberId, directory, close, native, event, visit,
             // The live socket says only that something changed. Read again until it has arrived.
             // An open socket stays silent for 20 seconds, so within 10 only an event can wake this.
             async watch(arrived) {

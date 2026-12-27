@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
-import { createServer, get } from "node:https";
+import { createServer, get, request } from "node:https";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { createDesktopAcceptance } from "../../../../apps/vencord/fixtures/desktopAcceptance.mjs";
+import { createMessageAcceptance } from "../../../../apps/vencord/fixtures/messageAcceptance.mjs";
 import { startDiscordIssuer } from "../../../identity/fixtures/issuer/discordAcceptance.mjs";
 import { ephemeralTls } from "../../../identity/test/ephemeralTls.mjs";
 import { createHostProxy, encode, leaks } from "./hostProxy.mjs";
@@ -72,6 +73,24 @@ async function checkSessions(route) {
     assert.ok(accepted.length === 1 && accepted[0] !== ended);
 }
 
+// What the message scenario may do besides using its two clients.
+function network({ gatewayCA, gatewayPort }) {
+    const { credentials, block, unblock } = traffic;
+    return {
+        credentials, block, unblock,
+        async request({ credential }, method, path, body) {
+            const req = request({
+                host: loopback, port: gatewayPort, servername: host, agent: false, ca: gatewayCA, method, path,
+                headers: { host, authorization: credential, "content-type": "application/json" }, signal: AbortSignal.timeout(6000)
+            });
+            req.end(JSON.stringify(body));
+            const [response] = await once(req, "response");
+            response.resume();
+            return response.statusCode;
+        }
+    };
+}
+
 async function ready(route) {
     assert.deepEqual(await inspect(route, "/.well-known/communities"), {
         version: 1, origin: "https://" + host, default: "retro", communities: { retro: id }
@@ -91,6 +110,7 @@ async function ready(route) {
         historyPagination: { version: 1 },
         invites: { version: 1 },
         messageAttachments: { version: 1 },
+        memberMessageActions: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
@@ -113,7 +133,13 @@ async function run() {
         server.listen(0, loopback);
         await once(server, "listening");
         const route = { gatewayCA: tls.ca, gatewayPort: server.address().port };
-        desktop = await createDesktopAcceptance({ ...route, issuer });
+        // The message scenario needs old messages, which only the owner of the
+        // database can add. It asks for them once both members have joined.
+        desktop = process.argv[2] !== "messages" ? await createDesktopAcceptance({ ...route, issuer }) :
+            await createMessageAcceptance({ ...route, issuer, network: network(route), async seed() {
+                process.stdout.write("joined\n");
+                assert.equal((await commands.next()).value, "seeded");
+            } });
         process.stdout.write("issuer\n");
 
         for (const phase of ["before", "after"]) {

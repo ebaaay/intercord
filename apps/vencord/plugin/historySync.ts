@@ -1,4 +1,4 @@
-import type { AttachmentReference, Message } from "./chat";
+import type { AttachmentReference, HistoryChanges, Message } from "./chat";
 
 function sameAttachments(previous: AttachmentReference[] = [], next: AttachmentReference[] = []) {
     return previous.length === next.length && previous.every((item, index) => {
@@ -90,6 +90,16 @@ export function mergeHistoryPages(earlier: Message[], later: Message[]) {
         !ids.has(m.id) && !deleted.has(m.id)).map(m =>
         deleted.has(m.replyTo) && !m.parentDeleted ? { ...m, parentDeleted: true as const } : m);
     return [...prefix, ...later];
+}
+
+// What the host says became of loaded messages that the newest page does not
+// cover. The text of a deleted message goes, also from the replies to it.
+export function applyHistoryChanges(old: Message[] | undefined, { updated, deleted }: HistoryChanges) {
+    if (!old || !updated.length && !deleted.length) return old;
+    const current = new Map(updated.map(message => [message.id, message]));
+    const gone = new Set(deleted);
+    return old.filter(message => !gone.has(message.id)).map(message => current.get(message.id) ??
+        (message.replyTo && gone.has(message.replyTo) ? { ...message, parentDeleted: true as const } : message));
 }
 
 export function refreshHistory(old: Message[] | undefined, page: Message[], expanded: boolean) {
