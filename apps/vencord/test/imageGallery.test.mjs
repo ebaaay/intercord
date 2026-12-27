@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import { setImmediate } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
-import ts from "typescript";
 
 import { imagePreviewSize, isPreviewableImage } from "../plugin/imagePreview.ts";
+import { createRuntime } from "./componentRuntime.mjs";
 
 function png(width, height, animated = false) {
     const header = Buffer.from("89504e470d0a1a0a0000000d494844520000000000000000080600000000000000", "hex");
@@ -43,143 +40,171 @@ test("gallery preflight recognizes static raster headers and bounds dimensions",
     assert.equal(isPreviewableImage("image/svg+xml"), false);
 });
 
-const source = readFileSync(new URL("../plugin/MessageAttachments.tsx", import.meta.url), "utf8");
-const { outputText } = ts.transpileModule(source + "\nexport { AttachmentDownload, ImageGallery, ImagePreview };", {
-    fileName: "MessageAttachments.tsx",
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2023, jsx: ts.JsxEmit.React }
-});
+function image(name, bytes = png(24, 18)) {
+    return { id: name, filename: name + ".png", contentType: "image/png", size: bytes.length, sha256: "sha-" + name, data: bytes.toString("base64") };
+}
 
-function fixture() {
-    const exports = {};
-    const urls = [], revoked = [], downloads = [], timers = [];
-    let current;
-    const host = {
-        Button: "button",
-        decodeAttachment: data => Buffer.from(data, "base64"),
-        imagePreviewSize, isPreviewableImage,
-        useRef(value) {
-            const key = current.cursor++;
-            return current.values[key] ??= { current: value };
-        },
-        useState(initial) {
-            const state = current;
-            const key = state.cursor++;
-            if (!(key in state.values)) state.values[key] = initial;
-            return [state.values[key], value => {
-                state.values[key] = typeof value === "function" ? value(state.values[key]) : value;
-            }];
-        },
-        useLayoutEffect(apply) {
-            if (!current.mounted) current.cleanups.push(apply());
+// A chat with an element for every picture. scroll() says how far each one is from the reader.
+function chat({ setting = { useSetting: () => true }, load } = {}) {
+    const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), elements = new Map();
+    let focused = 0, limited = 0;
+    class IntersectionObserver {
+        constructor(report, { rootMargin }) {
+            Object.assign(this, { report, margin: parseInt(rootMargin) });
+            observers.add(this);
         }
-    };
-    runInNewContext(outputText, {
-        exports, require: () => host, Blob,
-        React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
-        URL: {
-            createObjectURL(blob) {
-                const url = "blob:mock/" + urls.length;
-                urls.push({ url, blob });
-                return url;
+        observe(element) { this.element = element; }
+        disconnect() { observers.delete(this); }
+    }
+    const ui = createRuntime({
+        globals: {
+            IntersectionObserver, Blob, atob, window: { innerHeight: 500 }, setTimeout: run => timers.push(run),
+            URL: {
+                createObjectURL: blob => urls.push(blob) && "blob:" + (urls.length - 1),
+                revokeObjectURL: url => revoked.push(url)
             },
-            revokeObjectURL(url) { revoked.push(url); }
+            document: { createElement: () => ({ click() { downloads.push(this.download); } }) }
         },
-        document: { createElement: () => ({ click() { downloads.push({ href: this.href, filename: this.download }); } }) },
-        setTimeout: callback => timers.push(callback)
-    });
-    function mount(component, props) {
-        const state = { cursor: 0, cleanups: [], values: [] };
-        function render() {
-            current = state;
-            state.cursor = 0;
-            const tree = exports[component](props);
-            state.mounted = true;
-            return tree;
+        commit(_tree, all) {
+            const boxes = all(({ props }) => props.className === "ic-picture");
+            for (const [index, { props }] of boxes.entries()) {
+                if (!elements.has(index)) elements.set(index, { at: 0, closest: () => ({}), getBoundingClientRect() { return { top: this.at, bottom: this.at }; } });
+                props.ref.current ??= elements.get(index);
+            }
+            for (const { props } of all(({ props }) => props.className === "ic-picture-open")) props.ref.current = { focus: () => focused++ };
         }
-        render();
-        return { render, close: () => state.cleanups.splice(0).forEach(cleanup => cleanup()) };
-    }
-    return { ...exports, mount, urls, revoked, downloads, timers };
-}
-
-function image(name) {
-    const bytes = png(24, 18);
+    });
+    const { MessageAttachments } = ui.load("MessageAttachments.tsx", "", {
+        getUserSettingLazy: () => setting, openImageModal: (...args) => opened.push(args), closeModal: key => closed.push(key)
+    });
+    const answer = id => {
+        asked.push(id);
+        return load(id);
+    };
     return {
-        id: name, filename: name + ".png", contentType: "image/png", size: bytes.length, sha256: "verified",
-        data: bytes.toString("base64")
+        ui, urls, revoked, opened, closed, downloads, asked, focused: () => focused, limited: () => limited,
+        show: files => ui.render(({ files }) => files && ui.element(MessageAttachments, { id: "names", files, load: answer, limitTabs: () => limited++ }), { files }),
+        async scroll(...places) {
+            places.forEach((at, index) => { elements.get(index).at = at; });
+            for (const { report, margin, element } of observers) report([{ isIntersecting: Math.abs(element.at) <= margin }]);
+            for (const run of timers.splice(0)) run();
+            await ui.settle();
+        },
+        shown: () => ui.all(({ type }) => type === "img").map(({ props }) => props.src)
     };
 }
 
-test("the gallery is closed on initial render and treats SVG as a download", () => {
-    const ui = fixture();
-    const load = assert.fail;
-    const files = [image("capture"), { ...image("diagram"), contentType: "image/svg+xml" }];
-    const closed = ui.MessageAttachments({ files, load, galleryOpen: false });
-    assert.equal(closed.children[0].children[0], "Preview image");
-    assert.equal(closed.children[1], false);
-    assert.equal(closed.children[2].children[0].length, 2);
-    assert.equal(ui.urls.length, 0);
+test("a picture shows by itself, and any other file is a download with its name and size", async () => {
+    const files = [image("capture"), { ...image("diagram"), filename: "diagram.svg", contentType: "image/svg+xml", size: 1_536 }];
+    const page = chat({ load: async () => files[0] });
+    page.show(files);
+    assert.equal(page.ui.find("Attachments").props.id, "names");
+    assert.equal(page.ui.button("Preview image"), undefined);
+    assert.ok(page.ui.button("Download diagram.svg (1.5 KB)"));
+    await page.scroll(0);
+    assert.deepEqual(page.asked, ["capture"]);
+    assert.deepEqual(page.shown(), ["blob:0"]);
+    assert.equal(page.urls[0].type, "image/png");
+    assert.ok(page.limited() > 0, "a new button must not become another Tab stop");
+    page.ui.button("Download capture.png (45 bytes)").props.onClick();
+    await page.ui.settle();
+    assert.deepEqual(page.downloads, ["capture.png"]);
+    assert.equal(page.urls[1].type, "application/octet-stream");
 });
 
-test("gallery navigation selects one image at a time and stops at the first and last image", () => {
-    const ui = fixture();
-    const images = [image("first"), image("second")];
-    const gallery = ui.mount("ImageGallery", { images, load: assert.fail });
-    const selected = () => gallery.render().children[0].children[0].file.id;
-    const controls = () => gallery.render().children[1].children[1].children;
-    assert.equal(selected(), "first");
-    assert.equal(controls()[0]["aria-disabled"], true);
-    controls()[0].onClick();
-    assert.equal(selected(), "first");
-    controls()[2].onClick();
-    assert.equal(selected(), "second");
-    assert.equal(controls()[2]["aria-disabled"], true);
-    controls()[2].onClick();
-    assert.equal(selected(), "second");
-    controls()[0].onClick();
-    assert.equal(selected(), "first");
-    assert.equal(ui.urls.length, 0);
+test("only pictures near the reader load, two at a time and the nearest first", async () => {
+    const answers = new Map();
+    const files = ["a", "b", "c", "d"].map(name => image(name));
+    const page = chat({ load: id => new Promise(resolve => answers.set(id, () => resolve(files.find(file => file.id === id)))) });
+    page.show(files);
+    assert.deepEqual(page.asked, []);
+    await page.scroll(500, 2000, 10, 300);
+    assert.deepEqual(page.asked, ["d", "c"]);
+    // The reader moves on before the first picture had its turn.
+    await page.scroll(-900, 100, 10, 300);
+    answers.get("c")();
+    await page.ui.settle();
+    assert.deepEqual(page.asked, ["d", "c", "b"]);
+    assert.equal(page.shown().length, 1);
 });
 
-test("switching images discards late results and closing releases the rendered URL", async () => {
-    const ui = fixture();
-    const pending = Promise.withResolvers();
-    const first = image("first");
-    const second = image("second");
-    const selected = ui.mount("ImagePreview", { file: first, load: () => pending.promise });
-    selected.close();
-    const next = ui.mount("ImagePreview", { file: second, load: () => Promise.resolve(second) });
-    await setImmediate();
-    assert.equal(ui.urls.length, 1);
-    assert.equal(next.render().alt, second.filename);
-    assert.equal(next.render().src, ui.urls[0].url);
-    next.close();
-    const returned = ui.mount("ImagePreview", { file: first, load: () => Promise.resolve(first) });
-    pending.resolve(first);
-    await setImmediate();
-    assert.equal(ui.urls.length, 2);
-    assert.equal(returned.render().alt, first.filename);
-    returned.close();
-    assert.deepEqual(ui.revoked, ui.urls.map(item => item.url));
-});
-
-test("preview denial and mismatched metadata create no URL, while ordinary downloads stay binary", async () => {
-    const ui = fixture();
+test("a picture far away or in a closed channel gives its memory back, and a late answer keeps none", async () => {
+    let answer;
     const file = image("photo");
-    for (const load of [() => Promise.reject(new Error("Access revoked")), () => Promise.resolve({ ...file, sha256: "other" })]) {
-        const preview = ui.mount("ImagePreview", { file, load });
-        await setImmediate();
-        assert.equal(preview.render().role, "status");
-        assert.match(preview.render().children[0], /Preview unavailable/);
-        preview.close();
+    const page = chat({ load: () => new Promise(resolve => { answer = () => resolve(file); }) });
+    page.show([file]);
+    await page.scroll(0);
+    answer();
+    await page.scroll(2000);
+    assert.deepEqual([page.shown(), page.revoked], [["blob:0"], []]);
+    await page.scroll(5000);
+    assert.deepEqual([page.shown(), page.revoked], [[], ["blob:0"]]);
+    assert.equal(page.ui.all(({ props }) => props.className === "ic-picture").length, 1, "the place stays");
+    await page.scroll(0);
+    page.show(undefined);
+    answer();
+    await page.ui.settle();
+    assert.equal(page.urls.length, 1);
+    // Its size is known now, so the channel opens with the exact place.
+    page.show([file]);
+    const [box] = page.ui.all(({ props }) => props.className === "ic-picture");
+    assert.equal(box.props.style.aspectRatio, "24/18");
+});
+
+test("a refused, changed, broken or huge picture says so, can be tried again and stops no other one", async () => {
+    const good = image("good");
+    const bad = {
+        refused: () => Promise.reject(new Error("Access revoked")), changed: async () => ({ ...image("changed"), sha256: "other" }),
+        huge: async () => image("huge", png(8192, 8192))
+    };
+    for (const [name, load] of Object.entries(bad)) {
+        let fixed = false;
+        const file = image(name, name === "huge" ? png(8192, 8192) : undefined);
+        const page = chat({ load: async id => id === "good" ? good : fixed ? file : load() });
+        page.show([file, good]);
+        await page.scroll(0, 0);
+        assert.deepEqual(page.shown(), ["blob:0"], name);
+        assert.match(page.ui.text(), new RegExp(`Couldn’t show ${name}.png`));
+        assert.ok(page.ui.button(`Download ${name}.png (45 bytes)`));
+        fixed = true;
+        page.ui.button("Try again").props.onClick();
+        await page.scroll(0, 0);
+        assert.equal(page.shown().length, name === "huge" ? 1 : 2, name);
     }
-    assert.equal(ui.urls.length, 0);
-    const download = ui.mount("AttachmentDownload", { file, load: () => Promise.resolve(file) });
-    download.render().children[0].onClick();
-    await setImmediate();
-    assert.equal(ui.urls[0].blob.type, "application/octet-stream");
-    assert.deepEqual(ui.downloads, [{ href: ui.urls[0].url, filename: file.filename }]);
-    ui.timers[0]();
-    assert.deepEqual(ui.revoked, [ui.urls[0].url]);
-    download.close();
+    const page = chat({ load: async () => good });
+    page.show([good]);
+    await page.scroll(0);
+    page.ui.all(({ type }) => type === "img")[0].props.onError();
+    await page.ui.settle();
+    assert.ok(page.ui.button("Try again"));
+    assert.deepEqual(page.revoked, ["blob:0"]);
+});
+
+test("a click opens Discord's viewer with nothing but the local picture, and it closes with the picture", async () => {
+    const file = image("photo");
+    const page = chat({ load: async () => file });
+    page.show([file]);
+    const open = () => page.ui.find("Open picture photo.png").props.onClick();
+    open();
+    assert.equal(page.opened.length, 0, "there is nothing to open yet");
+    await page.scroll(0);
+    open();
+    const [[item, options]] = page.opened;
+    assert.deepEqual({ ...item }, { url: "blob:0", width: 24, alt: "photo.png" });
+    assert.equal(options.shouldHideMediaOptions, true);
+    options.onClose();
+    assert.equal(page.focused(), 1);
+    open();
+    page.show(undefined);
+    assert.deepEqual(page.closed, ["Media Viewer Modal"]);
+});
+
+test("Discord's setting turns pictures into downloads, and a Discord without it shows them", () => {
+    const pictures = setting => {
+        const page = chat({ setting });
+        page.show([image("photo")]);
+        return page.ui.all(({ props }) => props.className === "ic-picture").length;
+    };
+    assert.equal(pictures({ useSetting: () => false }), 0);
+    assert.equal(pictures({ useSetting() { throw new TypeError("undefined"); } }), 1);
 });
