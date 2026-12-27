@@ -249,6 +249,7 @@ impl Store<'_> {
 impl MemberCommand for EditableSettings {
     type Input = Self;
     type Policy = ManageCommunity;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -275,6 +276,7 @@ impl MemberCommand for EditableSettings {
 impl MemberCommand for UpdateSettings {
     type Input = Change;
     type Policy = ManageCommunity;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Change), Failure> {
         if !(0..MAX_GENERATION).contains(&self.revision)
