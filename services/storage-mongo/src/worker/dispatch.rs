@@ -10,7 +10,7 @@ use super::{
     attachment_objects::AttachmentObjects,
     chat::RateLimit,
     config::AttachmentLimits,
-    denied,
+    denied, directory,
     grants::{Grant, Grants, Key, Presented, Renewal},
     now,
     ownership::TransferReceipt,
@@ -19,11 +19,21 @@ use super::{
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
-use crate::{active_timeout, rows::CommunitySettings, Store, StoreError};
+use crate::{active_timeout, attempt::Attempt, rows::CommunitySettings, Store, StoreError};
 use intercord_storage::admission::{Member, Membership, Scope};
 use mongodb::{error::Result as MongoResult, sync::ClientSession};
-use serde_json::Value;
-use std::{cell::Cell, collections::HashMap};
+use serde_json::{json, Value};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering::SeqCst},
+        mpsc::{sync_channel, RecvTimeoutError},
+        Arc, Mutex, Weak,
+    },
+    thread,
+    time::Duration,
+};
 
 /// What one feature adds to the worker.
 pub(super) struct Feature {
@@ -39,7 +49,9 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
-    run: fn(&mut Worker<'_>, &[u8]) -> Reply,
+    /// Refuse while an earlier commit has no known outcome.
+    settled: bool,
+    run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
     #[cfg(test)]
     pub(super) accepts: fn(&[u8]) -> bool,
 }
@@ -69,6 +81,10 @@ pub(super) trait MemberCommand: Request {
     /// The request after `prepare`.
     type Input;
     type Policy: Policy;
+    /// Refuse the command while an earlier commit is still open. Set this for
+    /// an answer that outlives the check, such as a seat in a call: the open
+    /// commit may be a kick or timeout of this member.
+    const NEEDS_SETTLED: bool = false;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -86,74 +102,100 @@ pub(super) trait MemberCommand: Request {
 }
 
 pub(super) const fn public<C: PublicCommand>() -> Command {
-    command::<C>(Access::Public, |worker, body| {
-        parse::<C>(body)?.run(&Host { worker })
+    command::<C>(Access::Public, |worker, store, body| {
+        parse::<C>(body)?.run(&Host { worker, store })
     })
 }
 
 pub(super) const fn proof<C: ProofCommand>() -> Command {
-    command::<C>(Access::Proof, |worker, body| {
+    command::<C>(Access::Proof, |worker, store, body| {
         let request = parse::<C>(body)?.admit();
-        establish(&worker.store, &mut worker.grants, request)
-    })
-}
-
-pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
-    command::<C>(Access::SignOut, |worker, body| {
-        worker.grants.end(&parse::<C>(body)?.session().0);
-        Ok(serde_json::json!({"ok":true}))
-    })
-}
-
-pub(super) const fn member<C: MemberCommand>() -> Command {
-    command::<C>(<C::Policy as Policy>::ACCESS, |worker, body| {
-        let (session, input) = parse::<C>(body)?.prepare()?;
-        let grant = match worker.grants.present(&session.0) {
-            Presented::Live(grant) => grant,
-            Presented::Reused => return worker.reused(session),
-            Presented::Unknown => return Err(Failure::Unauthorized),
-        };
-        let sign_in = grant.id;
-        let (reply, after) = worker.authorized::<C>(grant, &input)?;
-        worker.finish(sign_in, after);
+        let session = request.session();
+        let reply = establish(store, &worker.grants, request)?;
+        if let Ok(grant) = worker.presented(&session.0) {
+            worker.directory_cache.lock().unwrap().bound(&grant);
+        }
         Ok(reply)
     })
 }
 
+pub(super) const fn sign_out<C: SignOutCommand>() -> Command {
+    command::<C>(Access::SignOut, |worker, _, body| {
+        let session = parse::<C>(body)?.session();
+        // An unknown bearer is signed out already. Only the one that ended a
+        // sign-in may end its voice seats.
+        Ok(if worker.grants.lock().unwrap().end(&session.0) {
+            json!({"ok":true, "ended":true})
+        } else {
+            json!({"ok":true})
+        })
+    })
+}
+
+pub(super) const fn member<C: MemberCommand>() -> Command {
+    let mut registered = command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
+        let (session, input) = parse::<C>(body)?.prepare()?;
+        let grant = worker.presented(&session.0)?;
+        let (reply, after) = worker.authorized::<C>(store, &grant, &input)?;
+        worker.finish(grant.id, after);
+        Ok(reply)
+    });
+    registered.settled = C::NEEDS_SETTLED;
+    registered
+}
+
 /// Replaces the bearer of a live sign-in. The database confirms the member
-/// first, exactly as for `auth`.
+/// first, exactly as for `auth`. Commands can overlap, so what the request means
+/// is decided again after that, in one step with the change.
 pub(super) const fn renewal() -> Command {
-    command::<Renew>(Access::Member, |worker, body| {
+    command::<Renew>(Access::Member, |worker, store, body| {
         let Renew { session, next } = parse::<Renew>(body)?;
-        let (grant, outcome) = match worker.grants.renewal(&session.0, &next.0) {
-            Renewal::Replace(grant) => (grant, Ok(true)),
-            Renewal::Repeat(grant) => (grant, Ok(false)),
-            Renewal::InUse(grant) => (grant, Err(Failure::Invalid)),
-            Renewal::TooSoon(grant, wait_ms) => {
-                let limit = RateLimit {
-                    wait_ms,
-                    slowmode: false,
-                };
-                (grant, Err(Failure::RateLimited(limit)))
-            }
-            Renewal::Reused => return worker.reused(session),
+        let grant = match worker.grants.lock().unwrap().renewal(&session.0, &next.0) {
+            Renewal::Replace(grant)
+            | Renewal::Repeat(grant)
+            | Renewal::InUse(grant)
+            | Renewal::TooSoon(grant, _) => Some(grant.clone()),
+            Renewal::Reused => None,
             Renewal::Unknown => return Err(Failure::Unauthorized),
         };
-        let (reply, _) = worker.authorized::<Auth>(grant, &Auth { session })?;
-        if !outcome? {
-            return Ok(reply);
+        let Some(grant) = grant else {
+            return worker.reused(&session.0);
+        };
+        worker.authorized::<Auth>(store, &grant, &Auth { session })?;
+        // The gateway was told that nothing happened.
+        store.still_wanted().map_err(|_| Failure::Unavailable)?;
+        let mut grants = worker.grants.lock().unwrap();
+        match grants.renewal(&session.0, &next.0) {
+            Renewal::Replace(_) => {}
+            Renewal::Repeat(grant) => return Ok(grant.identified()),
+            Renewal::InUse(_) => return Err(Failure::Invalid),
+            Renewal::TooSoon(_, wait_ms) => {
+                return Err(Failure::RateLimited(RateLimit {
+                    wait_ms,
+                    slowmode: false,
+                }));
+            }
+            Renewal::Reused => {
+                grants.end(&session.0);
+                return Err(Failure::Reused);
+            }
+            Renewal::Unknown => return Err(Failure::Unauthorized),
         }
-        let renewed = worker.grants.replace(&session.0, next.0);
+        let renewed = grants.replace(&session.0, next.0);
         Ok(renewed.ok_or(Failure::Unauthorized)?.identified())
     })
 }
 
-const fn command<C: Request>(access: Access, run: fn(&mut Worker<'_>, &[u8]) -> Reply) -> Command {
+const fn command<C: Request>(
+    access: Access,
+    run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
+) -> Command {
     Command {
         op: C::OP,
         access,
         example: C::example,
         optional: C::OPTIONAL,
+        settled: false,
         run,
         #[cfg(test)]
         accepts: |body| C::parse(body).is_some(),
@@ -167,19 +209,20 @@ fn parse<C: Request>(body: &[u8]) -> Result<C, Failure> {
 /// The host as a public command sees it: no database and no sessions.
 pub(super) struct Host<'a> {
     worker: &'a Worker<'a>,
+    store: &'a Store<'a>,
 }
 
 impl Host<'_> {
     pub(super) fn ready(&self) -> MongoResult<bool> {
-        self.worker.store.ready()
+        self.store.ready()
     }
 
     pub(super) fn settings(&self) -> Result<CommunitySettings, StoreError> {
-        self.worker.store.settings()
+        self.store.settings()
     }
 
     pub(super) fn scope(&self) -> Scope<'_> {
-        self.worker.store.scope
+        self.store.scope
     }
 
     pub(super) fn attachment_limits(&self) -> &AttachmentLimits {
@@ -197,6 +240,7 @@ pub(super) struct Context<'a> {
     pub(super) attachment_limits: &'a AttachmentLimits,
     pub(super) attachment_objects: Option<&'a AttachmentObjects>,
     pub(super) completed_transfer: Option<&'a TransferReceipt>,
+    pub(super) directory_cache: &'a Mutex<directory::Cache>,
     /// What to do with the sessions once the transaction has committed.
     pub(super) after: After,
 }
@@ -205,11 +249,11 @@ pub(super) struct Context<'a> {
 pub(super) enum After {
     #[default]
     Nothing,
-    /// End every session of this member.
-    EndMember(String),
     /// End the sessions of one exact generation. A newer one keeps its own.
     EndGeneration(String, i64),
     Transferred(TransferReceipt),
+    /// Remember what a directory read found.
+    KeepDirectory(directory::Cache),
 }
 
 pub(super) struct Worker<'a> {
@@ -217,9 +261,10 @@ pub(super) struct Worker<'a> {
     attachment_limits: AttachmentLimits,
     attachment_objects: Option<AttachmentObjects>,
     // Never persist sessions. A worker restart requires a fresh assertion.
-    grants: Grants,
+    grants: Mutex<Grants>,
     /// By sign-in, so that a retry still finds its receipt after a renewal.
-    completed_transfers: HashMap<Key, TransferReceipt>,
+    completed_transfers: Mutex<HashMap<Key, TransferReceipt>>,
+    directory_cache: Mutex<directory::Cache>,
 }
 
 impl<'a> Worker<'a> {
@@ -232,8 +277,9 @@ impl<'a> Worker<'a> {
             store,
             attachment_limits,
             attachment_objects,
-            grants: Grants::default(),
-            completed_transfers: HashMap::new(),
+            grants: Mutex::default(),
+            completed_transfers: Mutex::default(),
+            directory_cache: Mutex::default(),
         }
     }
 }
@@ -243,18 +289,23 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
-    pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
+    pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
-        (command.ok_or(Failure::Invalid)?.run)(self, body)
+        (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body)
     }
 
     fn authorized<C: MemberCommand>(
         &self,
+        store: &Store<'_>,
         grant: &Grant,
         input: &C::Input,
     ) -> Result<(Value, After), Failure> {
+        // A copy, so that no lock is held while the database works.
+        let transfers = self.completed_transfers.lock().unwrap();
+        let completed = transfers.get(&grant.id).cloned();
+        drop(transfers);
         let member = Member {
-            scope: self.store.scope,
+            scope: store.scope,
             id: &grant.member,
         };
         // Set when the operation itself refused a live session. The error must
@@ -262,7 +313,7 @@ impl Worker<'_> {
         let refused = Cell::new(false);
         // A token alone is not authority. Reads and writes both check the
         // still-active revision in the same snapshot as the operation.
-        let (reply, after) = self.store.transaction(member, |s, state| {
+        let (reply, after) = store.transaction(member, |s, state| {
             refused.set(false);
             if !grant.deadline.live()
                 || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
@@ -277,16 +328,17 @@ impl Worker<'_> {
                 if state.discord_id.as_deref() != Some(discord_id) {
                     return Err(denied());
                 }
-                self.store.verify_discord_binding(s, member, discord_id)?;
+                store.verify_discord_binding(s, member, discord_id)?;
             }
             let mut ctx = Context {
-                store: &self.store,
+                store,
                 session: s,
                 actor: grant,
                 membership: state.membership,
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
-                completed_transfer: self.completed_transfers.get(&grant.id),
+                completed_transfer: completed.as_ref(),
+                directory_cache: &self.directory_cache,
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
@@ -315,22 +367,113 @@ impl Worker<'_> {
         Ok((reply?, after))
     }
 
-    /// Two parties hold this bearer. End the sign-in for both.
-    fn reused(&mut self, session: Digest) -> Reply {
-        self.grants.end(&session.0);
+    /// The live sign-in that this key stands for. Its copy can be out of date by
+    /// the time it is used, but every command asks the database again.
+    fn presented(&self, key: &Key) -> Result<Grant, Failure> {
+        let grants = self.grants.lock().unwrap();
+        match grants.present(key) {
+            Presented::Live(grant) => return Ok(grant.clone()),
+            Presented::Reused => {}
+            Presented::Unknown => return Err(Failure::Unauthorized),
+        }
+        drop(grants);
+        // Only a renewal tells the gateway more than this.
+        let _ = self.reused(key);
         Err(Failure::Unauthorized)
     }
 
-    fn finish(&mut self, sign_in: Key, after: After) {
+    /// Two parties hold this bearer. End the sign-in for both.
+    fn reused(&self, key: &Key) -> Reply {
+        self.grants.lock().unwrap().end(key);
+        Err(Failure::Reused)
+    }
+
+    fn finish(&self, sign_in: Key, after: After) {
         match after {
             After::Nothing => {}
-            After::EndMember(member) => self.grants.retain(|grant| grant.member != member),
-            After::EndGeneration(member, generation) => self
-                .grants
-                .retain(|grant| grant.member != member || grant.revision != generation),
-            After::Transferred(receipt) => {
-                self.completed_transfers.insert(sign_in, receipt);
+            After::EndGeneration(member, generation) => {
+                let mut grants = self.grants.lock().unwrap();
+                grants.retain(|grant| grant.member != member || grant.revision != generation);
             }
+            After::Transferred(receipt) => {
+                let mut transfers = self.completed_transfers.lock().unwrap();
+                transfers.insert(sign_in, receipt);
+            }
+            After::KeepDirectory(cache) => self.directory_cache.lock().unwrap().keep(cache),
+        }
+    }
+}
+
+/// How many commands may run at once. The gateway sends one at a time, so all
+/// but the newest have passed their deadline and still wait for the database.
+pub(super) const MAX_RUNNING: usize = 4;
+
+/// Runs each command on its own thread and answers by its deadline.
+pub(super) struct Runner {
+    worker: Arc<Worker<'static>>,
+    running: Arc<AtomicUsize>,
+    /// Commands that were answered with `Unknown` and have not ended yet.
+    undecided: Mutex<Vec<Weak<Running>>>,
+}
+
+/// Held by a command's thread until it ends.
+struct Running(Arc<AtomicUsize>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+
+impl Runner {
+    pub(super) fn new(worker: Worker<'static>) -> Self {
+        Self {
+            worker: Arc::new(worker),
+            running: Arc::default(),
+            undecided: Mutex::default(),
+        }
+    }
+
+    /// `Unavailable` means that nothing was committed. `Unknown` means that the
+    /// commit was under way.
+    pub(super) fn run(&self, within: Duration, op: &str, body: &[u8]) -> Reply {
+        let command = commands().find(|command| command.op == op);
+        let command = command.ok_or(Failure::Invalid)?;
+        // Signing out needs no database. It must work while others are stuck.
+        if command.access == Access::SignOut {
+            return self.worker.dispatch(&Attempt::within(within), op, body);
+        }
+        if command.settled {
+            let mut undecided = self.undecided.lock().unwrap();
+            undecided.retain(|earlier| earlier.strong_count() > 0);
+            if !undecided.is_empty() {
+                return Err(Failure::Unavailable);
+            }
+        }
+        if self.running.load(SeqCst) >= MAX_RUNNING {
+            return Err(Failure::Unavailable);
+        }
+        self.running.fetch_add(1, SeqCst);
+        let running = Arc::new(Running(self.running.clone()));
+        let ours = Arc::downgrade(&running);
+        let attempt = Attempt::within(within);
+        let (sender, answer) = sync_channel(1);
+        let (worker, shared) = (self.worker.clone(), attempt.clone());
+        let (op, body) = (op.to_owned(), body.to_owned());
+        thread::spawn(move || {
+            let _running = running;
+            // Nobody listens after the deadline.
+            let _ = sender.send(worker.dispatch(&shared, &op, &body));
+        });
+        match answer.recv_timeout(attempt.remaining()) {
+            Ok(reply) => reply,
+            Err(RecvTimeoutError::Timeout) if attempt.abandon() => Err(Failure::Unavailable),
+            Err(RecvTimeoutError::Timeout) => {
+                self.undecided.lock().unwrap().push(ours);
+                Err(Failure::Unknown)
+            }
+            // The command panicked. End the process, as a panic always has.
+            Err(RecvTimeoutError::Disconnected) => panic!("a command panicked"),
         }
     }
 }
@@ -338,7 +481,7 @@ impl Worker<'_> {
 /// A worker without any session. Its client points at a closed port, so a
 /// command that reaches for the database fails.
 #[cfg(test)]
-pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
+pub(super) fn offline(test: impl FnOnce(&Worker<'_>)) {
     let client = mongodb::sync::Client::with_uri_str(
         "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=1&connectTimeoutMS=1",
     )
@@ -351,7 +494,7 @@ pub(super) fn offline(test: impl FnOnce(&mut Worker<'_>)) {
         max_file_bytes: 1,
         max_files_per_message: 1,
     };
-    test(&mut Worker::new(
+    test(&Worker::new(
         Store::new(&client, "intercord", scope),
         limits,
         None,
@@ -364,9 +507,10 @@ mod tests {
     use serde_json::json;
     use std::collections::HashSet;
 
-    fn answer(worker: &mut Worker<'_>, request: &Value) -> Value {
+    fn answer(worker: &Worker<'_>, request: &Value) -> Value {
         worker
             .dispatch(
+                &Attempt::within(Duration::from_secs(5)),
                 request["op"].as_str().unwrap(),
                 request.to_string().as_bytes(),
             )
@@ -421,6 +565,7 @@ mod tests {
                 "auth",
                 "channels",
                 "consent_ownership",
+                "directory",
                 "leave",
                 "ownership",
                 "renew"
@@ -469,5 +614,24 @@ mod tests {
                 command.op
             );
         }
+    }
+
+    /// A leave or kick can finish late, when the member has already joined
+    /// again with a new generation.
+    #[test]
+    fn a_departure_ends_only_the_sessions_of_its_generation() {
+        offline(|worker| {
+            let sessions = [("a", 1), ("a", 1), ("a", 3), ("b", 1)];
+            for (key, (member, revision)) in sessions.into_iter().enumerate() {
+                let mut grants = worker.grants.lock().unwrap();
+                assert!(grants
+                    .insert([key as u8; 32], member.into(), None, revision)
+                    .is_some());
+            }
+            worker.finish([0; 32], After::EndGeneration("a".into(), 1));
+            let grants = worker.grants.lock().unwrap();
+            let live = |key: &u8| matches!(grants.present(&[*key; 32]), Presented::Live(_));
+            assert_eq!((0..4).filter(live).collect::<Vec<_>>(), [2, 3]);
+        });
     }
 }

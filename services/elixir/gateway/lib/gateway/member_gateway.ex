@@ -37,13 +37,21 @@ defmodule Intercord.Gateway.MemberGateway do
   import Plug.Conn
   import Phoenix.Controller, only: [json: 2]
 
-  alias Intercord.Gateway.{ChannelLiveSocket, LiveFeed, MemberProof, MemberStore, VoiceLeases}
+  alias Intercord.Gateway.{
+    ChannelLiveSocket,
+    LiveFeed,
+    MemberProof,
+    MemberStore,
+    RequestBody,
+    VoiceLeases
+  }
 
   alias Intercord.Gateway.Member.{
     Attachments,
     Directory,
     Fields,
     Forum,
+    MemberDirectory,
     Messages,
     Moderation,
     Ownership,
@@ -62,31 +70,52 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
-  something or may have. `:id` stands for one path segment.
+  something or may have. `:id` stands for one path segment. `:transfers` is
+  `:ends_voice` for the ownership transfer, which counts only once.
   """
-  @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
+  @callback changes() :: [
+              {method :: String.t(), path, :ends_voice | :transfers | :keeps_voice}
+            ]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
 
-  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
-  # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  # Errors that mean nothing changed. `:not_sent` never reached the worker, and
+  # `:not_committed` means that the worker gave up before its commit. The caller
+  # of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [
+    400,
+    401,
+    403,
+    404,
+    409,
+    413,
+    415,
+    422,
+    429,
+    :bad_request,
+    :not_sent,
+    :not_committed
+  ]
 
   @impl true
   def init(opts), do: opts
 
   @impl true
   def call(conn, _opts) do
+    conn = RequestBody.start(conn)
+
     case Application.fetch_env(:gateway, :membership) do
       :error ->
         conn
 
       {:ok, config} ->
         conn = put_resp_header(conn, "cache-control", "no-store")
+        answer = route(conn, config, conn.method, scoped_path(config, conn.request_path))
+        conn = RequestBody.finish(conn)
 
-        case route(conn, config, conn.method, scoped_path(config, conn.request_path)) do
+        case answer do
           {:upgrade, conn, socket_state} ->
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
@@ -141,6 +170,7 @@ defmodule Intercord.Gateway.MemberGateway do
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
       ["", "channels" | _] -> {:ok, Directory}
+      ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
@@ -188,10 +218,10 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Any other label counts as `:ends_voice`, and any error that is not a known
   # refusal may be a change that was saved.
-  defp serve(conn, config, method, path, _) do
+  defp serve(conn, config, method, path, effect) do
     case dispatch(conn, config, method, path) do
       {:ok, data} ->
-        authority_changed(config, data)
+        authority_changed(config, data, effect)
 
       {:error, code} = refused when code in @refusals ->
         refused
@@ -251,8 +281,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Seats end first, whatever happens to the notice. An error from that means
   # they may still be live, so it is not a success.
-  defp authority_changed(config, data) do
-    ended = end_voice(config)
+  #
+  # The former owner can repeat a transfer from any session, long after it. Only
+  # the first answer that arrives here counts, also when it is a repeat because
+  # the one before it was lost.
+  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
+    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
+      {:ok, false} -> {:ok, data}
+      {:ok, true} -> changed(config, data, :ok)
+      error -> changed(config, data, error)
+    end
+  end
+
+  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+
+  defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
     with :ok <- ended, do: {:ok, data}
   end
@@ -299,9 +342,14 @@ defmodule Intercord.Gateway.MemberGateway do
             _ -> {:error, 503}
           end
 
-        # The sign-in is over, perhaps because someone reused this bearer.
+        # Two parties used this bearer, and that ended the sign-in. Any other
+        # 401 can come from a bearer that was forgotten long ago, and may not end
+        # the call of whoever holds the sign-in now.
+        {:error, :reused} ->
+          with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
+
         {:error, 401} = error ->
-          with :ok <- VoiceLeases.revoke_session(scope, session), do: error
+          with :ok <- VoiceLeases.revoke_unknown(scope, session), do: error
 
         {:error, _} = error ->
           error
@@ -322,12 +370,18 @@ defmodule Intercord.Gateway.MemberGateway do
     with {:ok, session} <- bearer(conn) do
       result = MemberStore.request(%{op: op, session: session})
 
-      # A refusal keeps the session and its seats. Anything else ends the
-      # seats of this bearer, even if the worker did not get to answer.
+      scope = {config.origin, config.community}
+
+      # A refusal keeps the session and its seats. Anything else ends the seats
+      # of this bearer, even if the worker did not get to answer. See
+      # `VoiceLeases.revoke_unknown/2` for one that the worker does not know.
       revoked =
-        if result == {:error, 403},
-          do: :ok,
-          else: VoiceLeases.revoke_session({config.origin, config.community}, session)
+        case {op, result} do
+          {_, {:error, 403}} -> :ok
+          {_, {:error, 401}} -> VoiceLeases.revoke_unknown(scope, session)
+          {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
+          _ -> VoiceLeases.revoke_session(scope, session)
+        end
 
       case result do
         # Leaving ends every seat in the community, so `serve/5` reports a
@@ -335,7 +389,7 @@ defmodule Intercord.Gateway.MemberGateway do
         {:ok, response} when map_size(response) == 0 and op == "leave" ->
           {:ok, :empty}
 
-        {:ok, response} when map_size(response) == 0 ->
+        {:ok, response} when response in [%{}, %{"ended" => true}] and op == "revoke" ->
           with :ok <- revoked, do: {:ok, :empty}
 
         {:error, _} = error ->
@@ -481,10 +535,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp read(conn, max_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case read_body(conn, length: max_body, read_length: max_body) do
-        {:ok, data, _} when byte_size(data) <= max_body -> decode(data)
-        {:error, _} -> {:error, 400}
-        _ -> {:error, 413}
+      case RequestBody.read(conn, max_body) do
+        {:ok, data} -> decode(data)
+        :error -> {:error, 400}
+        :too_large -> {:error, 413}
       end
     else
       _ -> {:error, 415}

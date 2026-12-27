@@ -56,6 +56,8 @@ While the community is open, the client [renews the session](../../docs/host-mem
 
 **Known limit:** you have to sign in through the browser again after seven days, after leaving the community view, after reloading or restarting Discord, and after the community's server restarts. You do not join again. Keeping a session while you visit other servers is planned.
 
+To test a sign-in service before that, run `npm run build:test-client -- https://sign-in.example "$HOME/intercord-test-client"`, with the absolute path of a new folder outside the repository. It builds the committed plugin for Vesktop with that address in a copy, and refuses to run if the repository has one. It also makes an ordinary build and checks that it has no address and that everything in Discord's page is identical. The folder gets the files and `build.json` with the commits and SHA-256 sums. Nothing is installed. Each run downloads the pinned Vencord, its locked dependencies and `ws` into a temporary folder and checks their hashes, so a changed copy on this computer does not end up in the build.
+
 The separately staged [membership lab](lab/labRoute.ts) has its own loopback route and cannot use this one. An ordinary build does not contain that route. The older guest lab is different: its branch for `intercord.test` in [native.ts](plugin/native.ts) is part of every build, but switched off. Only `tools/stage-lab.mjs` supplies the address and certificate it needs, and a build staged that way has no member sign-in.
 
 ### Vencord Web

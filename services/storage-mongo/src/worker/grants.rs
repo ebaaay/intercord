@@ -3,7 +3,7 @@
 //!
 //! Nothing here asks the database. Dispatch does that before it acts on a
 //! grant, and again before a bearer is replaced.
-use super::{now, Failure};
+use super::{now, Failure, MAX_MEMBERS};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use std::{
@@ -12,6 +12,10 @@ use std::{
 };
 
 const MAX_SIGN_INS: usize = 4096;
+/// For several devices. One more ends the member's oldest, so nobody can use up
+/// the places of others, and nobody is locked out by devices they lost.
+const MAX_MEMBER_SIGN_INS: usize = 10;
+const _: () = assert!(MAX_MEMBERS as usize * MAX_MEMBER_SIGN_INS <= MAX_SIGN_INS);
 /// One session, and how long a replaced bearer is remembered: an honest client
 /// cannot believe in it for longer.
 const SESSION_MS: i64 = 900_000;
@@ -71,6 +75,7 @@ impl Deadline {
 }
 
 /// One sign-in: a member at one generation, from proof to sign-out.
+#[derive(Clone)]
 pub(super) struct Grant {
     pub(super) member: String,
     pub(super) discord_id: Option<String>,
@@ -205,20 +210,30 @@ impl Grants {
         self.sign_ins.get(&sign_in)
     }
 
-    /// Whether `insert` has room for this bearer.
-    pub(super) fn accepts(&mut self, bearer: &Key) -> bool {
+    /// Whether `insert` has room for this member's bearer. Ends nothing yet.
+    pub(super) fn accepts(&mut self, bearer: &Key, member: &str) -> bool {
         self.sweep();
-        !self.knows(bearer) && self.sign_ins.len() < MAX_SIGN_INS
+        !self.knows(bearer)
+            && (self.sign_ins.len() < MAX_SIGN_INS
+                || self.held(member).count() >= MAX_MEMBER_SIGN_INS)
     }
 
-    /// Start a sign-in with its first bearer.
+    /// Start a sign-in with its first bearer. A member who already has the most
+    /// loses the oldest one.
     pub(super) fn insert(
         &mut self,
         bearer: Key,
         member: String,
         discord_id: Option<String>,
         revision: i64,
-    ) -> &Grant {
+    ) -> Option<&Grant> {
+        if !self.accepts(&bearer, &member) {
+            return None;
+        }
+        if self.held(&member).count() >= MAX_MEMBER_SIGN_INS {
+            let oldest = self.held(&member).min_by_key(|grant| grant.ends.until)?.id;
+            self.retain(|grant| grant.id != oldest);
+        }
         let id = Sha256::new()
             .chain_update(b"ic-sign-in-v1\0")
             .chain_update(bearer)
@@ -231,22 +246,36 @@ impl Grants {
                 replaced: None,
             },
         );
-        self.sign_ins.entry(id).or_insert(Grant {
-            member,
-            discord_id,
-            revision,
-            deadline: Deadline::after(SESSION_MS),
+        self.sign_ins.insert(
             id,
-            ends: Deadline::after(SIGN_IN_MS),
-            rested: None,
-        })
+            Grant {
+                member,
+                discord_id,
+                revision,
+                deadline: Deadline::after(SESSION_MS),
+                id,
+                ends: Deadline::after(SIGN_IN_MS),
+                rested: None,
+            },
+        );
+        self.sign_ins.get(&id)
     }
 
     /// End the whole sign-in that this bearer belongs to, current or replaced.
-    pub(super) fn end(&mut self, key: &Key) {
-        if let Some(sign_in) = self.bearers.get(key).map(|bearer| bearer.sign_in) {
-            self.retain(|grant| grant.id != sign_in);
-        }
+    /// Returns whether there was one. A forgotten bearer ends nothing.
+    pub(super) fn end(&mut self, key: &Key) -> bool {
+        self.sweep();
+        let Some(sign_in) = self.bearers.get(key).map(|bearer| bearer.sign_in) else {
+            return false;
+        };
+        self.retain(|grant| grant.id != sign_in);
+        true
+    }
+
+    fn held<'a>(&'a self, member: &'a str) -> impl Iterator<Item = &'a Grant> + 'a {
+        self.sign_ins
+            .values()
+            .filter(move |grant| grant.member == member)
     }
 
     pub(super) fn retain(&mut self, keep: impl Fn(&Grant) -> bool) {
@@ -323,7 +352,7 @@ mod tests {
 
     fn signed_in() -> Grants {
         let mut grants = Grants::default();
-        assert!(grants.accepts(&A));
+        assert!(grants.accepts(&A, "member"));
         grants.insert(A, "member".to_owned(), None, 1);
         grants
     }
@@ -432,7 +461,7 @@ mod tests {
         grants.end(&A);
         assert!(matches!(grants.present(&B), Presented::Unknown));
         assert!(live(&grants, &C));
-        grants.end(&[9; 32]);
+        assert!(!grants.end(&[9; 32]));
         assert!(live(&grants, &C));
     }
 
@@ -446,8 +475,62 @@ mod tests {
         assert!(matches!(grants.present(&A), Presented::Unknown));
         assert!(matches!(grants.renewal(&A, &[9; 32]), Renewal::Unknown));
         assert!(live(&grants, &C));
-        assert!(grants.accepts(&[9; 32]));
+        assert!(grants.accepts(&[9; 32], "member"));
+        assert!(!grants.end(&A) && live(&grants, &C));
         assert!(!grants.bearers.contains_key(&A));
+    }
+
+    #[test]
+    fn one_more_sign_in_than_allowed_ends_the_members_oldest() {
+        let key = |n: usize| {
+            let mut key = [7; 32];
+            key[..8].copy_from_slice(&n.to_be_bytes());
+            key
+        };
+        let mut grants = signed_in();
+        for n in 1..MAX_MEMBER_SIGN_INS {
+            grants.pass(1000, true, true);
+            assert!(grants
+                .insert(key(n), "member".to_owned(), None, 1)
+                .is_some());
+        }
+        assert!(grants.insert(C, "other".to_owned(), None, 1).is_some());
+        // The oldest one has the newest bearer. Its age counts, not that.
+        assert!(grants.replace(&A, B).is_some());
+        // Being asked ends nothing. Neither does a bearer that is in use.
+        assert!(grants.accepts(&key(99), "member"));
+        assert!(grants.insert(C, "member".to_owned(), None, 1).is_none());
+        assert!(live(&grants, &B));
+        assert!(grants
+            .insert(key(99), "member".to_owned(), None, 1)
+            .is_some());
+        assert!(matches!(grants.present(&A), Presented::Unknown));
+        assert!(matches!(grants.present(&B), Presented::Unknown));
+        for n in (1..MAX_MEMBER_SIGN_INS).chain([99]) {
+            assert!(live(&grants, &key(n)));
+        }
+        assert!(live(&grants, &C));
+        assert_eq!(grants.held("member").count(), MAX_MEMBER_SIGN_INS);
+    }
+
+    #[test]
+    fn a_full_table_still_takes_a_member_who_has_the_most() {
+        let mut grants = signed_in();
+        for n in 1..MAX_SIGN_INS {
+            let mut key = [8; 32];
+            key[..8].copy_from_slice(&n.to_be_bytes());
+            let member = if n < MAX_MEMBER_SIGN_INS { 0 } else { n };
+            let name = if member == 0 {
+                "member".to_owned()
+            } else {
+                member.to_string()
+            };
+            assert!(grants.insert(key, name, None, 1).is_some());
+        }
+        assert!(!grants.accepts(&B, "new"));
+        assert!(grants.insert(B, "new".to_owned(), None, 1).is_none());
+        assert!(grants.insert(B, "member".to_owned(), None, 1).is_some());
+        assert_eq!(grants.sign_ins.len(), MAX_SIGN_INS);
     }
 
     #[test]

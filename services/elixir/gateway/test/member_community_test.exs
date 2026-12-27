@@ -31,6 +31,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:get, "/roles"},
     {:put, "/roles"},
     {:get, "/channels"},
+    {:get, "/directory"},
     {:put, "/channels"},
     {:get, "/attachments/" <> @attachment},
     {:post, "/attachments"},
