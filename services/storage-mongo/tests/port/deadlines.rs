@@ -7,6 +7,7 @@ use std::{
 
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const TRANSFER_TARGET: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
     let started = Instant::now();
@@ -141,6 +142,93 @@ fn a_slow_commit_is_reported_as_unknown() {
         (&json!(true), &json!(true))
     );
     assert_eq!(messages(&fixture), 1);
+}
+
+/// The three mutations all use the same deadline fence. If MongoDB accepts
+/// their commit after the caller has given up, the caller must hear `unknown`
+/// and the durable row must be present exactly once.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn post_kick_and_transfer_commits_after_the_deadline_are_unknown_but_stored() {
+    // A post is replayed by its nonce.
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    slow(&fixture, "commitTransaction", 1_500);
+    assert_eq!(
+        within(&mut port, 500, message("boundary-post")).0,
+        refused("unknown")
+    );
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(messages(&fixture), 1);
+    assert_eq!(port.send(message("boundary-post"))["replay"], true);
+
+    // A kick is replayed by its request ID.
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    slow(&fixture, "commitTransaction", 1_500);
+    assert_eq!(within(&mut port, 500, kick_member()).0, refused("unknown"));
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(2));
+    assert!(kicked(&fixture));
+    assert_eq!(port.send(kick_member())["retry"], true);
+
+    // A transfer's durable receipt is committed with the ownership row.
+    let fixture = Fixture::create();
+    let mut port = super::transfers::start_for_deadline(&fixture);
+    slow(&fixture, "commitTransaction", 1_500);
+    let request =
+        super::transfers::transfer_for_deadline("owner", TRANSFER_TARGET, 0, "boundary-transfer");
+    assert_eq!(
+        within(&mut port, 500, request.clone()).0,
+        refused("unknown")
+    );
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(2));
+    let state = port.send(json!({"op":"ownership","session":hash("member")}));
+    assert_eq!(state["owner"], TRANSFER_TARGET);
+    assert_eq!(super::transfers::transfer_count(&fixture), 1);
+    assert_eq!(port.send(request)["retry"], true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_repeated_nonce_is_safe_while_the_first_worker_attempt_is_still_running() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    slow(&fixture, "find", 1_000);
+    let replies =
+        port.send_pipelined(&[(300, message("same-nonce")), (4_000, message("same-nonce"))]);
+    assert_eq!(replies[0], refused("unavailable"));
+    assert_eq!(replies[1]["ok"], true);
+    assert_eq!(replies[1]["replay"], false);
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(messages(&fixture), 1);
+    assert_eq!(port.send(message("same-nonce"))["replay"], true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn four_requests_on_one_worker_keep_their_own_nonce_after_late_answers() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    slow(&fixture, "find", 3_000);
+    let requests: Vec<_> = ["one", "two", "three", "four"]
+        .into_iter()
+        .map(|nonce| (100, message(nonce)))
+        .collect();
+    let replies = port.send_pipelined(&requests);
+    assert!(replies.iter().all(|reply| *reply == refused("unavailable")));
+
+    fixture.fail_commands("off", doc! {});
+    thread::sleep(Duration::from_secs(4));
+    for nonce in ["one", "two", "three", "four"] {
+        let reply = port.send(message(nonce));
+        assert_eq!(reply["ok"], true, "nonce {nonce}");
+        assert_eq!(reply["replay"], false, "nonce {nonce}");
+    }
+    assert_eq!(messages(&fixture), 4);
 }
 
 #[test]
