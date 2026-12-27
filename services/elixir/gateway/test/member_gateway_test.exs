@@ -970,6 +970,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
     profile = MemberConfig.load!(&Map.get(env, &1))
     assert profile.key == secret
     refute inspect(profile) =~ inspect(secret)
+    assert profile.media_socket == nil
+    media = Map.put(env, "INTERCORD_MEDIA_SOCKET", "/run/intercord-media.sock")
+    assert MemberConfig.load!(&Map.get(media, &1)).media_socket == "/run/intercord-media.sock"
     File.chmod!(key, 0o644)
     assert_raise RuntimeError, fn -> MemberConfig.load!(&Map.get(env, &1)) end
     File.chmod!(key, 0o400)
@@ -981,6 +984,9 @@ defmodule Intercord.Gateway.MemberGatewayTest do
           %{"INTERCORD_ID_ISSUER" => @origin},
           %{"INTERCORD_MEMBER_STORE" => "untrusted"},
           %{"INTERCORD_ID_PUBLIC_KEY_FILE" => key},
+          %{"INTERCORD_MEDIA_SOCKET" => ""},
+          %{"INTERCORD_MEDIA_SOCKET" => "intercord-media.sock"},
+          %{"INTERCORD_MEDIA_SOCKET" => "/" <> String.duplicate("a", 107)},
           %{"INTERCORD_COMMUNITY_ID" => nil},
           %{"INTERCORD_COMMUNITY_ID" => "different"},
           %{"INTERCORD_COMMUNITY_ID" => String.upcase(id())}

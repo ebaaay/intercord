@@ -137,5 +137,30 @@ export function createHostSessionCoordinator({ now, exchange, operate }: Depende
         return false;
     }
 
-    return { begin, observe, logout, use };
+    // The same session with its next bearer, which this client has made. The
+    // current one stays until the host's answer has been checked. Returns the
+    // milliseconds left, or undefined if nothing changed.
+    function replace(current: Scope, result: unknown, credential: string, sent: { wall: number; monotonic: number; }) {
+        observe(current);
+        const active = installed;
+        const scope = selected;
+        if (!active || !scope || !record(result) || Object.keys(result).length !== 1 ||
+            !record(result.metadata) || Object.keys(result.metadata).length !== 4) return undefined;
+        const grant = readGrant({ metadata: result.metadata, credential }, scope);
+        const received = sample();
+        if (!grant || received < sent.monotonic) return undefined;
+        const { remainingMs, ...session } = grant;
+        const usable = remainingMs - Math.ceil(received - sent.monotonic);
+        const expiresAtMs = Math.min(sent.wall + remainingMs, Date.now() + usable);
+        if (usable <= 0 || expiresAtMs <= Date.now()) return undefined;
+        installed = { handle: createHostSession(scope, { ...session, expiresAtMs }), last: received, deadline: Math.floor(received) + usable };
+        active.handle.clear();
+        return usable;
+    }
+
+    function left() {
+        return installed ? installed.deadline - sample() : 0;
+    }
+
+    return { begin, observe, left, logout, replace, use };
 }
