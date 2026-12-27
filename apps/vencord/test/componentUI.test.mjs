@@ -553,6 +553,8 @@ test("a timed-out member sees until when, keeps the draft and writes again as so
     assert.equal(reads, before + 2);
     assert.equal(time(), undefined);
     assert.equal(editor().props.textValue, "Half a thought");
+    // Discord's editor draws the rich value only, so a kept draft needs both.
+    assert.deepEqual(editor().props.richValue, [{ type: "line", children: [{ text: "Half a thought" }] }]);
     t.mock.timers.tick(60_000);
     await ui.settle();
     assert.equal(reads, before + 2, "nothing is left to ask");
