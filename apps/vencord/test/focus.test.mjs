@@ -174,12 +174,53 @@ test("the channel-list retry preserves user scrolling whether the first attempt 
             show("news");
             assert.equal(node.scrollTop, measured ? 34 : 0);
             node.scrollTop = 12;
-            node.dispatchEvent(new Event("scroll"));
+            node.dispatchEvent(Object.assign(new Event("wheel"), { deltaY: 12 }));
             ready = true;
             frame();
             assert.equal(node.scrollTop, 12);
             assert.equal(calls, 1);
         });
+    }
+});
+
+test("the channel-list retry still reveals the selection when the browser clamps scroll after the list shrinks", () => {
+    const node = new EventTarget();
+    node.scrollTop = 80;
+    let measured = false;
+    const shown = [];
+    const { show, frame } = channelList(list => ({
+        getScrollerNode: () => node,
+        scrollToIndex({ section, row }) {
+            if (measured) shown.push(list.getAnchorId(section, row));
+        }
+    }));
+    show("news", ["general", "news", "extra", "off"]);
+    show("news", ["general", "news"]);
+    node.scrollTop = 20;
+    node.dispatchEvent(new Event("scroll"));
+    measured = true;
+    frame();
+    assert.deepEqual(shown, ["news"]);
+});
+
+test("the channel-list retry yields to scroll input before the offset changes", () => {
+    const inputs = [
+        Object.assign(new Event("wheel"), { deltaY: 12 }),
+        new Event("touchmove"),
+        Object.assign(new Event("pointerdown"), { button: 0, clientX: 105 }),
+        Object.assign(new Event("keydown"), { key: "PageDown" })
+    ];
+    for (const input of inputs) {
+        const node = Object.assign(new EventTarget(), {
+            scrollTop: 0, scrollHeight: 300, clientHeight: 100, clientLeft: 0, clientWidth: 100,
+            getBoundingClientRect: () => ({ left: 0 })
+        });
+        let calls = 0;
+        const { show, frame } = channelList(() => ({ getScrollerNode: () => node, scrollToIndex: () => { calls++; } }));
+        show("news");
+        node.dispatchEvent(input);
+        frame();
+        assert.equal(calls, 1, input.type);
     }
 });
 
@@ -383,7 +424,7 @@ test("a message's delete dialog and toolbar report back to its list", () => {
 });
 
 test("the channel list's keys are bound to Discord's scroller", () => {
-    const node = {};
+    const node = new EventTarget();
     const view = mount("GuildChannels.tsx", "GuildChannels");
     view.bindList(function () { this.setListRef({ getScrollerNode: () => node }); return h("list"); });
     view.ui.render(view.GuildChannels, {

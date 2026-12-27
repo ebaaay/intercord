@@ -58,6 +58,28 @@ export function bindList(render: () => ReactNode) {
 }
 
 const kinds: Partial<Record<Channel["type"], string>> = { announcement: "announcement", forum: "forum", voice: "voice" };
+const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
+function watchScrollInput(node: HTMLElement, mark: () => void) {
+    const wheel = (event: WheelEvent) => { if (event.deltaY && !event.ctrlKey) mark(); };
+    const key = (event: KeyboardEvent) => { if (!event.altKey && scrollKeys.has(event.key)) mark(); };
+    const pointer = (event: PointerEvent) => {
+        if (event.target !== node || event.button !== 0 || node.scrollHeight <= node.clientHeight) return;
+        const left = node.getBoundingClientRect().left + node.clientLeft;
+        if (event.clientX < left || event.clientX >= left + node.clientWidth) mark();
+    };
+    const options = { capture: true, passive: true };
+    node.addEventListener("wheel", wheel, options);
+    node.addEventListener("touchmove", mark, options);
+    node.addEventListener("pointerdown", pointer, options);
+    node.addEventListener("keydown", key, options);
+    return () => {
+        node.removeEventListener("wheel", wheel, options);
+        node.removeEventListener("touchmove", mark, options);
+        node.removeEventListener("pointerdown", pointer, options);
+        node.removeEventListener("keydown", key, options);
+    };
+}
 
 // Channels without a category come first, as in Discord. Then every category in
 // order, with or without channels.
@@ -91,27 +113,24 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
             return true;
         };
         const node = scroller.current?.getScrollerNode?.();
-        const top = node?.scrollTop ?? 0;
-        if (!show()) return;
-        if (node) {
-            if (node.scrollTop !== top) return;
+        const visible = (node: HTMLElement | null | undefined) => {
             const row = document.getElementById("ic-channel-" + selected);
-            if (row && node.contains(row)) {
-                const bounds = row.getBoundingClientRect();
-                const viewport = node.getBoundingClientRect();
-                if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return;
-            }
-        }
+            if (!node || !row || !node.contains(row)) return false;
+            const bounds = row.getBoundingClientRect();
+            const viewport = node.getBoundingClientRect();
+            return bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
+        };
+        if (!show() || visible(node)) return;
         // A newly mounted list may ignore the first call until it has been measured.
-        let scrolled = false;
-        const markScroll = () => { scrolled = true; };
-        node?.addEventListener("scroll", markScroll, { once: true });
+        // Layout can clamp the scroll offset before the next frame. Only input is a reason to yield.
+        let userScrolled = false;
+        const stop = node && watchScrollInput(node, () => { userScrolled = true; });
         const frame = requestAnimationFrame(() => {
-            node?.removeEventListener("scroll", markScroll);
-            if (!scrolled && (scroller.current?.getScrollerNode?.()?.scrollTop ?? 0) === top) show();
+            stop?.();
+            if (!userScrolled && !visible(scroller.current?.getScrollerNode?.())) show();
         });
         return () => {
-            node?.removeEventListener("scroll", markScroll);
+            stop?.();
             cancelAnimationFrame(frame);
         };
     }, [selected]);
