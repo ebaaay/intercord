@@ -220,6 +220,7 @@ test("two isolated UI owners join, exchange, refresh, sign out independently and
         const approve = ui.action("Sign in to join");
         approve();
         approve();
+        assert.match(ui.screen.detail, /You have two minutes.*wrong Discord account/);
         await settle(ui);
         assert.ok(!lab.requests.slice(initial).some(r => r.path.endsWith("/channels") || r.path.endsWith("/messages")));
         if (joining) {
@@ -629,6 +630,28 @@ test("a failed sign-in says what happened and what to do next", async () => {
         ui.close();
     }
     assert.equal(titles.size, 9);
+});
+
+test("a kicked or banned person reads that, without addresses", async t => {
+    const refused = fixture({ signIn: () => ({ state: "failed", reason: "banned" }) });
+    await setImmediate();
+    refused.action("Sign in to join")();
+    await setImmediate();
+    assert.deepEqual([refused.screen.title, refused.screen.destination], ["You are banned from this server", undefined]);
+    assert.doesNotMatch(refused.screen.detail, /offline|operator/);
+    refused.close();
+
+    for (const [reason, title, bare] of [
+        ["banned", "You are banned from this server", true], ["kicked", "You were kicked from this server", true],
+        [undefined, "Disconnected on this device", false]
+    ]) {
+        const ui = await activeVisit(t, { status: () => ({ state: "disconnected", ...reason && { reason } }) });
+        await ui.screen.session.check();
+        assert.equal(ui.screen.title, title);
+        assert.equal(ui.screen.destination === undefined, bare);
+        assert.equal(typeof ui.action("Check again"), "function");
+        ui.close();
+    }
 });
 
 test("a community that trusts another sign-in service offers no sign-in and no public fallback", async () => {

@@ -1,7 +1,7 @@
 //! The timeout and kick commands. `moderation.rs` holds the rules and writes.
 use super::{
     access::{ActOnMember, Moderator, Moderators},
-    dispatch::{member, After, Context, Feature, MemberCommand},
+    dispatch::{member, Context, Feature, MemberCommand},
     moderation, pairwise, rows,
     schema::collection,
     valid_id,
@@ -148,26 +148,14 @@ impl MemberCommand for ApplyTimeout {
                 until,
                 revision,
                 retry,
-                active_generation,
-            } => {
-                if active_generation {
-                    // Other workers reject stale grants from durable state on
-                    // the target's next authorized operation. Locally, retire
-                    // the affected exact-generation sessions as soon as an
-                    // active timeout is observed, including when this worker
-                    // lost an exact retry race to another worker. A retry for
-                    // an older generation must not retire a newer active one.
-                    ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
-                }
-                Ok(json!({
-                    "ok": true,
-                    "member": &input.target,
-                    "generation": input.target_generation,
-                    "until": until,
-                    "revision": revision,
-                    "retry": retry
-                }))
-            }
+            } => Ok(json!({
+                "ok": true,
+                "member": &input.target,
+                "generation": input.target_generation,
+                "until": until,
+                "revision": revision,
+                "retry": retry
+            })),
             moderation::TimeoutOutcome::Denied => Err(Failure::Denied),
             moderation::TimeoutOutcome::Conflict => Err(Failure::Conflict),
         })
@@ -265,19 +253,13 @@ impl MemberCommand for Kick {
             },
         )?;
         Ok(match outcome {
-            moderation::ActionOutcome::Committed { revision, retry } => {
-                // The kicked generation can never become active again, so an
-                // exact retry may also retire it here. Other workers reject it
-                // from durable state. A newer generation keeps its sessions.
-                ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
-                Ok(json!({
-                    "ok": true,
-                    "member": &input.target,
-                    "generation": input.target_generation,
-                    "revision": revision,
-                    "retry": retry
-                }))
-            }
+            moderation::ActionOutcome::Committed { revision, retry } => Ok(json!({
+                "ok": true,
+                "member": &input.target,
+                "generation": input.target_generation,
+                "revision": revision,
+                "retry": retry
+            })),
             moderation::ActionOutcome::Denied => Err(Failure::Denied),
             moderation::ActionOutcome::Conflict => Err(Failure::Conflict),
         })

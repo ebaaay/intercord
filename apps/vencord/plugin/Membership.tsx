@@ -89,7 +89,8 @@ export interface MemberVisit {
     memberId: string;
     memberLabel: string;
     admissionFocus?: AdmissionFocus;
-    check: () => void;
+    // Settles once a session that is over shows so.
+    check: () => void | Promise<void>;
     disconnect: () => void;
     signOut: () => Promise<void>;
     // Runs after the question has closed without leaving.
@@ -168,9 +169,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false, bare = false): View {
         const screen: Prompt = {
-            state: "prompt", destination, title, detail, cancel,
+            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel,
             action: action && {
                 ...action,
                 run: invite => { if (current === screen) action.run(invite); }
@@ -186,16 +187,20 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         return screen;
     }
 
-    function ended(title: string, detail: string) {
+    // `bare` leaves out the addresses. They help with a fault, and this is none.
+    function ended([title, detail]: readonly [title: string, detail: string], bare = false) {
         close();
         prompt(title, detail, { label: "Check again", run() {
             close();
             retry();
-        } });
+        } }, false, bare);
     }
 
-    function disconnected() {
-        ended("Disconnected on this device", "Sign in again to check your membership.");
+    function disconnected(status?: MembershipStatus) {
+        const reason = status?.state === "disconnected" ? status.reason : undefined;
+        if (reason === "banned") return ended(failureText.banned, true);
+        if (reason === "kicked") return ended(["You were kicked from this server", "You can join again. If it asks for an invite, you need a new one."], true);
+        ended(["Disconnected on this device", "Sign in again to check your membership."]);
     }
 
     // Poll only local status. An uncertain response must never replay an exchange
@@ -218,7 +223,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     }
 
     function expired() {
-        ended("Session expired", "Sign in again to check your membership.");
+        ended(["Session expired", "Sign in again to check your membership."]);
     }
 
     function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
@@ -226,7 +231,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         const memberLabel = "Member " + memberId.slice(2, 10);
         function verify(next: MembershipStatus) {
             if (next.state === "expired") return expired();
-            if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected();
+            if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected(next);
         }
         if (status.state === "inactive") {
             admissionFocus?.cancel();
@@ -275,7 +280,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             const next = await bridge.status(visit).catch(() => undefined);
             if (current !== screen) throw error;
             if (!next || next.state === "disconnected") {
-                disconnected();
+                disconnected(next);
                 throw error;
             }
             if (next.state === "expired") {
@@ -308,7 +313,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 const confirmed = await bridge.signOut(visit).catch(() => false);
                 dropHere();
                 if (current !== waiting) return;
-                if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
+                if (confirmed) ended(["Signed out on this device", "Your membership and other devices are unchanged."]);
                 else disconnected();
             },
             leave(restoreFocus) {
@@ -330,9 +335,9 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                             dropHere();
                             try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
-                            ended("Left community", "Your sidebar shortcut is still available.");
+                            ended(["Left community", "Your sidebar shortcut is still available."]);
                         }
-                        else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
+                        else if (current === waiting) ended(["Couldn't confirm whether you left", "Sign in again to check your membership."]);
                     }
                 };
                 confirmation = dialog;
@@ -343,7 +348,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     // The view already has a verified owner. A brief outage must
                     // not close the visit, only a session that really ended.
                     if (background) return reconcileSession(error);
-                    if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
+                    if (current === screen) ended(["Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again."]);
                     throw error;
                 });
             },
@@ -359,7 +364,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     const next = await bridge.status(visit).catch(() => undefined);
                     if (current !== screen) throw error;
                     if (!next || next.state === "disconnected") {
-                        disconnected();
+                        disconnected(next);
                         throw error;
                     }
                     if (next.state === "expired") {
@@ -385,7 +390,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     const next = await bridge.status(visit).catch(() => undefined);
                     if (current !== screen) throw error;
                     if (!next || next.state === "disconnected") {
-                        disconnected();
+                        disconnected(next);
                         throw error;
                     }
                     if (next.state === "expired") {
@@ -460,22 +465,27 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
             ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
-            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there.", undefined, true);
+            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there. You have two minutes. " +
+                "If no page opened, or it opened with the wrong Discord account, type " +
+                (host.issuer ? host.issuer + "/pair" : "the address from the desktop prompt") +
+                " into the browser where the right account is signed in, and paste the code there.", undefined, true);
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();
-            if (status.state === "disconnected") return disconnected();
+            if (status.state === "disconnected") return disconnected(status);
             if ((status.state === "active" || status.state === "inactive") && /^m_[A-Za-z0-9_-]{43}$/.test(status.memberId) &&
                 (!joining || status.state === "active" && status.memberId === joining)) {
                 ready(host, status);
             } else if (joining && status.state === "failed" && status.reason === "invite") {
-                ended(...failureText.invite);
+                ended(failureText.invite);
+            } else if (status.state === "failed" && status.reason === "banned") {
+                ended(failureText.banned, true);
             } else if (joining) {
-                ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
+                ended(["Couldn't confirm your join", "Sign in again to check whether you joined before trying again."]);
             } else if (status.state === "failed" && status.reason) {
-                ended(...failureText[status.reason]);
+                ended(failureText[status.reason]);
             } else {
-                ended("Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over.");
+                ended(["Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over."]);
             }
         }
         const status = await (joining
@@ -495,12 +505,12 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (host?.state === "unavailable") {
             required.current = true;
             destination = host;
-            return ended("Membership required", "This build of Intercord has no sign-in service, so you can't sign in to this community.");
+            return ended(["Membership required", "This build of Intercord has no sign-in service, so you can't sign in to this community."]);
         }
         if (host?.state === "untrusted") {
             required.current = true;
             destination = host;
-            return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
+            return ended(["Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service."]);
         }
         if (host?.state === "active") {
             required.current = true;
@@ -508,7 +518,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             return ready(host, { state: "active", memberId: host.memberId });
         }
         if (host?.state !== "ready") {
-            return ended("Couldn't verify this community", "Check the address or try again.");
+            return ended(["Couldn't verify this community", "Check the address or try again."]);
         }
         required.current = true;
         destination = host;

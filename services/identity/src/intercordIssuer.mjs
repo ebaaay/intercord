@@ -82,7 +82,7 @@ async function read(req, native) {
 
 const pairing = '<h1>Pair your Intercord app</h1><p>Only enter a code from your own device. You have two minutes from starting sign-in.</p>' +
     '<form method="post" action="/pair"><label>One-time code <input name="handle" autocomplete="off" ' +
-    'spellcheck="false" required minlength="43" maxlength="43"></label><button>Review</button></form>';
+    'spellcheck="false" required minlength="43" maxlength="43"></label><button>Continue</button></form>';
 
 function html(content) {
     return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -286,7 +286,8 @@ export function createIntercordIssuer(options) {
             session.signal.addEventListener("abort", a.cancel, { once: true });
             reviews.set(review, a);
             const intent = a.intent === "join"
-                ? "Sign in to join. Joining requires a separate confirmation in the app." : "Resume an existing membership only.";
+                ? "Approving here doesn't join you yet. The last step is in the Discord app: press Join there, unless you're already a member."
+                : "Resume an existing membership only.";
             return send(html("<h1>Sign in to " + label(name) + "?</h1><p>Account: " + label(session.displayName) + "</p>" +
                 "<p>Discovery domain: " + discovery + "</p>" +
                 "<p>Operator: " + origin + "</p><p>Community: " + communityId + "</p><p>" + intent + "</p>" +
@@ -312,7 +313,8 @@ export function createIntercordIssuer(options) {
             a.request.publish(approved, a.subject);
             a.subject = undefined;
             a.phase = "ready";
-            return send(html("<h1>Return to Intercord to finish signing in</h1>"), clear);
+            return send(html("<h1>Last step: go back to Discord</h1><p>Open the Discord app and press Join there. " +
+                "If you're already a member, there's nothing to press.</p>"), clear);
         } catch {
             retire(a);
             return deny();

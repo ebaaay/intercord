@@ -71,6 +71,33 @@ defmodule Intercord.Gateway.Member.BansTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "a kicked or banned member learns that, and nothing of it stays for the next request", %{token: token} do
+    path = community() <> "/channels"
+
+    told = fn reply ->
+      task =
+        Task.async(fn ->
+          first = get(auth(token), path)
+          # The proxy may send somebody else's request down the same connection.
+          {json_response(first, 401), json_response(get(request(), path), 401)}
+        end)
+
+      answer(%{"op" => "channels", "session" => sha(token)}, Map.merge(%{ok: false, error: "unauthorized"}, reply))
+      Task.await(task)
+    end
+
+    plain = %{"error" => "Unauthorized"}
+
+    for why <- ["kicked", "banned"] do
+      assert told.(%{because: why}) == {Map.put(plain, "code", why), plain}
+    end
+
+    # Only these words are passed on.
+    for reply <- [%{}, %{because: "left"}, %{because: "<b>x</b>"}, %{because: nil}, %{because: ["kicked"]}] do
+      assert told.(reply) == {plain, plain}
+    end
+  end
+
   test "the list is one checked page at a time", %{token: token, target: target, by: by} do
     ban = %{
       member: target,

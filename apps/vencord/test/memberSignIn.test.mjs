@@ -366,12 +366,34 @@ test("each way a sign-in can end has its own reason", async t => {
         ["browser", { pair() { throw new Error("no handler"); } }],
         ["community", { host: path => path.endsWith("/resume") ? [403, {}] : undefined }],
         ["community", { host: path => path.endsWith("/resume") ? [503, {}] : undefined }],
+        ["banned", { host: path => path.endsWith("/resume") ? [403, { error: "Forbidden", code: "banned" }] : undefined }],
+        // Only that word counts, and only with this status.
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "kicked" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "<b>banned</b>" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [503, { code: "banned" }] : undefined }],
+        ["community", { host: path => path.endsWith("/resume") ? [403, { code: "banned", more: "x".repeat(2000) }] : undefined }],
         [undefined, answer("/attempts", [200, { unexpected: true }])],
         [undefined, answer("/redeem", [200, { unexpected: true }])]
     ]) {
         const w = await world(t, options);
         assert.deepEqual(await w.signIn(), { state: "failed", ...reason && { reason } }, reason);
         assert.equal(w.pasted(), "");
+    }
+});
+
+test("an ended session says that a moderator ended it, and nothing else the host writes", async t => {
+    for (const [answer, reason] of [
+        [[401, { error: "Unauthorized", code: "kicked" }], "kicked"], [[401, { error: "Unauthorized", code: "banned" }], "banned"],
+        [[401, { error: "Unauthorized" }]], [[401, { code: "You owe us money" }]], [[401, { code: ["kicked"] }]], [[401, "kicked"]]
+    ]) {
+        let over = false;
+        const w = await world(t, { host: path => over && !path.startsWith("/.well-known") && !path.endsWith("/" + path.split("/")[3]) ? answer : undefined });
+        await w.signIn();
+        await w.join();
+        assert.equal((await w.native.status(w.event, w.visit)).state, "active");
+        over = true;
+        await assert.rejects(w.native.community(w.event, w.address, w.visit), { message: "Member access revoked" });
+        assert.deepEqual(await w.native.status(w.event, w.visit), { state: "disconnected", ...reason && { reason } });
     }
 });
 

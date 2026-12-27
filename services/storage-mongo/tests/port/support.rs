@@ -113,7 +113,11 @@ impl Port {
             self.limited(request);
             return;
         }
-        assert!(self.send(request) == json!({"ok":false,"error":expected}));
+        let expected = match expected.strip_prefix("unauthorized: ") {
+            Some(why) => json!({"ok":false,"error":"unauthorized","because":why}),
+            None => json!({"ok":false,"error":expected}),
+        };
+        assert!(self.send(request) == expected);
     }
 
     /// The wait in milliseconds of a refused write, and whether slowmode is
@@ -246,6 +250,14 @@ pub fn kick(seed: &str, target: &str, target_generation: i64, request_id: &str) 
         "target_generation": target_generation,
         "request_id": request_id
     })
+}
+
+/// What a timeout leaves: the session and reading, but no message.
+pub fn assert_read_only(port: &mut Port, seed: &str) {
+    assert_eq!(port.send(history(seed))["ok"], true, "{seed} reads");
+    let mut message = post(seed, "during a timeout");
+    message["nonce"] = json!(test_nonce());
+    port.reject(message, "denied");
 }
 
 pub fn observe_timeouts(seed: &str) -> Value {

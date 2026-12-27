@@ -28,12 +28,12 @@ const durations: [seconds: number, label: string][] = [
 const texts: Record<DialogKind, { title: string; button: string; done: string; effect: string; conflict: string; }> = {
     timeout: {
         title: "Time out", button: "Time out", done: "was timed out",
-        effect: "will be signed out and can neither read nor write here until the timeout ends. They stay a member and keep their roles.",
+        effect: "can still read, but can’t write, upload or join voice here until the timeout ends. They stay signed in and keep their roles.",
         conflict: "left or joined again in the meantime."
     },
     endTimeout: {
         title: "Remove timeout from", button: "Remove timeout", done: "is no longer timed out",
-        effect: "can sign in, read and write here again at once.",
+        effect: "can write here again at once.",
         conflict: "has no timeout that is still running, or has left."
     },
     kick: {

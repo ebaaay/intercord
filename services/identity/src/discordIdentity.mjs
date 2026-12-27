@@ -169,7 +169,7 @@ export function createDiscordIdentity({ issuer, destination, destinations, clien
             return "<h1>Pair your Intercord app</h1><p>Signed in as <bdi>" + escape(entry.person.displayName) + "</bdi>.</p>" +
                 requested + (known ? codeEntered("sign out of Intercord ID") : codeAdvice) + '<form method="post" action="/pair">' +
                 (known ? '<input type="hidden" name="handle" value="' + entry.handle + '">' : codeField) +
-                "<button>Review community</button></form>" +
+                "<button>Continue</button></form>" +
                 (sole ? "" : "<p>This sign-in is only for this community. To join another one, sign out first.</p>") +
                 form("/sign-out", entry.csrf, "Sign out of Intercord ID");
         }
