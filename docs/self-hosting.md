@@ -22,12 +22,13 @@ You need:
 As root:
 
 ```sh
+apt update
 apt install --no-install-recommends build-essential ca-certificates curl elixir erlang-dev git nginx openssl rustup xz-utils
 systemctl disable --now nginx
 systemctl disable --now epmd.socket epmd.service
 ```
 
-The second line turns off the server that comes with the package. Leave it out if you use that one for other sites. The third turns off `epmd`, which comes with Erlang and would listen to the whole network. Nothing here needs it.
+The `systemctl` line for `nginx` turns off the server that comes with the package. Leave it out if you use that one for other sites. The last one turns off `epmd`, which comes with Erlang and would listen to the whole network. Nothing here needs it.
 
 Then get the programs that Debian does not have. These are the versions for x64 that this guide was tested with. MongoDB is the one for Debian 12, because there is none for 13 yet. Leave out `node` if you do not run a sign-in service, and `cloudflared` if you do not need a [tunnel](#behind-a-tunnel).
 
@@ -65,7 +66,7 @@ For arm64 or a newer version, get the checksum from the publisher: [MongoDB](htt
 
 ## 2. Build
 
-As a normal user, not as root:
+As a normal user, not as root. If the machine has none yet, create one with `adduser you` and log in as `you`:
 
 ```sh
 git clone https://github.com/ebaaay/intercord.git
@@ -83,14 +84,24 @@ You can build on another machine with the same system and copy the folder.
 
 Skip this if somebody else runs it for you.
 
-It needs a [Discord application](../deploy/identity/README.md) and its own name, and it refuses to share a name with a community. As root, in the folder `intercord`:
+It needs a [Discord application](../deploy/identity/README.md) and its own name, and it refuses to share a name with a community. As root, in the folder of the checkout, for example `cd /home/you/intercord`:
 
 ```sh
 deploy/identity/intercord-id.sh install /root/programs/node-v24.24.0-linux-x64/bin/node
 cp deploy/identity/settings.example.json /root/sign-in.json
 ```
 
-Fill in `/root/sign-in.json`. Your community has no ID yet, so leave the `communityId` of the example for now. Then:
+Change these values in `/root/sign-in.json`:
+
+| Field | Value |
+| --- | --- |
+| `issuer` | the address of your sign-in service, such as `https://id.example`, without a slash at the end |
+| `clientId` | the Application ID of your Discord application |
+| `origin` | the address of your community, such as `https://community.example` |
+| `domain` | the same without `https://` |
+| `name` | the name that people see when they sign in |
+
+Your community has no ID yet, so leave the `communityId` of the example for now. Then:
 
 ```sh
 deploy/identity/intercord-id.sh create-keys /root/sign-in.json
@@ -100,7 +111,7 @@ Do not start it yet. Its public key is now in `/etc/intercord-id/public/signing-
 
 ## 4. Set up the community
 
-As root. The last argument of `setup` is the file with the public key of the sign-in service.
+As root, in the folder of the checkout. The last argument of `setup` is the file with the public key of the sign-in service. If you run that service yourself, it is `/etc/intercord-id/public/signing-public-key`.
 
 ```sh
 deploy/host/intercord-host.sh install /home/you/intercord-build /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
@@ -125,11 +136,11 @@ deploy/host/intercord-host.sh mongo --init --name "Retro Games" --join open
 systemctl enable --now intercord-db intercord-host
 ```
 
-`--init` shows the owner invite once. Whoever uses it first owns the community, so keep it to yourself. Until then, nobody else can join.
+`--init` needs a real terminal, so do not run it from a script. It shows the owner invite once. Whoever uses it first owns the community, so keep it to yourself. Until then, nobody else can join.
 
 ## 5. Open it
 
-Get a certificate for each name, for example with `apt install certbot` and:
+Behind a [tunnel](#behind-a-tunnel) you need no certificate, so go on there. Otherwise get a certificate for each name, for example with `apt install certbot` and:
 
 ```sh
 certbot certonly --standalone -d community.example
@@ -152,7 +163,7 @@ curl https://community.example/.well-known/communities
 
 ### Behind a tunnel
 
-If the machine cannot be reached from the internet, no certificate is needed. Use this instead, then follow the page of the [tunnel](../deploy/tunnel/README.md):
+If the machine cannot be reached from the internet, no certificate is needed. Use this instead, then follow the page of the [tunnel](../deploy/tunnel/README.md). Where it says `./cloudflared`, use `/root/programs/cloudflared-linux-amd64`:
 
 ```sh
 deploy/web/intercord-web.sh behind CF-Connecting-IP sign-in=id.example community=community.example
@@ -167,7 +178,14 @@ curl -H 'Host: community.example' -H 'X-Forwarded-Proto: https' http://127.0.0.1
 
 ## 6. Join as the owner
 
-In Discord with the Intercord plugin, add the server `community.example`, sign in and enter the owner invite. Then write the first message.
+Member sign-in needs a build of the plugin that knows the address of your sign-in service. The project has not chosen a public one yet, so an ordinary build cannot sign in. On a computer with Node.js 24, make such a build from a fresh copy of the repository:
+
+```sh
+npm ci --ignore-scripts
+npm run build:test-client -- https://id.example /path/to/new-folder
+```
+
+[The plugin's page](../apps/vencord/README.md#member-sign-in) says how to use it in Vesktop. Then add the server `community.example`, sign in and enter the owner invite. You have two minutes for the browser and two more to enter the invite. Then write the first message.
 
 ## Why the parts trust each other
 
