@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-only OR GPL-3.0-or-later
+// Contributions to this file are made under both licenses, see docs/licensing.md.
+//
 // docs/voice-chat.md defines these messages. The gateway's VoiceSignal module
 // has the same limits, and voice-signal-vectors.json tests both decoders.
-// Limits count UTF-8 bytes.
+// Sizes are what a text takes on the wire, in UTF-8.
 
 /** Receive slots in every offer, and the most people who can publish in a room. */
 export const MAX_VOICE_SLOTS = 16;
@@ -81,14 +84,22 @@ function exact(value: unknown, keys: string[]): value is Record<string, unknown>
         keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
 }
 
-function byteLength(value: string): number {
-    return new TextEncoder().encode(value).length;
+// Stops at the first character too many, so a huge text costs no more than a
+// text at the limit.
+function fits(text: string, limit: number): boolean {
+    let room = limit;
+    for (const character of text) {
+        const code = character.codePointAt(0)!;
+        room -= code > 0xffff ? 4 : code > 0x7ff ? 3 : code > 0x7f ? 2 : 1;
+        if (room < 0) return false;
+    }
+    return true;
 }
 
 function boundedText(value: unknown, maximum: number): value is string {
+    if (typeof value !== "string" || value === "" || !fits(value, maximum)) return false;
     // Unpaired surrogates have no UTF-8 form, so the gateway cannot receive them.
-    return typeof value === "string" && value.length > 0 && byteLength(value) <= maximum &&
-        !/\p{Surrogate}/u.test(value) && ![...value].some(character => {
+    return !/\p{Surrogate}/u.test(value) && ![...value].some(character => {
         const code = character.codePointAt(0) ?? 0;
         return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
     });
@@ -253,7 +264,7 @@ function jsonArrayEnd(value: string, start: number, depth: number): number {
  * on any error.
  */
 export function parseVoiceSignalJson<From extends keyof VoiceSignals>(value: unknown, from: From, seq: number): VoiceSignals[From] {
-    if (typeof value !== "string" || value.length === 0 || byteLength(value) > MAX_VOICE_SIGNAL_BYTES) invalid();
+    if (typeof value !== "string" || value === "" || !fits(value, MAX_VOICE_SIGNAL_BYTES)) invalid();
     const end = jsonValueEnd(value, whitespace(value, 0), 0);
     if (whitespace(value, end) !== value.length) invalid();
     let parsed: unknown;

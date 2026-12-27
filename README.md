@@ -88,7 +88,7 @@ Read the [AI assistance policy](AI_POLICY.md) for disclosure examples and the [m
 
 ## Licensing
 
-Intercord is licensed under the [GNU AGPL version 3 only](LICENSE) (`AGPL-3.0-only`), except for [apps/vencord](apps/vencord), which uses the [GNU GPL version 3 or later](apps/vencord/plugin/LICENSE) (`GPL-3.0-or-later`). Third-party material retains its own terms.
+Intercord is licensed under the [GNU AGPL version 3 only](LICENSE) (`AGPL-3.0-only`), except for [apps/vencord](apps/vencord), which uses the [GNU GPL version 3 or later](apps/vencord/plugin/LICENSE) (`GPL-3.0-or-later`). [One shared file](docs/licensing.md) is available under both. Third-party material retains its own terms.
 
 Self-hosting and paid managed hosting are both permitted. See [licensing and hosting](docs/licensing.md) for source obligations and [contribution terms](CONTRIBUTING.md#contribution-terms) before submitting a patch.
 
