@@ -3,6 +3,8 @@
 import dns from "node:dns";
 import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
+import { pipeline } from "node:stream";
+import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
 import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
@@ -96,19 +98,24 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
+            // Only a caller that asked for it gets a packed answer. The limit is on
+            // the unpacked bytes, and unpacking stops there.
+            const packed = !!options.headers && "Accept-Encoding" in options.headers && response.headers["content-encoding"] === "gzip";
+            const content = packed ? pipeline(response, createGunzip(), () => {}) : response;
+            content.on("error", fail);
             const tooLarge = () => {
                 reject(new Error(`Community response exceeds ${maxBytes / 1024} KiB`));
-                response.destroy();
+                content.destroy();
             };
             if (Number(response.headers["content-length"]) > maxBytes) return tooLarge();
             const chunks: Buffer[] = [];
             let size = 0;
-            response.on("data", (chunk: Buffer) => {
+            content.on("data", (chunk: Buffer) => {
                 size += chunk.length;
                 if (size > maxBytes) return tooLarge();
                 chunks.push(chunk);
             });
-            response.on("end", () => {
+            content.on("end", () => {
                 try {
                     const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
                     const doc = JSON.parse(json);
