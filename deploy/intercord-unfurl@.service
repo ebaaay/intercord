@@ -34,9 +34,9 @@ TasksMax=8
 LimitCPU=5
 LimitNOFILE=32
 LimitFSIZE=0
-# With exactly 1 the kernel makes no dump at all, also not for Ubuntu's apport and
-# systemd-coredump, which ignore every other limit. If one was made anyway, the
-# filter leaves the memory out.
+# With exactly 1 the kernel makes no dump at all. With 0 it still hands one to a
+# program such as Ubuntu's apport. If one was made anyway, the filter leaves the
+# memory out.
 LimitCORE=1
 CoredumpFilter=0
 OOMPolicy=kill
