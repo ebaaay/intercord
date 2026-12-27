@@ -142,12 +142,11 @@ fn no_command_reads_the_rows_of_other_communities() {
         by("leave", "a"),
         by("revoke", "b-2"),
     ];
-    // A new command needs a line above.
     let mut listed: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
     listed.sort_unstable();
     let mut every: Vec<_> = commands().map(|command| command.op).collect();
     every.sort_unstable();
-    assert_eq!(listed, every);
+    assert_eq!(listed, every, "each command needs one request in this test");
 
     let mut wide = vec![];
     for request in requests {
