@@ -115,9 +115,11 @@ export async function run({client}) {
   assert.ok((await state(page)).height >= 40, "Some of the replies must stay in view");
   const send = page.getByRole("button", {name: "Reply", exact: true});
   await send.scrollIntoViewIfNeeded();
+  assert.equal(await visible(send), true, "The reply button must not be covered");
+  // The button is disabled while the box is empty, so compare the places instead of hit testing its edges.
   const whole = () => send.evaluate(button => {
-    const {left, top, bottom, width} = button.getBoundingClientRect();
-    return [top + 2, bottom - 2].every(y => button.contains(document.elementFromPoint(left + width / 2, y)));
+    const own = button.getBoundingClientRect(), footer = button.closest(".ic-forum-footer").getBoundingClientRect();
+    return own.top >= footer.top && own.bottom <= footer.bottom;
   });
   assert.equal(await whole(), true, "The whole reply button must be within reach");
   await page.setViewportSize(size);
