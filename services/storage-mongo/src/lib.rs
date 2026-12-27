@@ -138,7 +138,7 @@ fn changed(result: UpdateResult) -> MongoResult<()> {
 }
 
 // Driver errors can contain command and key material. Keep labels intact until
-// the driver has handled retries, then expose only the outcome category.
+// `run_transaction` has handled retries, then expose only the outcome category.
 fn classify(error: Error) -> StoreError {
     if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
         StoreError::CommitUnknown

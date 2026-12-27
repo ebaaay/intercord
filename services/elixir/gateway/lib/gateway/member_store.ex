@@ -7,8 +7,11 @@ defmodule Intercord.Gateway.MemberStore do
   use GenServer
 
   @timeout 5_000
-  # The worker answers by the deadline that it was given. Allow for the pipe.
-  @grace 250
+  # The worker answers by the deadline that it was given. Giving it up ends
+  # every session, so allow for a busy machine.
+  @grace 2_000
+  # The caller waits longer than that, so that it hears what happened.
+  @call_timeout @timeout + @grace + 1_000
   @max_waiting 32
   @max_request 262_144
   @max_reply 1_048_576
@@ -30,7 +33,8 @@ defmodule Intercord.Gateway.MemberStore do
   def start_link(config), do: GenServer.start_link(__MODULE__, config, name: __MODULE__)
 
   @doc """
-  Send one command and wait at most five seconds, queue included. Without an
+  Send one command and give it five seconds, queue included. Only a worker that
+  is late with its answer makes the caller wait longer. Without an
   answer from the worker's own rules there are three outcomes:
 
     * `{:error, :not_sent}`: the worker never received it.
@@ -53,7 +57,7 @@ defmodule Intercord.Gateway.MemberStore do
          {:message_queue_len, n} when n < @max_waiting <- Process.info(pid, :message_queue_len) do
       deadline = System.monotonic_time(:millisecond) + @timeout
 
-      case GenServer.call(pid, {deadline, bytes, max_reply}, @timeout + 2 * @grace) do
+      case GenServer.call(pid, {deadline, bytes, max_reply}, @call_timeout) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}

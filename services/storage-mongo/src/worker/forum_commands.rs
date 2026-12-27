@@ -274,6 +274,7 @@ impl Policy for ForumPostAccess {
 impl MemberCommand for ForumPost {
     type Input = (Self, forum::Visibility);
     type Policy = ForumChannel;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self::Input), Failure> {
         let Some(visibility) = forum::Visibility::parse(self.visibility.as_deref()) else {
@@ -329,6 +330,7 @@ pub(super) struct ListInput {
 impl MemberCommand for ForumList {
     type Input = ListInput;
     type Policy = ForumChannel;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, ListInput), Failure> {
         let Some(sort) = forum::Sort::parse(self.sort.as_deref()) else {
@@ -388,6 +390,7 @@ impl MemberCommand for ForumList {
 impl MemberCommand for ForumThread {
     type Input = Self;
     type Policy = ForumPostAccess;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread) {
@@ -416,6 +419,7 @@ impl MemberCommand for ForumThread {
 impl MemberCommand for ForumThreadPage {
     type Input = Self;
     type Policy = ForumPostAccess;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread) {
@@ -445,6 +449,7 @@ impl MemberCommand for ForumThreadPage {
 impl MemberCommand for ForumReply {
     type Input = Self;
     type Policy = ForumPostAccess;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread)
@@ -486,6 +491,7 @@ impl MemberCommand for ForumReply {
 impl MemberCommand for ForumUpdate {
     type Input = Self;
     type Policy = ForumPostAccess;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread)

@@ -148,11 +148,11 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # A closed port may still flush for a moment.
     assert eventually(fn -> Port.info(port) == nil end)
 
-    # The timer itself: 300 ms plus the time allowed for the pipe.
+    # The timer itself: 300 ms plus the time allowed for a busy machine.
     fake(pid, true)
     started = System.monotonic_time(:millisecond)
     assert GenServer.call(pid, {started + 300, frame, 1_024}) == nil
-    assert (System.monotonic_time(:millisecond) - started) in 500..1_500
+    assert (System.monotonic_time(:millisecond) - started) in 2_000..3_500
     assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end
 
@@ -162,6 +162,56 @@ defmodule Intercord.Gateway.MemberStoreTest do
         Process.sleep(10)
         eventually(fun, tries - 1)
       end
+  end
+
+  # Windows cannot start a script as a worker.
+  @unix_only if match?({:win32, _}, :os.type()), do: "needs a Unix shell", else: false
+
+  # The store starts this file and sends it a ping, as in production.
+  defp executable(mode) do
+    node = System.find_executable("node") || flunk("node is required")
+    script = Path.join(__DIR__, "support/fake_worker.mjs")
+    dir = Path.join(System.tmp_dir!(), "fake-worker-#{System.pid()}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    path = Path.join(dir, "worker")
+    File.write!(path, ~s(#!/bin/sh\nexec "#{node}" "#{script}" #{mode}\n))
+    File.chmod!(path, 0o700)
+    path
+  end
+
+  defp started(mode) do
+    config = %{origin: "https://intercord.test", community: "c", executable: executable(mode)}
+    start_supervised!({MemberStore, config})
+  end
+
+  defp echoed do
+    answer = eventually(fn -> with({:error, _} <- MemberStore.request(%{op: "echo"}), do: nil) end, 500)
+    assert {:ok, %{"received" => received}} = answer
+    Jason.decode!(received)
+  end
+
+  @tag skip: @unix_only
+  test "the ping decides whether this worker gets deadlines, also after a new start" do
+    started("deadlines")
+    assert %{"within_ms" => within, "command" => %{"op" => "echo"}} = echoed()
+    assert within in 1..5_000
+
+    # The next worker is an older one. The connection comes back by itself.
+    executable("older")
+    assert MemberStore.request(%{op: "exit"}) == {:error, 503}
+    assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
+    assert echoed() == %{"op" => "echo"}
+  end
+
+  @tag skip: @unix_only
+  test "a worker for another community is never used" do
+    pid = started("other")
+    assert eventually(fn -> :sys.get_state(pid).port end)
+    # Its answer ends the connection, long before the time for a ping is over.
+    assert eventually(fn -> :sys.get_state(pid).port == nil end, 300)
+    assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end
 
   test "an older worker gets the bare command" do

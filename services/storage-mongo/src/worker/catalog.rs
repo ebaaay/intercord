@@ -262,6 +262,7 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Channels {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -279,6 +280,7 @@ impl MemberCommand for Channels {
 impl MemberCommand for ReplaceChannels {
     type Input = Self;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(0..=roles::MAX_REVISION).contains(&self.revision)
