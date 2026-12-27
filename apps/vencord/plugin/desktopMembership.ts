@@ -524,6 +524,16 @@ export function createDesktopMembership(driver: Driver) {
             if (owner?.address === address) owner.close();
             endKept(sender, entry => entry.address === address);
         },
+        // Where this device is signed in, open or not. No credentials.
+        signedIn(sender: Sender) {
+            const owner = owners.get(sender);
+            const open = owner?.session ? [{ address: owner.address!, session: owner.session }] : [];
+            return [...open, ...kept.get(sender)?.entries.values() ?? []].flatMap(({ address, session }) => {
+                const status = session.status();
+                return status.state === "active"
+                    ? [{ address, memberId: status.memberId, name: session.target.name, origin: session.target.origin }] : [];
+            });
+        },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
         ownership(sender: Sender, visit: string) {

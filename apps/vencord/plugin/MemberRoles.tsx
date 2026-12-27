@@ -8,6 +8,7 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
+import { canChangeOwnership, ownershipItem } from "./Ownership";
 import { type MenuOrigin, useCanModerate, useModerationItems } from "./ModerationMenu";
 
 // The invite view renders Discord's read-only role pills from supplied data.
@@ -49,8 +50,8 @@ export function MemberRoles({ ids, member, avatar, find, from }: Props) {
                 <RoleList guild={guild} roles={roles} />
             </div>
         </ErrorBoundary>}
-        {moderates && <Button size="small" variant="secondary" aria-haspopup="menu"
-            onClick={event => openMemberMenu(event, member, find, ids, from)}>Moderate</Button>}
+        {(moderates || canChangeOwnership(ids, member.id)) && <Button size="small" variant="secondary" aria-haspopup="menu"
+            onClick={event => openMemberMenu(event, member, find, ids, from)}>{moderates ? "Moderate" : "More"}</Button>}
     </Dialog>;
 }
 
@@ -61,6 +62,7 @@ function MemberMenu({ ids, member, find, from }: Omit<Props, "avatar">) {
         <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
         <Menu.MenuItem id="copy-id" label="Copy Intercord ID" action={() => copyWithToast(member.id)} />
         {moderation}
+        {ownershipItem(ids, member, from)}
     </Menu.Menu>;
 }
 

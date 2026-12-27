@@ -65,6 +65,12 @@ export function settingsFor(address: string) {
     return source && sectionsFor(source.current()).length ? () => openSettings(source) : undefined;
 }
 
+// The owner cannot leave. Until the community has said who that is, nobody is offered to.
+export function mayLeave(address: string) {
+    const source = sources.get(address);
+    return !!source && !source.ended() && source.current().ownerId !== source.session.memberId;
+}
+
 interface ScreenProps {
     modal: RenderModalProps;
     source: SettingsSource;

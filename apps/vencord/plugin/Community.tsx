@@ -10,7 +10,9 @@ import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
 import { offerModeration } from "./ModerationMenu";
+import { offerOwnership } from "./Ownership";
 import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
+import { leaveServer } from "./discordText";
 import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
@@ -82,6 +84,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
     const [ownership, setOwnership] = useState<OwnershipView>();
+    // The menu of a member opens outside this view and reads these.
+    const shownOwnership = useRef(ownership);
+    shownOwnership.current = ownership;
+    const agreed = useRef(-1);
     const ownershipGeneration = useRef(0);
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
     const attachmentReceipts = useMemo(() => new WeakMap<DraftAttachment, string>(), []);
@@ -207,7 +213,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     useEffect(() => {
         if (!session || !visible.current) return;
         const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
-        const withdraw = [offerSettings(address, source), offerModeration(ids, source)];
+        const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
+            source, agreed, current: () => shownOwnership.current,
+            changed() {
+                setOwnership(undefined);
+                readOwnership();
+            }
+        })];
         return () => {
             for (const stop of withdraw) stop();
             source.end();
@@ -283,11 +295,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return () => { stopped = true; };
     }, [sessionOwnership, sessionMember, loaded, ownerId]);
 
-    function refreshOwnership() {
-        setOwnership(undefined);
-        if (server) readOwnership();
-    }
-
     // Keeps the current view, so a live notice does not close an open panel.
     function readOwnership(background = false) {
         const generation = ++ownershipGeneration.current;
@@ -328,7 +335,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             {view && server && channel && draftKey && owner ? channel.type === "forum"
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     forumRefresh,
-                    ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? (() => setView(current => {
                         if (!current || current.owners.get(draftKey) !== owner) return current;
@@ -346,7 +352,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }, channel, title))} />
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                    ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? (() => setView(current => {
                         if (!current || current.owners.get(draftKey) !== owner) return current;
@@ -362,7 +367,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership, ownershipChanged: refreshOwnership, attachmentReceipts, liveKey, messageRefresh,
+                attachmentReceipts, liveKey, messageRefresh,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is
@@ -395,7 +400,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         <Button onClick={() => retry(i => i + 1)}>Retry</Button>
                     </> : server ? "No channels are available." : "Opening community…"}
                     {session && <Button variant="secondary" onClick={session.signOut}>Sign out</Button>}
-                    {session && <Button variant="secondary" onClick={session.leave}>Leave community</Button>}
+                    {session && <Button variant="secondary" onClick={() => session.leave()}>{leaveServer()}</Button>}
                 </div>}
         </div>
     </>;

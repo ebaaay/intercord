@@ -40,7 +40,7 @@ function setup(can) {
     };
 }
 const all = { moderate: true, kick: true, ban: true }, none = { moderate: false, kick: false, ban: false };
-const actions = ["Time out", "Kick", "Ban"].map(label => label + " Member BBBBBBBB");
+const actions = ["Timeout", "Kick", "Ban"].map(label => label + " Member BBBBBBBB");
 
 test("the menu of a member has the actions that this member may take", async () => {
     for (const [can, expected] of [[all, actions], [none, []]]) {

@@ -6,6 +6,9 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
+import { SettingsTab } from "@components/settings/tabs/BaseTab";
+import { CogWheel } from "@components/Icons";
+import SettingsPlugin from "@plugins/_core/settings";
 import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
@@ -29,8 +32,10 @@ import { bindMemberList, memberListPatch } from "./MemberList";
 import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
+import { returnToRow } from "./rowFocus";
 import type { useReadState } from "./readState";
-import { settingsFor } from "./SettingsScreen";
+import { Accounts } from "./Accounts";
+import { mayLeave, settingsFor } from "./SettingsScreen";
 import { bindList } from "./GuildChannels";
 import { DiscordSlot, memberVisits, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
@@ -45,6 +50,7 @@ function ManagePins() {
     const { pins } = settings.use(["pins"]);
     return (
         <Flex flexDirection="column" gap={8}>
+            <Accounts />
             <Paragraph>Open a server from your sidebar to browse its channels. Right-click to edit or remove it. Opening a server contacts its host.</Paragraph>
             {pins.map(pin => (
                 <Button key={pin.address} variant="secondary" onClick={() => edit(pin)}>
@@ -54,6 +60,12 @@ function ManagePins() {
             <Button onClick={() => edit()}>Add a server</Button>
         </Flex>
     );
+}
+
+// Intercord's own page in Discord's user settings.
+const settingsKey = "intercord";
+function SettingsPage() {
+    return <SettingsTab><ManagePins /></SettingsTab>;
 }
 
 function edit(pin?: Pin) {
@@ -180,7 +192,10 @@ function invite(pin: Pin) {
 const reads = new Map<string, ReturnType<typeof useReadState>>();
 
 function serverMenu(event: MouseEvent, pin: Pin) {
-    const actions = memberVisits.get(pin.address)?.invites;
+    const visit = memberVisits.get(pin.address);
+    const actions = visit?.invites;
+    // The menu takes the focus, and is gone when a dialog from it closes.
+    const before = document.activeElement as HTMLElement | null;
     openGuildMenu(event, {
         pin, read: reads.get(pin.address),
         invite: () => invite(pin),
@@ -191,6 +206,7 @@ function serverMenu(event: MouseEvent, pin: Pin) {
         move: after => {
             settings.store.pins = settings.plain.pins.map(p => p.address === pin.address ? { ...p, after } : p);
         },
+        leave: visit && mayLeave(pin.address) ? () => visit.leave(() => returnToRow(before)) : undefined,
         unpin: () => openModal(props => <Modal {...props} title={pin.name}
             actions={[
                 { text: "Cancel", variant: "secondary", onClick: props.onClose },
@@ -320,8 +336,14 @@ export default definePlugin({
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],
+    start() {
+        SettingsPlugin.customEntries.push({ key: settingsKey, title: "Intercord", Component: SettingsPage, Icon: CogWheel });
+    },
     flux: { LOGOUT: () => keepOnlyAccount() },
-    stop: () => keepOnlyAccount(),
+    stop() {
+        SettingsPlugin.customEntries = SettingsPlugin.customEntries.filter(({ key }) => key !== settingsKey);
+        keepOnlyAccount();
+    },
     bindNativeMessage,
     bindReplyBar,
     bindMessageMenu,

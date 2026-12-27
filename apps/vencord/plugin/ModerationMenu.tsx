@@ -1,5 +1,6 @@
 import { Menu, useEffect, useState } from "@webpack/common";
 
+import { discordText } from "./discordText";
 import { openModeration } from "./ModerationDialog";
 import { type ModerationKind, moderationKinds, moderationRefusal } from "./moderationRules";
 import type { SettingsSource } from "./SettingsScreen";
@@ -53,7 +54,9 @@ export function useCanModerate(ids: ViewIds, target: string) {
     return onlyEnds ? timedOut : kinds.length > 0;
 }
 
-const labels: Record<ModerationKind, string> = { timeout: "Time out", endTimeout: "Remove timeout from", kick: "Kick", ban: "Ban" };
+const labels: Record<ModerationKind, [hash: string, english: string]> = {
+    timeout: ["OhsOy0", "Timeout"], endTimeout: ["csKeta", "Remove timeout from"], kick: ["9l/iTS", "Kick"], ban: ["WnpUBi", "Ban"]
+};
 
 // A hook, because Discord's menu accepts only its own items as children.
 export function useModerationItems(ids: ViewIds, target: Target | undefined, from: MenuOrigin = {}) {
@@ -62,8 +65,11 @@ export function useModerationItems(ids: ViewIds, target: Target | undefined, fro
     const timedOut = useTimedOut(source, target?.id ?? "", kinds.includes("endTimeout"));
     if (!source || !target) return null;
     const items = kinds.filter(kind => kind !== "endTimeout" || timedOut).map(kind => {
-        const label = kind === "timeout" && timedOut ? "Change timeout of" : labels[kind];
-        return <Menu.MenuItem key={kind} id={"ic-" + kind} label={`${label} ${target.name}`} color={kind === "endTimeout" ? undefined : "danger"}
+        const [hash, english] = labels[kind];
+        // Discord cannot change a running timeout, so it has no words for that.
+        const label = kind === "timeout" && timedOut ? `Change timeout of ${target.name}`
+            : discordText(hash, `${english} ${target.name}`, { user: target.name });
+        return <Menu.MenuItem key={kind} id={"ic-" + kind} label={label} color={kind === "endTimeout" ? undefined : "danger"}
             action={() => {
                 from.close?.();
                 openModeration(source, target, kind, { restoreFocus: from.restoreFocus });
