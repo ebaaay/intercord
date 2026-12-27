@@ -238,6 +238,13 @@ fn upgrade_grants_attach_files_once() {
     let errors = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success() && output.stdout.is_empty());
     assert!(errors.contains("no such community"), "{errors}");
+    // The commit fails for a moment, and the driver runs the step again. A row
+    // saved on its own would make it look finished, without the grant.
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {"failCommands": ["commitTransaction"], "errorCode": 112,
+        "errorLabels": ["TransientTransactionError"]},
+    );
     upgrade(&fixture);
     assert_eq!(bits(&db, COMMUNITY), new);
 }
