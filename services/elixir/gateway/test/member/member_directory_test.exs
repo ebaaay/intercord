@@ -172,6 +172,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     head = reply["head"]
     told = Enum.map(head["roles"], &Map.put(&1, "administrator", &1["id"] == "mods"))
     status = &read(random(), nil, %{reply | "head" => Map.merge(head, &1)}).status
+    # A member who is timed out learns until when.
+    assert status.(%{"timedOutUntil" => 1_800_000_000_000}) == 200
 
     for right <- ["moderate", "kick", "ban"] do
       can = %{head["can"] | right => true}
@@ -221,6 +223,12 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       %{good | "latest" => %{"general" => nil}},
       with_head.(%{"owner" => "guest"}),
       with_head.(%{"extra" => 1}),
+      with_head.(%{"timedOutUntil" => nil}),
+      with_head.(%{"timedOutUntil" => 0}),
+      with_head.(%{"timedOutUntil" => 1.5}),
+      with_head.(%{"timedOutUntil" => "1800000000000"}),
+      with_head.(%{"timedOutUntil" => 9_007_199_254_740_992}),
+      with_head.(%{"timedOutUntil" => 1_800_000_000_000, "extra" => 1}),
       with_head.(%{"can" => Map.delete(head["can"], "kick")}),
       with_head.(%{"can" => Map.delete(head["can"], "managePermissions")}),
       with_head.(%{"can" => %{head["can"] | "managePermissions" => 1}}),

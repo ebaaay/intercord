@@ -66,6 +66,9 @@ enum Failure {
     Banned,
     NotFound,
     Unauthorized,
+    /// `unauthorized`, and why. Only for the sign-in of the person themselves.
+    #[serde(skip)]
+    Removed(Removal),
     /// Only for a renewal: it ended a sign-in that two parties used.
     Reused,
     Conflict,
@@ -79,6 +82,15 @@ enum Failure {
     Unknown,
 }
 
+/// Who ended a membership is never part of an answer, and neither is the reason
+/// that the moderator gave. Discord shows neither.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Removal {
+    Kicked,
+    Banned,
+}
+
 type Reply = Result<Value, Failure>;
 
 impl Failure {
@@ -88,6 +100,10 @@ impl Failure {
                 "ok": false, "error": "rate_limited",
                 "retryAfterMs": limit.wait_ms, "slowmode": limit.slowmode
             }),
+            // A gateway from before this field sees an ordinary ended session.
+            Self::Removed(why) => {
+                json!({"ok": false, "error": "unauthorized", "because": why})
+            }
             error => json!({"ok": false, "error": error}),
         }
     }

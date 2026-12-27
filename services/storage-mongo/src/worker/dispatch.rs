@@ -21,7 +21,10 @@ use super::{
     Failure, Reply, FEATURES,
 };
 use crate::{active_timeout, attempt::Attempt, rows::CommunitySettings, Store, StoreError};
-use intercord_storage::admission::{Member, Membership, Scope};
+use intercord_storage::{
+    admission::{Member, Membership, Scope},
+    roles::Config,
+};
 use mongodb::{error::Result as MongoResult, sync::ClientSession};
 use serde_json::{json, Value};
 use std::{
@@ -50,6 +53,8 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
+    /// Whether a member may use it while timed out.
+    pub during_timeout: bool,
     /// Refuse while an earlier change of rights has no known outcome.
     settled: bool,
     /// Its commit can take a right away from somebody.
@@ -94,6 +99,12 @@ pub(super) trait MemberCommand: Request {
     /// ends voice. Only `false` needs a decision: a command that forgets this
     /// blocks too much, never too little, and a test names it.
     const MAY_TAKE_RIGHTS: bool = true;
+
+    /// Whether a member may use the command while timed out. As in Discord, they
+    /// keep what is left with only `VIEW_CHANNEL` and `READ_MESSAGE_HISTORY`. A
+    /// command that says nothing is refused. One that sets this to `true` must
+    /// read the rights of its actor through `Context::roles`.
+    const DURING_TIMEOUT: bool = false;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -182,6 +193,7 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
     });
     registered.settled = C::NEEDS_SETTLED;
     registered.takes_rights = C::MAY_TAKE_RIGHTS;
+    registered.during_timeout = C::DURING_TIMEOUT;
     registered
 }
 
@@ -189,7 +201,7 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
 /// first, exactly as for `auth`. Commands can overlap, so what the request means
 /// is decided again after that, in one step with the change.
 pub(super) const fn renewal() -> Command {
-    command::<Renew>(Access::Member, |worker, store, body| {
+    let mut registered = command::<Renew>(Access::Member, |worker, store, body| {
         let Renew { session, next } = parse::<Renew>(body)?;
         let grant = match worker.grants.lock().unwrap().renewal(&session.0, &next.0) {
             Renewal::Replace(grant)
@@ -224,7 +236,9 @@ pub(super) const fn renewal() -> Command {
         }
         let renewed = grants.replace(&session.0, next.0);
         Ok(renewed.ok_or(Failure::Unauthorized)?.identified())
-    })
+    });
+    registered.during_timeout = Auth::DURING_TIMEOUT;
+    registered
 }
 
 const fn command<C: Request>(
@@ -236,6 +250,7 @@ const fn command<C: Request>(
         access,
         example: C::example,
         optional: C::OPTIONAL,
+        during_timeout: false,
         settled: false,
         takes_rights: false,
         run,
@@ -276,8 +291,10 @@ impl Host<'_> {
 pub(super) struct Context<'a> {
     pub(super) store: &'a Store<'a>,
     pub(super) session: &'a mut ClientSession,
-    /// The session's member, still active at this generation and not timed out.
+    /// The session's member, still active at this generation.
     pub(super) actor: &'a Grant,
+    /// Set while they are timed out.
+    pub(super) timed_out_until: Option<i64>,
     pub(super) membership: Membership<'a>,
     pub(super) attachment_limits: &'a AttachmentLimits,
     pub(super) attachment_objects: Option<&'a AttachmentObjects>,
@@ -285,6 +302,18 @@ pub(super) struct Context<'a> {
     pub(super) directory_cache: &'a Mutex<directory::Cache>,
     /// What to do with the sessions once the transaction has committed.
     pub(super) after: After,
+}
+
+impl Context<'_> {
+    /// The roles, for deciding what the actor may do. While they are timed out,
+    /// no role gives them more than reading. Never store this.
+    pub(super) fn roles(&mut self) -> MongoResult<Config> {
+        let config = self.store.roles(self.session)?;
+        Ok(match self.timed_out_until {
+            Some(_) => config.for_a_timed_out_member(),
+            None => config,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -351,7 +380,15 @@ impl Worker<'_> {
 
     pub(super) fn dispatch(&self, attempt: &Attempt, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
-        (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body)
+        let reply = (command.ok_or(Failure::Invalid)?.run)(self, &self.store.during(attempt), body);
+        // Once the answer to a commit was lost, the transaction runs again and
+        // may refuse what it has already saved. No refusal is certain then. The
+        // only exception is about the bearer and not about the database.
+        reply.map_err(|failure| match failure {
+            Failure::Reused => failure,
+            _ if attempt.is_unclear() => Failure::Unknown,
+            _ => failure,
+        })
     }
 
     fn authorized<C: MemberCommand>(
@@ -377,11 +414,9 @@ impl Worker<'_> {
         let (reply, after) = store.transaction(member, |s, state| {
             refused.set(false);
             if !grant.deadline.live()
-                || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
                 || grant.discord_id.as_deref().is_some_and(|discord_id| {
                     state.discord_id.as_deref() != Some(discord_id)
                 })
-                || active_timeout(&state.timeout, now())
             {
                 return Err(denied());
             }
@@ -391,10 +426,29 @@ impl Worker<'_> {
                 }
                 store.verify_discord_binding(s, member, discord_id)?;
             }
+            if !matches!(state.membership, Membership::Active { generation, .. } if generation == grant.revision)
+            {
+                // Whoever holds this sign-in has proven who they are.
+                let why = if C::Policy::REPORTS_ENDED_SESSION {
+                    store.removal(s, member, grant.revision)?
+                } else {
+                    None
+                };
+                return why.map_or_else(
+                    || Err(denied()),
+                    |why| Ok((Err(Failure::Removed(why)), After::Nothing)),
+                );
+            }
+            // A refusal, and not the end of the session.
+            let timed_out = active_timeout(&state.timeout, now());
+            if timed_out && !C::DURING_TIMEOUT {
+                return Ok((Err(Failure::Denied), After::Nothing));
+            }
             let mut ctx = Context {
                 store,
                 session: s,
                 actor: grant,
+                timed_out_until: state.timeout.filter(|_| timed_out).map(|entry| entry.until),
                 membership: state.membership,
                 attachment_limits: &self.attachment_limits,
                 attachment_objects: self.attachment_objects.as_ref(),
@@ -688,6 +742,37 @@ mod tests {
                 "transfer_ownership",
                 "update_channel",
                 "update_channel_permissions"
+            ]
+        );
+    }
+
+    /// A timed-out member may only read, take back their own messages, and leave.
+    /// Adding one here is a decision, see `MemberCommand::DURING_TIMEOUT`.
+    #[test]
+    fn only_these_commands_work_during_a_timeout() {
+        let mut found = commands()
+            .filter(|command| command.during_timeout)
+            .map(|command| command.op)
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "attachment_get",
+                "auth",
+                "channel_read",
+                "channels",
+                "directory",
+                "forum_list",
+                "forum_thread",
+                "forum_thread_page",
+                "history",
+                "history_page",
+                "leave",
+                "message_delete",
+                "message_page",
+                "ownership",
+                "renew"
             ]
         );
     }

@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -32,7 +32,7 @@ export type MembershipObservation =
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
-    { state: "pending" | "expired" | "disconnected"; } | { state: "failed"; reason?: FailureReason; };
+    { state: "pending" | "expired"; } | { state: "disconnected"; reason?: Removal; } | { state: "failed"; reason?: FailureReason; };
 
 // The page behind a visit is gone: its window closed, it reloaded or went to
 // another document, or its process crashed. Discord's own routing stays in one
@@ -79,13 +79,23 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
     return { memberId, valid, body: { admission, revision } };
 }
 
-function session(driver: Driver, owner: Owner, target: Destination) {
+function session(route: Driver, owner: Owner, target: Destination) {
     const { domain, origin, id, name, direct } = target;
     const { controller, address, accountId, sender } = owner;
     const { signal } = controller;
     const base = "/v1/communities/" + id;
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
+    // Every request of this session goes through here, so that none can lose
+    // what the host said about its end.
+    let removal: Removal | undefined;
+    const driver: Driver = {
+        ...route,
+        request: (to, request) => route.request(to, request).catch(error => {
+            if (error instanceof UnauthorizedResponse) removal = error.removal;
+            throw error;
+        })
+    };
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
     const uploads = createUploads();
@@ -101,7 +111,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         active = undefined;
         offer = undefined;
         // Only the public route explains itself. The lab has its own operator.
-        state = reason === "failed" && why && (driver.issuer || why === "invite") ? { state: reason, reason: why } : { state: reason };
+        state = reason === "failed" && why && (driver.issuer || why === "invite" || why === "banned") ? { state: reason, reason: why }
+            : reason === "disconnected" && removal ? { state: reason, reason: removal } : { state: reason };
         controller.abort();
     }
 
@@ -205,7 +216,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
-        let inviteRefused = false;
+        let refused: "invite" | "banned" | undefined;
         const coordinator = createHostSessionCoordinator({
             now: () => performance.now(),
             operate: () => undefined,
@@ -216,7 +227,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                 body = undefined;
                 const result = await request.catch(error => {
                     // The host answers the same for every code that does not work.
-                    inviteRefused = withInvite && error instanceof ForbiddenResponse;
+                    if (error instanceof ForbiddenResponse) refused = error.removal === "banned" ? "banned" : withInvite ? "invite" : undefined;
                     throw error;
                 });
                 signal.throwIfAborted();
@@ -259,7 +270,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else if (next) {
             offer = next;
             state = { state: "inactive", memberId };
-        } else stop("failed", inviteRefused ? "invite" : "community");
+        } else stop("failed", refused ?? "community");
     }
 
     function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {

@@ -112,7 +112,7 @@ export async function startDiscordIssuer() {
         assert.ok(review.status === 200 && review.nonce && review.body.includes("@" + actor) &&
             [destination.name, destination.origin, destination.communityId].every(text => review.body.includes(text)));
         const approved = await member.visit("/consent", { nonce: review.nonce, action: "approve" });
-        assert.ok(approved.status === 200 && approved.body.includes("Return to Intercord"));
+        assert.ok(approved.status === 200 && approved.body.includes("Last step: go back to Discord"));
     }
 
     async function close() {

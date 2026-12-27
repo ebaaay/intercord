@@ -186,7 +186,7 @@ impl Policy for TextChannel {
     type Granted = TextGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let owner = ctx.store.ownership_state(ctx.session)?.owner;
         let Some(entry) = config
             .channels
@@ -270,6 +270,7 @@ impl MemberCommand for History {
     type Policy = TextChannel;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -292,6 +293,7 @@ impl MemberCommand for HistoryPage {
     type Policy = TextChannel;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {

@@ -12,6 +12,7 @@ import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
 import { limitRules, RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
+import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
 import { forumMemberName, useForum } from "./forumList";
 import { ForumThreadView, type ReplyDraft } from "./ForumThreadView";
@@ -174,6 +175,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
+                {available && server.timedOutUntil !== undefined && <div className="ic-status"><TimeoutNotice until={server.timedOutUntil} /></div>}
                 {available && canPost && !archivedView && <form className="ic-forum-post" onSubmit={submitPost}>
                     <input aria-label="New thread title" placeholder="Thread title" value={title} maxLength={100}
                         disabled={busy} onChange={event => setTitle(event.target.value)} />

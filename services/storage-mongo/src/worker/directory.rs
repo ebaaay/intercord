@@ -374,6 +374,7 @@ impl MemberCommand for Directory {
     type Policy = AnyMember;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -394,9 +395,9 @@ impl MemberCommand for Directory {
 }
 
 fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> MongoResult<Value> {
+    let config = ctx.roles()?;
     let (store, grant) = (ctx.store, ctx.actor);
     let session = &mut *ctx.session;
-    let config = store.roles(session)?;
     let (owner, owner_generation) = store.ownership_binding(session)?;
     let (messages, departures) = store.counters(session)?;
     let bound = (owner.as_str(), owner_generation);
@@ -448,6 +449,11 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     if owns {
         // Needed to save roles. For others it would reveal hidden changes.
         head["revision"] = json!(config.revision);
+    }
+    // Only for the member themselves, and only while it runs. A gateway from
+    // before this field refuses this one member's directory until it is updated.
+    if let Some(until) = ctx.timed_out_until {
+        head["timedOutUntil"] = json!(until);
     }
     let latest = store.latest_messages(session, cache, messages, &channels)?;
 

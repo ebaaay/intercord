@@ -165,7 +165,7 @@ test("product TLS sign-in: separate browser accounts, consent, one-use signed pr
     const resume = await pair(bob, two, "bob");
     for (const confirm of [approve, resume]) {
         const result = await confirm();
-        assert.ok(result.status === 200 && result.body.includes("Return to Intercord"));
+        assert.ok(result.status === 200 && result.body.includes("go back to Discord") && result.body.includes("press Join"));
         noLeaks(result.body);
         assert.equal((await confirm()).status, 403);
     }

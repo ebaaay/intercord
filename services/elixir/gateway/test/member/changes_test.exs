@@ -254,20 +254,16 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
-    # A channel that may be gone is worth a reload.
-    lost = for {method, route, :channels} <- listed(), do: {method, route}
-
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
-      told = if {method, route} in lost, do: :told, else: :not_told
-
       # Saved: seats end and connected clients are told.
       status = if method == "DELETE", do: 204, else: 200
       assert outcome(method, route, body, reply) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
+      # Live connections check their rights again, as the change may be saved.
       for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
-        assert outcome(method, route, body, [unclear]) == {503, 0, told}, "#{label} #{inspect(unclear)}"
+        assert outcome(method, route, body, [unclear]) == {503, 0, :told}, "#{label} #{inspect(unclear)}"
       end
     end
   end
@@ -312,7 +308,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     # It was lost. Seats end at once, and again when the repeat is answered: the
     # commit may have come after the loss, and a seat in between.
-    assert transfer.(6, nil) == {503, 0, :not_told}
+    assert transfer.(6, nil) == {503, 0, :told}
     assert repeat.(6) == {200, 0, :told}
     for revision <- [6, 5, 6], do: assert(repeat.(revision) == {200, 1, :not_told})
 

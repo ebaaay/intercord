@@ -118,6 +118,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @impl true
   def call(conn, _opts) do
     conn = RequestBody.start(conn)
+    MemberStore.forget_removal()
 
     case Application.fetch_env(:gateway, :membership) do
       :error ->
@@ -163,6 +164,13 @@ defmodule Intercord.Gateway.MemberGateway do
           # sees an ordinary refusal.
           {:error, :banned} ->
             conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
+          # As above. The bearer is one that this person got after a verified
+          # sign-in. Neither the moderator nor their reason is ever named.
+          {:error, 401} ->
+            body = %{error: "Unauthorized"}
+            why = MemberStore.removal()
+            conn |> put_status(401) |> json(if(why, do: Map.put(body, :code, why), else: body))
 
           {:error, code} ->
             code = normalize_error_code(code)
@@ -268,8 +276,9 @@ defmodule Intercord.Gateway.MemberGateway do
 
       unclear ->
         end_voice(config)
-        # A channel may be gone. Nobody learns of that from an ended session.
-        if effect == :channels, do: LiveFeed.publish_catalog(config.origin, config.community)
+        # Every live connection asks the worker for its rights before it passes
+        # the notice on. One that has lost them closes.
+        LiveFeed.publish_catalog(config.origin, config.community)
         unclear
     end
   end
@@ -313,8 +322,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp matches?(_, _), do: false
 
-  # The worker may have committed a change whose answer was lost, so nothing
-  # is published. Voice seats must still not outlive a kick or timeout.
+  # Also when the worker may have committed a change whose answer was lost.
+  # Voice seats must not outlive a kick or timeout.
   defp end_voice(config), do: VoiceLeases.revoke_scope({config.origin, config.community})
 
   # Seats end first, whatever happens to the notice. An error from that means

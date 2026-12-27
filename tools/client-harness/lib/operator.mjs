@@ -22,6 +22,41 @@ async function freePort() {
   return port;
 }
 
+// Every header line and trailer as it came. Node's own headers object drops some duplicates.
+export function headerPairs({rawHeaders, rawTrailers}) {
+  return [rawHeaders, rawTrailers].flatMap(list => list.flatMap((name, index) => index % 2 ? [] : [[name.toLowerCase(), list[index + 1]]]));
+}
+
+// The only way to the gateway on this port. It records what a client sent before passing it on. headers are the
+// ones the gateway gets, raw all that the client sent, for a client that connects by itself.
+export function openLine(port) {
+  const received = [], sockets = [], connections = [], events = [];
+  return {
+    received, sockets, connections, events,
+    async request(via, path, {method = "GET", headers = {}, raw = [], body} = {}) {
+      // Record before sending, including requests the gateway rejects.
+      const record = {at: Date.now(), via, method, path, headers, raw, body: body?.toString(), status: "no answer"};
+      received.push(record);
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
+      record.status = response.status;
+      return response;
+    },
+    // messages is what the client sent over it. front.mjs adds pings, pongs and close reasons, which stay there.
+    socket(path, {via = "desktop", raw = [], messages = []} = {}) {
+      connections.push({via, path, raw, messages});
+      const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+      sockets.push(socket);
+      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), ...JSON.parse(data)}));
+      const send = socket.send.bind(socket);
+      socket.send = data => {
+        messages.push(data);
+        send(data);
+      };
+      return socket;
+    }
+  };
+}
+
 export async function startOperator(host) {
   const directory = await mkdtemp(join(tmpdir(), "intercord-harness-"));
   const token = randomBytes(32).toString("hex");
@@ -88,30 +123,13 @@ export async function startOperator(host) {
     throw error;
   }
 
-  const received = [];
-  async function request(via, path, {method = "GET", headers = {}, body} = {}) {
-    // Record before sending, including requests the gateway rejects.
-    const record = {at: Date.now(), via, method, path, headers, body: body?.toString(), status: "no answer"};
-    received.push(record);
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, {method, headers, body, redirect: "error", signal: AbortSignal.timeout(15_000)});
-    record.status = response.status;
-    return response;
-  }
-
-  const sockets = [];
-  const events = [];
+  const {received, sockets, connections, events, request, socket} = openLine(port);
   const read = async path => (await request("check", path)).json();
   const community = async () => (await read("/.well-known/communities")).communities.retro;
   return {
-    host, token, received, sockets, events, stop, request, community, address: host + "/retro",
+    host, token, received, sockets, connections, events, stop, request, socket, community, address: host + "/retro",
     state: async () => ({log, text: running ? `its process runs and its port ${port} ${await probe()}` : "its process has stopped"}),
     guild: async () => read("/api/v10/guilds/" + (await read("/v1/communities/" + await community())).guildSnapshot.id),
-    socket(path) {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-      sockets.push(socket);
-      socket.addEventListener("message", ({data}) => events.push({at: Date.now(), ...JSON.parse(data)}));
-      return socket;
-    },
     // Newest first, with both the wire IDs and the operator's own.
     history: id => read(`/api/v10/channels/${id}/messages?limit=50`),
     // Operators load permissions at startup. The store, token and address stay the same.
@@ -141,7 +159,7 @@ export async function startOperator(host) {
           for await (const chunk of incoming) chunks.push(chunk);
           const {host: _host, connection: _connection, ...headers} = incoming.headers;
           const response = await request("browser", incoming.url, {
-            method: incoming.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined
+            method: incoming.method, headers, raw: headerPairs(incoming), body: chunks.length ? Buffer.concat(chunks) : undefined
           });
           const reply = Object.fromEntries(["content-type", "access-control-allow-origin"]
             .map(name => [name, response.headers.get(name)]).filter(([, value]) => value));

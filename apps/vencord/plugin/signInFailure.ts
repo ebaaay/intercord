@@ -1,6 +1,6 @@
 // Why a sign-in ended, as far as this client can tell, and what to do next.
 // Shared by the native process, which decides, and the renderer, which shows it.
-export type FailureReason = "cancelled" | "timeout" | "unreachable" | "browser" | "refused" | "unlisted" | "account" | "community" | "invite";
+export type FailureReason = "cancelled" | "timeout" | "unreachable" | "browser" | "refused" | "unlisted" | "account" | "community" | "invite" | "banned";
 
 export class SignInFailure extends Error {
     reason: FailureReason;
@@ -26,6 +26,8 @@ export const failureText: Record<FailureReason, [title: string, detail: string]>
         "you want to use, then choose Check again."],
     community: ["The community didn't accept the sign-in", "It may be offline or may have changed, or it may not let your account in right now. " +
         "It didn't give a clear reason. Choose Check again to retry, or ask its operator."],
+    // Without a reason or a name, as in Discord. Those stay with the moderators.
+    banned: ["You are banned from this server", "You can't read it or join it, not even with an invite, until someone lifts the ban."],
     // One answer for all of them, so that nobody can test codes.
     invite: ["This invite doesn't work", "It may have expired, been used up or been revoked. Ask for a new one. You have to sign in again to use it."]
 };

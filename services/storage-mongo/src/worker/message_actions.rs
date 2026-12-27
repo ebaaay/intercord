@@ -112,6 +112,7 @@ impl MemberCommand for ChannelRead {
     type Policy = TextChannel;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, String), Failure> {
         if !valid_id(&self.channel) {
@@ -135,6 +136,7 @@ impl MemberCommand for MessagePage {
     /// Like `history`: the page is shown once, and the next one asks again.
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
@@ -189,6 +191,8 @@ impl MemberCommand for MessageDelete {
     /// As for an edit.
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    /// Their own messages only, as in Discord. `manages` is false then.
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || !valid_id(&self.nonce) {

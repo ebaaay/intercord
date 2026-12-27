@@ -271,7 +271,7 @@ pub(super) fn channel_allows(
     channel: &str,
     rule: Rule,
 ) -> super::MongoResult<bool> {
-    let config = ctx.store.roles(ctx.session)?;
+    let config = ctx.roles()?;
     let owner = ctx.store.ownership_state(ctx.session)?.owner;
     if !config.channels.iter().any(|entry| entry.id == channel) {
         return Ok(false);

@@ -63,6 +63,7 @@ defmodule Intercord.Gateway.MemberStore do
   is a 429 whose wait is known.
   """
   def request(command) do
+    forget_removal()
     max_request = request_limit(command)
     max_reply = reply_limit(command)
 
@@ -77,6 +78,7 @@ defmodule Intercord.Gateway.MemberStore do
       case GenServer.call(pid, {deadline, bytes, max_reply}, @call_timeout) do
         %{"ok" => true} = reply -> {:ok, Map.delete(reply, "ok")}
         %{"ok" => false, "error" => "rate_limited"} = reply -> {:error, rate_limit(reply)}
+        %{"ok" => false, "error" => "unauthorized", "because" => why} -> removed(why)
         %{"ok" => false, "error" => error} -> {:error, Map.get(@errors, error, 503)}
         :not_sent -> {:error, :not_sent}
         _ -> {:error, 503}
@@ -88,6 +90,21 @@ defmodule Intercord.Gateway.MemberStore do
   catch
     :exit, {:noproc, _} -> {:error, :not_sent}
     :exit, _ -> {:error, 503}
+  end
+
+  @doc """
+  Why a moderator ended the membership of the sign-in that this process asked
+  about last: `"kicked"`, `"banned"` or nil. To everything else such an answer is
+  an ordinary 401.
+  """
+  def removal, do: Process.get(:member_removal)
+
+  @doc "A connection can carry the requests of several people, one after another."
+  def forget_removal, do: Process.delete(:member_removal)
+
+  defp removed(why) do
+    if why in ["kicked", "banned"], do: Process.put(:member_removal, why)
+    {:error, 401}
   end
 
   # A worker from before waits names only the error.
