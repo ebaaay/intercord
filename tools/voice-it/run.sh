@@ -54,7 +54,7 @@ VOICE_IT_STUB_SFU=${CARGO_TARGET_DIR:-$here/stub-sfu/target}/release/voice-it-st
 export VOICE_IT_DIR VOICE_IT_STUB_SFU
 
 setpriv --pdeathsig KILL unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc \
-    timeout --kill-after=5s "${VOICE_IT_TIMEOUT:-240}" bash "$here/lib/init.sh" "$here/lib/run.mjs" "$mode" </dev/null 4<&- &
+    timeout --kill-after=5s "${VOICE_IT_TIMEOUT:-480}" bash "$here/lib/init.sh" "$here/lib/run.mjs" "$mode" </dev/null 4<&- &
 child=$!
 status=0
 finish || status=$?
