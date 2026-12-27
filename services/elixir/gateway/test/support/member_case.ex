@@ -247,7 +247,8 @@ defmodule Intercord.Gateway.MemberCase do
       member: member,
       revision: 1,
       active: true,
-      expires: System.system_time(:millisecond) + 900_000
+      expires: System.system_time(:millisecond) + 900_000,
+      sign_in: sha(member)
     }
 
   def encode(bytes), do: Base.url_encode64(bytes, padding: false)

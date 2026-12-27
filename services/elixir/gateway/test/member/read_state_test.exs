@@ -36,6 +36,7 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
       %{"op" => "mark_read", "session" => sha(token), "revision" => 3, "marks" => marks},
       %{
         member: member,
+        sign_in: sha("sign-in"),
         changed: true,
         revision: 4,
         positions: [%{channel: "general", message: "msg-5"}]
@@ -102,10 +103,11 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
       assert Task.await(task).status == status
     end
 
-    good = %{member: "m_" <> random(), changed: false, revision: 1, positions: []}
+    good = %{member: "m_" <> random(), sign_in: sha("sign-in"), changed: false, revision: 1, positions: []}
 
     for bad <- [
           Map.delete(good, :member),
+          Map.delete(good, :sign_in),
           %{good | member: "someone"},
           %{good | changed: nil},
           %{good | revision: -1},
@@ -132,22 +134,16 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     end
   end
 
-  # A socket process as the web server runs it. It asks for read notices.
-  defp device(member, session, scope \\ {@origin, id()}) do
+  # A socket process as the web server runs it. It asks for read notices. The
+  # worker knows the device by `sign_in` for as long as it stays signed in.
+  defp device(member, session, sign_in, scope \\ {@origin, id()}) do
     parent = self()
     {origin, community} = scope
 
-    state = %{
-      origin: origin,
-      community: community,
-      session: session,
-      epoch: "e",
-      seq: 0,
-      monitor: make_ref()
-    }
-
     pid =
       spawn_link(fn ->
+        {:push, _, state} = ChannelLiveSocket.init({origin, community, session, nil})
+
         {:push, [{:text, first}], state} =
           ChannelLiveSocket.handle_in({~s({"op":"reads"}), opcode: :text}, state)
 
@@ -172,7 +168,10 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
         end)
       end)
 
-    answer(%{"op" => "auth", "session" => session}, active(member))
+    # Only the first check may use the bearer. It can be replaced after that.
+    for known <- [session, sign_in, sign_in],
+        do: answer(%{"op" => "auth", "session" => known}, %{active(member) | sign_in: sign_in})
+
     assert_receive {:pushed, ^pid, %{"op" => "reads"} = frame}
     assert map_size(frame) == 1
     pid
@@ -180,22 +179,23 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
 
   test "only the member's other devices hear of a change, without its content" do
     {me, token} = {"m_" <> random(), random()}
-    mine = device(me, sha(token))
-    other = device(me, sha(random()))
-    stranger = device("m_" <> random(), sha(random()))
-    elsewhere = device(me, sha(random()), {@origin, "another-community"})
+    # This device has renewed its session since its socket opened, so the mark
+    # comes with another bearer than the socket did.
+    mine = device(me, sha("old bearer"), sha("mine"))
+    other = device(me, sha(random()), sha("other"))
+    stranger = device("m_" <> random(), sha(random()), sha("stranger"))
+    elsewhere = device(me, sha(random()), sha("elsewhere"), {@origin, "another-community"})
 
     marking = fn changed ->
       task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
       {from, %{"op" => "mark_read"}} = command()
-      respond(from, %{member: me, changed: changed, revision: 1, positions: []})
+      respond(from, %{member: me, sign_in: sha("mine"), changed: changed, revision: 1, positions: []})
       assert Task.await(task).status == 200
     end
 
     marking.(true)
     # The other device's session is checked again before anything is sent.
-    {from, %{"op" => "auth"}} = command()
-    respond(from, active(me))
+    answer(%{"op" => "auth", "session" => sha("other")}, active(me))
     assert_receive {:pushed, ^other, frame}
     assert frame == %{"op" => "reads"}
 
@@ -231,7 +231,7 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     state = %{
       origin: @origin,
       community: id(),
-      session: session,
+      sign_in: session,
       epoch: "e",
       seq: 0,
       monitor: make_ref()
@@ -270,7 +270,7 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
       end
     end)
 
-    for _ <- 1..2, do: answer(%{"op" => "auth", "session" => session}, active(me))
+    for known <- [session, sha(me)], do: answer(%{"op" => "auth", "session" => known}, active(me))
     assert_receive :connected
     ReadFeed.publish({@origin, id()}, me, "another")
     assert_receive :silence, 1_000
@@ -282,7 +282,7 @@ defmodule Intercord.Gateway.Member.ReadStateTest do
     token = random()
     task = Task.async(fn -> send_marks(token, %{revision: 0, marks: [mark()]}) end)
     {from, _} = command()
-    respond(from, %{member: "m_" <> random(), changed: true, revision: 1, positions: []})
+    respond(from, %{member: "m_" <> random(), sign_in: "s", changed: true, revision: 1, positions: []})
     assert Task.await(task).status == 200
     :sys.get_state(LiveFeed)
     refute_received {:live, _}

@@ -14,15 +14,17 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   @impl true
   def init({origin, community, session, cursor}) do
-    with :ok <- authorize(session),
+    # Keep the sign-in's ID instead of the bearer's digest. The bearer is
+    # replaced during the socket's life, and using an old one ends the sign-in.
+    with {:ok, sign_in} <- authorize(session),
          {:ok, frames, feed} <- LiveFeed.subscribe_catalog(origin, community, cursor),
-         :ok <- authorize(session) do
+         {:ok, _} <- authorize(sign_in) do
       ready = List.last(frames)
 
       state = %{
         origin: origin,
         community: community,
-        session: session,
+        sign_in: sign_in,
         epoch: ready.epoch,
         seq: ready.seq,
         monitor: Process.monitor(feed)
@@ -60,7 +62,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   # The first frame says that later changes will be announced, so a client that
   # reads its state now misses none.
   def handle_info(:follow_reads, state) do
-    case ReadFeed.subscribe({state.origin, state.community}, state.session) do
+    case ReadFeed.subscribe({state.origin, state.community}, state.sign_in) do
       :ok ->
         {:push, [encode(%{op: "reads"})], state}
 
@@ -73,7 +75,7 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
     end
   end
 
-  def handle_info({:reads, session}, %{session: session} = state), do: {:ok, state}
+  def handle_info({:reads, sign_in}, %{sign_in: sign_in} = state), do: {:ok, state}
   def handle_info({:reads, _}, state), do: deliver(%{op: "reads"}, state)
 
   def handle_info({:reauthorize, attempt}, %{pending: frames} = state),
@@ -86,7 +88,10 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
 
   defp authorize(session) do
     case MemberStore.request(%{op: "auth", session: session}) do
-      {:ok, %{"active" => true, "member" => member}} when is_binary(member) -> :ok
+      {:ok, %{"active" => true, "member" => member, "sign_in" => sign_in}}
+      when is_binary(member) and is_binary(sign_in) ->
+        {:ok, sign_in}
+
       {:error, code} when code in [401, 403] -> {:error, :revoked}
       _ -> {:error, :temporary}
     end
@@ -103,8 +108,8 @@ defmodule Intercord.Gateway.ChannelLiveSocket do
   # One event makes every socket ask the store at once, which can fill its
   # queue. A random wait spreads them out. Nothing is sent before the check.
   defp flush(frames, attempt, state) do
-    case authorize(state.session) do
-      :ok ->
+    case authorize(state.sign_in) do
+      {:ok, _} ->
         {:push, Enum.map(frames, &encode/1), state}
 
       {:error, :revoked} ->

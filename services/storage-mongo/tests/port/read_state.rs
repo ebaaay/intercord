@@ -23,6 +23,10 @@ fn marks(seed: &str, revision: i64, marks: &[Value]) -> Value {
     json!({"op":"mark_read","session":hash(seed),"revision":revision,"marks":marks})
 }
 
+fn auth(seed: &str) -> Value {
+    json!({"op":"auth","session":hash(seed)})
+}
+
 fn state(port: &mut Port, seed: &str) -> Value {
     port.send(json!({"op":"read_state","session":hash(seed)}))
 }
@@ -94,6 +98,7 @@ fn a_second_device_and_a_restart_show_the_same() {
         json!({"ok":true,"revision":0,"positions":[]})
     );
 
+    let phone = left.send(auth("phone"))["sign_in"].clone();
     let reply = left.send(marks(
         "phone",
         0,
@@ -101,7 +106,7 @@ fn a_second_device_and_a_restart_show_the_same() {
     ));
     assert_eq!(
         reply,
-        json!({"ok":true,"member":READER,"changed":true,"revision":1,"positions":[
+        json!({"ok":true,"member":READER,"sign_in":phone,"changed":true,"revision":1,"positions":[
             {"channel":"general","message":"msg-4"},{"channel":"news","message":"msg-3"}]})
     );
     let both = json!({"general":"msg-4","news":"msg-3"});
@@ -245,6 +250,7 @@ fn marks_name_only_stored_messages_in_visible_channels() {
     // A hidden, a deleted and an unknown channel look the same, and so do a
     // forum and a message that does not exist.
     let general = json!({"general":"msg-1"});
+    let phone = port.send(auth("phone"))["sign_in"].clone();
     assert_eq!(positions(&state(&mut port, "phone")), general);
     for request in [
         mark("secret", "msg-2"),
@@ -257,7 +263,7 @@ fn marks_name_only_stored_messages_in_visible_channels() {
     ] {
         assert_eq!(
             port.send(marks("phone", 1, &[request])),
-            json!({"ok":true,"member":READER,"changed":false,"revision":1,
+            json!({"ok":true,"member":READER,"sign_in":phone,"changed":false,"revision":1,
                 "positions":[{"channel":"general","message":"msg-1"}]})
         );
     }

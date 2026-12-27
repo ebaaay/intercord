@@ -434,7 +434,10 @@ impl MemberCommand for MarkRead {
             reads.count_write(now);
             store.write_reads(ctx.session, member, generation, &reads)?;
         }
-        Ok(Ok(json!({"ok":true, "member":member.id, "changed":changed,
+        // The gateway tells the member's other devices, and needs to know which
+        // one this was. It keeps both names to itself.
+        Ok(Ok(json!({"ok":true, "member":member.id,
+            "sign_in":hex::encode(ctx.actor.id), "changed":changed,
             "revision":reads.revision, "positions":positions(&reads, &readable)})))
     }
 }
