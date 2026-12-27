@@ -1,5 +1,5 @@
-// From the repository root on Linux, run MIX_ENV=prod mix compile, then
-// node tools/check-actions.mjs. The check owns its gateway and temporary store.
+// From the repository root on Linux: node tools/check-actions.mjs. The check
+// compiles the gateway and owns its gateway and temporary store.
 import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {on, once} from "node:events";
@@ -7,8 +7,9 @@ import {mkdtemp, rm, writeFile} from "node:fs/promises";
 import {registerHooks} from "node:module";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {freePort, withGateway} from "./lab-gateway.mjs";
+import {compileGateway, freePort, withGateway} from "./lab-gateway.mjs";
 
+compileGateway();
 const port = await freePort();
 
 const dir = await mkdtemp(join(tmpdir(), "intercord-actions-"));

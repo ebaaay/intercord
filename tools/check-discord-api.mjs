@@ -1,5 +1,5 @@
 // Compares the lab gateway's Discord-shaped API with its v1 API on the same data.
-// From the repository root on Linux, run MIX_ENV=prod mix compile, then
+// From the repository root on Linux:
 // node tools/check-discord-api.mjs <clean Serein checkout> [--fetch]
 // Serein decodes every page and both guild snapshots. --without-serein, in place
 // of the checkout, leaves that out. Such a run does not prove the whole check.
@@ -7,16 +7,19 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {randomBytes} from "node:crypto";
 import {mkdir, mkdtemp, rm, writeFile} from "node:fs/promises";
+import {STATUS_CODES} from "node:http";
+import {registerHooks} from "node:module";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {fileURLToPath} from "node:url";
-import {freePort, withGateway} from "./lab-gateway.mjs";
+import {compileGateway, freePort, withGateway} from "./lab-gateway.mjs";
 
 const [checkout, ...options] = process.argv.slice(2);
 if (!checkout || checkout.startsWith("--") && checkout !== "--without-serein" || options.some(option => option !== "--fetch")) {
   throw new Error("Usage: node tools/check-discord-api.mjs <Serein checkout> [--fetch], or --without-serein");
 }
 const token = randomBytes(32).toString("hex");
+compileGateway();
 const dir = await mkdtemp(join(tmpdir(), "intercord-discord-api-"));
 const saved = [];
 const v1 = id => `/v1/channels/${id}/messages`;
@@ -24,7 +27,8 @@ const v10 = id => `/api/v10/channels/${id}/messages`;
 
 // What the operator configures for the second start. #sega stays visible in
 // Discord's sense but without its history, the whole Workshop category is hidden
-// and "Night shift" has neither a color nor a heading of its own.
+// and "Night shift" has neither a color nor a heading of its own. Two channels are
+// read-only for everyone except one role: Ren's in one, the guest's in the other.
 const operator = {
   roles: [
     {id: "archivist", name: "Archivist", position: 9, color: "#E91E63", hoist: true, permissions: "0"},
@@ -35,6 +39,12 @@ const operator = {
     sega: [{type: "role", id: "everyone", allow: "0", deny: "65536"}],
     hardware: [{type: "role", id: "everyone", allow: "0", deny: "1024"}],
     collections: [{type: "role", id: "everyone", allow: "0", deny: "1024"}],
+    introductions: [
+      {type: "role", id: "everyone", allow: "0", deny: "2048"}, {type: "role", id: "archivist", allow: "2048", deny: "0"}
+    ],
+    "high-scores": [
+      {type: "role", id: "everyone", allow: "0", deny: "2048"}, {type: "role", id: "guest", allow: "2048", deny: "0"}
+    ],
     arcade: [
       {type: "role", id: "member", allow: "0", deny: "2048"},
       {type: "member", id: "guest", allow: "0", deny: "2048"}
@@ -42,17 +52,29 @@ const operator = {
   }
 };
 const hidden = ["sega", "hardware", "collections"];
-// The sample's channels and messages. A loss in both APIs would otherwise look like agreement.
+// Both APIs read the same data, so an error in that would look like agreement. These
+// values are written down here instead: every channel with its number of messages,
 const sample = {
   announcements: 3, introductions: 5, general: 15, "game-of-the-month": 4, "high-scores": 3, nintendo: 3,
   sega: 3, playstation: 3, arcade: 3, "retro-pc": 3, hardware: 3, collections: 3
+};
+// the roles from highest to lowest, and who has which.
+const sampleRoles = [
+  ["owner", 4, "#F6B15E", true, "8"], ["moderator", 3, "#47C9A2", true, "10240"], ["member", 2, "#9DA9FF", true, "2048"],
+  ["guest", 1, "#C0C5CE", true, "2048"], ["everyone", 0, null, false, "66560"]
+];
+const sampleMembers = {
+  mina: ["owner", "member"], sol: ["moderator", "member"], nico: ["moderator", "member"], kit: ["member"], ren: ["member"],
+  jules: ["member"], pax: ["member"], leo: ["member"], guest: ["guest"]
 };
 
 try {
   const one = await host("one");
   const two = await host("two");
   const before = await withGateway(one.env, () => withGateway(two.env, async () => {
-    const lost = await populate(one, await compare(one, {expected: sample}));
+    const start = await compare(one, {expected: sample});
+    checkSample(start);
+    const lost = await populate(one, start);
     const changed = await compare(one, {expected: {...sample, general: 19}, lost, save: "before"});
     await checkRefusals(one, changed);
     await checkIsolation(changed, two);
@@ -61,11 +83,16 @@ try {
 
   one.env.INTERCORD_RETRO_ROLES_PATH = join(one.dir, "roles.json");
   await writeFile(one.env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify(operator));
-  await withGateway(one.env, async () => {
+  // The same Discord IDs as host one, because they are made from the address.
+  const twin = await host("twin");
+  twin.env.INTERCORD_ORIGIN = one.env.INTERCORD_ORIGIN;
+  await withGateway(one.env, () => withGateway(twin.env, async () => {
     const left = Object.entries({...sample, general: 19}).filter(([name]) => !hidden.includes(name));
     const lost = before.history.general[0].message_reference.message_id;
-    await checkOperator(one, before, await compare(one, {expected: Object.fromEntries(left), lost, save: "after"}));
-  });
+    const after = await compare(one, {expected: Object.fromEntries(left), lost, save: "after"});
+    await checkOperator(one, before, after);
+    await checkTwins(one, after, twin, await compare(twin, {expected: sample}));
+  }));
 
   if (checkout === "--without-serein") {
     console.log("NOT COMPLETE: Serein was left out.");
@@ -98,7 +125,11 @@ async function request({url}, path, status = 200, method = "GET", body) {
     method, headers, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(5000)
   });
   assert.equal(response.status, status, `${method} ${path} returned ${response.status}, expected ${status}`);
-  return status === 204 ? undefined : response.json();
+  if (status === 204) return undefined;
+  const answer = await response.json();
+  // A refusal says nothing else, such as the name of what it hides.
+  if (status >= 400) assert.deepEqual(answer, {error: STATUS_CODES[status]});
+  return answer;
 }
 
 // Reads everything both ways and returns it, once both agree.
@@ -135,6 +166,7 @@ async function compare(target, {expected, lost, save}) {
     const walked = [];
     for (let step = 0, last = ""; step < 60; step++) {
       const part = await request(target, `${v10(channel.discordId)}?limit=4${last && "&before=" + last}`);
+      assert.ok(Array.isArray(part));
       if (!part.length) break;
       walked.push(...part);
       last = part.at(-1).id;
@@ -143,7 +175,19 @@ async function compare(target, {expected, lost, save}) {
     if (save) await keep(`${save}-${channel.id}`, page);
     history[channel.id] = page;
   }
+  // One meaning for each ID, also across channels. Only @everyone shares the community's.
+  const all = [
+    ...guild.roles.map(row => row.id), ...guild.channels.map(row => row.id), ...guild.members.map(row => row.user.id),
+    ...Object.values(history).flat().map(row => row.id)
+  ];
+  assert.equal(new Set(all).size, all.length, "Two things have the same ID");
   return {directory, guild, history};
+}
+
+function checkSample({directory}) {
+  assert.equal(directory.ownerId, "mina");
+  assert.deepEqual(directory.roles.map(role => [role.id, role.position, role.color, role.hoist, role.permissions]), sampleRoles);
+  assert.deepEqual(Object.fromEntries(directory.members.map(member => [member.id, member.roleIds])), sampleMembers);
 }
 
 // Proves that the comparison leaves nothing out: it must fail when any single
@@ -258,7 +302,9 @@ async function populate(target, {directory, history}) {
   });
   const parent = await post("parent");
   await post("reply", parent);
+  const started = Date.now();
   await request(target, `${general}/${parent.id}`, 200, "PATCH", {content: "parent, edited 🎮"});
+  const finished = Date.now();
   await post("reply-to-an-older-message", history.general.at(-1));
   const lost = await request(target, v1("general"), 200, "POST", {content: "lost", nonce: "lost"});
   const orphan = await request(target, v1("general"), 200, "POST", {content: "orphan", nonce: "orphan", replyTo: lost.id});
@@ -273,6 +319,8 @@ async function populate(target, {directory, history}) {
     ["reply", 19, false, false],
     ["parent, edited 🎮", 0, true, false]
   ]);
+  const edited = Date.parse(rows[3].edited_timestamp);
+  assert.ok(edited >= started && edited <= finished && edited > Date.parse(rows[3].timestamp), "The time of the edit is wrong");
   return id;
 }
 
@@ -326,9 +374,78 @@ async function checkOperator(target, before, after) {
   assert.deepEqual(seen.leo, ["Members", "#C0C5CE"]);
   assert.deepEqual(seen.mina, ["Owner", "#F6B15E"]);
 
+  // Discord's own order: everyone's rights, then all roles together, then the member.
+  const role = Object.fromEntries(guild.roles.map(row => [row.intercord_id, row]));
+  const rights = (username, name) => {
+    const member = guild.members.find(row => row.user.username === username);
+    const {permission_overwrites: entries} = guild.channels.find(row => row.intercord_id === name);
+    let bits = [role.everyone, ...guild.roles.filter(row => member?.roles.includes(row.id))].reduce((sum, row) => sum | BigInt(row.permissions), 0n);
+    for (const tier of [
+      entries.filter(entry => entry.id === guild.id), entries.filter(entry => entry.type === 0 && member?.roles.includes(entry.id)),
+      entries.filter(entry => entry.type === 1 && entry.id === member?.user.id)
+    ]) {
+      const all = key => tier.reduce((sum, entry) => sum | BigInt(entry[key]), 0n);
+      bits = bits & ~all("deny") | all("allow");
+    }
+    return bits;
+  };
+  for (const channel of guild.channels.filter(row => row.type !== 4)) {
+    assert.equal(channel.intercord_guest_permissions, String(rights("guest", channel.intercord_id)), "#" + channel.name);
+    assert.equal(channel.intercord_public_permissions, String(rights(undefined, channel.intercord_id)), "#" + channel.name);
+  }
+  const writes = (username, name) => (rights(username, name) & 2048n) !== 0n;
+  assert.deepEqual([writes("ren", "introductions"), writes("kit", "introductions"), writes("guest", "introductions")], [true, false, false]);
+  assert.deepEqual([writes("guest", "high-scores"), writes("kit", "high-scores"), writes("ren", "high-scores")], [true, false, false]);
+  // The gateway acts on the same rights. The guest has them only through a role.
+  const room = name => v10(guild.channels.find(row => row.intercord_id === name).id);
+  await request(target, room("introductions"), 403, "POST", {content: "no", nonce: "no", enforce_nonce: true});
+  const posted = await request(target, room("high-scores"), 200, "POST", {content: "allowed", nonce: "allowed", enforce_nonce: true});
+  await request(target, `${room("high-scores")}/${posted.id}`, 204, "DELETE");
+
   const arcade = guild.channels.find(row => row.intercord_id === "arcade");
   await request(target, v10(arcade.id), 403, "POST", {content: "no", nonce: "no", enforce_nonce: true});
   // The same IDs and messages survive the restart.
   assert.deepEqual(history.general, before.history.general);
   console.log("The operator's roles, colors, headings and hidden channels are the same in both APIs.");
+}
+
+// Two hosts whose Discord IDs are all the same, as an operator can arrange. The
+// plugin's own client reads both by turns and must keep their members, colors and
+// channels apart. The second one's address is changed on the way.
+async function checkTwins(one, first, two, second) {
+  const ids = ({guild}) => Object.fromEntries([...guild.roles.map(row => [row.intercord_id, row.id]), ...guild.members.map(row => [row.user.username, row.user.id])]);
+  const shared = Object.keys(ids(second));
+  assert.deepEqual(shared.map(name => ids(first)[name]), shared.map(name => ids(second)[name]));
+  assert.equal(first.guild.id, second.guild.id);
+
+  const hooks = registerHooks({resolve: (specifier, context, next) => next(/^\.\/\w+$/.test(specifier) ? specifier + ".ts" : specifier, context)});
+  const {createChat, ForbiddenResponse} = await import("../apps/vencord/plugin/chat.ts");
+  hooks.deregister();
+  const hosts = {[new URL(one.env.INTERCORD_ORIGIN).hostname]: one, "twin.test": two};
+  const chat = createChat(() => ({
+    canSend: false,
+    async request(hostname, path) {
+      const response = await fetch(hosts[hostname].url + path, {redirect: "error", signal: AbortSignal.timeout(5000)});
+      if (response.status === 403) throw new ForbiddenResponse("403");
+      assert.equal(response.status, 200);
+      const answer = await response.json();
+      return path === "/.well-known/communities" ? {...answer, origin: "https://" + hostname} : answer;
+    }
+  }));
+  const names = Object.keys(hosts);
+  const servers = [await chat.community(names[0]), await chat.community(names[1])];
+  const looks = members => Object.fromEntries(members.map(member => [member.id, [member.role, member.color]]));
+  for (const [index, {directory}] of [first, second].entries()) {
+    assert.deepEqual(looks(servers[index].members), looks(directory.members));
+    assert.deepEqual(servers[index].channels.map(row => row.id), directory.channels.map(row => row.id));
+  }
+  assert.deepEqual([looks(servers[0].members).ren, looks(servers[1].members).ren], [["Archivist", "#E91E63"], ["Member", "#9DA9FF"]]);
+  const read = (index, name) => chat.history(names[index], servers[index].origin, servers[index].id, name);
+  for (let turn = 0; turn < 2; turn++) {
+    await assert.rejects(read(0, "sega"));
+    assert.equal((await read(1, "sega")).length, sample.sega);
+    assert.equal((await read(0, "general")).length, 19);
+    assert.equal((await read(1, "general")).length, sample.general);
+  }
+  console.log("The plugin's client keeps two hosts with identical Discord IDs apart: members, colors, channels and messages.");
 }

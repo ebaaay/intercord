@@ -12,6 +12,8 @@ on:
       - services/elixir/gateway/mix.exs
       - mix.exs
       - mix.lock
+      # The check reads both hosts through the plugin's client.
+      - apps/vencord/plugin/*.ts
       - tools/check-discord-api.mjs
       - tools/check-serein.mjs
       - tools/check-serein.rs
