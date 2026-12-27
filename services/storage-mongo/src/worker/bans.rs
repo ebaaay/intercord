@@ -227,6 +227,9 @@ impl Store<'_> {
                     self.depart(session, member, generation, "banned")?,
                 ),
                 Membership::Inactive { generation, .. } => {
+                    // They ended with the membership, unless an older worker
+                    // handled that.
+                    self.end_invites_of(session, request.target)?;
                     self.departure_fence(session)?;
                     (generation, generation)
                 }
@@ -398,6 +401,9 @@ fn answer(target: &str, outcome: ActionOutcome) -> Reply {
 impl MemberCommand for Ban {
     type Input = Self;
     type Policy = ActOnMember;
+    /// Nothing outlives the check here. It writes the counter that role changes,
+    /// kicks and timeouts write too, so it cannot pass an open commit.
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target) || !valid_id(&self.request_id) {
@@ -439,6 +445,9 @@ impl MemberCommand for Ban {
 impl MemberCommand for Unban {
     type Input = Self;
     type Policy = ManageBans;
+    /// Nothing outlives the check here. It writes the counter that role changes,
+    /// kicks and timeouts write too, so it cannot pass an open commit.
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target) || !valid_id(&self.request_id) {

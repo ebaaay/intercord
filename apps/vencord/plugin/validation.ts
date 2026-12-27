@@ -24,3 +24,9 @@ export function color(value: unknown) {
     if (typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)) throw new Error("Invalid color");
     return value;
 }
+
+// The color of a name: that of the highest role with one. Black is Discord's
+// value for "no color".
+export function nameColor(roles: { color: string | null; }[]) {
+    return roles.find(role => role.color && role.color !== "#000000")?.color ?? undefined;
+}

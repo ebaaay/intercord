@@ -604,3 +604,51 @@ fn check_reports_bans_that_were_lost() {
         .checked();
     check(&fixture, false);
 }
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_ban_ends_the_invites_that_the_person_made() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "admin", "helper"]);
+    let db = fixture.database();
+    assign(&mut port, &[("admin", "admin"), ("helper", "admin")]);
+    let make = |port: &mut Port, seed: &str| {
+        let reply = port.send(json!({"op":"invite_create","session":hash(seed),
+            "digest":hash(&format!("{seed}-code")),"max_age":3600,"max_uses":5,
+            "request_id":seed}));
+        assert_eq!(reply["ok"], true, "{reply}");
+    };
+    for seed in ["owner", "admin", "helper"] {
+        make(&mut port, seed);
+    }
+    db.collection::<Document>("policies")
+        .update_one(doc! {"_id": key()}, doc! {"$set": {"direct": false}})
+        .run()
+        .checked();
+    let invites = db.collection::<Document>("invites");
+    let left_over = invites
+        .find_one(doc! {"inviter": member("helper")})
+        .run()
+        .checked()
+        .unwrap();
+
+    let admin = member("admin");
+    assert_eq!(port.send(ban("owner", &admin, "1")), done(&admin, false));
+    // An older worker does not end the invites of someone who leaves.
+    let helper = member("helper");
+    let leave = json!({"op":"leave","session":hash("helper")});
+    assert_eq!(port.send(leave)["ok"], true);
+    invites.insert_one(left_over).run().checked();
+    assert_eq!(port.send(ban("owner", &helper, "2")), done(&helper, false));
+
+    for (inviter, joins) in [("admin", false), ("helper", false), ("owner", true)] {
+        let mut request = proof(&member("friend"), &test_nonce(), Some(0));
+        request["invite"] = json!(hash(&format!("{inviter}-code")));
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], joins, "{inviter}: {reply}");
+    }
+    // Nor does somebody else's invite let a banned person in.
+    let mut request = proof(&admin, "back", Some(2));
+    request["invite"] = json!(hash("owner-code"));
+    port.reject(request, "banned");
+}

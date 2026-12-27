@@ -104,7 +104,7 @@ const REFUSALS: &[(&str, &str)] = &[
          [--description <text>]\n       intercord-mongo --owner-invite\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
-         --join invite  nobody else can join until a later version can create invites",
+         --join invite  people need an invite, which the owner can create through the host",
     ),
     (
         "",
@@ -345,7 +345,7 @@ fn creates_what_the_worker_needs() {
     assert!(output.status.success());
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(
-        shown.contains("nobody else can join after the owner"),
+        shown.contains("people need an invite to join after the owner"),
         "{shown}"
     );
     let mut port = Port::start(&fixture);

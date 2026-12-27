@@ -36,7 +36,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
-  --join invite  nobody else can join until a later version can create invites";
+  --join invite  people need an invite, which the owner can create through the host";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -552,8 +552,9 @@ pub fn run_init(
             // The invite is out, so a failure here is no reason for a new one.
             let _ = writeln!(
                 output,
-                "\nWith --join invite, nobody else can join after the owner until a later \
-                 version can create invites."
+                "\nWith --join invite, people need an invite to join after the owner. The owner \
+                 can create invites through the host. The desktop client has no screen for it \
+                 yet."
             );
         }
         Ok(())
