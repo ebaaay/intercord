@@ -23,7 +23,7 @@ const page = (...numbers) => ({
 const detail = (number, changes, ...replies) => ({ thread: thread(number, changes), messages: [message(number * 10), ...replies] });
 const event = { preventDefault() {} };
 
-function setup() {
+function setup(globals) {
     const ended = [];
     const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
         disconnect: () => ended.push("disconnected"), check() {} };
@@ -34,11 +34,11 @@ function setup() {
     const refresh = { current() {} };
     const room = channel => ({ ids: {}, address: "host.test", server: directory(channel), channel, session,
         revoked: session.disconnect, refreshDirectory: { current() {} }, forumRefresh: refresh });
-    return { ended, session, directory, room, refresh, ui: createRuntime() };
+    return { ended, session, directory, room, refresh, ui: createRuntime({ globals }) };
 }
 
-async function openForum(forum) {
-    const view = setup();
+async function openForum(forum, globals) {
+    const view = setup(globals);
     const { ui, room } = view;
     const { ForumConversation } = ui.load("ForumConversation.tsx", "ForumConversation", { forum });
     const show = channel => ui.render(ForumConversation, { room: room(channel), expanded: false, toggle() {} });
@@ -101,7 +101,7 @@ test("an unauthorized forum write still ends the session", async () => {
     assert.deepEqual(forum.ended, ["disconnected"]);
 });
 
-test("an idle notice reads nothing and a background refresh keeps the thread list", async () => {
+test("an open forum looks for new threads when nothing else happens, and a refresh keeps the list", async () => {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     let lists = 0, directories = 0, result = async () => ({ ...page(1), nextCursor: "vfc1.aa" });
@@ -117,7 +117,8 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     const before = [lists, directories];
     notices.shift()("idle");
     await ui.settle();
-    assert.deepEqual([lists, directories], before);
+    assert.deepEqual([lists, directories], [before[0] + 1, before[1]], "only the forum is read");
+    before[0]++;
 
     const pending = Promise.withResolvers();
     result = () => pending.promise;
@@ -141,26 +142,61 @@ test("an idle notice reads nothing and a background refresh keeps the thread lis
     assert.doesNotMatch(ui.text(), /Can’t refresh forum threads/);
 });
 
-test("an idle notice rereads the open thread only after a failure", async () => {
-    let reads = 0, offline = false;
+test("a quiet check never drops loaded threads or runs in a hidden window", async () => {
+    let lists = 0, more = async () => page(2);
+    const document = { hidden: false };
     const forum = await openForum({
-        forumList: async () => page(1),
+        forumList: (...args) => { lists++; return args[5].cursor ? more() : Promise.resolve({ ...page(1), nextCursor: "vfc1.aa" }); }
+    }, { document });
+    const { ui, refresh } = forum;
+    const quiet = async () => { refresh.current(true); await ui.settle(); return lists; };
+    assert.equal(await quiet(), 2);
+    document.hidden = true;
+    assert.equal(await quiet(), 2);
+    document.hidden = false;
+
+    const pending = Promise.withResolvers();
+    more = () => pending.promise;
+    ui.button("Load more threads").props.onClick();
+    await ui.settle();
+    assert.equal(await quiet(), 3, "a check would cancel the page that is loading");
+    pending.resolve(page(2));
+    await ui.settle();
+    assert.equal(forum.threads().length, 2);
+    assert.equal(await quiet(), 3);
+    assert.equal(forum.threads().length, 2);
+
+    // A notice still starts at the first page, and checks go on after it.
+    refresh.current(false);
+    await ui.settle();
+    assert.equal(forum.threads().length, 1);
+    assert.equal(await quiet(), 5);
+});
+
+test("an open thread is read again when nothing else happens, and after a failure", async () => {
+    let reads = 0, lists = 0, offline = false;
+    const document = { hidden: false };
+    const forum = await openForum({
+        forumList: async () => { lists++; return page(1); },
         forumThread: async () => {
             reads++;
             if (offline) throw new Error("offline");
             return detail(1);
         }
-    });
+    }, { document });
     const { ui, refresh } = forum;
     await forum.press(forum.threads()[0]);
-    const settle = async failedOnly => { refresh.current(failedOnly); await ui.settle(); return reads; };
-    const before = reads;
-    assert.equal(await settle(true), before);
+    const settle = async idle => { refresh.current(idle); await ui.settle(); return reads; };
+    const before = reads, listed = lists;
+    assert.equal(await settle(true), before + 1);
+    assert.equal(lists, listed, "the list behind the thread waits");
+    document.hidden = true;
+    assert.equal(await settle(true), before + 1);
     offline = true;
-    assert.equal(await settle(false), before + 1);
+    assert.equal(await settle(false), before + 2);
     assert.match(ui.text(), /Can’t refresh this thread/);
     offline = false;
-    assert.equal(await settle(true), before + 2);
+    assert.equal(await settle(true), before + 3);
     assert.doesNotMatch(ui.text(), /Can’t refresh this thread/);
 });
 

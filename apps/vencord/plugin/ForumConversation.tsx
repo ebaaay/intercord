@@ -45,7 +45,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     // Kept here, so that going back to the thread list loses no reply.
     const [replies, setReplies] = useState<Record<string, ReplyDraft>>({});
     const postAttempt = useRef<{ key: string; nonce: string } | undefined>(undefined);
-    const threadReload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const threadReload = useRef<(idle?: boolean) => void>(() => {});
     const config = channel.forum;
     const available = !!session && !!ForumApi;
     const canPost = available && server.canSend === true && channel.canPost === true;
@@ -80,12 +80,13 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     }, [config, canModerate]);
     useEffect(() => {
         if (!room.forumRefresh) return;
-        room.forumRefresh.current = failedOnly => {
-            reloadRef.current.current(failedOnly);
-            threadReload.current(failedOnly);
+        room.forumRefresh.current = idle => {
+            // Going back from a thread reads the list anyway.
+            if (!idle || !openThread) reloadRef.current.current(idle);
+            threadReload.current(idle);
         };
         return () => { if (room.forumRefresh) room.forumRefresh.current = () => {}; };
-    }, [room.forumRefresh]);
+    }, [room.forumRefresh, !openThread]);
     const required = config?.tags.filter(item => item.required).map(item => item.id) ?? [];
     const missingRequired = required.filter(id => !tags.includes(id));
     function toggleTag(id: string) {

@@ -41,7 +41,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     limited: ActiveLimit | undefined; waitSeconds: number; setLimited: (limit: ActiveLimit | undefined) => void;
     draft: ReplyDraft; update: (change: (draft: ReplyDraft) => ReplyDraft) => void;
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
-    threadReload: React.MutableRefObject<(failedOnly?: boolean) => void>;
+    threadReload: React.MutableRefObject<(idle?: boolean) => void>;
 }) {
     const { address, server: { origin, id, members, canSend }, channel, session, revoked } = room;
     const [loaded, setLoaded] = useState<{ threadId: string; detail: LoadedThread; }>();
@@ -54,7 +54,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const firstReply = useRef<HTMLLIElement>(null);
     const anchor = useRef<{ row: HTMLElement; top: number; first?: string; } | undefined>(undefined);
     const view = useRef<{ open: boolean; }>({ open: true });
-    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const reload = useRef<(idle?: boolean) => void>(() => {});
     // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
     const [paged, setPaged] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
@@ -101,13 +101,13 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 setOfflineThreadId(thread.id);
             }
         }
-        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
+        reload.current = idle => { if (!idle || failed || !document.hidden) void load(); };
         restart.current = () => load(true);
         void load();
         return () => { stopped = true; reload.current = () => {}; restart.current = async () => {}; };
     }, [address, origin, id, channel.id, thread.id, session, revoked]);
     useEffect(() => {
-        threadReload.current = failedOnly => reload.current(failedOnly);
+        threadReload.current = idle => reload.current(idle);
         return () => { threadReload.current = () => {}; };
     }, [threadReload]);
     useEffect(() => {

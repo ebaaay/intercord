@@ -96,7 +96,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
-    const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
+    const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
@@ -147,7 +147,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         readOwnership(true);
                         refreshDirectory.current();
                     }
-                    // Idle notices only retry a failed read. Others keep their pages.
+                    // An idle notice comes after 20 quiet seconds.
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }

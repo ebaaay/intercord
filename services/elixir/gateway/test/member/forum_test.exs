@@ -822,7 +822,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
     assert Task.await(task) |> json_response(200) == %{"thread" => updated}
   end
 
-  test "forum mutations publish catalog invalidation only after validated worker responses" do
+  test "a forum write tells no other client, since not everyone may see the thread" do
     member = "m_" <> random()
     token = random()
     session = sha(token)
@@ -856,7 +856,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
       "createdAt" => "2026-01-02T03:04:05.000Z"
     }
 
-    {:ok, [%{epoch: epoch, seq: seq}], _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
+    {:ok, _, _} = LiveFeed.subscribe_catalog(@origin, id(), nil)
 
     invalid_post = Task.async(fn ->
       post(
@@ -952,8 +952,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
     )
 
     assert Task.await(post_task) |> json_response(200) == %{"thread" => thread, "starter" => starter}
-    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next}}
-    assert next == seq + 1
+    refute_receive {:live, _}
 
     replay_task = Task.async(fn ->
       post(
@@ -981,8 +980,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
     assert Task.await(replay_task) |> json_response(200) ==
              %{"thread" => thread, "starter" => starter}
 
-    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next2}}
-    assert next2 == next + 1
+    refute_receive {:live, _}
 
     reply_task = Task.async(fn ->
       post(
@@ -1008,8 +1006,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
     assert Task.await(reply_task) |> json_response(200) ==
              %{"thread" => thread, "message" => reply}
 
-    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next3}}
-    assert next3 == next2 + 1
+    refute_receive {:live, _}
 
     updated = %{thread | "locked" => true}
 
@@ -1033,8 +1030,7 @@ defmodule Intercord.Gateway.Member.ForumTest do
     )
 
     assert Task.await(update_task) |> json_response(200) == %{"thread" => updated}
-    assert_receive {:live, %{kind: "update", epoch: ^epoch, seq: next4}}
-    assert next4 == next3 + 1
+    refute_receive {:live, _}
   end
 
   # Mirrors the worker's vfc1 cursor layout: pinned, archived/visibility flags,

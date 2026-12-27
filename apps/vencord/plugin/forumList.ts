@@ -17,7 +17,8 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
     const [state, setState] = useState<{ key: string; status: "loading" | "ready" | "offline"; page?: ForumPage; }>();
     const [loadingMore, setLoadingMore] = useState(false);
     const loadingMoreRef = useRef(false);
-    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const reload = useRef<(idle?: boolean) => void>(() => {});
+    const extended = useRef(false);
     const requestGeneration = useRef(0);
 
     useEffect(() => {
@@ -25,7 +26,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
         async function load() {
             if (!ForumApi || !session) return;
             const generation = ++requestGeneration.current;
-            failed = false;
+            failed = extended.current = false;
             loadingMoreRef.current = false;
             setLoadingMore(false);
             // Keep the current list visible while the same query is read again.
@@ -46,7 +47,11 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
                 keepPage("offline");
             }
         }
-        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
+        // The host sends no notice about forum posts, so look again from time to
+        // time. That starts at the first page, and must not drop loaded ones.
+        reload.current = idle => {
+            if (!idle || failed || !document.hidden && !extended.current && !loadingMoreRef.current) void load();
+        };
         void load();
         return () => {
             stopped = true;
@@ -76,6 +81,7 @@ export function useForum(room: Room, tag: string, sort: "latest" | "created", vi
             if (parsed.threads.some(({ thread }) => existing.has(thread.id))) {
                 throw new Error("Duplicate forum thread");
             }
+            extended.current = true;
             setState({ key: queryKey, status: "ready", page: {
                 threads: [...page.threads, ...parsed.threads], nextCursor: parsed.nextCursor
             } });
