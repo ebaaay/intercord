@@ -232,11 +232,54 @@ test("a refused channel falls back to polling and rereads the directory; odd fra
     assert.equal(await lost, "offline");
 });
 
+let edits = 0;
+const editTime = () => new Date(Date.parse(later) + edits++).toISOString();
+
+test("a refused channel is asked for again once a minute and after a change of rights, not more often", { timeout: 5000 }, async t => {
+    const { bridge, sockets, tick } = liveFixture(t);
+    const [socket] = sockets, refuse = () => socket.frame({ op: "unwatched", channel: "general" });
+    const asked = () => socket.sent.filter(({ op }) => op === "watch").length;
+    let notice = bridge.watchMessages("general");
+    socket.ready();
+    refuse();
+    assert.equal(await notice, "offline");
+    notice = bridge.nextMessages("general");
+    const pong = () => socket.frame({ op: "pong", epoch: "e", seq: 0 });
+    for (let i = 0; i < 4; i++) {
+        tick(14_999);
+        assert.equal(asked(), 1);
+        tick(1);
+        pong();
+    }
+    assert.equal(asked(), 2);
+    // Another refusal is no news to the view.
+    assert.equal(await notice, "idle");
+    notice = bridge.nextMessages("general");
+    refuse();
+    socket.frame({ op: "event", epoch: "e", seq: 1, kind: "update" });
+    assert.equal(asked(), 3);
+    socket.frame({ op: "watching", channel: "general" });
+    assert.equal(await notice, "refresh");
+
+    // Allowed again, so nothing more is asked, nor for a channel that was left.
+    socket.frame({ op: "event", epoch: "e", seq: 2, kind: "update" });
+    assert.equal(asked(), 3);
+    refuse();
+    bridge.unwatchMessages("general");
+    const before = asked();
+    for (let i = 0; i < 5; i++) {
+        tick(15_000);
+        socket.frame({ op: "pong", epoch: "e", seq: 2 });
+    }
+    assert.equal(asked(), before);
+});
+
 // The hook itself, against a small host that keeps messages and a change log.
 function conversation(t, { live = true } = {}) {
     const runtime = createHookRuntime(), stub = () => {}, calls = [], timers = new Map();
     const channel = { rows: Array.from({ length: 120 }, (_, i) => row(i + 1)), log: [], fail: false };
     let waiting, queued = [], checks = 0;
+    const receipts = new Set();
     const change = (number, next) => {
         channel.log.push(number);
         channel.rows = channel.rows.flatMap(message => message.id !== "msg-" + number ? message : next ? { ...message, ...next } : []);
@@ -266,7 +309,10 @@ function conversation(t, { live = true } = {}) {
         async edit(...args) {
             calls.push(["edit", args[4], args[5], args[8]]);
             if (channel.fail) throw new Error("lost answer");
-            change(Number(args[4].slice(4)), { content: args[5], editedAt: later });
+            // A known nonce answers with the message as it is now.
+            if (!receipts.has(args[8])) change(Number(args[4].slice(4)), { content: args[5], editedAt: editTime() });
+            receipts.add(args[8]);
+            if (channel.silent) throw new Error("lost answer");
             return channel.rows.find(message => message.id === args[4]);
         },
         async remove(...args) {
@@ -304,7 +350,7 @@ function conversation(t, { live = true } = {}) {
     t.after(runtime.unmount);
     runtime.mount(() => useHistory(room));
     return {
-        calls, channel, change, notify, settle, room, timers, checks: () => checks,
+        calls, channel, change, notify, settle, room, timers, checks: () => checks, view: () => runtime.view,
         ids: view => Array.from(view.messages, message => message.id),
         async poll() {
             const due = [...timers.keys()];
@@ -426,6 +472,56 @@ test("the same action after a lost answer keeps its nonce, and a new one gets it
     assert.equal(new Set([again, second, third]).size, 3);
     assert.equal(new Set(nonces("remove")).size, 1);
     assert.equal(chat.ids(await chat.settle()).includes(target.id), false);
+});
+
+test("an edit whose answer was lost does not swallow the same text later", async t => {
+    const chat = conversation(t);
+    const newest = async () => (await chat.settle()).messages.at(-1);
+    const stored = () => chat.channel.rows.at(-1).content;
+    chat.channel.silent = true;
+    const target = await newest();
+    await assert.rejects(chat.view().edit(target, "A"));
+    chat.channel.silent = false;
+    chat.notify("refresh");
+    assert.equal((await newest()).content, "A");
+    await chat.view().edit(target, "B");
+    assert.equal(stored(), "B");
+    await chat.view().edit(target, "A");
+    assert.equal(stored(), "A");
+    assert.equal((await newest()).content, "A");
+
+    // Nor when another device made the edit in between.
+    chat.channel.silent = true;
+    await assert.rejects(chat.view().edit(await newest(), "C"));
+    chat.channel.silent = false;
+    chat.change(120, { content: "from the phone", editedAt: editTime() });
+    chat.notify("refresh");
+    assert.equal((await newest()).content, "from the phone");
+    await chat.view().edit(await newest(), "C");
+    assert.equal(stored(), "C");
+});
+
+test("after an own deletion the replies lose their quote at once", async t => {
+    const chat = conversation(t);
+    chat.channel.rows[119].replyTo = "msg-115";
+    const view = await chat.settle();
+    const reads = chat.calls.length;
+    await view.remove(view.messages.find(message => message.id === "msg-115"));
+    const { messages } = await chat.settle();
+    assert.equal(messages.at(-1).parentDeleted, true);
+    assert.equal(chat.calls.length, reads + 1, "nothing was read again");
+});
+
+test("a failed read is tried again soon, also while changes are announced", async t => {
+    const chat = conversation(t);
+    await chat.settle();
+    chat.channel.fail = true;
+    chat.notify("refresh");
+    assert.equal((await chat.settle()).offline, true);
+    assert.deepEqual([...chat.timers.values()], [4000]);
+    chat.channel.fail = false;
+    assert.equal((await chat.poll()).offline, false);
+    assert.deepEqual([...chat.timers.values()], [60_000]);
 });
 
 async function loadOlder(chat, view) {
