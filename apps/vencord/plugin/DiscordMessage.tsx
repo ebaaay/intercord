@@ -56,6 +56,9 @@ interface Props {
     parentMember?: Member;
     find: FindMessages;
     groupId: string;
+    attachmentsId?: string;
+    restoreFocus?: () => void;
+    limitTabs?: () => void;
     actions?: {
         edit: (message: Message, content: string) => Promise<void>;
         remove: (message: Message) => Promise<void>;
@@ -138,8 +141,8 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
     }, [ids, channel, message, member?.name, preview]);
 }
 
-function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, buttons, editor, preview, find }: Pick<Props,
-    "ids" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
+function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find }: Pick<Props,
+    "ids" | "attachmentsId" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
@@ -178,7 +181,11 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         message={record} isGroupStart={groupId === message.id} compact={compact} hideAccessories
         inlineEditor={editor} subscribeToComponentDispatch={false} /></>;
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
-        compact={compact} groupId={ids.message(channel.id, groupId)} intercord={{ buttons, editor, reply }} />;
+        compact={compact} groupId={ids.message(channel.id, groupId)}
+        intercord={{
+            buttons, editor, reply,
+            describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId].filter(Boolean).join(" ") || undefined
+        }} />;
 }
 
 function messageStyle(message: Message, member?: Member) {
@@ -218,8 +225,10 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal, fin
 
 type MenuActions = Parameters<typeof openMessageMenu>[1];
 
-function MessageActions({ handlers, menu }: { handlers: MenuActions; menu: (event: MouseEvent) => void; }) {
+function MessageActions({ handlers, menu, limitTabs }: Pick<Props, "limitTabs"> & { handlers: MenuActions; menu: (event: MouseEvent) => void; }) {
     const shift = useShift(window);
+    // Rows keep their toolbar after use, and Shift adds buttons to all of them.
+    useLayoutEffect(() => limitTabs?.(), [shift]);
     return <>
         {shift && <Action label={getIntlMessage("COPY_ID_MESSAGE")} icon={Id} onClick={handlers.copyId} />}
         {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
@@ -259,7 +268,7 @@ export function DiscordMessage(props: Props) {
     function remove(event: MouseEvent | React.KeyboardEvent) {
         if (!own) return;
         if (event?.shiftKey) actions.remove(message).catch(errorToast);
-        else openModal(modal => <DeleteConfirmation {...props} modal={modal} />);
+        else openModal(modal => <DeleteConfirmation {...props} modal={modal} />, { onCloseCallback: props.restoreFocus });
     }
     const handlers: MenuActions = {
         edit: own ? () => setEditRequested(true) : undefined,
@@ -305,7 +314,7 @@ export function DiscordMessage(props: Props) {
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
                 <strong>{props.member?.name}</strong> {props.message.content}
             </div>}>
-                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} />}
+                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
                     editor={editing ? <InlineEdit message={message} save={actions.edit}
                         close={() => {
                             setEditRequested(false);
