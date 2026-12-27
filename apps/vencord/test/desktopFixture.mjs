@@ -151,6 +151,7 @@ function fixture(t, options = {}) {
             assert.equal(method, "POST");
             const expected = { admission: body.admission, revision: 0 };
             if (!metadata.membership.direct) expected.invite = body.invite;
+            if (options.joinStatus) return error(options.joinStatus);
             assert.deepEqual(body, expected);
             const member = offers.get(body.admission);
             if (!member) return error();
@@ -276,6 +277,7 @@ function fixture(t, options = {}) {
             const response = { member_id: target, target_generation: targetGeneration, until, revision, retry: false };
             return [200, "timeoutResponse" in options ? options.timeoutResponse : response];
         }
+        if (path === base + "/invites" || path === base + "/invites/revoke") return options.invites({ path, method, body });
         if (path === base + "/moderation/kicks") {
             assert.equal(method, "POST");
             assert.deepEqual(Object.keys(body).sort(), ["request_id", "target", "target_generation"]);
@@ -323,7 +325,7 @@ function fixture(t, options = {}) {
         if (options.attachment && (path === base + "/attachments" || path.startsWith(base + "/attachments/"))) {
             return options.attachment({ path, method, body });
         }
-        const refused = method === "POST" && options.refuse?.();
+        const refused = (method === "POST" || forumEnabled && /\/(?:forums|threads)\//.test(path)) && options.refuse?.();
         if (refused) return refused;
         if (forumEnabled) {
             const listPath = /^\/v1\/communities\/retro\/forums\/help\/threads(?:\?([^#]*))?$/.exec(path);

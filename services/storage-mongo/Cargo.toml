@@ -13,6 +13,7 @@ intercord-storage = { path = "../storage" }
 mongodb = { version = "=3.11.0", features = ["sync"] }
 hex = "0.4"
 base64 = "0.22"
+getrandom = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 time = "0.3"

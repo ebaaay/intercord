@@ -202,3 +202,18 @@ test("dropping drafts removes only what it names", t => {
     keptDrafts(other).clear();
     assert.equal(keptDrafts(other).size, 1);
 });
+
+test("a kept session can still manage invites, for its new visit only", async t => {
+    const code = "c".repeat(42) + "A", asked = [];
+    const host = await joined(t, { invites: request => {
+        asked.push(request);
+        const { max_age: age, max_uses: uses } = request.body;
+        return [200, { invite: { id: "inv-" + "1".repeat(32), inviter: alice, created: 1, expires: 1 + age, remaining: uses, max_uses: uses }, code, retry: false }];
+    } });
+    host.metadata.invites = { version: 1 };
+    await native.hide(host.event, aliceVisit);
+    assert.deepEqual(await host.again(), { ...destination, ...active, invites: true });
+    await assert.rejects(native.createInvite(host.event, aliceVisit, 3600, 1, "r"), /No member session/);
+    const made = await native.createInvite(host.event, bobVisit, 3600, 1, "r");
+    assert.deepEqual([made.state, made.code, asked.length], ["created", code, 1]);
+});
