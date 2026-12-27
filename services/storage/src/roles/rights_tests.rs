@@ -4,7 +4,9 @@ use super::*;
 use std::collections::BTreeMap;
 
 const MEMBERS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
-const BITS: [u64; 11] = [
+const BITS: [u64; 13] = [
+    CREATE_INSTANT_INVITE,
+    MANAGE_GUILD,
     VIEW_CHANNEL,
     READ_MESSAGE_HISTORY,
     SEND_MESSAGES,
@@ -214,10 +216,12 @@ struct Answers {
     skips_slowmode: Result<bool, &'static str>,
     can_moderate: bool,
     exempt: bool,
+    holds: Vec<bool>,
     owns: bool,
     names_owner: bool,
 }
 
+const HELD: [u64; 3] = [CREATE_INSTANT_INVITE, MANAGE_GUILD, 1 << 63];
 const ACTIONS: [Action; 4] = [
     Action::History,
     Action::Send,
@@ -253,6 +257,9 @@ fn from_all(config: &Config, world: &World, member: &str, channel: Option<&str>)
         skips_slowmode: skips_slowmode(config, actor, &world.owner.0, name),
         can_moderate: can_moderate(config, some, Some(world.owner())),
         exempt: exempt_from_timeouts(config, actor, world.owner()),
+        holds: HELD
+            .map(|bit| holds(config, actor, world.owner(), bit))
+            .into(),
         owns: actor == world.owner(),
         names_owner: member == world.owner.0,
     }
@@ -273,6 +280,7 @@ fn from_part(rights: &MemberRights) -> Answers {
         skips_slowmode: rights.skips_slowmode(),
         can_moderate: rights.can_moderate(),
         exempt: rights.exempt_from_timeouts(),
+        holds: HELD.map(|bit| rights.holds(bit)).into(),
         owns: rights.owns(),
         names_owner: rights.names_owner(),
     }
