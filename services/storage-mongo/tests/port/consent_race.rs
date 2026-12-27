@@ -254,6 +254,7 @@ fn a_repeated_consent_writes_nothing() {
 fn a_consent_racing_a_timeout_never_outlives_it() {
     const ROUNDS: u64 = 150;
     let fixture = Fixture::create();
+    fixture.skip_final_check("it removes timeouts by hand");
     let mut left = Port::start(&fixture);
     let mut right = Port::start(&fixture);
     let db = fixture.database();

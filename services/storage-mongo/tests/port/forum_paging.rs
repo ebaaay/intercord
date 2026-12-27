@@ -95,6 +95,7 @@ fn seed_replies(db: &Database, thread: &str, author: &str, count: i64) {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn every_reply_of_a_long_thread_is_readable() {
     let mut fixture = Fixture::create();
+    fixture.skip_final_check("it adds and damages replies by hand");
     let ids = ['a', 'b', 'c', 'd'].map(member);
     let seeds = ["owner", "writer", "other", "gone"];
     let mut port = Port::start(&fixture);

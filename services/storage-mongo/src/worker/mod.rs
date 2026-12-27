@@ -31,9 +31,9 @@ mod wire;
 pub use access::Access;
 pub use dispatch::{commands, Command};
 use dispatch::{Feature, Worker};
-pub use init::run_init;
+pub use init::{explain_usage, run_init};
 pub use owner_invite::run_owner_invite;
-pub use verify::run_verify;
+pub use verify::{run_verify, Verdict};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};

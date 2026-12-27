@@ -16,6 +16,7 @@ fn legacy_proof(member: &str, seed: &str, revision: Option<i64>) -> Value {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn canonical_discord_identity_binding() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds and changes members by hand");
     let a = format!("m_{}", "a".repeat(43));
     let b = format!("m_{}", "b".repeat(43));
     let c = format!("m_{}", "c".repeat(43));
@@ -324,6 +325,7 @@ fn canonical_discord_identity_binding() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn two_members_and_restart() {
     let mut fixture = Fixture::create();
+    fixture.skip_final_check("it removes the counter by hand");
     check(&fixture, true);
     let a = format!("m_{}", "a".repeat(43));
     let b = format!("m_{}", "b".repeat(43));

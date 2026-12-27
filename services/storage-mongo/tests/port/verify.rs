@@ -3,7 +3,7 @@
 //! to it is found.
 use super::{two_communities::keep_proofs, *};
 use intercord_storage_mongo::schema::collections;
-use mongodb::bson::Bson;
+use mongodb::bson::{Bson, RawDocumentBuf};
 use std::{os::unix::fs::PermissionsExt, path::PathBuf, process::Output, sync::atomic};
 
 const CONTENT: &str = "a private message";
@@ -48,6 +48,8 @@ pub fn populate(fixture: &Fixture) -> Port {
     let inline = attachment_upload("early", "general", "f0", "a.txt", "text/plain", "YQ==");
     let inline = send(inline)["attachment"]["id"].clone();
     drop(port);
+    // An upload in a channel where nobody has posted yet.
+    sound(fixture);
 
     let mut port = Port::start(fixture);
     let mut send = |request: Value| {
@@ -201,7 +203,9 @@ fn spoil(
     let before: Vec<_> = read().collect();
     let mut after = before.clone();
     change(&mut after);
-    assert!(after != before, "{problem}: nothing changed");
+    // Documents are equal in any order of their fields, but their text is not.
+    let changed = format!("{after:?}") != format!("{before:?}");
+    assert!(changed, "{problem}: nothing changed");
     let store = |list: &Vec<Document>| {
         rows.delete_many(doc! {}).run().checked();
         if !list.is_empty() {
@@ -211,6 +215,26 @@ fn spoil(
     store(&after);
     damaged(fixture, problem);
     store(&before);
+}
+
+/// The same for each matching row on its own.
+#[track_caller]
+fn spoil_each(
+    fixture: &Fixture,
+    db: &Database,
+    name: &str,
+    problem: &str,
+    matching: impl Fn(&Document) -> bool,
+    change: impl Fn(&mut Document),
+) {
+    let rows = db.collection::<Document>(name);
+    let rows = rows.find(doc! {}).sort(doc! {"_id":1}).run().checked();
+    let rows = rows.map(|row| row.checked()).enumerate();
+    let places: Vec<_> = rows.filter(|(_, row)| matching(row)).collect();
+    assert!(!places.is_empty(), "{problem}: no row matches");
+    for (place, _) in places {
+        spoil(fixture, db, name, problem, |rows| change(&mut rows[place]));
+    }
 }
 
 fn files(fixture: &Fixture) -> Vec<PathBuf> {
@@ -308,6 +332,7 @@ fn a_community_in_use_is_sound() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn each_kind_of_damage_is_found() {
     let mut fixture = Fixture::create();
+    fixture.skip_final_check("it changes rows by hand");
     drop(populate(&fixture));
     let db = fixture.database();
     sound(&fixture);
@@ -339,7 +364,13 @@ fn each_kind_of_damage_is_found() {
                 .checked();
             // A departure can change the roles without an audit row, so a lost
             // one cannot be told apart.
-            if unrecorded.contains(&collection) || found.unwrap().get_str("event") == Ok("roles") {
+            let found = found.unwrap();
+            // An upload in the database can be older than upload receipts.
+            let inline = format!("att-{}", hash("a"));
+            if unrecorded.contains(&collection)
+                || found.get_str("event") == Ok("roles")
+                || found.get_str("attachment") == Ok(&inline)
+            {
                 continue;
             }
             spoil(&fixture, &db, collection, "", |rows| {
@@ -628,10 +659,15 @@ fn each_kind_of_damage_is_found() {
         .env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR")
         .arg("--verify");
     let blind = blind.output().unwrap();
-    assert_eq!(blind.status.code(), Some(1));
-    assert!(String::from_utf8(blind.stdout)
+    assert_eq!(blind.status.code(), Some(2));
+    let report = String::from_utf8(blind.stdout).unwrap();
+    assert!(
+        report.contains("NOT CHECKED attachments: files, because") && !report.contains("PROBLEM"),
+        "{report}"
+    );
+    assert!(String::from_utf8(blind.stderr)
         .unwrap()
-        .contains("were not checked"));
+        .contains("not checked completely"));
 
     // Collections and indexes.
     let mut id = key();
@@ -664,6 +700,21 @@ fn each_kind_of_damage_is_found() {
         cmd.args(["--verify", "now"]).output().unwrap(),
         "takes no arguments",
     );
+    let unknown = command(&fixture).arg("--verfy").output().unwrap();
+    assert_eq!(unknown.status.code(), Some(2));
+    assert!(unknown.stdout.is_empty());
+    let errors = String::from_utf8(unknown.stderr).unwrap();
+    assert!(errors.starts_with("Unknown command.\nUsage: "), "{errors}");
+    // MongoDB forgot the moment that the check reads, between two collections.
+    fixture.fail_commands(
+        doc! {"skip":5},
+        doc! {"failCommands":["find"],"errorCode":239},
+    );
+    unchecked(
+        verify(&fixture),
+        "minSnapshotHistoryWindowInSeconds: 600 })",
+    );
+    fixture.fail_commands("off", doc! {});
     let mut cmd = command(&fixture);
     cmd.env("INTERCORD_ORIGIN", "http://intercord.test")
         .arg("--verify");
@@ -673,4 +724,417 @@ fn each_kind_of_damage_is_found() {
     fixture.grant(None);
     fixture.stop();
     unchecked(verify(&fixture), "The community was not checked.");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn changed_details_are_found() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes rows by hand");
+    drop(populate(&fixture));
+    let db = fixture.database();
+    let each = |name: &str,
+                problem: &str,
+                matching: &dyn Fn(&Document) -> bool,
+                change: &dyn Fn(&mut Document)| {
+        spoil_each(&fixture, &db, name, problem, matching, change);
+    };
+    let all = |_: &Document| true;
+    let set = |field: &'static str, value: Bson| {
+        move |row: &mut Document| {
+            row.insert(field, value.clone());
+        }
+    };
+    let set_key = |field: &'static str, value: &str| {
+        let value = value.to_owned();
+        move |row: &mut Document| {
+            let key = row.get_document_mut("_id").unwrap();
+            key.insert(field, value.clone());
+        }
+    };
+    let flip = |field: &'static str| {
+        move |row: &mut Document| {
+            let value = row.get_bool(field).unwrap();
+            row.insert(field, !value);
+        }
+    };
+    let later = |field: &'static str| {
+        move |row: &mut Document| {
+            let time = row.get_datetime(field).unwrap().timestamp_millis();
+            row.insert(field, DateTime::from_millis(time + 1));
+        }
+    };
+    let event = |name: &'static str| {
+        move |row: &Document| row.get_str("event").or(row.get_str("type")) == Ok(name)
+    };
+    let operation = |name: &'static str| {
+        move |row: &Document| row.get_document("_id").unwrap().get_str("operation") == Ok(name)
+    };
+
+    // The fields of a key have one order. The first two name the community.
+    for collection in [
+        "attachment_nonces",
+        "audit",
+        "forum_messages",
+        "forum_nonces",
+        "messages",
+        "nonces",
+        "outbox",
+    ] {
+        let problem = format!("{collection}: rows that the worker cannot read: 1");
+        let long = |row: &Document| row.get_document("_id").unwrap().len() > 3;
+        each(collection, &problem, &long, &|row| {
+            let key = row.get_document("_id").unwrap().clone();
+            let mut fields: Vec<_> = key.into_iter().collect();
+            fields[2..].reverse();
+            row.insert("_id", Document::from_iter(fields));
+        });
+    }
+
+    // Forum text, and threads. Bob's thread is private.
+    let text = "forum_messages: messages that differ from their receipt";
+    each("forum_messages", text, &all, &set("content", "x".into()));
+    each("forum_messages", text, &all, &later("createdAt"));
+    let thread = "forum_threads: threads that differ from their receipts";
+    each("forum_threads", thread, &all, &set("title", "x".into()));
+    each(
+        "forum_threads",
+        thread,
+        &all,
+        &set("tags", Bson::Array(vec![])),
+    );
+    each("forum_threads", thread, &all, &|row| {
+        let private = row.get_str("visibility") == Ok("private");
+        row.insert("visibility", if private { "public" } else { "private" });
+    });
+    for field in ["pinned", "locked", "archived"] {
+        let problem = "forum_threads: threads that differ from their last update";
+        each("forum_threads", problem, &all, &flip(field));
+        let updated = event("forum_thread_updated");
+        for name in ["audit", "outbox"] {
+            let problem = "outbox: forum writes that differ from the audit history";
+            each(name, problem, &updated, &flip(field));
+        }
+    }
+    let activity = "forum_threads: threads with replies or updates missing";
+    each("forum_threads", activity, &all, &later("activityAt"));
+
+    // Forum receipts, audit rows and outbox rows.
+    let request = "forum_nonces: receipts that differ from their request";
+    each(
+        "forum_nonces",
+        request,
+        &all,
+        &set("hash", hash("x").into()),
+    );
+    let unreadable = "forum_nonces: rows that the worker cannot read";
+    each(
+        "forum_nonces",
+        unreadable,
+        &all,
+        &set_key("target", "thread-9"),
+    );
+    let update = "forum_nonces: updates that differ from their receipt";
+    for (name, problem) in [
+        ("post", unreadable),
+        ("reply", unreadable),
+        ("update", update),
+    ] {
+        let author = set_key("author", &member('e'));
+        each("forum_nonces", problem, &operation(name), &author);
+    }
+    for (name, problem) in [
+        ("post", "forum_nonces: forum writes with two receipts"),
+        ("reply", "forum_nonces: forum writes with two receipts"),
+        ("update", update),
+    ] {
+        spoil(&fixture, &db, "forum_nonces", problem, |rows| {
+            let mut copy = rows
+                .iter()
+                .find(|row| operation(name)(row))
+                .unwrap()
+                .clone();
+            set_key("nonce", "another")(&mut copy);
+            rows.push(copy);
+        });
+    }
+    for name in ["audit", "outbox"] {
+        for event in [
+            event("forum_post_created"),
+            event("forum_reply_created"),
+            event("forum_thread_updated"),
+        ] {
+            let problem = format!("{name}: forum writes that differ from their thread");
+            each(name, &problem, &event, &set("channel", "general".into()));
+            each(name, &problem, &event, &|row| {
+                let private = row.get_str("visibility") == Ok("private");
+                row.insert("visibility", if private { "public" } else { "private" });
+            });
+        }
+    }
+    let unreadable = "outbox: rows that the worker cannot read";
+    for name in ["forum_post_created", "forum_reply_created"] {
+        each(
+            "outbox",
+            unreadable,
+            &event(name),
+            &set("order", 99_i64.into()),
+        );
+    }
+    let reply = event("forum_reply_created");
+    each(
+        "outbox",
+        unreadable,
+        &reply,
+        &set("messageId", "fmsg-99".into()),
+    );
+
+    // Uploads: two in files, one of them with an ID of its own.
+    let posted = |row: &Document| row.get_str("filename") != Ok("c.txt");
+    let shown = "attachments: uploads that differ from their message";
+    each("attachments", shown, &posted, &set("filename", "x".into()));
+    each(
+        "attachments",
+        shown,
+        &posted,
+        &set("author", member('c').into()),
+    );
+    let author = "attachments: uploads of an unknown member";
+    each(
+        "attachments",
+        author,
+        &all,
+        &set("author", member('z').into()),
+    );
+    let channel = "attachments: uploads in an unknown channel";
+    each("attachments", channel, &all, &set("channel", "gone".into()));
+    let receipt = "attachments: uploads that differ from their receipt";
+    each(
+        "attachments",
+        receipt,
+        &all,
+        &set("contentType", "text/html".into()),
+    );
+    each(
+        "attachments",
+        receipt,
+        &all,
+        &set("nonce", "another".into()),
+    );
+    each(
+        "attachment_nonces",
+        receipt,
+        &all,
+        &set("hash", hash("x").into()),
+    );
+    each(
+        "attachment_nonces",
+        receipt,
+        &all,
+        &set_key("nonce", "another"),
+    );
+    let own = |row: &Document| row.get_str("filename") == Ok("c.txt");
+    let uploads = db.collection::<Document>("attachments");
+    let kept = uploads.find_one(doc! {"filename":"c.txt"}).run().checked();
+    let kept = kept.unwrap();
+    let id = kept.get_document("_id").unwrap().clone();
+    let (old, new) = (
+        id.get_str("attachment").unwrap().to_owned(),
+        format!("att-{}", hash("x")),
+    );
+    assert!(own(&kept));
+    let mut moved = kept.clone();
+    set_key("attachment", &new)(&mut moved);
+    uploads.insert_one(&moved).run().checked();
+    uploads.delete_one(doc! {"_id":&id}).run().checked();
+    each(
+        "attachment_nonces",
+        receipt,
+        &|row| row.get_str("attachment") == Ok(&old),
+        &set("attachment", new.clone().into()),
+    );
+    let moved = moved.get_document("_id").unwrap();
+    uploads.delete_one(doc! {"_id":moved}).run().checked();
+    uploads.insert_one(&kept).run().checked();
+
+    // Messages, members and moderation.
+    let differs = "messages: messages that differ from their receipt";
+    each("nonces", differs, &all, &set("bucket", 1_i64.into()));
+    each("messages", differs, &all, &|row| {
+        row.insert("createdAt", DateTime::from_millis(86_400_000));
+        row.insert("bucket", 1_i64);
+    });
+    let missing = "audit: timeouts that are missing";
+    each("audit", missing, &|row| row.contains_key("until"), &|row| {
+        let revision = row.get_i64("revision").unwrap();
+        row.insert("revision", revision + 5);
+    });
+    spoil(&fixture, &db, "audit", missing, |rows| {
+        rows.retain(|row| !row.contains_key("until") || row.get_i64("revision") != Ok(0));
+    });
+    let kicked = event("kicked");
+    let departure = "audit: kicks without their departure";
+    each("audit", departure, &kicked, &set("event", "left".into()));
+    let revision = "role_config: a revision older than a removed channel";
+    each(
+        "channel_tombstones",
+        revision,
+        &all,
+        &set("revision", 99_i64.into()),
+    );
+    let dan = member('d');
+    spoil(
+        &fixture,
+        &db,
+        "members",
+        "members: members who are missing",
+        |rows| {
+            rows.retain(|row| row.get_document("_id").unwrap().get_str("member") != Ok(&dan));
+        },
+    );
+
+    // Text that is not UTF-8 in one row does not hide what else is wrong.
+    for (collection, field) in [("community_settings", "name"), ("messages", "content")] {
+        let rows = db.collection::<Document>(collection);
+        let kept = rows.find_one(doc! {}).run().checked().unwrap();
+        let mut broken = kept.clone();
+        broken.insert(field, "cut here");
+        let mut bytes = mongodb::bson::to_vec(&broken).unwrap();
+        let place = bytes.windows(8).position(|part| part == b"cut here");
+        bytes[place.unwrap() + 7] = 0xc3;
+        rows.delete_one(doc! {"_id":kept.get("_id")})
+            .run()
+            .checked();
+        db.collection::<RawDocumentBuf>(collection)
+            .insert_one(RawDocumentBuf::from_bytes(bytes).unwrap())
+            .run()
+            .checked();
+        let problem = format!("{collection}: rows that the worker cannot read: 1");
+        damaged(&fixture, &problem);
+        let missing = "outbox: forum writes that are missing";
+        spoil(&fixture, &db, "outbox", missing, Vec::clear);
+        spoil(&fixture, &db, "outbox", &problem, Vec::clear);
+        rows.delete_one(doc! {"_id":kept.get("_id")})
+            .run()
+            .checked();
+        rows.insert_one(&kept).run().checked();
+    }
+
+    // Neither does a file that cannot be opened, or a missing setting.
+    let [file] = &files(&fixture)[..] else {
+        panic!("expected one file");
+    };
+    let mode = |mode| fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    let closed = "attachments: files that cannot be opened or read: 1";
+    damaged(&fixture, closed);
+    spoil(&fixture, &db, "outbox", closed, Vec::clear);
+    mode(0o600);
+    let blind = || {
+        let mut blind = command(&fixture);
+        blind.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
+        blind.arg("--verify").output().unwrap()
+    };
+    fixture.rename("outbox", "kept");
+    let both = blind();
+    assert_eq!(both.status.code(), Some(1));
+    let report = String::from_utf8(both.stdout).unwrap();
+    assert!(report.contains("PROBLEM outbox: the collection is missing"));
+    assert!(report.contains("NOT CHECKED attachments"));
+    fixture.rename("kept", "outbox");
+    sound(&fixture);
+}
+
+/// Earlier workers stored less. The worker still accepts that, so it is no
+/// damage, but the same shape elsewhere is.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn older_data_is_not_damage() {
+    let fixture = Fixture::create();
+    fixture.skip_final_check("it changes rows by hand");
+    let db = fixture.database();
+    let [ann, bob] = ['a', 'b'].map(member);
+    let mut without_files = command(&fixture);
+    without_files.env_remove("INTERCORD_ATTACHMENT_OBJECT_DIR");
+    let mut port = Port::spawn(without_files);
+    let mut send = |request: Value| {
+        let reply = port.send(request);
+        assert_eq!(reply["ok"], true, "{reply}");
+    };
+    send(proof(&ann, "ann", Some(0)));
+    send(proof(&bob, "bob", Some(0)));
+
+    // Before #161, a removed channel left nothing behind.
+    let channel = |id: &str, position: i64| {
+        json!({"id":id,"name":id,"type":"text","parentId":null,"position":position,
+        "topic":null,"slowmode":0,"overwrites":[]})
+    };
+    let in_old = |nonce: &str| {
+        let mut message = post("ann", CONTENT);
+        message["channel"] = json!("old");
+        message["nonce"] = json!(nonce);
+        message
+    };
+    let catalog = json!([channel("general", 0), channel("old", 1)]);
+    send(replace_channels("ann", 0, catalog.clone()));
+    send(in_old("first"));
+    send(replace_channels("ann", 1, json!([channel("general", 0)])));
+    let removed = db.collection::<Document>("channel_tombstones");
+    removed.delete_many(doc! {}).run().checked();
+    let channel_note = "Note messages: older data, removed channels without a record of it: 1";
+    assert!(sound(&fixture).contains(channel_note));
+
+    // Before #173, an upload had no receipt. It was in the database, under the
+    // SHA-256 of its content.
+    send(attachment_upload(
+        "ann",
+        "general",
+        "f0",
+        "a.txt",
+        "text/plain",
+        "YQ==",
+    ));
+    let receipts = db.collection::<Document>("attachment_nonces");
+    receipts.delete_many(doc! {}).run().checked();
+    let upload_note = "Note attachments: older data, uploads without a receipt: 1";
+    let report = sound(&fixture);
+    assert!(report.contains(upload_note) && report.contains(channel_note));
+
+    // Before #207, timeouts started again from zero when a member came back.
+    send(apply_timeout("ann", &bob, 1, 3600, "one"));
+    send(kick("ann", &bob, 1, "kick"));
+    send(proof(&bob, "bob-2", Some(2)));
+    send(apply_timeout("ann", &bob, 3, 3600, "two"));
+    let restart = |revision: i64| {
+        for (name, filter) in [
+            (
+                "audit",
+                doc! {"event":"timeout_applied","targetGeneration":3_i64},
+            ),
+            ("member_timeouts", doc! {}),
+        ] {
+            db.collection::<Document>(name)
+                .update_one(filter, doc! {"$set":{"revision":revision}})
+                .run()
+                .checked();
+        }
+    };
+    assert!(!sound(&fixture).contains("timeouts numbered"));
+    restart(0);
+    let timeout_note =
+        "Note member_timeouts: older data, timeouts numbered from zero after joining again: 1";
+    assert!(sound(&fixture).contains(timeout_note));
+    restart(2);
+    damaged(&fixture, "audit: timeouts that are missing: 1");
+    restart(1);
+
+    // Uploads are newer than the record of a removed channel, so a message that
+    // was posted after one cannot be that old.
+    send(replace_channels("ann", 2, catalog));
+    send(in_old("second"));
+    sound(&fixture);
+    send(replace_channels("ann", 3, json!([channel("general", 0)])));
+    sound(&fixture);
+    removed.delete_many(doc! {}).run().checked();
+    damaged(&fixture, "messages: messages in an unknown channel: 2");
 }

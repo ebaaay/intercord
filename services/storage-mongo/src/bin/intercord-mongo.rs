@@ -1,3 +1,4 @@
+use intercord_storage_mongo::Verdict;
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -22,7 +23,11 @@ fn main() -> ExitCode {
             let check = match (flag, args.next()) {
                 (None, None) => false,
                 (Some(flag), None) if flag == "--check" => true,
-                _ => return ExitCode::FAILURE,
+                // 1 would look like damage to a script that runs --verify.
+                _ => {
+                    intercord_storage_mongo::explain_usage(io::stderr().lock());
+                    return ExitCode::from(Verdict::Unchecked as u8);
+                }
             };
             intercord_storage_mongo::run_port(check, io::stdin().lock(), io::stdout().lock())
         }

@@ -83,10 +83,10 @@ pub(super) enum Refusal {
     /// Someone has joined, so the community has an owner.
     Joined,
     InviteUnknown,
-    /// A long read stopped before its end.
-    Interrupted,
-    /// The attachment directory could not be read.
-    Files,
+    /// MongoDB must keep the past for this many seconds to read everything.
+    TooSlow(u64),
+    /// The result could not be printed.
+    NoOutput,
 }
 
 impl fmt::Display for Refusal {
@@ -169,16 +169,16 @@ impl fmt::Display for Refusal {
                 "The connection was lost while saving. Older invites may no longer work. Run \
                  --owner-invite again."
             ),
-            Self::Interrupted => write!(
+            Self::TooSlow(seconds) => write!(
                 out,
-                "MongoDB stopped answering before everything was read. By default it lets one \
-                 read of a whole community take 300 seconds. If this happens again, ask the \
-                 database administrator to raise minSnapshotHistoryWindowInSeconds."
+                "This community is too large to read before MongoDB forgets the moment that the \
+                 read began, 300 seconds by default. It needs about {seconds} seconds. Let a \
+                 database administrator run this in mongosh, then try again:\n\n    \
+                 db.adminCommand({{ setParameter: 1, minSnapshotHistoryWindowInSeconds: {seconds} \
+                 }})\n\nMongoDB then uses more disk space while the community is busy. The change \
+                 lasts until it restarts. To keep it, add it to setParameter in mongod.conf."
             ),
-            Self::Files => write!(
-                out,
-                "The files in INTERCORD_ATTACHMENT_OBJECT_DIR could not be read."
-            ),
+            Self::NoOutput => write!(out, "The result could not be printed."),
         }
     }
 }
@@ -529,13 +529,18 @@ impl Store<'_> {
     }
 }
 
-fn code(error: &Error) -> Option<i32> {
+pub(super) fn code(error: &Error) -> Option<i32> {
     use mongodb::error::WriteFailure;
     match error.kind.as_ref() {
         ErrorKind::Command(command) => Some(command.code),
         ErrorKind::Write(WriteFailure::WriteError(write)) => Some(write.code),
         _ => None,
     }
+}
+
+/// Explain which commands there are, after one that does not exist.
+pub fn explain_usage(mut errors: impl Write) {
+    let _ = writeln!(errors, "{}", Refusal::Usage("Unknown command."));
 }
 
 /// Entry point for the operator, never for the gateway. Uses the worker's own

@@ -1,11 +1,14 @@
 //! Compare the rows with each other, once all have been read.
-use super::{Change, Details, ForumWrite, Name, Survey, Upload, NO_ROW, UNREADABLE};
-use crate::worker::{attachment, attachment_objects::AttachmentObjects, MAX_MEMBERS};
+use super::{Change, Details, ForumWrite, Hash, Name, State, Survey, Upload, NO_ROW, UNREADABLE};
+use crate::{
+    rows::TimeoutReceipt,
+    worker::{attachment, attachment_objects::AttachmentObjects, MAX_MEMBERS},
+};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use intercord_storage::roles;
-use mongodb::error::Result as MongoResult;
+use mongodb::{bson::DateTime, error::Result as MongoResult};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{hash_map::Entry, BTreeMap, HashMap, HashSet},
     io,
 };
 
@@ -14,6 +17,9 @@ type Problem = (&'static str, &'static str);
 
 impl Survey<'_> {
     pub(in crate::worker::verify) fn compare(&mut self) {
+        for (collection, what) in self.older_data() {
+            self.note(collection, what);
+        }
         let problems = [
             self.single_rows(),
             self.roles(),
@@ -25,6 +31,33 @@ impl Survey<'_> {
             self.forum(),
         ];
         self.add(problems.into_iter().flatten());
+    }
+
+    /// What workers from before 2026-12-26 stored differently, and the worker
+    /// still accepts.
+    fn older_data(&self) -> Vec<Problem> {
+        let mut found = Vec::new();
+        let without_receipt = self.uploads_without_receipt();
+        for _ in without_receipt.filter(|upload| upload.may_lack_receipt()) {
+            found.push(("attachments", "older data, uploads without a receipt"));
+        }
+        for _ in self.channels_without_tombstone() {
+            found.push((
+                "messages",
+                "older data, removed channels without a record of it",
+            ));
+        }
+        for receipts in self.timeouts_by_member().values() {
+            for pair in receipts.windows(2) {
+                if restarted(pair[0], pair[1]) {
+                    found.push((
+                        "member_timeouts",
+                        "older data, timeouts numbered from zero after joining again",
+                    ));
+                }
+            }
+        }
+        found
     }
 
     fn add(&mut self, problems: impl IntoIterator<Item = Problem>) {
@@ -164,8 +197,9 @@ impl Survey<'_> {
     fn moderation(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut timed_out = HashSet::new();
+        let receipts = self.timeouts_by_member();
         for record in &self.timeouts {
-            timed_out.insert(&record.member);
+            timed_out.insert(record.member.as_str());
             match self.person(&record.member) {
                 Some(person) if record.generation <= person.generation => {}
                 Some(_) => problems.push(("members", "members older than their timeout")),
@@ -181,15 +215,22 @@ impl Survey<'_> {
                 problems.push(("member_timeouts", "timeouts that differ from their receipt"));
             }
             // The first timeout has revision zero, and each later one adds one.
-            let receipts = self.timeout_receipts.values();
-            let receipts = receipts.filter(|receipt| receipt.target == record.member);
-            if receipts.count() as i64 != record.revision + 1 {
+            let receipts = receipts.get(record.member.as_str());
+            let receipts = receipts.map_or(&[][..], Vec::as_slice);
+            let complete = receipts.first().is_some_and(|first| first.revision == 0)
+                && receipts.last().map(|last| last.revision) == Some(record.revision)
+                && receipts.windows(2).all(|pair| {
+                    pair[1].revision == pair[0].revision + 1 || restarted(pair[0], pair[1])
+                });
+            if !complete {
                 problems.push(("audit", "timeouts that are missing"));
             }
         }
         if !self.unread("member_timeouts") {
-            let targets: HashSet<_> = self.timeout_receipts.values().map(|r| &r.target).collect();
-            for _ in targets.difference(&timed_out) {
+            for _ in receipts
+                .keys()
+                .filter(|member| !timed_out.contains(*member))
+            {
                 problems.push(("member_timeouts", "timeouts that are missing"));
             }
         }
@@ -212,6 +253,34 @@ impl Survey<'_> {
         problems
     }
 
+    /// Every timeout of each member, in order.
+    fn timeouts_by_member(&self) -> HashMap<&str, Vec<&TimeoutReceipt>> {
+        let mut members: HashMap<_, Vec<_>> = HashMap::new();
+        for receipt in self.timeout_receipts.values() {
+            let receipts = members.entry(receipt.target.as_str()).or_default();
+            receipts.push(receipt);
+        }
+        for receipts in members.values_mut() {
+            receipts.sort_by_key(|receipt| (receipt.target_generation, receipt.revision));
+        }
+        members
+    }
+
+    /// Channels that only messages name. Workers from before channel tombstones
+    /// left no other trace of a removed channel, but they had neither uploads
+    /// nor threads. So a message from after the first of those cannot be theirs.
+    fn channels_without_tombstone(&self) -> HashSet<Name> {
+        let known = self.known_channels();
+        let unknown = self.last_message.iter().filter(|(channel, last)| {
+            !known.contains(channel)
+                && self.config.is_some()
+                && self
+                    .first_upload_or_thread
+                    .is_none_or(|first| **last < first)
+        });
+        unknown.map(|(channel, _)| *channel).collect()
+    }
+
     /// Whether a channel exists or was removed on purpose.
     fn known_channels(&self) -> HashSet<Name> {
         let channels = self.config.iter().flat_map(|config| &config.channels);
@@ -225,7 +294,8 @@ impl Survey<'_> {
     /// Each message has exactly one receipt, written in its transaction.
     fn messages(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        let channels = self.known_channels();
+        let mut channels = self.known_channels();
+        channels.extend(self.channels_without_tombstone());
         for ((channel, _), message) in &self.messages {
             if !self.people.contains_key(&message.author) {
                 problems.push(("messages", "messages of an unknown member"));
@@ -240,7 +310,8 @@ impl Survey<'_> {
             match self.messages.get(&place) {
                 None => problems.push(("messages", "messages that are missing")),
                 Some(message)
-                    if (message.author, message.hash) != (receipt.author, receipt.hash) =>
+                    if (message.author, message.hash) != (receipt.author, receipt.hash)
+                        || receipt.day.is_some_and(|day| day != message.day) =>
                 {
                     problems.push(("messages", "messages that differ from their receipt"));
                 }
@@ -285,7 +356,6 @@ impl Survey<'_> {
                 problems.push(("attachments", "uploads in an unknown channel"));
             }
         }
-        let mut answered = HashSet::new();
         for receipt in &self.upload_receipts {
             match self.uploads.get(&receipt.file) {
                 None => problems.push(("attachments", "uploads that are missing")),
@@ -297,25 +367,30 @@ impl Survey<'_> {
                 }
                 Some(_) => {}
             }
-            answered.insert(&receipt.file);
         }
-        for file in self.uploads.keys() {
-            if !answered.contains(file) {
-                problems.push(("attachment_nonces", "uploads without a receipt"));
-            }
+        let without_receipt = self.uploads_without_receipt();
+        for _ in without_receipt.filter(|upload| !upload.may_lack_receipt()) {
+            problems.push(("attachment_nonces", "uploads without a receipt"));
         }
         problems
+    }
+
+    fn uploads_without_receipt(&self) -> impl Iterator<Item = &Upload> {
+        let receipts = self.upload_receipts.iter();
+        let answered: HashSet<_> = receipts.map(|receipt| receipt.file.as_str()).collect();
+        let uploads = self.uploads.iter();
+        uploads.filter_map(move |(file, upload)| (!answered.contains(&**file)).then_some(upload))
     }
 
     fn forum(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let channels = self.known_channels();
-        // Everything that must have an audit row, an outbox row and a receipt.
-        let mut writes = HashSet::new();
+        // Everything that must have an audit row, an outbox row and a receipt,
+        // with the author and the text of a new message.
+        let mut writes: HashMap<ForumWrite, Option<(Name, Hash)>> = HashMap::new();
         // Replies and updates in each thread, and its latest message.
         let mut revisions: HashMap<i64, i64> = HashMap::new();
-        let mut latest: HashMap<i64, i64> = HashMap::new();
-        let mut started = HashSet::new();
+        let mut latest: HashMap<i64, (i64, DateTime)> = HashMap::new();
         for message in &self.forum_messages {
             let Some(thread) = self.threads.get(&message.thread) else {
                 problems.push(("forum_threads", "threads that are missing"));
@@ -324,31 +399,58 @@ impl Survey<'_> {
             if !self.people.contains_key(&message.author) {
                 problems.push(("forum_messages", "messages of an unknown member"));
             }
-            let last = latest.entry(message.thread).or_default();
-            *last = message.seq.max(*last);
+            let (id, seq) = (message.thread, message.seq);
+            let last = latest.entry(id).or_insert((seq, message.created_at));
+            if seq > last.0 {
+                *last = (seq, message.created_at);
+            }
             if message.starter != (message.seq == thread.starter)
                 || message.starter
                     && (message.author, message.created_at) != (thread.author, thread.created_at)
             {
                 problems.push(("forum_messages", "messages that differ from their thread"));
             }
-            if message.starter {
-                started.insert(message.thread);
+            let write = if message.starter {
+                ForumWrite::Post { thread: id }
             } else {
-                *revisions.entry(message.thread).or_default() += 1;
-                writes.insert(ForumWrite::Reply {
-                    thread: message.thread,
-                    message: message.seq,
-                });
+                *revisions.entry(id).or_default() += 1;
+                let message = seq;
+                ForumWrite::Reply {
+                    thread: id,
+                    message,
+                }
+            };
+            writes.insert(write, Some((message.author, message.facts)));
+        }
+        let mut updates = HashMap::new();
+        // The state after the last update of each thread.
+        let mut states: HashMap<i64, (i64, State)> = HashMap::new();
+        for (write, origin) in self.audited.iter().chain(&self.queued) {
+            let ForumWrite::Update { thread, revision } = *write else {
+                continue;
+            };
+            if self.threads.contains_key(&thread) && writes.insert(*write, None).is_none() {
+                *revisions.entry(thread).or_default() += 1;
+                let state = origin.state.unwrap_or_default();
+                *updates.entry((thread, origin.actor, state)).or_default() += 1;
+                let last = states.entry(thread).or_insert((revision, state));
+                if revision > last.0 {
+                    *last = (revision, state);
+                }
             }
         }
-        let mut updates: HashMap<i64, u64> = HashMap::new();
-        for write in self.audited.keys().chain(self.queued.keys()) {
-            if let ForumWrite::Update { thread, .. } = *write {
-                if self.threads.contains_key(&thread) && writes.insert(*write) {
-                    *revisions.entry(thread).or_default() += 1;
-                    *updates.entry(thread).or_default() += 1;
+        for update in updates.keys().chain(self.updates_answered.keys()) {
+            let receipts = self.updates_answered.get(update);
+            if self.threads.contains_key(&update.0) && updates.get(update) != receipts {
+                problems.push(("forum_nonces", "updates that differ from their receipt"));
+            }
+        }
+        for (thread, facts) in &self.described {
+            match self.threads.get(thread) {
+                Some(thread) if thread.facts != *facts => {
+                    problems.push(("forum_threads", "threads that differ from their receipts"));
                 }
+                _ => {}
             }
         }
         let mut order = self.queued_order;
@@ -359,23 +461,37 @@ impl Survey<'_> {
             if !channels.contains(&thread.channel) {
                 problems.push(("forum_threads", "threads in an unknown channel"));
             }
-            if !started.contains(id) {
+            if let Entry::Vacant(post) = writes.entry(ForumWrite::Post { thread: *id }) {
                 problems.push(("forum_messages", "first messages that are missing"));
+                post.insert(None);
+            }
+            if states.get(id).map_or(State::default(), |last| last.1) != thread.state {
+                problems.push((
+                    "forum_threads",
+                    "threads that differ from their last update",
+                ));
             }
             // Every reply and every update raises the revision by one.
             if revisions.get(id).copied().unwrap_or(0) != thread.revision
-                || latest.get(id) != Some(&thread.activity_order)
+                || latest.get(id) != Some(&(thread.activity_order, thread.activity_at))
             {
                 problems.push(("forum_threads", "threads with replies or updates missing"));
             }
-            if updates.get(id) != self.updates_answered.get(id) {
-                problems.push(("forum_nonces", "forum writes without a receipt"));
-            }
             order = order.max(thread.activity_order).max(thread.created_order);
-            writes.insert(ForumWrite::Post { thread: *id });
         }
 
-        for write in &writes {
+        for (write, message) in &writes {
+            let thread = self.threads.get(&write.thread());
+            for (name, rows) in [("audit", &self.audited), ("outbox", &self.queued)] {
+                let Some((origin, thread)) = rows.get(write).zip(thread) else {
+                    continue;
+                };
+                if (origin.channel, origin.private) != (thread.channel, thread.private)
+                    || message.is_some_and(|(author, _)| author != origin.actor)
+                {
+                    problems.push((name, "forum writes that differ from their thread"));
+                }
+            }
             match (self.audited.get(write), self.queued.get(write)) {
                 (Some(audit), Some(queued)) if audit != queued => {
                     problems.push(("outbox", "forum writes that differ from the audit history"));
@@ -384,21 +500,30 @@ impl Survey<'_> {
                 (None, _) => problems.push(("audit", "forum writes that are missing")),
                 (_, None) => problems.push(("outbox", "forum writes that are missing")),
             }
-            let receipts = self.answered.get(write).copied().unwrap_or(0);
-            if !matches!(write, ForumWrite::Update { .. }) && receipts != 1 {
-                problems.push(("forum_nonces", "forum writes without a receipt"));
+            if matches!(write, ForumWrite::Update { .. }) {
+                continue;
+            }
+            match self.answered.get(write) {
+                None => problems.push(("forum_nonces", "forum writes without a receipt")),
+                Some(answer) if answer.count != 1 => {
+                    problems.push(("forum_nonces", "forum writes with two receipts"));
+                }
+                Some(answer) if message.is_some_and(|(_, facts)| facts != answer.message) => {
+                    problems.push(("forum_messages", "messages that differ from their receipt"));
+                }
+                Some(_) => {}
             }
         }
         let recorded = self.audited.keys().chain(self.queued.keys());
         for write in recorded.chain(self.answered.keys()) {
-            if !writes.contains(write) {
+            if !writes.contains_key(write) {
                 problems.push(match write {
                     ForumWrite::Reply { .. } => ("forum_messages", "replies that are missing"),
                     _ => ("forum_threads", "threads that are missing"),
                 });
             }
         }
-        for thread in self.updates_answered.keys() {
+        for (thread, ..) in self.updates_answered.keys() {
             if !self.threads.contains_key(thread) {
                 problems.push(("forum_threads", "threads that are missing"));
             }
@@ -423,10 +548,7 @@ impl Survey<'_> {
 
     /// Read every attachment file, and compare the content of all uploads with
     /// their rows and with the requests that made them.
-    pub(in crate::worker::verify) fn read_files(
-        &mut self,
-        objects: Option<&AttachmentObjects>,
-    ) -> io::Result<()> {
+    pub(in crate::worker::verify) fn read_files(&mut self, objects: Option<&AttachmentObjects>) {
         let mut problems = Vec::new();
         // Uploads of the same content share a file.
         let mut files: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
@@ -438,25 +560,32 @@ impl Survey<'_> {
             }
         }
         match objects {
-            None if files.is_empty() => {}
-            None => problems.push((
-                "attachments",
-                "uploads were not checked, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
-            )),
+            None => {
+                for _ in &files {
+                    self.unchecked(
+                        "attachments",
+                        "files, because INTERCORD_ATTACHMENT_OBJECT_DIR is not set",
+                    );
+                }
+            }
             Some(objects) => {
                 for ((digest, size), uploads) in &files {
                     let bytes = match objects.get(digest, usize::try_from(*size).unwrap_or(0)) {
                         Ok(bytes) => bytes,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                            problems.push(("attachments", "files that are missing"));
+                        Err(error) => {
+                            let what = match error.kind() {
+                                io::ErrorKind::NotFound => "files that are missing",
+                                // The worker also refuses a file that others
+                                // can read.
+                                io::ErrorKind::InvalidData => {
+                                    "files that are damaged or not private"
+                                }
+                                // A bad disk, or a file of another user.
+                                _ => "files that cannot be opened or read",
+                            };
+                            problems.push(("attachments", what));
                             continue;
                         }
-                        // The worker also refuses a file that others can read.
-                        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                            problems.push(("attachments", "files that are damaged or not private"));
-                            continue;
-                        }
-                        Err(error) => return Err(error),
                     };
                     self.files += 1;
                     let data = STANDARD.encode(bytes);
@@ -468,8 +597,13 @@ impl Survey<'_> {
                 }
                 let uploads = self.uploads.values();
                 let known: HashSet<_> = uploads.map(|u| u.details.sha256.as_str()).collect();
-                for _ in 0..objects.strays(|digest| known.contains(digest))? {
-                    self.note("attachments", "files without an upload, which do no harm");
+                match objects.strays(|digest| known.contains(digest)) {
+                    Ok(strays) => {
+                        for _ in 0..strays {
+                            self.note("attachments", "files without an upload");
+                        }
+                    }
+                    Err(_) => self.unchecked("attachments", "whether files have an upload"),
                 }
             }
         }
@@ -493,11 +627,31 @@ impl Survey<'_> {
             }
         }
         self.add(problems);
-        Ok(())
+    }
+}
+
+/// Before 2026-12-26, a member who joined again started with timeout zero.
+fn restarted(earlier: &TimeoutReceipt, later: &TimeoutReceipt) -> bool {
+    later.revision == 0 && later.target_generation > earlier.target_generation
+}
+
+impl ForumWrite {
+    fn thread(&self) -> i64 {
+        match *self {
+            Self::Post { thread } | Self::Reply { thread, .. } | Self::Update { thread, .. } => {
+                thread
+            }
+        }
     }
 }
 
 impl Upload {
+    /// Workers from before upload receipts kept every file in its row, under an
+    /// ID made from its content.
+    fn may_lack_receipt(&self) -> bool {
+        !self.in_file && self.named_by_content
+    }
+
     pub(super) fn requests(&self, data: &str) -> MongoResult<[String; 2]> {
         let Details {
             filename,

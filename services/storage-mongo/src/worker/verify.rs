@@ -10,16 +10,16 @@ pub(super) mod survey;
 use super::{
     attachment_objects::AttachmentObjects,
     configured,
-    init::{owned_by, Refusal},
-    schema::{collections, IndexState},
+    init::{code, owned_by, Refusal},
+    schema::{collections, Collection, IndexState},
 };
 use crate::Store;
 use mongodb::{
-    bson::{doc, Document},
+    bson::{doc, Document, RawDocumentBuf},
     error::Error,
     sync::ClientSession,
 };
-use std::{ffi::OsString, io::Write};
+use std::{ffi::OsString, io::Write, time::Instant};
 use survey::Survey;
 
 /// The answer to `--verify`, for scripts.
@@ -61,11 +61,21 @@ impl Store<'_> {
         }
 
         let mut session = self.snapshot()?;
+        let started = Instant::now();
         for collection in collections() {
-            self.scan(&mut session, collection.name, |row| {
-                survey.read(collection, row);
+            // Raw, because the driver gives up on text that is not UTF-8.
+            let rows = self.db.collection::<RawDocumentBuf>(collection.name);
+            let mut read = || {
+                let mut cursor = rows
+                    .find(owned_by(self.scope))
+                    .session(&mut session)
+                    .run()?;
+                while let Some(row) = cursor.next(&mut session) {
+                    survey.read(collection, &row?);
+                }
                 Ok(())
-            })?;
+            };
+            read().map_err(|error| self.unread(error, started, survey.rows()))?;
         }
         for name in names.iter().filter(|name| {
             !name.starts_with("system.") && collections().iter().all(|known| known.name != *name)
@@ -76,7 +86,8 @@ impl Store<'_> {
                 .find_one(owned_by(self.scope))
                 .projection(doc! { "_id": 1 })
                 .session(&mut session)
-                .run()?;
+                .run()
+                .map_err(|error| self.unread(error, started, survey.rows()))?;
             if row.is_some() {
                 survey.unknown_collection();
             }
@@ -85,7 +96,7 @@ impl Store<'_> {
             return Err(Refusal::NoCommunity);
         }
         survey.compare();
-        survey.read_files(objects).map_err(|_| Refusal::Files)?;
+        survey.read_files(objects);
         Ok(survey)
     }
 
@@ -94,32 +105,28 @@ impl Store<'_> {
         Ok(self.client.start_session().snapshot(true).run()?)
     }
 
-    /// Hand over every row of this community in one collection.
-    pub(super) fn scan(
-        &self,
-        session: &mut ClientSession,
-        collection: &str,
-        mut row: impl FnMut(&Document) -> Result<(), Refusal>,
-    ) -> Result<(), Refusal> {
-        let mut cursor = self
-            .db
-            .collection::<Document>(collection)
-            .find(owned_by(self.scope))
-            .session(&mut *session)
-            .run()?;
-        while let Some(found) = cursor.next(session) {
-            row(&found.map_err(expired)?)?;
+    /// Why reading stopped after this many rows. If MongoDB no longer has the
+    /// moment that the session reads, say how long it must keep it: enough to
+    /// read everything at this speed, with half as much again to spare.
+    fn unread(&self, error: Error, started: Instant, read: u64) -> Refusal {
+        if !expired(&error) {
+            return error.into();
         }
-        Ok(())
+        let count = |collection: &Collection| {
+            let rows = self.db.collection::<Document>(collection.name);
+            rows.estimated_document_count().run().unwrap_or(0)
+        };
+        let all: u64 = collections().into_iter().map(count).sum();
+        let seconds = started.elapsed().as_secs() * all.max(read) / read.max(1) * 3 / 2;
+        Refusal::TooSlow(seconds.max(600).next_multiple_of(100))
     }
 }
 
-/// MongoDB keeps the past for a limited time, 300 seconds by default.
-fn expired(error: Error) -> Refusal {
-    match Refusal::from(error) {
-        Refusal::Unavailable => Refusal::Interrupted,
-        refusal => refusal,
-    }
+/// Whether MongoDB no longer has the moment that this session reads.
+fn expired(error: &Error) -> bool {
+    const SNAPSHOT_TOO_OLD: i32 = 239;
+    const SNAPSHOT_UNAVAILABLE: i32 = 246;
+    matches!(code(error), Some(SNAPSHOT_TOO_OLD | SNAPSHOT_UNAVAILABLE))
 }
 
 /// Entry point for the operator. Uses the worker's own configuration.
@@ -134,14 +141,11 @@ pub fn run_verify(
         }
         configured(|worker| {
             let survey = worker.store.verify(worker.attachment_objects.as_ref())?;
-            survey
-                .report(&mut output)
-                .map_err(|_| Refusal::Unavailable)?;
-            Ok(if survey.sound() {
-                Verdict::Sound
-            } else {
-                Verdict::Damaged
-            })
+            survey.report(&mut output).map_err(|_| Refusal::NoOutput)?;
+            if survey.verdict() == Verdict::Unchecked {
+                let _ = writeln!(errors, "The community was not checked completely.");
+            }
+            Ok(survey.verdict())
         })?
     };
     run().unwrap_or_else(|refusal: Refusal| {

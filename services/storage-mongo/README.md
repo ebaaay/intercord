@@ -207,27 +207,41 @@ It reads all rows as they were at one moment, so the community can stay in use, 
 - the owner, roles, timeouts, consents and removed channels, compared with the members and the audit history,
 - joins, departures, kicks, timeouts and ownership transfers that the audit history should have but does not, or the other way round,
 - messages, uploads and forum writes without their request receipt, audit row or outbox row, and the reverse,
+- messages, uploads, forum text and threads that differ from their receipt, for example a private thread that became public, and a thread that is not in the state its last update left,
 - a message counter that does not match the rows it counted,
 - every attachment: its row, its receipt, its file and the SHA-256 of its content.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | No problems found |
-| 1 | Damage found. Stdout names each problem and how often it occurs |
-| 2 | The check could not be completed. Stderr says why |
+| 1 | Damage found. Stdout starts with `Checked` and names each problem and how often it occurs |
+| 2 | The check could not be completed, or the command is not known. Stderr says why |
 
 ```text
 Checked 75 rows and 1 attachment files.
 PROBLEM attachments: files that are missing: 1
 ```
 
-The output holds no names, IDs or content. A line that starts with `Note` is not damage, for example a file left over from an upload that failed. One lost row can cause several problems.
+The output holds no names, IDs or content. One lost row can cause several problems. A damaged row or file does not stop the check. Without `INTERCORD_ATTACHMENT_OBJECT_DIR` the files are not read: a line that starts with `NOT CHECKED` says how many, and the exit code is 2 unless there is other damage. Versions from before `--verify` answer it with exit code 1 and no output, so a script should also look for `Checked`.
 
-It cannot notice a loss that nothing else records: an unused invite, a pending ownership consent, a spent sign-in proof, the audit row of a role or channel change, or a removed channel that had no messages. Sessions are never stored, so there are none to check.
+A line that starts with `Note` is not damage:
 
-On a small virtual machine with three cores, 400,000 messages took 7 seconds and 100 MB of memory. Each further message needs about 150 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2. A database administrator can raise the limit with `minSnapshotHistoryWindowInSeconds`, at the cost of disk space. Attachment files are read afterwards and do not count.
+- `files without an upload` are left by an upload that failed. They are also what remains if the rows of an upload that nobody posted are lost.
+- `older data` was written by a version that stored less, and the worker still accepts it: uploads without a receipt (before [#173](https://github.com/ebaaay/intercord/pull/173)), removed channels without a record of it (before [#161](https://github.com/ebaaay/intercord/pull/161)), and timeouts that were numbered from zero after someone joined again (before [#207](https://github.com/ebaaay/intercord/pull/207)). If this community never ran such a version, treat the note as a loss.
 
-Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs).
+It cannot notice a loss that nothing else records:
+
+- an invite, used or not, or one that has its uses back,
+- a pending ownership consent, a spent sign-in proof, the audit row of a role or channel change, or a removed channel that had no messages,
+- older community settings, or a Discord ID that is missing or belongs to another member,
+- the time of a chat message, as long as the day is right,
+- several collections that are all from the same older moment, for example `messages`, `nonces` and `chat_counters`, or `attachments` and `attachment_nonces`. Always restore a whole backup.
+
+Sessions are never stored, so there are none to check.
+
+On a small virtual machine with three cores, 400,000 messages took 7 seconds and 100 MB of memory. Each further message needs about 150 bytes. MongoDB lets one consistent read take 300 seconds by default. A community that needs longer ends with exit code 2, and the answer names the setting to change, `minSnapshotHistoryWindowInSeconds`, and a value for it. Attachment files are read afterwards and do not count.
+
+Every collection that a feature lists must name its check in [read.rs](src/worker/verify/survey/read.rs), or the worker does not compile. Links to other rows belong in [compare.rs](src/worker/verify/survey/compare.rs). Every storage test ends with `--verify`, so a new field, event or row that its check does not know fails the tests of the feature that writes it. A test that damages rows itself calls `skip_final_check` and says why.
 
 ## Running the private port
 

@@ -9,15 +9,18 @@
 mod compare;
 pub(in crate::worker) mod read;
 
-use super::super::{schema::Collection, Store};
+use super::{
+    super::{schema::Collection, Store},
+    Verdict,
+};
 use crate::rows;
 use intercord_storage::roles::Config;
 use mongodb::{
-    bson::{Bson, DateTime, Document},
+    bson::{Bson, DateTime, Document, RawDocument},
     error::Result as MongoResult,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{self, Write},
 };
 
@@ -64,6 +67,7 @@ struct Transfer {
 struct Message {
     author: Name,
     hash: Hash,
+    day: i64,
 }
 
 struct MessageReceipt {
@@ -71,6 +75,8 @@ struct MessageReceipt {
     seq: i64,
     author: Name,
     hash: Hash,
+    /// Older receipts do not name it.
+    day: Option<i64>,
 }
 
 /// A file as the message that shows it describes it.
@@ -95,6 +101,9 @@ struct Upload {
     channel: String,
     details: Details,
     in_file: bool,
+    /// Whether its ID is the SHA-256 of its content. The other kind of ID is
+    /// made from the request.
+    named_by_content: bool,
     revoked: bool,
     /// The hash of the request that made it, without and with the scoped flag.
     requests: Option<[String; 2]>,
@@ -107,6 +116,14 @@ struct UploadReceipt {
     hash: String,
 }
 
+/// What moderators change about a thread.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct State {
+    pinned: bool,
+    locked: bool,
+    archived: bool,
+}
+
 struct Thread {
     channel: Name,
     author: Name,
@@ -114,7 +131,12 @@ struct Thread {
     created_order: i64,
     activity_order: i64,
     created_at: DateTime,
+    activity_at: DateTime,
     revision: i64,
+    private: bool,
+    state: State,
+    /// A hash of everything that never changes. Every receipt repeats it.
+    facts: Hash,
 }
 
 struct ForumMessage {
@@ -123,6 +145,14 @@ struct ForumMessage {
     author: Name,
     created_at: DateTime,
     starter: bool,
+    /// A hash of the message as its receipt repeats it.
+    facts: Hash,
+}
+
+/// The receipts of one post or reply.
+struct Answer {
+    count: u64,
+    message: Hash,
 }
 
 /// One accepted forum write. The same transaction stores it as an audit row,
@@ -137,13 +167,19 @@ enum ForumWrite {
 #[derive(PartialEq, Eq)]
 struct Origin {
     actor: Name,
+    actor_generation: i64,
     channel: Name,
+    private: bool,
+    /// After an update.
+    state: Option<State>,
 }
 
 pub(in crate::worker) struct Survey<'a> {
     store: &'a Store<'a>,
     problems: BTreeMap<(&'static str, &'static str), u64>,
     notes: BTreeMap<(&'static str, &'static str), u64>,
+    /// What could not be looked at.
+    unchecked: BTreeMap<(&'static str, &'static str), u64>,
     rows: u64,
     files: u64,
     names: HashMap<String, Name>,
@@ -163,6 +199,10 @@ pub(in crate::worker) struct Survey<'a> {
     timeout_receipts: HashMap<String, rows::TimeoutReceipt>,
     kicks: Vec<rows::KickReceipt>,
     messages: HashMap<(Name, i64), Message>,
+    /// The time of the latest message in each channel.
+    last_message: HashMap<Name, DateTime>,
+    /// The time of the first upload or thread.
+    first_upload_or_thread: Option<DateTime>,
     message_receipts: Vec<MessageReceipt>,
     shown: Vec<Shown>,
     uploads: HashMap<String, Upload>,
@@ -173,10 +213,12 @@ pub(in crate::worker) struct Survey<'a> {
     queued: HashMap<ForumWrite, Origin>,
     /// The highest number that an outbox row holds.
     queued_order: i64,
-    /// Receipts of posts and replies.
-    answered: HashMap<ForumWrite, u64>,
-    /// Receipts of updates in each thread. They do not name the revision.
-    updates_answered: HashMap<i64, u64>,
+    answered: HashMap<ForumWrite, Answer>,
+    /// Receipts of updates. They do not name the revision, but they do name the
+    /// thread, who changed it and its new state.
+    updates_answered: HashMap<(i64, Name, State), u64>,
+    /// Each thread as receipts repeat it.
+    described: HashSet<(i64, Hash)>,
 }
 
 impl<'a> Survey<'a> {
@@ -185,6 +227,7 @@ impl<'a> Survey<'a> {
             store,
             problems: BTreeMap::new(),
             notes: BTreeMap::new(),
+            unchecked: BTreeMap::new(),
             rows: 0,
             files: 0,
             names: HashMap::new(),
@@ -203,6 +246,8 @@ impl<'a> Survey<'a> {
             timeout_receipts: HashMap::new(),
             kicks: Vec::new(),
             messages: HashMap::new(),
+            last_message: HashMap::new(),
+            first_upload_or_thread: None,
             message_receipts: Vec::new(),
             shown: Vec::new(),
             uploads: HashMap::new(),
@@ -214,6 +259,7 @@ impl<'a> Survey<'a> {
             queued_order: 0,
             answered: HashMap::new(),
             updates_answered: HashMap::new(),
+            described: HashSet::new(),
         }
     }
 
@@ -223,6 +269,10 @@ impl<'a> Survey<'a> {
 
     pub(super) fn note(&mut self, collection: &'static str, what: &'static str) {
         *self.notes.entry((collection, what)).or_default() += 1;
+    }
+
+    fn unchecked(&mut self, collection: &'static str, what: &'static str) {
+        *self.unchecked.entry((collection, what)).or_default() += 1;
     }
 
     pub(super) fn unknown_collection(&mut self) {
@@ -236,13 +286,25 @@ impl<'a> Survey<'a> {
         self.rows == 0
     }
 
-    pub(super) fn sound(&self) -> bool {
-        self.problems.is_empty()
+    /// Damage is certain, also if something else could not be looked at.
+    pub(super) fn verdict(&self) -> Verdict {
+        if !self.problems.is_empty() {
+            Verdict::Damaged
+        } else if !self.unchecked.is_empty() {
+            Verdict::Unchecked
+        } else {
+            Verdict::Sound
+        }
     }
 
-    pub(super) fn read(&mut self, collection: &Collection, row: &Document) {
+    pub(super) fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    pub(super) fn read(&mut self, collection: &Collection, row: &RawDocument) {
         self.rows += 1;
-        if (collection.check)(self, row).is_err() {
+        let read = Document::try_from(row).is_ok_and(|row| (collection.check)(self, &row).is_ok());
+        if !read {
             self.problem(collection.name, UNREADABLE);
         }
     }
@@ -254,16 +316,24 @@ impl<'a> Survey<'a> {
             "Checked {} rows and {} attachment files.",
             self.rows, self.files
         )?;
-        for ((collection, what), count) in &self.problems {
-            writeln!(out, "PROBLEM {collection}: {what}: {count}")?;
+        for (kind, found) in [
+            ("PROBLEM", &self.problems),
+            ("NOT CHECKED", &self.unchecked),
+            ("Note", &self.notes),
+        ] {
+            for ((collection, what), count) in found {
+                writeln!(out, "{kind} {collection}: {what}: {count}")?;
+            }
         }
-        for ((collection, what), count) in &self.notes {
-            writeln!(out, "Note {collection}: {what}: {count}")?;
-        }
-        if self.sound() {
+        if self.verdict() == Verdict::Sound {
             writeln!(out, "No problems found.")?;
         }
         out.flush()
+    }
+
+    fn upload_or_thread(&mut self, time: DateTime) {
+        let first = self.first_upload_or_thread.get_or_insert(time);
+        *first = time.min(*first);
     }
 
     fn name(&mut self, text: &str) -> Name {

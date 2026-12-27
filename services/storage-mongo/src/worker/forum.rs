@@ -44,7 +44,7 @@ impl Visibility {
         }
     }
 
-    fn parse_exact(value: &str) -> Option<Self> {
+    pub(super) fn parse_exact(value: &str) -> Option<Self> {
         match value {
             "public" => Some(Self::Public),
             "private" => Some(Self::Private),
@@ -52,7 +52,7 @@ impl Visibility {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Public => "public",
             Self::Private => "private",
@@ -233,7 +233,7 @@ fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoRes
 pub(super) struct ThreadRow {
     id: String,
     pub(super) channel: String,
-    visibility: Visibility,
+    pub(super) visibility: Visibility,
     title: String,
     pub(super) author: String,
     tags: Vec<String>,
@@ -244,7 +244,7 @@ pub(super) struct ThreadRow {
     pub(super) created_order: i64,
     pub(super) activity_order: i64,
     pub(super) created_at: DateTime,
-    activity_at: DateTime,
+    pub(super) activity_at: DateTime,
     pub(super) revision: i64,
 }
 
@@ -320,6 +320,53 @@ pub(super) fn parse_receipt(row: &Document) -> MongoResult<(String, String, Valu
 fn request_hash(value: &Value) -> MongoResult<String> {
     let bytes = serde_json::to_vec(value).map_err(|_| corrupt())?;
     Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+/// The hash of a request for a new thread. It depends on the order of the
+/// fields, so that must never change. Receipts from before private threads
+/// do not name a visibility.
+pub(super) fn post_hash(
+    channel: &str,
+    content: &str,
+    tags: &[String],
+    title: &str,
+    visibility: Option<Visibility>,
+) -> MongoResult<String> {
+    let mut request = json!({
+        "channel": channel,
+        "content": content,
+        "tags": canonical_tags(tags),
+        "title": title
+    });
+    if let Some(visibility) = visibility {
+        request["visibility"] = json!(visibility.as_str());
+    }
+    request_hash(&request)
+}
+
+pub(super) fn reply_hash(thread: &str, content: &str) -> MongoResult<String> {
+    request_hash(&json!({"content": content, "thread": thread}))
+}
+
+/// Only what the request changes is part of its hash.
+pub(super) fn update_hash(
+    thread: &str,
+    pinned: Option<bool>,
+    locked: Option<bool>,
+    archived: Option<bool>,
+) -> MongoResult<String> {
+    let mut request = Map::new();
+    request.insert("thread".to_owned(), json!(thread));
+    for (name, value) in [
+        ("pinned", pinned),
+        ("locked", locked),
+        ("archived", archived),
+    ] {
+        if let Some(value) = value {
+            request.insert(name.to_owned(), json!(value));
+        }
+    }
+    request_hash(&Value::Object(request))
 }
 
 fn with_replay(mut response: Value, replay: bool) -> MongoResult<Value> {
@@ -698,7 +745,7 @@ impl Store<'_> {
         })
     }
 
-    fn message_value(&self, message: &MessageRow) -> MongoResult<Value> {
+    pub(super) fn message_value(&self, message: &MessageRow) -> MongoResult<Value> {
         Ok(json!({
             "id": message.id,
             "authorId": message.author,
@@ -707,7 +754,7 @@ impl Store<'_> {
         }))
     }
 
-    fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
+    pub(super) fn thread_value(&self, thread: &ThreadRow) -> MongoResult<Value> {
         Ok(json!({
             "id": thread.id,
             "channelId": thread.channel,
@@ -1006,14 +1053,16 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let requested = canonical_tags(request.tags);
-        let hash = request_hash(&json!({
-            "channel": request.channel,
-            "content": request.content,
-            "tags": requested,
-            "title": request.title,
-            "visibility": request.visibility.as_str()
-        }))?;
+        let hashed = |visibility| {
+            post_hash(
+                request.channel,
+                request.content,
+                request.tags,
+                request.title,
+                visibility,
+            )
+        };
+        let hash = hashed(Some(request.visibility))?;
         let nonce_key = self.nonce_key("post", request.channel, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
@@ -1024,16 +1073,10 @@ impl Store<'_> {
             // same post without the visibility field. Only a public request
             // can match such a receipt.
             let legacy_receipt = stored_hash != hash;
-            if legacy_receipt {
-                let legacy_hash = request_hash(&json!({
-                    "channel": request.channel,
-                    "content": request.content,
-                    "tags": requested,
-                    "title": request.title
-                }))?;
-                if request.visibility != Visibility::Public || stored_hash != legacy_hash {
-                    return Ok(Err(Failure::Conflict));
-                }
+            if legacy_receipt
+                && (request.visibility != Visibility::Public || stored_hash != hashed(None)?)
+            {
+                return Ok(Err(Failure::Conflict));
             }
             let thread_id = response["thread"]["id"].as_str().ok_or_else(corrupt)?;
             let thread = self.load_thread(session, thread_id)?.ok_or_else(corrupt)?;
@@ -1338,10 +1381,7 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let hash = request_hash(&json!({
-            "content": request.content,
-            "thread": request.thread
-        }))?;
+        let hash = reply_hash(request.thread, request.content)?;
         let nonce_key = self.nonce_key("reply", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
@@ -1467,18 +1507,12 @@ impl Store<'_> {
         {
             return Ok(Err(Failure::Invalid));
         }
-        let mut payload = Map::new();
-        payload.insert("thread".to_owned(), json!(request.thread));
-        if let Some(pinned) = request.pinned {
-            payload.insert("pinned".to_owned(), json!(pinned));
-        }
-        if let Some(locked) = request.locked {
-            payload.insert("locked".to_owned(), json!(locked));
-        }
-        if let Some(archived) = request.archived {
-            payload.insert("archived".to_owned(), json!(archived));
-        }
-        let hash = request_hash(&Value::Object(payload))?;
+        let hash = update_hash(
+            request.thread,
+            request.pinned,
+            request.locked,
+            request.archived,
+        )?;
         let nonce_key = self.nonce_key("update", request.thread, access.member, request.nonce);
         let seen = self.counter(session)?;
         if let Some((stored_hash, _stored, mut response)) =
