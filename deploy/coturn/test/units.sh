@@ -168,6 +168,8 @@ systemctl restart intercord-turn
 echo "$pattern" >/proc/sys/kernel/core_pattern
 rm "$work/core-done" /run/systemd/system/intercord-turn.service.d/test.conf
 systemctl daemon-reload
+# These quick restarts would count against the limit for the next steps.
+systemctl reset-failed intercord-turn
 systemctl restart intercord-turn
 echo 'ok: a crash does not write the shared secret to disk'
 
