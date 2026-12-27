@@ -25,7 +25,7 @@ The service needs Discord's tokens for one profile read, but Discord keeps them 
 
 **Use a separate Discord application for this service.** Discord's [Account Linking guide](https://docs.discord.com/developers/discord-social-sdk/development-guides/account-linking-with-discord#revoking-access-tokens) says that revoking any valid token immediately ends *all* of the application's tokens for that user. Nothing else that relies on user tokens may share the application, including the [private staging broker](discord-staging.md). For the same reason, if one person signs in twice at the same moment, the first revocation may end the second grant before its profile read. That second sign-in fails and can be retried.
 
-**Not proven.** The same guide requires **Public Client** for its own revocation without a secret, so enable that setting on the application's OAuth2 page. No page shows this endpoint accepting `client_id` alone. Only a live run can prove that Discord does, and none has been done. If the process is killed, tokens in use at that moment are neither revoked nor counted.
+**Limits.** The same guide requires **Public Client** for its own revocation without a secret, so enable that setting on the application's OAuth2 page. No page shows this endpoint accepting `client_id` alone, but Discord did so for all six sign-ins of a supervised test on 2026-12-27. That is no promise that it stays this way. If the process is killed, tokens in use at that moment are neither revoked nor counted.
 
 ## Serve several communities
 

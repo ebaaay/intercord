@@ -132,7 +132,7 @@ The last line shows the ID of your community. The sign-in service needs it, toge
 Now create the community and start it:
 
 ```sh
-deploy/host/intercord-host.sh mongo --init --name "Retro Games" --join open
+deploy/host/intercord-host.sh mongo --init --name "My community" --join open
 systemctl enable --now intercord-db intercord-host
 ```
 
@@ -178,14 +178,16 @@ curl -H 'Host: community.example' -H 'X-Forwarded-Proto: https' http://127.0.0.1
 
 ## 6. Join as the owner
 
-Member sign-in needs a build of the plugin that knows the address of your sign-in service. The project has not chosen a public one yet, so an ordinary build cannot sign in. On a computer with Node.js 24, make such a build from a fresh copy of the repository:
+Member sign-in needs a build of the plugin that knows the address of your sign-in service. The project has not chosen a public one yet, so an ordinary build cannot sign in. Make such a build on a computer with git and Node.js 24. It needs a fresh git clone, because a downloaded ZIP does not work. The new folder must be an absolute path outside the clone and must not exist yet, but the folder above it must:
 
 ```sh
+git clone https://github.com/ebaaay/intercord.git
+cd intercord
 npm ci --ignore-scripts
-npm run build:test-client -- https://id.example /path/to/new-folder
+npm run build:test-client -- https://id.example /home/you/intercord-client
 ```
 
-[The plugin's page](../apps/vencord/README.md#member-sign-in) says how to use it in Vesktop. Then add the server `community.example`, sign in and enter the owner invite. You have two minutes for the browser and two more to enter the invite. Then write the first message.
+In Vesktop, open its settings, set the custom Vencord location to the new folder, restart Vesktop and switch on **Intercord** under Plugins. [The plugin's page](../apps/vencord/README.md#member-sign-in) says more about this build. Then add the server `community.example`, sign in and enter the owner invite. You have two minutes for the browser and two more to enter the invite. Then write the first message.
 
 ## Why the parts trust each other
 
