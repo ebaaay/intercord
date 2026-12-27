@@ -148,6 +148,8 @@ rm "$snapshot"
 
 Serein decoded 4 categories, 12 channels, 5 roles and 9 members in Retro Games and checked effective channel permissions. In Vesktop, switching between #general and #nintendo loaded the corresponding histories. Collapsing Platforms hid five channels and expanding it restored them. The owner popout showed Owner and Member. Automated tests cover overlapping IDs across hosts and duplicate category names. Each open server allocates its own local IDs for Discord components.
 
+Channel-list regression tests cover revealing the selected channel on entry and preserving the scroll position across directory refreshes.
+
 ## Verify message actions
 
 Community metadata advertises `messageActions.version` 1. The staged desktop lab sends a guest token only to the configured operator. The browser remains read-only. Older hosts without this capability keep the v1 write routes.

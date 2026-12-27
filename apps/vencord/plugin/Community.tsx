@@ -279,10 +279,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         focusView(page.current);
     });
 
+    // Not on every directory: that would undo the user's own scrolling.
+    const channelId = channel?.id;
     useEffect(() => {
-        if (!server || !channel) return;
-        document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
-    }, [server, channel]);
+        if (channelId) document.getElementById("ic-channel-" + channelId)?.scrollIntoView({ block: "nearest" });
+    }, [channelId]);
 
     // A live notice reads the ownership too. Without the socket, a directory with
     // another owner does.
