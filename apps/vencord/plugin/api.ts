@@ -22,6 +22,7 @@ export const configured = !!desktop?.community || !!webHost;
 // credential-free fetch until it has a suitably isolated transport.
 export const live = desktop?.watch ? desktop : undefined;
 export const directoryLive = desktop?.watchDirectory ? desktop : undefined;
+export const messageLive = desktop?.watchMessages ? desktop : undefined;
 // Forum routes require a member visit; the credential-free browser client stays read-only.
 export const forum = desktop?.forumList ? desktop : undefined;
 export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
@@ -30,4 +31,4 @@ export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
 export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./membershipOwnership";
 export type { Invite, InviteCreated, InviteList, InviteRevoked } from "./membershipInvites";
-export type { KickResult, TimeoutEntry, TimeoutResult, TimeoutState } from "./membershipModeration";
+export type { TimeoutEntry, TimeoutState } from "./membershipModeration";

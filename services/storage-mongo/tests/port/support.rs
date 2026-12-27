@@ -32,6 +32,15 @@ pub fn check(host: &Fixture, expected: bool) {
     assert_eq!(errors.lines().count(), usize::from(explained), "{errors}");
 }
 
+/// What `--check` says about settings that clients refuse.
+pub fn settings_complaint(host: &Fixture) {
+    let output = command(host).arg("--check").output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("name, description, icon"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+}
+
 /// What `--check` recommends for a database that passes.
 pub fn advice(host: &Fixture) -> String {
     let output = command(host).arg("--check").output().unwrap();

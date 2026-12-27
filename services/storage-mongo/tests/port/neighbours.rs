@@ -7,6 +7,7 @@ use intercord_storage_mongo::{commands, schema::collections};
 const NEIGHBOURS: usize = 150;
 /// More than any command here needs, and less than one row per neighbour.
 const MOST: i64 = 50;
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
 
 fn id(ch: char) -> String {
     format!("m_{}", ch.to_string().repeat(43))
@@ -70,11 +71,14 @@ fn no_command_reads_the_rows_of_other_communities() {
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
-    channels
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id":"talk","name":"talk","type":"voice",
-        "parentId":null,"position":2,"topic":null,"slowmode":0,"overwrites":[]}));
+    channels.as_array_mut().unwrap().extend([
+        json!({"id":"talk","name":"talk","type":"voice",
+            "parentId":null,"position":2,"topic":null,"slowmode":0,"overwrites":[]}),
+        json!({"id":"top","name":"Top","type":"category",
+            "parentId":null,"position":3,"topic":null,"slowmode":0,"overwrites":[]}),
+        json!({"id":"notes","name":"notes","type":"text",
+            "parentId":"top","position":4,"topic":null,"slowmode":0,"overwrites":[]}),
+    ]);
     // Ann owns the community. Every collection gets a row, so that a walk over any
     // of them shows up.
     for ch in ['a', 'b', 'c', 'd', 'e', 'g', 'h'] {
@@ -88,7 +92,7 @@ fn no_command_reads_the_rows_of_other_communities() {
     };
     let mut before = channels.clone();
     before.as_array_mut().unwrap().push(
-        json!({"id":"old","name":"old","type":"text","parentId":null,"position":3,
+        json!({"id":"old","name":"old","type":"text","parentId":null,"position":5,
             "topic":null,"slowmode":0,"overwrites":[]}),
     );
     ok(replace_channels("a", 0, before));
@@ -141,6 +145,24 @@ fn no_command_reads_the_rows_of_other_communities() {
     revoke["request_id"] = json!("i-3");
     let mut release = by_owner("remove_timeout", 'd', "timeout-3");
     release["target_generation"] = json!(1);
+    let by_manager = |op: &str, channel: &str, request: &str| json!({"op":op,"session":hash("a"),"channel":channel,"request_id":request});
+    let read = |op: &str| json!({"op":op,"session":hash("a"),"channel":"notes"});
+    let mut rename = by_manager("update_channel", "notes", "c-2");
+    rename["changes"] = json!({"name":{"from":"notes","to":"news"}});
+    let (inside, outside) = (
+        json!({"parent":"top","after":null}),
+        json!({"parent":null,"after":"general"}),
+    );
+    let mut permit = by_manager("update_channel_permissions", "notes", "c-3");
+    permit["changes"] = json!([{"type":"member","id":id('b'),"from":{"allow":"0","deny":"0"},
+        "to":{"allow":"0","deny":"2048"}}]);
+    let mut sync = by_manager("sync_channel_permissions", "notes", "c-4");
+    sync["from"] = json!([{"type":"member","id":id('b'),"allow":"0","deny":"2048"}]);
+    let mut shift = by_manager("move_channel", "notes", "c-5");
+    shift["from"] = inside;
+    shift["to"] = outside;
+    let mut remove = by_manager("delete_channel", "notes", "c-6");
+    remove["name"] = json!("news");
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -153,6 +175,7 @@ fn no_command_reads_the_rows_of_other_communities() {
         history_page("b", None),
         again,
         page("b", "general"),
+        json!({"op":"channel_read","session":hash("b"),"channel":"general"}),
         edit("b", "general", hello, "e-2", "Hello everyone"),
         delete("b", "general", hello, "d-2"),
         upload(&test_nonce(), "Yg=="),
@@ -170,6 +193,19 @@ fn no_command_reads_the_rows_of_other_communities() {
         revoke,
         role_replace("a", 2, json!([]), json!([])),
         replace_channels("a", 3, channels),
+        read("channel_settings"),
+        read("channel_permissions"),
+        json!({"op":"create_channel","session":hash("a"),"name":"plans","type":"text",
+            "parent":"top","request_id":"c-1"}),
+        rename,
+        permit,
+        sync,
+        shift,
+        remove,
+        by("editable_settings", "a"),
+        json!({"op":"update_settings","session":hash("a"),"revision":0,
+            "from":{"name":"Retro Games","description":DESCRIPTION,"direct":true},
+            "name":"Arcade","description":DESCRIPTION,"direct":true,"request_id":"s-1"}),
         proof(&id('f'), "f", Some(0)),
         proof(&id('b'), "b-2", None),
         json!({"op":"renew","session":hash("b-2"),"next":hash("b-3")}),

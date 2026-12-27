@@ -7,6 +7,8 @@
 pub const MAX_ROLES: usize = 250;
 pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
+/// In all channels together. The owner reads them in one answer of at most 1 MiB.
+pub const MAX_ALL_OVERWRITES: usize = 2000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
 // Permission bits, with Discord's names and values. A stored role may hold any
@@ -25,6 +27,7 @@ pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
+pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
 // `MANAGE_CHANNELS` and `MANAGE_THREADS` stopped skipping slowmode in Discord.
@@ -39,7 +42,6 @@ pub const EMBED_LINKS: u64 = 1 << 14;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
-pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
 pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -259,6 +261,18 @@ pub fn validate(
     Ok(())
 }
 
+/// Whether a change adds overwrites beyond the limit for all channels together.
+/// A community that already has more can still change everything else.
+pub fn too_many_overwrites(before: &Config, after: &Config) -> bool {
+    let count = |config: &Config| {
+        let channels = config.channels.iter();
+        channels
+            .map(|channel| channel.overwrites.len())
+            .sum::<usize>()
+    };
+    count(after) > MAX_ALL_OVERWRITES.max(count(before))
+}
+
 /// Remove every role assignment and member overwrite for one member.
 ///
 /// The caller must persist the updated aggregate atomically with the member
@@ -279,6 +293,27 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
     changed
 }
 
+/// The overwrites that decide about a channel: its own, or those of the category
+/// that it is synchronized with.
+pub fn channel_overwrites<'a>(
+    config: &'a Config,
+    channel: &'a Channel,
+) -> Result<&'a [Overwrite], &'static str> {
+    if channel.permissions_mode != "category" {
+        return Ok(&channel.overwrites);
+    }
+    let parent = channel
+        .parent_id
+        .as_deref()
+        .ok_or("missing channel category")?;
+    config
+        .channels
+        .iter()
+        .find(|entry| entry.id == parent && entry.kind == "category")
+        .map(|entry| entry.overwrites.as_slice())
+        .ok_or("unknown channel category")
+}
+
 /// Resolve every permission bit a member holds in one channel. The owner and
 /// administrators hold all of them.
 ///
@@ -288,7 +323,7 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
 /// assigned-role overwrite tier, and finally the exact-generation member
 /// overwrite. All assigned roles form one tier; an allow wins over a deny
 /// regardless of role position or input order.
-fn channel_bits(
+pub fn channel_bits(
     config: &Config,
     member: Option<(&str, i64)>,
     owner: Option<&str>,
@@ -299,21 +334,7 @@ fn channel_bits(
         .iter()
         .find(|entry| entry.id == channel)
         .ok_or("unknown channel")?;
-    let overwrites = if channel.permissions_mode == "category" {
-        let parent = channel
-            .parent_id
-            .as_deref()
-            .ok_or("missing channel category")?;
-        config
-            .channels
-            .iter()
-            .find(|entry| entry.id == parent && entry.kind == "category")
-            .ok_or("unknown channel category")?
-            .overwrites
-            .as_slice()
-    } else {
-        channel.overwrites.as_slice()
-    };
+    let overwrites = channel_overwrites(config, channel)?;
     let assigned = member
         .and_then(|(id, generation)| {
             config
@@ -804,7 +825,8 @@ mod tests {
             | CONNECT
             | SPEAK
             | MODERATE_MEMBERS
-            | BYPASS_SLOWMODE;
+            | BYPASS_SLOWMODE
+            | MANAGE_GUILD;
         let mut config = config();
         for role in &mut config.roles {
             role.permissions = !checked;

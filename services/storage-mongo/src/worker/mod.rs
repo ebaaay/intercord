@@ -9,8 +9,11 @@ mod attachment_commands;
 mod attachment_objects;
 mod bans;
 mod catalog;
+mod channel_commands;
+mod channel_permissions;
 mod chat;
 mod chat_commands;
+mod community_settings;
 mod config;
 mod departure;
 mod directory;
@@ -140,7 +143,10 @@ const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     bans::FEATURE,
     catalog::FEATURE,
+    channel_commands::FEATURE,
+    channel_permissions::FEATURE,
     chat_commands::FEATURE,
+    community_settings::FEATURE,
     departure::FEATURE,
     directory::FEATURE,
     forum_commands::FEATURE,
@@ -166,8 +172,8 @@ pub enum Ended {
 
 /// Entry point for the gateway's local subprocess, never a network listener.
 /// Startup and --check never create missing data. `errors` gets one line when
-/// the community and this version do not match, or what `--check` recommends
-/// when nothing is wrong.
+/// the community and this version do not match, what is wrong with the
+/// community's settings, or what `--check` recommends when nothing is wrong.
 pub fn run_port(
     check: bool,
     input: impl io::Read,
@@ -186,6 +192,16 @@ pub fn run_port(
             };
         }
         if check {
+            if !worker.sound() {
+                let _ = writeln!(
+                    errors,
+                    "The community's name, description, icon or settings revision cannot be used \
+                     as it is stored. Members can still use the community, but the check fails \
+                     until the value is corrected. A common case is an icon address with capital \
+                     letters in the host name."
+                );
+                return Ended::Failed;
+            }
             if !worker.bans_are_kept() {
                 return Ended::Failed;
             }

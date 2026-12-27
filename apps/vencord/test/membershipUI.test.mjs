@@ -25,8 +25,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         consentOwnership: () => { throw new Error("No ownership consent"); },
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
-        applyTimeout: () => ({ memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false }),
-        kickMember: () => ({ memberId: bob, targetGeneration: 1, revision: 2, retry: false }),
+        moderate: () => ({ state: "done" }),
+        bans: () => ({ bans: [], more: false }),
         ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
@@ -85,9 +85,9 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         screen = next?.state === "active" && next.confirmation
             ? { ...next.confirmation, session: next.session } : next;
     }
-    const required = { current: false };
+    const required = { current: false }, left = [];
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => display(undefined) }, display, start, required);
+        close = openVisit(client, { accountId, address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -99,7 +99,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, chat, timers, states, ownershipSummary, ownershipView,
+        calls, apiCalls, left, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -199,7 +199,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
 }
 
 function desktop(account, room, event = { sender: new EventEmitter() }) {
-    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
+    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "moderate", "bans"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -714,6 +714,32 @@ test("leaving is confirmed, cancellable, and ignores stale completion", async ()
     delayed.resolve(true);
     await setImmediate();
     assert.equal(ui.screen, undefined);
+});
+
+test("a new name reaches the leave dialog and the screen after signing out", async () => {
+    const ui = fixture();
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    const { session } = ui.screen;
+    session.leave();
+    assert.equal(ui.screen.destination.name, destination.name);
+    ui.action("Cancel")();
+    session.renamed("Arcade");
+    session.leave();
+    assert.deepEqual({ ...ui.screen.destination }, { ...destination, name: "Arcade" });
+    ui.action("Cancel")();
+    session.signOut();
+    await setImmediate();
+    assert.match(ui.screen.title, /Signed out/);
+    assert.equal(ui.screen.destination.name, "Arcade");
+    // The old visit has no say any more.
+    session.renamed("Late");
+    assert.equal(ui.screen.destination.name, "Arcade");
+    assert.equal((await session.saveSettings(0, {}, "r")).state, "unauthorized");
+    await assert.rejects(session.readSettings(), /No member session/);
 });
 
 for (const failed of [false, true]) {
@@ -1368,73 +1394,59 @@ test("a failed background ownership read keeps a visit that is still active", as
     assert.equal(first.screen.title, "Couldn't check ownership");
 });
 
-test("member visit validates timeout results and reconciles revoked or expired sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false };
-    const accepted = await activeVisit(t, { applyTimeout: () => valid });
-    assert.deepEqual(JSON.parse(JSON.stringify(await accepted.screen.session.applyTimeout(bob, 60, "req-1"))), valid);
-    accepted.close();
-
-    const malformed = await activeVisit(t, { applyTimeout: () => ({ ...valid, memberId: alice }) });
-    await assert.rejects(malformed.screen.session.applyTimeout(bob, 60, "req-2"), /Invalid member timeout response/);
-    assert.equal(malformed.screen.state, "active");
-    assert.ok(malformed.calls.some(([key]) => key === "status"));
-    malformed.close();
+test("an action goes to the open visit only, and an ended session shows at once", async t => {
+    const action = { kind: "kick", target: bob, generation: 1 };
+    const ui = await activeVisit(t, { moderate: () => ({ state: "done" }), bans: () => ({ bans: [], more: false }) });
+    const { moderate, bans } = ui.screen.session;
+    assert.deepEqual(await moderate(action, "r"), { state: "done" });
+    assert.deepEqual(ui.calls.find(([key]) => key === "moderate").slice(2), [action, "r"]);
+    assert.deepEqual(await bans("after"), { bans: [], more: false });
+    ui.close();
+    assert.deepEqual({ ...await moderate(action, "r") }, { state: "unauthorized" });
+    await assert.rejects(bans(), /No member session/);
+    assert.equal(ui.calls.filter(([key]) => ["moderate", "bans"].includes(key)).length, 2);
 
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
     ]) {
-        const ui = await activeVisit(t, {
-            applyTimeout: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.applyTimeout(bob, 60, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.state, "prompt");
-        assert.equal(ui.screen.title, title);
-        ui.close();
+        const ended = await activeVisit(t, { moderate: () => ({ state: "unauthorized" }), status: () => status });
+        await ended.screen.session.moderate(action, "r");
+        await setImmediate();
+        assert.equal(ended.screen.title, title);
+        ended.close();
     }
-
-    const active = await activeVisit(t, {
-        applyTimeout: () => { throw new Error("Member timeout denied"); },
-        status: () => ({ state: "active", memberId: alice })
-    });
-    await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
-    assert.equal(active.screen.state, "active");
-    active.close();
 });
 
-test("member visit validates kick results and reconciles revoked sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, revision: 2, retry: false };
-    const accepted = await activeVisit(t, { kickMember: () => valid });
-    const kick = accepted.screen.session.kickMember;
-    assert.deepEqual(JSON.parse(JSON.stringify(await kick(bob, "req-1"))), valid);
-    assert.deepEqual(accepted.calls.find(([key]) => key === "kickMember").slice(2), [bob, "req-1"]);
-    accepted.close();
-    await assert.rejects(kick(bob, "req-1"), /No member session/);
-    assert.equal(accepted.calls.filter(([key]) => key === "kickMember").length, 1);
-
-    for (const bad of [
-        null, { ...valid, memberId: alice }, { ...valid, targetGeneration: 0 }, { ...valid, revision: 1 },
-        { ...valid, revision: 3 }, { ...valid, retry: "no" }, { ...valid, extra: true }
-    ]) {
-        const ui = await activeVisit(t, { kickMember: () => bad });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-2"), /Invalid member kick response/);
-        assert.equal(ui.screen.state, "active");
-        ui.close();
-    }
-
+test("an ended session is shown after a refused read or save of the settings", async t => {
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
     ]) {
-        const ui = await activeVisit(t, {
-            kickMember: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.title, title);
-        ui.close();
+        const reading = await activeVisit(t, { readSettings: () => { throw new Error("Member access revoked"); }, status: () => status });
+        await assert.rejects(reading.screen.session.readSettings(), /Member access revoked/);
+        assert.equal(reading.screen.title, title);
+        reading.close();
+
+        const saving = await activeVisit(t, { saveSettings: () => ({ state: "unauthorized" }), status: () => status });
+        assert.equal((await saving.screen.session.saveSettings(0, {}, "r")).state, "unauthorized");
+        await setImmediate();
+        assert.equal(saving.screen.title, title);
+        saving.close();
     }
+    const offline = await activeVisit(t, { readSettings: () => { throw new Error("offline"); } });
+    await assert.rejects(offline.screen.session.readSettings(), /offline/);
+    assert.equal(offline.screen.state, "active");
+    offline.close();
+});
+
+test("leaving is remembered under the community's newest name", async t => {
+    const ui = await activeVisit(t, { leave: () => true });
+    ui.screen.session.renamed("Arcade");
+    ui.screen.session.leave();
+    ui.action("Confirm leave")();
+    await setImmediate();
+    assert.deepEqual(ui.left, ["Arcade"]);
 });
 
 test("loading older member history right after a send leaves no gap", async () => {

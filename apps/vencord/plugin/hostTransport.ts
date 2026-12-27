@@ -8,10 +8,11 @@ import { pipeline } from "node:stream";
 import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
 import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import type { Transfer } from "./uploads";
+import { record } from "./validation";
 
 export const TIMEOUT_MS = 5000;
 
@@ -67,7 +68,10 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
         // The header alone may still answer.
     }
     const limit = parseRateLimit(doc, response.headers["retry-after"]);
-    return limit ? new RateLimitedResponse(limit) : new UntimedLimitResponse("Unexpected HTTP status 429");
+    if (limit) return new RateLimitedResponse(limit);
+    // A refusal that names no wait at all.
+    const full = record(doc) && doc.retryAfterMs === undefined && response.headers["retry-after"] === undefined;
+    return new (full ? FullResponse : UntimedLimitResponse)("Unexpected HTTP status 429");
 }
 
 // In pieces, each after the one before has left, so that `moved` follows the line.
@@ -94,7 +98,7 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
         const request = https.request(options, response => {
             response.on("error", fail);
             if (response.statusCode === 204 && options.method === "DELETE" && (options.path?.startsWith("/api/v10/") ||
-                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease)$/)))) {
+                (member && options.path?.match(/\/(?:membership(?:\/session)?|voice\/lease|channels\/[A-Za-z0-9_-]+\/messages\/msg-[0-9]+)$/)))) {
                 response.on("end", () => resolve(undefined));
                 response.resume();
                 return;

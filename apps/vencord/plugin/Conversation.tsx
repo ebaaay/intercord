@@ -30,7 +30,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [] } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [], canManage } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -68,12 +68,14 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
         if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
         focusHeading(title);
     }, [scope, offline, messages]);
-    const actions = !room.session && server.canSend && canPost(channel) ? {
-        edit, remove, reply: (message: Message) => {
-            // A context menu can stay open while delivery settles.
-            update(current => changeDraft(current, current.text, message));
-        }
+    const reply = server.canSend && canPost(channel) ? (message: Message) => {
+        // A context menu can stay open while delivery settles.
+        update(current => changeDraft(current, current.text, message));
     } : undefined;
+    // Members may correct and remove their messages where they may no longer post.
+    const actions = room.session ? server.memberMessageActions && {
+        edit, remove, reply, self: room.session.memberId, removeOthers: canManage
+    } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
     const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";

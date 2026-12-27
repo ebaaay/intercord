@@ -270,7 +270,6 @@ fn unposted_files_belong_to_their_uploader() {
     accepted(&mut port, attachment_get("reader-3", &kept));
 }
 
-/// "files" follows the overwrites of its category.
 /// A deletion closes the files of that message only, and an upgrade never opens
 /// or changes what a deletion has left.
 #[test]
@@ -343,6 +342,7 @@ fn deleting_a_message_closes_only_its_own_files() {
     accepted(&mut port, attachment_get("reader", &pending));
 }
 
+/// "files" follows the overwrites of its category.
 fn private_channel(kind: &str, denied: u64) -> Value {
     let mut files = json!({"id":"files","name":"files","type":kind,"parentId":"private",
         "position":2,"topic":null,"slowmode":0,"permissionsMode":"category"});

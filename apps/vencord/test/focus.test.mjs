@@ -57,7 +57,7 @@ const channel = (id, type = "text") => ({
 async function community(...channels) {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
-    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {} };
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {}, renamed() {} };
     const view = mount("Community.tsx", "Session", {
         GuildSidebar: ({ list }) => list,
         GuildChannels: ({ channels, select }) => channels.map(item =>
@@ -119,7 +119,7 @@ test("a held key acts only where it was pressed", async () => {
         return !!event.prevented && !!event.stopped;
     };
     assert.equal(press("Enter", true), false);
-    for (const key of ["Enter", " "]) {
+    for (const key of ["Enter", " ", "e", "R"]) {
         view.labelled("open news").focus();
         assert.equal(press(key), false);
         assert.equal(press(key, true), false); // Still on the channel.

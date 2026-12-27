@@ -50,6 +50,12 @@ impl Attempt {
             )
     }
 
+    /// Whether an earlier run of this command may have committed. Its state goes
+    /// back to `RUNNING` only when the server certainly did not commit.
+    pub(crate) fn may_have_committed(&self) -> bool {
+        self.state.load(SeqCst) == COMMITTING
+    }
+
     /// The server certainly did not commit, so the transaction may run again.
     pub(crate) fn commit_failed(&self) {
         let _ = self

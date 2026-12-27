@@ -282,6 +282,12 @@ impl Store<'_> {
         Ok(policy.allow_direct)
     }
 
+    /// Whether every stored setting can be shown. A worker runs without this,
+    /// so that the owner can repair them. `--check` tells the operator.
+    pub(super) fn settings_are_sound(&self) -> bool {
+        self.settings().is_ok_and(|settings| settings.sound)
+    }
+
     pub(super) fn check_primary(&self) -> MongoResult<()> {
         let hello = self.db.run_command(doc! {"hello": 1}).run()?;
         if hello.get_bool("isWritablePrimary") != Ok(true)

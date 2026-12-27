@@ -332,6 +332,7 @@ fn community_settings_rows_are_scoped_and_strict() {
         "revision": 0_i64
     };
     let settings = rows::settings(scope, &row).unwrap();
+    assert!(settings.sound);
     assert_eq!(settings.name, "Retro Games");
     assert_eq!(settings.description.as_deref(), Some("Classic games"));
     assert_eq!(
@@ -340,11 +341,7 @@ fn community_settings_rows_are_scoped_and_strict() {
     );
 
     for malformed in [
-        doc! { "_id": rows::key(scope), "name": "   ", "description": null, "icon": null, "revision": 0_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": 1, "icon": null, "revision": 0_i64 },
-        doc! { "_id": rows::key(scope), "name": "Retro", "description": "   ", "icon": null, "revision": 0_i64 },
-        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": "https://user:pass@intercord.test/icon.png", "revision": 0_i64 },
-        doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": "https://intercord.test/icon.png#fragment", "revision": 0_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": null, "revision": -1_i64 },
         doc! { "_id": rows::key(scope), "name": "Retro", "description": null, "icon": null, "revision": 0_i64, "extra": true },
         doc! { "_id": rows::key(Scope { community_id: "arcade", ..scope }), "name": "Retro", "description": null, "icon": null, "revision": 0_i64 },
@@ -353,6 +350,38 @@ fn community_settings_rows_are_scoped_and_strict() {
             rows::settings(scope, &malformed),
             Err(StoreError::Corrupt)
         ));
+    }
+}
+
+#[test]
+fn a_bad_value_from_an_operator_is_left_out_instead_of_closing_the_community() {
+    let scope = ALICE.scope;
+    let long = "a".repeat(161);
+    let good = doc! {
+        "_id": rows::key(scope), "name": "Retro", "description": "Games",
+        "icon": "https://intercord.test/icon.png", "revision": 3_i64
+    };
+    for (field, bad) in [
+        ("name", Bson::from("Re\u{202e}tro")),
+        ("name", "".into()),
+        ("description", "   ".into()),
+        ("description", "a\nb".into()),
+        ("description", long.into()),
+        ("icon", "http://intercord.test/icon.png".into()),
+        ("icon", "https://user:pass@intercord.test/icon.png".into()),
+        ("icon", "https://intercord.test:99999/icon.png".into()),
+        ("icon", "https://xn--a.test/icon.png".into()),
+        ("icon", "https://Intercord.test/icon.png".into()),
+        ("revision", 3_i32.into()),
+    ] {
+        let mut row = good.clone();
+        row.insert(field, bad);
+        let settings = rows::settings(scope, &row).unwrap();
+        assert!(!settings.sound, "{field}");
+        assert_eq!(settings.revision, 3);
+        assert_eq!(settings.name == "Retro", field != "name");
+        assert_eq!(settings.description.is_some(), field != "description");
+        assert_eq!(settings.icon.is_some(), field != "icon");
     }
 }
 

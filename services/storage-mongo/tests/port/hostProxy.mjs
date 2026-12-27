@@ -25,7 +25,18 @@ export function createHostProxy(host) {
     const credentials = new Set();
     // `ended` is the last bearer that signed out. Set `backend` to a port.
     // `liveSockets` counts the live sockets that Phoenix accepted.
-    const traffic = { received, credentials, ended: undefined, backend: undefined, liveSockets: 0, handler, upgrade };
+    // `block` cuts one bearer's client off until `unblock`, or only its live sockets.
+    const traffic = { received, credentials, ended: undefined, backend: undefined, liveSockets: 0, handler, upgrade, block, unblock };
+    const blocked = new Map(), sockets = new Map();
+
+    function block(authorization, onlyLive = false) {
+        blocked.set(authorization, onlyLive ? "live" : "all");
+        for (const [socket, owner] of sockets) if (owner === authorization) socket.destroy();
+    }
+
+    function unblock(authorization) {
+        blocked.delete(authorization);
+    }
 
     function record(incoming) {
         received.push(incoming.url, ...incoming.rawHeaders);
@@ -49,6 +60,7 @@ export function createHostProxy(host) {
             return;
         }
         record(incoming);
+        if (blocked.get(incoming.headers.authorization) === "all") return outgoing.destroy();
         const headers = { host, "x-forwarded-proto": "https" };
         for (const name of ["authorization", "content-type", "content-length"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];
@@ -77,6 +89,10 @@ export function createHostProxy(host) {
             return;
         }
         record(incoming);
+        const { authorization } = incoming.headers;
+        if (blocked.has(authorization)) return client.destroy();
+        sockets.set(client, authorization);
+        client.on("close", () => sockets.delete(client));
         const headers = { host, "x-forwarded-proto": "https" };
         for (const name of ["authorization", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];

@@ -165,6 +165,7 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
 
     let reads = [
         "attachment_get",
+        "channel_read",
         "forum_thread",
         "forum_thread_page",
         "history",

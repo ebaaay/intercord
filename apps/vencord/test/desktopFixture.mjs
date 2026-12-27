@@ -5,6 +5,7 @@ import https from "node:https";
 import { registerHooks } from "node:module";
 import { Readable } from "node:stream";
 import { rootCertificates } from "node:tls";
+import { isDeepStrictEqual } from "node:util";
 
 import { makeOffer, makeProof } from "./identityWireFixture.mjs";
 
@@ -75,11 +76,12 @@ function fixture(t, options = {}) {
     }
     const metadata = { id, name, branding: { version: 1, description: "A community for classic games, hardware and high scores." }, membership: { version: 1, direct: true },
         ...options.historyPagination !== undefined && { historyPagination: options.historyPagination === true ? { version: 1 } : options.historyPagination },
+        ...options.memberMessages && { memberMessageActions: { version: 1 } },
         ...options.messageAttachments && { messageAttachments: { version: 1 } },
         ...options.forumPage && { forumPagination: { version: 1 } } };
     const discovery = { version: 1, default: "retro", communities: { retro: id }, origin };
     const error = (status = 403) => [status, { error: "redacted" }];
-    let counter = 16;
+    let counter = 16, settingsRevision = 0;
     route.pair = async (handle, signal) => {
         const attempt = [...attempts.values()].find(({ pairing }) => pairing === handle);
         assert.ok(attempt);
@@ -212,6 +214,19 @@ function fixture(t, options = {}) {
                 : [];
             return [200, options.ownershipState ?? { owner: ownershipOwner, revision: ownershipRevision, targets }];
         }
+        if (path.startsWith(base + "/channel-settings/")) return error(404);
+        if (path === base + "/settings") {
+            const { name, branding, membership } = metadata;
+            const now = { name, description: branding.description ?? null, direct: membership.direct };
+            if (method === "GET") return [200, { revision: settingsRevision, ...now }];
+            assert.equal(method, "PUT");
+            assert.deepEqual(Object.keys(body), ["revision", "from", "name", "description", "direct", "request_id"]);
+            if (body.revision !== settingsRevision || !isDeepStrictEqual(body.from, now)) return error(409);
+            metadata.name = body.name;
+            metadata.branding = { version: 1, ...body.description !== null && { description: body.description } };
+            metadata.membership = { version: 1, direct: body.direct };
+            return [200, { revision: ++settingsRevision, retry: false }];
+        }
         if (path === base + "/ownership/consent") {
             assert.equal(method, "POST");
             assert.deepEqual(Object.keys(body), ["revision"]);
@@ -258,7 +273,7 @@ function fixture(t, options = {}) {
                 return [200, { members: activeMembers, timeouts: activeTimeouts }];
             }
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["duration_seconds", "request_id", "target", "target_generation"]);
             if (options.timeoutStatus) return error(options.timeoutStatus);
             if (!canModerate(member)) return error(403);
             const target = body.target;
@@ -294,7 +309,7 @@ function fixture(t, options = {}) {
         if (path === base + "/invites" || path === base + "/invites/revoke") return options.invites({ path, method, body });
         if (path === base + "/moderation/kicks") {
             assert.equal(method, "POST");
-            assert.deepEqual(Object.keys(body).sort(), ["request_id", "target", "target_generation"]);
+            assert.deepEqual(Object.keys(body).filter(key => key !== "reason").sort(), ["request_id", "target", "target_generation"]);
             if (options.kickStatus) return error(options.kickStatus);
             const target = body.target, staff = moderators.has(target) || admins.has(target);
             if (!canModerate(member) || target === member) return error(403);
@@ -318,7 +333,7 @@ function fixture(t, options = {}) {
         if (options.directory && path.startsWith(base + "/directory")) return options.directory({ path, member });
         if (path === base + "/channels") {
             const channels = [{ id: "general", name: "general", category: "Text channels", topic: "", type: "text" }];
-            if (options.attachment) channels[0].canSend = true;
+            if (options.attachment || options.memberMessages) channels[0].canSend = true;
             if ("canAttach" in options) channels[0].canAttach = options.canAttach;
             if (forumEnabled) channels.push({
                 id: "help", name: "Help", category: "Text channels", topic: "Questions", type: "forum",
@@ -448,6 +463,9 @@ function fixture(t, options = {}) {
                 forumNonces.set(key, { body: JSON.stringify(body), response });
                 return [200, response];
             }
+        }
+        if (options.memberMessages && path.startsWith(base + "/channels/general/messages")) {
+            return options.memberMessages({ path: path.slice((base + "/channels/general/messages").length), method, body, member });
         }
         const historyPath = /^\/v1\/channels\/general\/messages(?:\?([^#]*))?$/.exec(path);
         if (options.messageAttachments && historyPath && method === "POST") return options.messageAttachments(body, member);

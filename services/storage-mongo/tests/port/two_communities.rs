@@ -250,6 +250,22 @@ fn invited(mut join: Value, code: &str) -> Value {
     join
 }
 
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
+
+/// The first save of a community that starts with this name.
+fn settings(seed: &str, from: &str, name: &str, request: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":0,
+        "from":{"name":from,"description":DESCRIPTION,"direct":true},
+        "name":name,"description":null,"direct":false,"request_id":request})
+}
+
+/// Back to what every worker of this community expects at its start.
+fn restored(seed: &str, from: &str, name: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":1,
+        "from":{"name":from,"description":null,"direct":false},
+        "name":name,"description":DESCRIPTION,"direct":true,"request_id":"request-2"})
+}
+
 /// The same channel IDs for both communities.
 fn catalog(slowmode: u32, extra: &[&str]) -> Value {
     let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
@@ -304,6 +320,8 @@ fn not_owner(
         apply_timeout(seed, target, 1, 60, "not-owner"),
         kick(seed, target, 1, "not-owner"),
         owned("timeouts", seed),
+        owned("editable_settings", seed),
+        settings(seed, "Retro Games", "Not owner", "not-owner"),
     ] {
         let op = request["op"].clone();
         assert_eq!(
@@ -326,6 +344,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("channels", seed),
         owned("ownership", seed),
         owned("roles", seed),
+        owned("editable_settings", seed),
         owned("leave", seed),
         forum_list(seed, "help"),
     ] {
@@ -667,6 +686,8 @@ fn communities_sharing_a_database_stay_separate() {
         forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
+        settings("bob-1", "Retro Games", "First", "request"),
+        restored("bob-1", "First", "Retro Games"),
         ban("bob-1", &gus),
     ] {
         let reply = one.send(request);
@@ -746,6 +767,8 @@ fn communities_sharing_a_database_stay_separate() {
     for request in [
         apply_timeout("ann-4", &eve, 1, 60, "eve"),
         kick("ann-4", &eve, 1, "request"),
+        settings("ann-4", "Second", "Second again", "request"),
+        restored("ann-4", "Second again", "Second"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

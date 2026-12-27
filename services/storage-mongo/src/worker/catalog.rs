@@ -4,7 +4,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
-    roles_ops::OverwriteInput,
+    roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
     wire::{request, Digest},
@@ -217,7 +217,7 @@ pub(super) fn forum_value(forum: &ForumConfig) -> Value {
 }
 
 impl Store<'_> {
-    fn replace_channels(
+    pub(super) fn replace_channels(
         &self,
         session: &mut ClientSession,
         current: &Config,
@@ -440,8 +440,8 @@ fn channels_from_wire(
                             kind: overwrite.kind,
                             id: overwrite.id,
                             generation: overwrite.generation,
-                            allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
-                            deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            allow: decimal(&overwrite.allow)?,
+                            deny: decimal(&overwrite.deny)?,
                         })
                     })
                     .collect::<Result<Vec<_>, Failure>>()?
