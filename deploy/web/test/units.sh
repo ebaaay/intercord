@@ -55,7 +55,6 @@ refused Usage "${tool[@]}" behind CF-Connecting-IP
 refused 'is not a name' "${tool[@]}" behind CF-Connecting-IP "community=$community; include /etc/passwd"
 refused 'name of a header' "${tool[@]}" behind 'X; }' "community=$community"
 refused 'each part once' "${tool[@]}" behind X-Real-IP "sign-in=$id" "community=$id"
-refused 'no certificate' "${tool[@]}" public "community=$community"
 # Another user who takes the address would receive everything.
 taken() { # nobody tries it
     if runuser -u nobody -- python3 -c 'import socket; socket.create_server(("127.0.0.1", 418))' 2>"$work/taken"; then fail 'another user can take the address'; fi
@@ -117,6 +116,7 @@ awk '$5 == "/" {print $6}' "/proc/$pid/mountinfo" | grep '^ro' >/dev/null || fai
 step paths
 step clients
 step returns
+step together
 step places
 step networks
 step bytes
@@ -190,12 +190,24 @@ everywhere
 cp "$work/quiet.conf" /etc/intercord-web/nginx.conf
 
 echo '== directly on the internet'
+occupied=$(ss -Hltnp 'sport = :443')
+public=1
+if [[ -n $occupied ]]; then
+    if [[ ${INTERCORD_WEB_CONTAINER:-} != 1 ]] &&
+        ! grep -qvE 'users:\(\("outbound-proxy",pid=[0-9]+,fd=[0-9]+\)\)$' <<<"$occupied"; then
+        echo "port 443 belongs to this machine's outbound-proxy: the public part runs in the container step"
+        public=0
+    else
+        fail "wrong machine, run it again: port 443 is occupied: $occupied"
+    fi
+fi
+if ((public)); then
+refused 'no certificate' "${tool[@]}" public "community=$community"
 for name in $id $community; do
     install -d -m 700 /etc/letsencrypt/live
     install -d -m 755 "/etc/letsencrypt/live/$name"
     certificate "$name" "/etc/letsencrypt/live/$name/privkey.pem" "/etc/letsencrypt/live/$name/fullchain.pem"
 done
-ss -Hltnp 'sport = :443'
 # A program that has the port already.
 python3 -m http.server --bind 127.0.0.1 443 >/dev/null 2>&1 &
 other=$!
@@ -246,6 +258,11 @@ echo "memory of nginx: $peak MB at most"
 [[ $(show NRestarts) == 0 ]] || fail 'idle clients ended the web server'
 answers() { [[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]]; }
 settle answers || fail 'no answer after many clients'
+echo 'Public checks passed.'
+if [[ ${INTERCORD_WEB_CONTAINER:-} == 1 ]]; then
+    echo container >/root/.web-public-ran
+fi
+fi
 
 echo '== remove'
 mkdir -p /etc/systemd/system/intercord-web.service.d
@@ -255,5 +272,8 @@ rm /etc/systemd/system/intercord-web.service
 [[ -z $(pgrep -u intercord-web nginx) ]] || fail 'it still runs'
 [[ -z $(find /etc /run /var/cache /var/lib -name '*intercord-web*' 2>/dev/null) ]] || fail 'something is left'
 if getent passwd intercord-web >/dev/null; then fail 'the user is left'; fi
-[[ -e /etc/letsencrypt/live/$id/privkey.pem && -e /etc/nginx/nginx.conf ]] || fail 'it removed something of others'
+[[ -e /etc/nginx/nginx.conf ]] || fail 'it removed the nginx configuration'
+if ((public)); then
+    [[ -e /etc/letsencrypt/live/$id/privkey.pem ]] || fail 'it removed the certificate key'
+fi
 echo 'All checks passed.'
