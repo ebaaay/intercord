@@ -68,6 +68,40 @@ test("a reconnect during a directory read gets one trailing refresh, even after 
     }
 });
 
+test("a failed read is repeated later, and success, a waiting notice or leaving ends that", async () => {
+    const requests = [], events = [];
+    let again;
+    const { refresh, stop } = createDirectoryRefresh(original, () => {
+        const request = Promise.withResolvers();
+        requests.push(request);
+        return request.promise;
+    }, () => events.push("applied"), () => false, { current: undefined }, () => original, {
+        again(read) {
+            events.push("again");
+            again = read;
+        },
+        done: () => events.push("done")
+    });
+    const answer = async run => {
+        run(requests.at(-1));
+        await setImmediate();
+        return events.splice(0);
+    };
+    const fail = request => request.reject(new Error("busy"));
+    refresh();
+    assert.deepEqual(await answer(fail), ["again"]);
+    again();
+    assert.equal(requests.length, 2);
+    // A notice that came during the read asks at once instead.
+    refresh();
+    assert.deepEqual(await answer(fail), []);
+    assert.equal(requests.length, 3);
+    assert.deepEqual(await answer(request => request.resolve(structuredClone(original))), ["done"]);
+    refresh();
+    stop();
+    assert.deepEqual(await answer(fail), ["done"], "nothing is repeated after leaving");
+});
+
 test("apply a channel removal immediately and hand a queued reconnect to that exact replacement", async () => {
     const { refresh, requests, applied, watch, stop } = fixture();
     const empty = { ...original, channels: [] };

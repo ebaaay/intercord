@@ -129,9 +129,10 @@ function forumConfig(value: unknown) {
 // Kinds that a newer host may add have no view here, so they are left out.
 const kinds = new Set<unknown>(["category", "text", "announcement", "forum", "voice"]);
 
-function parseChannel(doc: Record<string, unknown>, categories: Map<string, string>): Channel {
+function parseChannel(doc: Record<string, unknown>, categories: Map<string, string>, unknown: Set<unknown>): Channel {
     const id = identifier(doc.id);
-    const categoryId = doc.categoryId === null ? undefined : identifier(doc.categoryId);
+    // A channel in a group of an unknown kind is shown without a group.
+    const categoryId = doc.categoryId === null || unknown.has(doc.categoryId) ? undefined : identifier(doc.categoryId);
     const category = categoryId === undefined ? "Text channels" : categories.get(categoryId) ?? invalid("category");
     whole(doc.slowmode, 0, 21_600);
     const base = {
@@ -173,10 +174,11 @@ function parseHead(value: unknown): Head {
         return { id, name: named(item.name, id) };
     });
     const names = new Map(categories.map(({ id, name }) => [id, name]));
+    const unknown = new Set(listed.filter(item => !kinds.has(item.type)).map(item => item.id));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
         ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
-        channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
+        channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names, unknown))
     };
 }
 
@@ -238,8 +240,10 @@ export function applyDirectory(state: DirectoryState, value: unknown): { state: 
     if (!progress) invalid("no progress");
     let count = 0;
     for (const group of members.values()) count += group.length;
-    if (count > MAX_MEMBERS) invalid("too many members");
-    return { state: { digests, head, latest, members }, complete: digests.every((digest, n) => digest === target[n]) };
+    const complete = digests.every((digest, n) => digest === target[n]);
+    // Between two pages, groups from before and after a change are both here.
+    if (count > (complete ? 1 : 2) * MAX_MEMBERS) invalid("too many members");
+    return { state: { digests, head, latest, members }, complete };
 }
 
 // The view that the rest of the plugin shares with the guest lab. It exists only

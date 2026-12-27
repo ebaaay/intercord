@@ -203,6 +203,78 @@ test("a read that runs out of time goes on where it stopped", async () => {
     assert.equal((await chat.community("one.example")).members.length, 6);
 });
 
+test("nothing held or unfinished is used after the community's identity changed", async () => {
+    const host = directoryHost({ pageSize: 1 });
+    host.members = [alice, bob, "m_" + "c".repeat(43)].map(id => ({ id, roleIds: [] }));
+    host.head = { ...host.head, owner: bob };
+    const queries = [];
+    let budget = Infinity, metadata;
+    const described = more => ({
+        id: "same", name: "Same", membership: { version: 1, direct: true }, historyPagination: { version: 1 }, memberDirectory: { version: 1 }, ...more
+    });
+    const chat = createChat(domain => ({
+        canSend: true,
+        member: { domain, origin: "https://" + domain, id: "same", memberId: alice, trusts: () => true, current: () => true, invalidate: () => assert.fail("signed out") },
+        async request(_hostname, path) {
+            if (path === "/.well-known/communities") return { version: 1, origin: "https://" + domain, default: "main", communities: { main: "same" } };
+            if (path === "/v1/communities/same") return metadata();
+            const known = new URL(path, "https://" + domain).searchParams.get("known");
+            queries.push(known);
+            if (budget-- === 0) throw new Error("too slow");
+            return host.answer(known ?? undefined);
+        }
+    }));
+    const load = () => chat.community("one.example");
+    const attachments = { messageAttachments: { version: 1 } };
+
+    // Some pages arrived, then the host changed.
+    metadata = () => described();
+    budget = 1;
+    await assert.rejects(load(), /too slow/);
+    assert.deepEqual(queries.splice(0).map(known => known === null), [true, false]);
+    metadata = () => described(attachments);
+    budget = Infinity;
+    assert.equal((await load()).members.length, 3);
+    assert.equal(queries.splice(0)[0], null, "the pages from before are not used");
+
+    // A read that began before the change learns of it only after a newer read.
+    const late = Promise.withResolvers();
+    metadata = () => late.promise;
+    const older = load();
+    await setImmediate();
+    metadata = () => described(attachments);
+    await load();
+    assert.notEqual(queries.splice(0)[0], null, "the same community is not read again");
+    late.resolve(described());
+    // Its own answer describes the older community, so it is not shown.
+    await assert.rejects(older, /Unverified member directory/);
+    assert.equal(queries[0], null, "what the newer read holds is not used either");
+});
+
+test("a guest never asks for the member directory", async () => {
+    const paths = [];
+    const chat = createChat(domain => ({
+        canSend: false,
+        async request(_hostname, path) {
+            paths.push(path);
+            if (path === "/.well-known/communities") return { version: 1, origin: "https://" + domain, default: "main", communities: { main: "same" } };
+            return { id: "same", name: "Same", membership: { version: 1, direct: true }, historyPagination: { version: 1 }, memberDirectory: { version: 1 } };
+        }
+    }));
+    await assert.rejects(chat.community("one.example"), /Membership required/);
+    assert.deepEqual(paths, ["/.well-known/communities", "/v1/communities/same"]);
+});
+
+test("a finished read leaves nothing unfinished, and a member keeps the generation", async () => {
+    const host = directoryHost({ pageSize: 1 });
+    host.members = [person("a", { generation: 4 }), person("b")];
+    host.head = { ...host.head, owner: host.members[0].id };
+    const kept = [];
+    const { directory } = await readMemberDirectory(undefined, query => host.answer(query ? query.slice(7) : undefined), state => kept.push(state));
+    assert.deepEqual(kept.map(state => state !== undefined), [true, false]);
+    assert.deepEqual(directory.members.map(member => member.generation), [4, undefined]);
+});
+
 test("spaces around a name do not count towards its limit", async () => {
     const { host, read } = sample();
     const pad = " ".repeat(9000), longest = "\u{1F7E9}".repeat(100);
@@ -235,6 +307,42 @@ test("what a newer host adds is ignored and never shown, granted or stored", asy
     assert.deepEqual(directory, plain);
     assert.ok(!JSON.stringify([directory, state.head, [...state.members]]).includes("leak"));
     assert.equal((await readMemberDirectory(state, () => ({ version: 1, unchanged: true, ...extra }))).state, state);
+});
+
+test("a channel in a group of an unknown kind is shown without a group", async () => {
+    const { host, read } = sample();
+    host.head.channels = [text("general"), { id: "stages", type: "stage-group", name: 7 }, text("lounge", "stages")];
+    const { directory } = await read();
+    assert.deepEqual(directory.channels.map(({ id: channel, category, categoryId }) => [channel, category, categoryId]),
+        [["general", "Text channels", undefined], ["lounge", "Text channels", undefined]]);
+    assert.deepEqual(directory.categories, []);
+    // A group that is not there at all, or is a channel, is still a mistake.
+    for (const group of ["gone", "general"]) {
+        host.head = { ...host.head, channels: [text("general"), text("lounge", group)] };
+        await assert.rejects(read(), /category/);
+    }
+});
+
+test("a full community can swap members between two pages, and one member too many is refused", async () => {
+    const { host, read } = sample({ pageSize: 4 });
+    const crowd = (letter, count) => Array.from({ length: count }, (_, n) => person("a", { id: "m_" + letter + String(n).padStart(42, "0") }));
+    const sizes = Array.from(alphabet, letter => [letter, 78]);
+    const fill = () => { host.members = sizes.flatMap(([letter, count]) => crowd(letter, count)); };
+    fill();
+    host.head.owner = host.members[0].id;
+    const { state, directory } = await read();
+    assert.equal(directory.members.length, 4992);
+    // The first group grows and arrives long before the last one shrinks.
+    sizes[0][1] += 40;
+    for (const size of sizes.slice(1, 60)) size[1] += 1;
+    sizes[63][1] = 0;
+    sizes[62][1] -= 21;
+    fill();
+    const { directory: next } = await read(state);
+    assert.equal(next.members.length, 4992);
+    sizes[62][1] += 9;
+    fill();
+    await assert.rejects(read(state), /too many members/);
 });
 
 test("a role whose name looks empty shows its ID instead of hiding the community", async () => {

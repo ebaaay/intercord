@@ -294,6 +294,10 @@ test("historyPagination metadata is additive, strict and requires membership", a
     assert.deepEqual((await resolveCommunity(address, lookup({ ...capability, historyPagination: { version: 1 } }))).historyPagination,
         { version: 1 });
     assert.equal((await resolveCommunity(address, lookup(capability))).historyPagination, undefined);
+    // Authors who left come only with history pages, so the member directory needs them.
+    const memberDirectory = { version: 1 };
+    assert.equal((await resolveCommunity(address, lookup({ ...capability, memberDirectory }))).memberDirectory, undefined);
+    assert.deepEqual((await resolveCommunity(address, lookup({ ...capability, memberDirectory, historyPagination: { version: 1 } }))).memberDirectory, memberDirectory);
     for (const invalid of [null, true, 1, "1", [], {}, { version: 2 }, { version: 1, extra: true }, { version: "1" }]) {
         await assert.rejects(resolveCommunity(address, lookup({ ...capability, historyPagination: invalid })), /Unsupported history pagination/);
     }

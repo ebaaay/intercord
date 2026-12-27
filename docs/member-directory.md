@@ -62,7 +62,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 Hosts and clients update at different times. A host may add to version 1 what an older client can ignore:
 
 - A field in the answer, `head`, `can`, a role, a channel, a forum, a tag or a member. A client reads only the fields it knows and passes on none of the others.
-- A kind of channel. A client leaves out kinds that it does not know.
+- A kind of channel. A client leaves out kinds that it does not know, and shows a channel in a group of such a kind without a group.
 
 A field listed above keeps its name, type and limits, and stays present. A client refuses an answer without it. A right that was added to `can` later counts as not given where it is missing.
 
@@ -74,7 +74,7 @@ The gateway checks every field that the worker sends and refuses unknown ones, s
 
 The directory holds up to 5,000 active members, 250 roles and 200 channels, and one answer is at most 5 MiB. Joining is still limited to 256 members per community, because the lists for ownership transfer and timeouts are not paged yet.
 
-After each change of roles, channels or members, connected clients get an event without content on the live socket. Each waits a random one to two seconds and asks again, so that a large community does not ask all at once. The client accepts a gzip answer to this request only. Its size limit counts the unpacked bytes. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
+After each change of roles, channels or members, connected clients get an event without content on the live socket. Each waits a random time and asks again, so that a community does not ask all at once: one to two seconds, and up to 31 seconds with many members. A client that gets no answer tries again up to three times, after 3 to 6, 6 to 12 and 12 to 24 seconds. The client accepts a gzip answer to this request only. Its size limit counts the unpacked bytes. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
 
 Two things can show up late or indirectly:
 

@@ -15,7 +15,8 @@ export function reconcileDirectory(started: Directory, current: Directory, next:
 // Coalesce those notices, but never lose the read owed after the last one.
 export function createDirectoryRefresh(previous: Directory, read: () => Promise<Directory>,
     apply: (next: Directory | undefined, started: Directory) => void, hidden: () => boolean,
-    resume: { current: Directory | undefined; }, visible: () => Directory = () => previous) {
+    resume: { current: Directory | undefined; }, visible: () => Directory = () => previous,
+    retry: { again: (read: () => void) => void; done: () => void; } = { again() {}, done() {} }) {
     let stopped = false;
     let busy = false;
     let queued = false;
@@ -38,10 +39,11 @@ export function createDirectoryRefresh(previous: Directory, read: () => Promise<
         try {
             next = await read();
         } catch {
-            // Keep the last directory. Retry only if another notice arrived.
+            // Keep the last directory.
         }
         busy = false;
         if (stopped) return;
+        if (next) retry.done();
         if (next && (next.id !== previous.id || next.origin !== previous.origin ||
             next.guildSnapshot?.id !== previous.guildSnapshot?.id ||
             next.messageActions?.version !== previous.messageActions?.version ||
@@ -56,11 +58,18 @@ export function createDirectoryRefresh(previous: Directory, read: () => Promise<
             apply(next, started);
         } else if (queued) {
             refresh();
+        } else if (!next) {
+            retry.again(refresh);
         }
     }
 
     const pending = resume.current === previous;
     resume.current = undefined;
     if (pending) refresh();
-    return { refresh, stop() { stopped = true; } };
+    return {
+        refresh, stop() {
+            stopped = true;
+            retry.done();
+        }
+    };
 }

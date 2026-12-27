@@ -16,7 +16,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { guardHeldKeys } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
-import { createSpread } from "./liveSpread";
+import { createRetry, createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
@@ -127,7 +127,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ...syncChannelDrafts(server.channels, current)
                 };
             });
-        }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
+        }, () => document.hidden, resumeDirectory, () => visible.current ?? source, createRetry());
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
         return () => {
@@ -150,7 +150,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             // The directory does not say who owns the community.
                             readOwnership(true);
                             refreshDirectory.current();
-                        });
+                        }, source.members.length);
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
                     forumRefresh.current(notice === "idle");
