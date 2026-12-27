@@ -49,6 +49,7 @@ defmodule Intercord.Gateway.MemberGateway do
   alias Intercord.Gateway.Member.{
     Attachments,
     ChannelChange,
+    ChannelPermissions,
     ChannelSettings,
     Directory,
     Fields,
@@ -173,6 +174,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
+      ["", "channel-permissions" | _] -> {:ok, ChannelPermissions}
       ["", "channel-settings" | _] -> {:ok, ChannelSettings}
       ["", "channels" | _] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}

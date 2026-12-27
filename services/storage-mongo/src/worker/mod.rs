@@ -9,6 +9,7 @@ mod attachment_commands;
 mod attachment_objects;
 mod catalog;
 mod channel_commands;
+mod channel_permissions;
 mod chat;
 mod chat_commands;
 mod community_settings;
@@ -131,6 +132,7 @@ const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
     catalog::FEATURE,
     channel_commands::FEATURE,
+    channel_permissions::FEATURE,
     chat_commands::FEATURE,
     community_settings::FEATURE,
     departure::FEATURE,

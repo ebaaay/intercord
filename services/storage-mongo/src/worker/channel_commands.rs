@@ -12,7 +12,9 @@ use super::{
     directory::shown,
     dispatch::{member, Context, Feature, MemberCommand},
     moderation::duplicate_key,
-    rows, valid_id,
+    rows,
+    session::Grant,
+    valid_id,
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
@@ -60,14 +62,17 @@ pub(super) struct CreateChannel {
     pub parent: Option<String>,
     #[serde(default, deserialize_with = "optional_non_null")]
     pub forum: Option<ForumInput>,
+    /// Hidden from everyone but its maker, the owner and administrators.
+    #[serde(default)]
+    pub private: bool,
     pub request_id: String,
 }
 
 request!(
     CreateChannel,
     "create_channel",
-    optional: ["forum"],
-    example: { "session": "b".repeat(64), "name": "Questions", "type": "forum", "parent": "top",
+    optional: ["forum", "private"],
+    example: { "session": "b".repeat(64), "private": true, "name": "Questions", "type": "forum", "parent": "top",
         "forum": {"guidelines":"Be kind.",
             "tags":[{"id":"bug","name":"Bug","required":true,"restricted":false}]},
         "request_id": "req-1" }
@@ -201,8 +206,8 @@ pub(super) struct ManageChannels;
 
 /// What `ManageChannels` read.
 pub(super) struct Manager {
-    config: Config,
-    owner: String,
+    pub(super) config: Config,
+    pub(super) owner: String,
     owner_generation: i64,
 }
 
@@ -213,18 +218,13 @@ impl Policy for ManageChannels {
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<Manager, Failure>> {
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let config = ctx.store.roles(ctx.session)?;
-        let allowed = roles::holds(
-            &config,
-            (&ctx.actor.member, ctx.actor.revision),
-            (&owner, owner_generation),
-            roles::MANAGE_CHANNELS,
-        );
-        Ok(if allowed {
-            Ok(Manager {
-                config,
-                owner,
-                owner_generation,
-            })
+        let manager = Manager {
+            config,
+            owner,
+            owner_generation,
+        };
+        Ok(if manager.holds(ctx.actor, roles::MANAGE_CHANNELS) {
+            Ok(manager)
         } else {
             Err(Failure::Denied)
         })
@@ -232,22 +232,53 @@ impl Policy for ManageChannels {
 }
 
 impl Manager {
+    pub(super) fn holds(&self, actor: &Grant, permission: u64) -> bool {
+        let owner = (self.owner.as_str(), self.owner_generation);
+        roles::holds(
+            &self.config,
+            (&actor.member, actor.revision),
+            owner,
+            permission,
+        )
+    }
+
     fn sees(&self, ctx: &Context<'_>, channel: &Channel) -> bool {
         let owner = (self.owner.as_str(), self.owner_generation);
         shown(&self.config, ctx.actor, owner, channel)
     }
 
     /// What the member may do in one channel.
-    fn bits(&self, ctx: &Context<'_>, channel: &Channel) -> u64 {
+    pub(super) fn bits(&self, ctx: &Context<'_>, channel: &Channel) -> u64 {
         let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
         roles::channel_bits(&self.config, actor, Some(&self.owner), &channel.id).unwrap_or(0)
     }
 
     /// A channel that the member may change. A hidden category is listed for a
     /// visible channel in it, but the member has no say about it.
-    fn find(&self, ctx: &Context<'_>, id: &str) -> Option<&Channel> {
+    pub(super) fn find(&self, ctx: &Context<'_>, id: &str) -> Option<&Channel> {
         self.listed(ctx, id)
             .filter(|channel| self.bits(ctx, channel) & roles::VIEW_CHANNEL != 0)
+    }
+
+    /// The rules of a new private channel. Its maker must not lose it at once.
+    fn private(&self, ctx: &Context<'_>) -> Vec<Overwrite> {
+        let mut rules = vec![Overwrite {
+            kind: "role".into(),
+            id: "everyone".into(),
+            generation: None,
+            allow: 0,
+            deny: roles::VIEW_CHANNEL,
+        }];
+        if ctx.actor.member != self.owner {
+            rules.push(Overwrite {
+                kind: "member".into(),
+                id: ctx.actor.member.clone(),
+                generation: Some(ctx.actor.revision),
+                allow: roles::VIEW_CHANNEL,
+                deny: 0,
+            });
+        }
+        rules
     }
 
     fn listed(&self, ctx: &Context<'_>, id: &str) -> Option<&Channel> {
@@ -258,7 +289,7 @@ impl Manager {
     }
 
     /// Every channel, hidden ones too, in the order that members see.
-    fn ordered(&self) -> Vec<Channel> {
+    pub(super) fn ordered(&self) -> Vec<Channel> {
         let mut channels = self.config.channels.clone();
         channels.sort_by_key(|channel| channel.position);
         channels
@@ -281,15 +312,10 @@ fn together(one: &Channel, other: &Channel) -> bool {
 }
 
 /// The overwrites that decide about a channel today.
-fn effective(channel: &Channel, channels: &[Channel]) -> MongoResult<Vec<Overwrite>> {
-    if channel.permissions_mode != "category" {
-        return Ok(channel.overwrites.clone());
-    }
-    channels
-        .iter()
-        .find(|parent| Some(&parent.id) == channel.parent_id.as_ref())
-        .map(|parent| parent.overwrites.clone())
-        .ok_or_else(corrupt)
+pub(super) fn effective(config: &Config, channel: &Channel) -> MongoResult<Vec<Overwrite>> {
+    roles::channel_overwrites(config, channel)
+        .map(<[_]>::to_vec)
+        .map_err(|_| corrupt())
 }
 
 fn same_overwrites(one: &[Overwrite], other: &[Overwrite]) -> bool {
@@ -326,11 +352,15 @@ fn end_of(channels: &[Channel], channel: &Channel) -> usize {
 
 /// The voice channels whose calls must end: deleted ones, and those where
 /// someone may have lost a right.
-fn ended_calls(before: &[Channel], after: &[Channel]) -> MongoResult<Vec<String>> {
+fn ended_calls(before: &Config, after: &Config) -> MongoResult<Vec<String>> {
     let mut ended = vec![];
-    for channel in before.iter().filter(|channel| channel.kind == "voice") {
-        let same = match after.iter().find(|other| other.id == channel.id) {
-            Some(now) => same_overwrites(&effective(channel, before)?, &effective(now, after)?),
+    for channel in before
+        .channels
+        .iter()
+        .filter(|channel| channel.kind == "voice")
+    {
+        let same = match after.channels.iter().find(|other| other.id == channel.id) {
+            Some(now) => same_overwrites(&effective(before, channel)?, &effective(after, now)?),
             None => false,
         };
         if !same {
@@ -353,14 +383,14 @@ fn released(before: &[Channel], after: &[Channel], id: &str) -> Vec<String> {
 
 /// One change, for its receipt. The audit row holds who made it and the channel
 /// before and after. A repeated request is recognized by `intent`.
-struct Request<'a> {
+pub(super) struct Request<'a> {
     id: &'a str,
     action: &'static str,
     intent: String,
 }
 
 impl<'a> Request<'a> {
-    fn new(id: &'a str, action: &'static str, content: &Value) -> Self {
+    pub(super) fn new(id: &'a str, action: &'static str, content: &Value) -> Self {
         let intent = hex::encode(Sha256::digest(json!([action, content]).to_string()));
         Self { id, action, intent }
     }
@@ -374,7 +404,7 @@ impl<'a> Request<'a> {
 
     /// The answer to a request that was saved before, or a conflict if its ID
     /// was used for something else.
-    fn completed(&self, ctx: &mut Context<'_>) -> MongoResult<Option<Reply>> {
+    pub(super) fn completed(&self, ctx: &mut Context<'_>) -> MongoResult<Option<Reply>> {
         let key = self.key(ctx.store);
         let Some(row) = ctx.store.read(ctx.session, "audit", key)? else {
             return Ok(None);
@@ -408,7 +438,7 @@ impl<'a> Request<'a> {
     }
 
     /// Save the new list of channels, in order, with this request's receipt.
-    fn save(
+    pub(super) fn save(
         &self,
         ctx: &mut Context<'_>,
         manager: &Manager,
@@ -434,12 +464,12 @@ impl<'a> Request<'a> {
                 .map_or(Bson::Null, |channel| rows::channel_doc(channel).into())
         };
         let (before, after) = (row(&manager.config.channels), row(&channels));
-        let voice = ended_calls(&manager.config.channels, &channels)?;
         let released = released(&manager.config.channels, &channels, id);
         let next = Config {
             channels,
             ..manager.config.clone()
         };
+        let voice = ended_calls(&manager.config, &next)?;
         if roles::too_many_overwrites(&manager.config, &next) {
             return Ok(Err(Failure::Full));
         }
@@ -480,7 +510,7 @@ impl<'a> Request<'a> {
 }
 
 /// Nothing was written, so no call ends and nobody needs to read again.
-fn unchanged(channel: &str, retry: bool) -> Value {
+pub(super) fn unchanged(channel: &str, retry: bool) -> Value {
     json!({"ok": true, "channel": channel, "retry": retry, "changed": false, "voice": []})
 }
 
@@ -558,7 +588,8 @@ impl MemberCommand for CreateChannel {
             input.name,
             input.kind,
             input.parent,
-            forum.as_ref().map(forum_value)
+            forum.as_ref().map(forum_value),
+            input.private
         ]);
         let request = Request::new(&input.request_id, "created", &content);
         if let Some(reply) = request.completed(ctx)? {
@@ -573,6 +604,9 @@ impl MemberCommand for CreateChannel {
                 return Ok(Err(Failure::Conflict));
             }
         }
+        if input.private && !manager.holds(ctx.actor, roles::MANAGE_ROLES) {
+            return Ok(Err(Failure::Denied));
+        }
         // Made from the request, so that nobody chooses or guesses an ID, and
         // long enough that two never meet.
         let scope = (ctx.store.scope.origin, ctx.store.scope.community_id);
@@ -586,12 +620,16 @@ impl MemberCommand for CreateChannel {
             position: 0,
             topic: None,
             slowmode_seconds: 0,
-            permissions_mode: if input.parent.is_some() {
+            permissions_mode: if input.parent.is_some() && !input.private {
                 "category".into()
             } else {
                 "custom".into()
             },
-            overwrites: vec![],
+            overwrites: if input.private {
+                manager.private(ctx)
+            } else {
+                vec![]
+            },
             forum,
         };
         let mut channels = manager.ordered();
@@ -806,7 +844,7 @@ impl MemberCommand for MoveChannel {
         let mut channels = manager.ordered();
         let mut moved = stored.clone();
         if moved.parent_id != input.to.parent {
-            let kept = effective(stored, &channels)?;
+            let kept = effective(&manager.config, stored)?;
             rehome(&mut moved, parent, kept);
         }
         channels.retain(|channel| channel.id != moved.id);
@@ -864,7 +902,7 @@ impl MemberCommand for DeleteChannel {
         for channel in &mut channels {
             // Its channels stay, and so does who can see them.
             if channel.parent_id.as_ref() == Some(&input.channel) {
-                let kept = effective(channel, &manager.config.channels)?;
+                let kept = effective(&manager.config, channel)?;
                 rehome(channel, None, kept);
             }
         }
@@ -918,8 +956,16 @@ mod tests {
             rehome(&mut moved, parent, private.clone());
             assert_eq!(moved.parent_id.as_deref(), parent.map(|p| p.id.as_str()));
             assert_eq!(moved.permissions_mode == "category", synced);
-            let all = [same.clone(), open.clone()];
-            assert!(same_overwrites(&effective(&moved, &all).unwrap(), &private));
+            let config = Config {
+                revision: 0,
+                roles: vec![],
+                assignments: vec![],
+                channels: vec![same.clone(), open.clone()],
+            };
+            assert!(same_overwrites(
+                &effective(&config, &moved).unwrap(),
+                &private
+            ));
         }
     }
 

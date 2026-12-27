@@ -418,7 +418,9 @@ fn directory_response(ctx: &mut Context<'_>, known: &str, cache: &mut Cache) -> 
     let mut head = json!({
         "owner": owner,
         "can": {"manageCommunity": holds(roles::MANAGE_GUILD), "manageRoles": owns,
-            "manageChannels": holds(roles::MANAGE_CHANNELS), "moderate": moderate, "kick": kick},
+            "manageChannels": holds(roles::MANAGE_CHANNELS),
+            "managePermissions": holds(roles::MANAGE_CHANNELS) && holds(roles::MANAGE_ROLES),
+            "moderate": moderate, "kick": kick},
         "roles": config.roles.iter().map(|role| {
             let mut value = json!({"id": role.id, "name": role.name, "position": role.position,
                 "color": role.color, "hoist": role.hoist});

@@ -329,7 +329,7 @@ answers 404, as one that does not exist.
 | Request below `/v1/communities/{id}/channel-settings` | What it does |
 | --- | --- |
 | `GET /{channel}` | The stored values of one channel |
-| `POST` with `name`, `type`, `parent` and, for a forum, `forum` | Creates it as the last one in the category `parent`, or without one for null. The host chooses the ID |
+| `POST` with `name`, `type`, `parent` and, for a forum, `forum` | Creates it as the last one in the category `parent`, or without one for null. The host chooses the ID. With `private: true`, which also needs `MANAGE_ROLES`, only its maker, the owner and administrators see it |
 | `PATCH /{channel}` with `changes` | Changes any of `name`, `topic`, `slowmode`, `guidelines`, `tags` and `type`. The type can only change between text and announcement |
 | `POST /{channel}/move` with `from` and `to` | Puts it below `after` in the category `parent`. Null for `after` is the first place |
 | `POST /{channel}/delete` with `name` | Deletes it. `general` cannot be deleted |
@@ -360,6 +360,29 @@ answers 404, as one that does not exist.
 
 `PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
 owner only.
+
+### Changing who can use a channel
+
+This needs `MANAGE_ROLES` as well as `MANAGE_CHANNELS`, or `ADMINISTRATOR`, or
+the owner. A hidden channel answers 404 here too.
+
+| Request below `/v1/communities/{id}/channel-permissions` | What it does |
+| --- | --- |
+| `GET /{channel}` | The rules for roles and members that apply, whether they come from the category (`synced`), what each role may do in the community, and what the reader may do here (`own`) |
+| `PATCH /{channel}` with `changes` | Changes up to 50 rules. Each names a role or member by `type` and `id`, and the bits `from` and `to`. No bits at all is no rule |
+| `POST /{channel}/sync` with `from` | Drops the channel's own rules and uses those of its category again. `from` lists every rule that gets lost |
+
+- **Only what you have.** A member can change a permission only if they have it
+  in that channel themselves, whether they allow it, deny it or remove a rule.
+- **Not for a channel.** `ADMINISTRATOR`, `MANAGE_CHANNELS` and `MANAGE_ROLES`
+  count for the whole community, so no rule can get them. An older rule that has
+  them can stay or go.
+- **Synchronized channels.** The first change of a synchronized channel copies the
+  category's rules into it. After that the category no longer decides about it.
+- **Conflicts, retries and limit** work as for the other channel changes, and
+  share their audit event and their limit. A rule that someone else changed in
+  the meantime gives 409, and then nothing of the request is saved.
+- **Calls.** A call ends only in the voice channels whose rules changed.
 
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the

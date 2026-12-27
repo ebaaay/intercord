@@ -20,6 +20,9 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
           {"POST", "", %{"name" => "Ask", "type" => "forum", "parent" => "top", "forum" => @forum},
            %{"op" => "create_channel"}},
           {"POST", "", %{"name" => "Chat", "type" => "voice", "parent" => nil}, %{"op" => "create_channel"}},
+          {"POST", "", %{"name" => "Desk", "type" => "text", "parent" => "top", "private" => true}, %{"op" => "create_channel"}},
+          {"POST", "", %{"name" => "Ideas", "type" => "forum", "parent" => nil, "private" => false, "forum" => @forum},
+           %{"op" => "create_channel"}},
           {"PATCH", "/help",
            %{
              "changes" => %{
@@ -56,6 +59,8 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
         Map.delete(good, "parent"),
         Map.put(good, "topic", "x"),
         Map.put(good, "forum", @forum),
+        Map.put(good, "private", nil),
+        Map.put(good, "private", "true"),
         %{good | "type" => "forum"},
         Map.merge(good, %{"type" => "forum", "forum" => %{@forum | "tags" => []}}),
         Map.merge(good, %{"type" => "forum", "forum" => %{@forum | "guidelines" => " "}}),

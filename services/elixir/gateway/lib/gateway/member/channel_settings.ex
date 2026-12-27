@@ -105,17 +105,13 @@ defmodule Intercord.Gateway.Member.ChannelSettings do
        when type in @types do
     command = %{op: "create_channel", name: name, type: type, parent: parent, request_id: request}
     placed = is_nil(parent) or (type != "category" and valid_id?(parent))
+    more = Map.drop(fields, ~w(name type parent request_id))
+    known = if type == "forum", do: ~w(forum private), else: ~w(private)
 
-    case Map.drop(fields, ~w(name type parent request_id)) do
-      %{"forum" => forum} = rest when map_size(rest) == 1 and type == "forum" ->
-        if placed and valid_name?(name) and valid_forum?(forum), do: Map.put(command, :forum, forum), else: :invalid
-
-      rest when map_size(rest) == 0 and type != "forum" ->
-        if placed and valid_name?(name), do: command, else: :invalid
-
-      _ ->
-        :invalid
-    end
+    if placed and valid_name?(name) and Map.keys(more) -- known == [] and
+         is_boolean(Map.get(more, "private", false)) and (type != "forum" or valid_forum?(more["forum"])),
+       do: Map.merge(command, more),
+       else: :invalid
   end
 
   defp create(_), do: :invalid

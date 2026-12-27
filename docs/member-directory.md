@@ -39,7 +39,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "moderate": false, "kick": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "managePermissions": false, "moderate": false, "kick": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},

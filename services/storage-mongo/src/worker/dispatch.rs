@@ -520,6 +520,7 @@ mod tests {
                 "apply_timeout",
                 "attachment_get",
                 "attachment_upload",
+                "channel_permissions",
                 "channel_settings",
                 "create_channel",
                 "delete_channel",
@@ -535,8 +536,10 @@ mod tests {
                 "kick",
                 "move_channel",
                 "post",
+                "sync_channel_permissions",
                 "timeouts",
                 "update_channel",
+                "update_channel_permissions",
                 "update_settings",
                 "voice_admit"
             ]

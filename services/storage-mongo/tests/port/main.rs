@@ -6,6 +6,7 @@ mod announcements;
 mod attachments;
 mod catalog;
 mod channel_commands;
+mod channel_permissions;
 mod community_settings;
 mod consent_race;
 mod deadlines;

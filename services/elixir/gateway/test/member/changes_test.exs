@@ -18,6 +18,8 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"PATCH", {:community, "/channel-settings/:id"}, :keeps_voice},
     {"POST", {:community, "/channel-settings/:id/move"}, :keeps_voice},
     {"POST", {:community, "/channel-settings/:id/delete"}, :channels},
+    {"PATCH", {:community, "/channel-permissions/:id"}, :channels},
+    {"POST", {:community, "/channel-permissions/:id/sync"}, :channels},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
@@ -92,6 +94,15 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
        %{member: target, revision: 2, retry: false}},
       {"POST", {:community, "/channel-settings/:id/delete"}, %{name: "General", request_id: "d"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"PATCH", {:community, "/channel-permissions/:id"},
+       %{
+         changes: [
+           %{type: "role", id: "everyone", from: %{allow: "0", deny: "0"}, to: %{allow: "0", deny: "1048576"}}
+         ],
+         request_id: "p"
+       }, %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-permissions/:id/sync"}, %{from: [], request_id: "s"},
        %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}}
     ]
   end
