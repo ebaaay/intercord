@@ -9,7 +9,7 @@ import { MemberList } from "./MemberList";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
 import { canPost, type Message } from "./chat";
-import type { LoadAttachment } from "./MessageAttachments";
+import type { LoadAttachment } from "./picture";
 import { handleSearchKey } from "./messageKeys";
 import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./draft";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";
@@ -30,7 +30,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
 }) {
     const { channel, server, ids } = room;
     const record = useChannelRecord(channel, ids);
-    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [] } = useHistory(room);
+    const { messages, offline, send, refresh, edit, remove, older, loadOlder, authors = [], canManage } = useHistory(room);
     const titleText = useRef<HTMLElement>(null);
     useLayoutEffect(() => { restoreAdmissionFocus?.(titleText.current); }, [restoreAdmissionFocus]);
     const historyAlert = useRef<HTMLDivElement | null>(null);
@@ -68,12 +68,15 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
         if (!restore || offline || !messages || !title || document.activeElement !== document.body) return;
         focusHeading(title);
     }, [scope, offline, messages]);
-    const actions = !room.session && server.canSend && canPost(channel) ? {
-        edit, remove, reply: (message: Message) => {
-            // A context menu can stay open while delivery settles.
-            update(current => changeDraft(current, current.text, message));
-        }
+    const reply = server.canSend && canPost(channel) ? (message: Message) => {
+        // A context menu can stay open while delivery settles.
+        update(current => changeDraft(current, current.text, message));
     } : undefined;
+    // Members may correct and remove their messages where they may no longer post.
+    // Someone who is timed out may only remove them, as in Discord.
+    const actions = room.session ? server.memberMessageActions && {
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage
+    } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.
     const filter = typeof query === "string" ? query : people.find(m => m.id === query.authorId)?.name ?? "Unknown member";

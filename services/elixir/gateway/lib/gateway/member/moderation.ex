@@ -1,14 +1,13 @@
 defmodule Intercord.Gateway.Member.Moderation do
-  @moduledoc "Member timeouts and kicks."
+  @moduledoc "Member timeouts, their removal, and kicks."
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberStore}
+  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberStore}
   alias Intercord.Gateway.Member.Fields
   import MemberGateway, only: [bearer: 1, body: 1]
 
   @max_revision Fields.max_revision()
-
   @impl true
   def dispatch(conn, _, "POST", {:community, "/moderation/timeouts"}) do
     with {:ok, session} <- bearer(conn),
@@ -30,12 +29,34 @@ defmodule Intercord.Gateway.Member.Moderation do
     end
   end
 
+  def dispatch(conn, config, "POST", {:community, "/moderation/timeout-removals"}) do
+    with {:ok, session} <- bearer(conn),
+         {:ok, fields} <- body(conn),
+         {:ok, command} <- member_command("remove_timeout", fields, session),
+         {:ok, response} <- MemberStore.request(command),
+         true <- valid_action_result?(response, command) do
+      # It gives rights back, so it ends no voice seat.
+      LiveFeed.publish_catalog(config.origin, config.community)
+
+      {:ok,
+       %{
+         member_id: response["member"],
+         target_generation: response["generation"],
+         revision: response["revision"],
+         retry: response["retry"]
+       }}
+    else
+      {:error, _} = error -> error
+      _ -> {:error, 503}
+    end
+  end
+
   def dispatch(conn, _, "POST", {:community, "/moderation/kicks"}) do
     with {:ok, session} <- bearer(conn),
          {:ok, fields} <- body(conn),
-         {:ok, command} <- kick_command(fields, session),
+         {:ok, command} <- member_command("kick", fields, session),
          {:ok, response} <- MemberStore.request(command),
-         true <- valid_kick_result?(response, command) do
+         true <- valid_action_result?(response, command) do
       {:ok,
        %{
          member_id: response["member"],
@@ -69,36 +90,52 @@ defmodule Intercord.Gateway.Member.Moderation do
   def changes do
     [
       {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+      {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
       {"POST", {:community, "/moderation/kicks"}, :ends_voice}
     ]
   end
 
-  defp timeout_command(
-         %{
-           "target" => target,
-           "target_generation" => generation,
-           "duration_seconds" => duration,
-           "request_id" => request_id
-         } = fields,
+  defp timeout_command(%{"duration_seconds" => duration} = fields, session)
+       when is_integer(duration) and duration in 1..2_419_200 do
+    with {:ok, command} <-
+           member_command("apply_timeout", Map.delete(fields, "duration_seconds"), session),
+         do: {:ok, Map.put(command, :duration_seconds, duration)}
+  end
+
+  defp timeout_command(_, _), do: {:error, 422}
+
+  # What every action on a member names. The reason may be left out.
+  defp member_command(op, %{"reason" => reason} = fields, session) do
+    with true <- Fields.valid_reason?(reason),
+         {:ok, command} <- member_command(op, Map.delete(fields, "reason"), session) do
+      {:ok, Map.put(command, :reason, reason)}
+    else
+      _ -> {:error, 422}
+    end
+  end
+
+  defp member_command(
+         op,
+         %{"target" => target, "target_generation" => generation, "request_id" => request_id} =
+           fields,
          session
        )
-       when map_size(fields) == 4 and is_integer(generation) and generation in 1..@max_revision and
-              is_integer(duration) and duration in 1..2_419_200 and is_binary(request_id) do
+       when map_size(fields) == 3 and is_integer(generation) and generation in 1..@max_revision and
+              is_binary(request_id) do
     if timeout_member?(target) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, request_id),
       do:
         {:ok,
          %{
-           op: "apply_timeout",
+           op: op,
            session: session,
            target: target,
            target_generation: generation,
-           duration_seconds: duration,
            request_id: request_id
          }},
       else: {:error, 422}
   end
 
-  defp timeout_command(_, _), do: {:error, 422}
+  defp member_command(_, _, _), do: {:error, 422}
 
   defp valid_timeout_result?(
          %{
@@ -118,43 +155,22 @@ defmodule Intercord.Gateway.Member.Moderation do
 
   defp valid_timeout_result?(_, _), do: false
 
-  defp kick_command(
-         %{"target" => target, "target_generation" => generation, "request_id" => request_id} =
-           fields,
-         session
-       )
-       when map_size(fields) == 3 and is_integer(generation) and generation in 1..@max_revision and
-              is_binary(request_id) do
-    if timeout_member?(target) and Regex.match?(~r/\A[A-Za-z0-9_-]{1,128}\z/, request_id),
-      do:
-        {:ok,
-         %{
-           op: "kick",
-           session: session,
-           target: target,
-           target_generation: generation,
-           request_id: request_id
-         }},
-      else: {:error, 422}
-  end
-
-  defp kick_command(_, _), do: {:error, 422}
-
-  defp valid_kick_result?(
+  defp valid_action_result?(
          %{
            "member" => member,
            "generation" => generation,
            "revision" => revision,
            "retry" => retry
          } = response,
-         %{target: target, target_generation: expected}
+         %{op: op, target: target, target_generation: expected}
        )
        when map_size(response) == 4 and member == target and is_integer(generation) and
-              generation == expected and is_integer(revision) and revision == expected + 1 and
-              revision in 1..@max_revision and is_boolean(retry),
-       do: true
+              generation == expected and is_integer(revision) and revision in 1..@max_revision and
+              is_boolean(retry),
+       # A kick starts the next generation. Removing a timeout counts its changes.
+       do: op != "kick" or revision == expected + 1
 
-  defp valid_kick_result?(_, _), do: false
+  defp valid_action_result?(_, _), do: false
 
   defp valid_timeout_state?(%{"members" => members, "timeouts" => timeouts} = state)
        when map_size(state) == 2 and is_list(members) and is_list(timeouts) and

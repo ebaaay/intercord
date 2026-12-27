@@ -180,6 +180,9 @@ impl Store<'_> {
     ) -> MongoResult<()> {
         self.validate_roles(session, next)?
             .map_err(|_| Error::custom(StoreError::Invalid))?;
+        if roles::too_many_overwrites(config, next) {
+            return Err(Error::custom(StoreError::Invalid));
+        }
         self.departure_fence(session)?;
         let mut stored = next.clone();
         stored.revision = config
@@ -217,6 +220,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Roles {
     type Input = Self;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -235,6 +240,7 @@ impl MemberCommand for Roles {
 impl MemberCommand for ReplaceRoles {
     type Input = Config;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Config), Failure> {
         let config = config_from_wire(self.revision, self.roles, self.assignments, self.channels)?;
@@ -272,6 +278,16 @@ impl MemberCommand for ReplaceRoles {
     }
 }
 
+/// Permission bits have one form, without a sign or leading zeros.
+pub(super) fn decimal(value: &str) -> Result<u64, Failure> {
+    let bits = value.parse::<u64>().map_err(|_| Failure::Invalid)?;
+    if bits.to_string() == value {
+        Ok(bits)
+    } else {
+        Err(Failure::Invalid)
+    }
+}
+
 fn config_from_wire(
     revision: i64,
     role_inputs: Vec<RoleInput>,
@@ -286,15 +302,6 @@ fn config_from_wire(
     {
         return Err(Failure::Invalid);
     }
-    let decimal = |value: String| -> Result<u64, Failure> {
-        if value.is_empty()
-            || (value.len() > 1 && value.starts_with('0'))
-            || !value.bytes().all(|b| b.is_ascii_digit())
-        {
-            return Err(Failure::Invalid);
-        }
-        value.parse().map_err(|_| Failure::Invalid)
-    };
     let roles = role_inputs
         .into_iter()
         .map(|role| {
@@ -304,7 +311,7 @@ fn config_from_wire(
                 position: role.position,
                 color: role.color,
                 hoist: role.hoist,
-                permissions: decimal(role.permissions)?,
+                permissions: decimal(&role.permissions)?,
             })
         })
         .collect::<Result<Vec<_>, Failure>>()?;
@@ -333,8 +340,8 @@ fn config_from_wire(
                         kind: overwrite.kind,
                         id: overwrite.id,
                         generation: overwrite.generation,
-                        allow: decimal(overwrite.allow)?,
-                        deny: decimal(overwrite.deny)?,
+                        allow: decimal(&overwrite.allow)?,
+                        deny: decimal(&overwrite.deny)?,
                     })
                 })
                 .collect::<Result<Vec<_>, Failure>>()?;

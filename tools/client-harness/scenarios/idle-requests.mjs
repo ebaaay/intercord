@@ -13,7 +13,8 @@ const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, millise
 const idle = {history: 0, total: 3};
 // A lost connection or a tab that comes back costs one directory refresh and up to three history reads: at the
 // loss, at the reconnect and for a notice in between. The minute's own refresh may come on top.
-const disturbed = {history: 3, total: 9};
+// At least one of each must come, or the client would go on showing what it missed.
+const disturbed = {history: 3, total: 9, checks: 1};
 
 export async function run({client, operators: [operator], openSecond}) {
   const quiet = async (label, allowed, vias, {disturb, wait = settle} = {}) => {
@@ -23,6 +24,10 @@ export async function run({client, operators: [operator], openSecond}) {
     for (const name of vias) {
       const seen = operator.received.slice(from).filter(({via}) => via === name).map(({path}) => path);
       const history = seen.filter(path => path.includes("/messages")).length;
+      const directories = seen.filter(path => path.includes("/guilds/")).length;
+      const {checks = 0} = allowed;
+      assert.ok(history >= checks && directories >= checks,
+        `${name} client, ${label}: ${history} history and ${directories} directory reads, but at least ${checks} of each are needed`);
       assert.ok(history <= allowed.history && seen.length <= allowed.total,
         `${name} client, ${label}: ${history} history reads and ${seen.length} requests in all, but at most ${allowed.history} and ${allowed.total} are needed`);
     }
@@ -49,21 +54,24 @@ export async function run({client, operators: [operator], openSecond}) {
 
   // One check at once, then at most one every five seconds and one after the last switch. A check takes one
   // history read and three directory requests.
-  const switched = Date.now(), checks = {};
-  await quiet("after its tab was hidden and shown 40 times in a row", checks, ["desktop"], {disturb: async () => {
+  const switched = Date.now(), several = {};
+  await quiet("after its tab was hidden and shown 40 times in a row", several, ["desktop"], {disturb: async () => {
     for (let turn = 0; turn < 40; turn++) {
       await client.setHidden(true);
       await sleep(50);
       await client.setHidden(false);
       await sleep(50);
     }
-    checks.history = 2 + Math.floor((Date.now() - switched) / 5000);
-    checks.total = 4 * checks.history + idle.total;
+    several.history = 2 + Math.floor((Date.now() - switched) / 5000);
+    several.total = 4 * several.history + idle.total;
+    // The first and the one after the last switch.
+    several.checks = 2;
   }});
 
   const sent = () => operator.received.filter(({via}) => via === "desktop").length;
-  const before = sent();
   await client.setHidden(true);
+  // After hiding, because a read may have started just before. The message below is what must stay unread.
+  const before = sent();
   // A new message is the reason to read that a hidden client must leave for later.
   await operator.post("general", "Posted while the tab was hidden");
   await sleep(3000);

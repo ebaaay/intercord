@@ -92,6 +92,82 @@ test("desktop attachments use the member route and verify the reply against the 
     assert.deepEqual(state.requests.slice(beforeRevocation).map(request => request.auth), [download.auth]);
 });
 
+test("only the page that uploads a file can follow or stop it", async t => {
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    const path = base + "/attachments";
+    const { event } = await signedIn(t, { attachment: () => [200, {}], delay: path });
+    const sending = native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit);
+    const ended = assert.rejects(sending, /^Error: Upload stopped$/);
+    for (let i = 0; i < 10; i++) await setImmediate();
+    const progress = await native.attachmentProgress(event, aliceVisit, ["other", "upload-1"]);
+    assert.deepEqual(structuredClone(progress), { nonce: "upload-1", sent: progress.total, total: progress.total });
+    assert.ok(progress.total > input.data.length);
+    assert.equal(await native.attachmentProgress(event, bobVisit, ["upload-1"]), null);
+    assert.equal(await native.attachmentProgress({ sender: new EventEmitter() }, aliceVisit, ["upload-1"]), null);
+    for (const bad of [undefined, "upload-1", [""], [1], Array(5).fill("n")]) {
+        await assert.rejects(native.attachmentProgress(event, aliceVisit, bad));
+        await assert.rejects(native.stopAttachmentUploads(event, aliceVisit, bad));
+    }
+    await native.stopAttachmentUploads(event, bobVisit, ["upload-1"]);
+    assert.ok(await native.attachmentProgress(event, aliceVisit, ["upload-1"]));
+    await native.stopAttachmentUploads(event, aliceVisit, ["upload-1"]);
+    await ended;
+    assert.equal(await native.attachmentProgress(event, aliceVisit, ["upload-1"]), null);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});
+
+test("an upload outlives the time limit of other requests, and ends with the session", async t => {
+    const bytes = Buffer.from("hello"), sha256 = createHash("sha256").update(bytes).digest("hex");
+    const input = { nonce: "upload-1", data: bytes.toString("base64"), filename: "hello.txt", contentType: "text/plain" };
+    const attachment = { id: "att-" + sha256, sha256, channelId: "general", size: 5, data: input.data, filename: input.filename,
+        contentType: input.contentType, createdAt: "2026-01-02T03:04:05.123Z" };
+    const options = { attachment: () => [200, { attachment }], delay: base + "/attachments" };
+    const { event } = await signedIn(t, options);
+    const limits = [];
+    t.mock.method(AbortSignal, "timeout", () => {
+        const controller = new AbortController();
+        limits.push(controller);
+        return controller.signal;
+    });
+    async function begin() {
+        const sending = native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit);
+        sending.catch(() => {});
+        for (let i = 0; i < 10; i++) await setImmediate();
+        assert.ok(await native.attachmentProgress(event, aliceVisit, ["upload-1"]));
+        return { sending };
+    }
+    const first = await begin();
+    for (const limit of limits) limit.abort();
+    options.release();
+    assert.deepEqual(await first.sending, attachment);
+
+    const second = await begin();
+    const ended = assert.rejects(second.sending);
+    assert.equal(await native.signOut(event, aliceVisit), true);
+    await ended;
+    assert.equal(await native.attachmentProgress(event, aliceVisit, ["upload-1"]), null);
+});
+
+test("a session with too little time left is renewed before an upload, not during it", async t => {
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    const { state, event } = await signedIn(t, { attachment: () => [503, {}], grant: { remaining_ms: 900_000 } });
+    const wall = Date.now(), monotonic = performance.now();
+    let later = 0;
+    t.mock.method(Date, "now", () => wall + later);
+    t.mock.method(performance, "now", () => monotonic + later);
+    const upload = async () => {
+        // The member directory is older than its own time limit by now.
+        await native.community(event, address, aliceVisit);
+        const start = state.requests.length;
+        await assert.rejects(native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit));
+        return state.requests.slice(start).map(({ method, path }) => method + " " + path.slice(base.length));
+    };
+    later = 7.5 * 60_000;
+    assert.deepEqual(await upload(), ["POST /attachments"]);
+    later = 8.5 * 60_000;
+    assert.deepEqual(await upload(), ["POST /membership/session/renew", "POST /attachments"]);
+});
+
 test("attachment route validation runs before the desktop sends a credential", async t => {
     const { state, event } = await signedIn(t, { attachment: () => assert.fail("Unexpected request") });
     const start = state.requests.length;
@@ -110,6 +186,21 @@ test("attachment route validation runs before the desktop sends a credential", a
     await assert.rejects(native.attachmentGet(event, address, origin, id, "att-bad", aliceVisit), /Invalid attachment identifier/);
     await assert.rejects(native.attachmentGet(event, address, origin, id, attachmentId), /Membership required/);
     assert.equal(state.requests.length, start);
+});
+
+test("files are not sent to a channel that refuses them", async t => {
+    const { state, event } = await signedIn(t, {
+        attachment: () => assert.fail("Unexpected upload"), messageAttachments: () => assert.fail("Unexpected post"),
+        historyPagination: true, canAttach: false
+    });
+    await native.community(event, address, aliceVisit);
+    const start = state.requests.length;
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    await assert.rejects(native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit), /Attachment upload is not permitted/);
+    await assert.rejects(native.send(event, address, origin, id, "general", "", "message-1", undefined, undefined, aliceVisit,
+        ["att-" + "a".repeat(64)]), /Attachments are not permitted/);
+    assert.equal(state.requests.length, start);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
 });
 
 test("member messages opt in to attachment history and bind acknowledgements to requested IDs", async t => {

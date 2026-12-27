@@ -1,0 +1,51 @@
+name: Tunnel unit
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/tunnel.yml
+      - deploy/tunnel/**
+      - deploy/intercord-tunnel.service
+      - deploy/web/**
+      - deploy/lib/test/container.sh
+      - deploy/intercord-web.service
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/tunnel.yml
+      - deploy/tunnel/**
+      - deploy/intercord-tunnel.service
+      - deploy/web/**
+      - deploy/lib/test/container.sh
+      - deploy/intercord-web.service
+
+permissions:
+  contents: read
+
+jobs:
+  tunnel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install nginx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends nginx
+          sudo systemctl disable --now nginx
+      # A stand-in for cloudflared. Nothing contacts Cloudflare.
+      - name: Open, crash, time out and remove the tunnel
+        run: sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" deploy/tunnel/test/units.sh
+  # As in a Proxmox container with nesting.
+  tunnel-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The same in a container
+        run: deploy/lib/test/container.sh deploy/tunnel/test/units.sh

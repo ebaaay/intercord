@@ -11,6 +11,7 @@
 // Import siblings as "./name" only. The core adds the bearer, the origin and
 // the timeout, so a feature must never ask for them.
 import type { MembershipStatus } from "./desktopMembership";
+import type { Transfer } from "./uploads";
 import { record } from "./validation";
 
 export type MemberRequest = {
@@ -20,9 +21,11 @@ export type MemberRequest = {
     credential?: string;
     limit?: number;
     signal: AbortSignal;
+    // Set for an upload, whose own signal replaces the usual time limit.
+    upload?: Transfer;
 };
 
-export type FeatureRequest = Omit<MemberRequest, "credential" | "signal">;
+export type FeatureRequest = Omit<MemberRequest, "credential" | "signal" | "upload">;
 
 export type RequestRule = {
     method: MemberRequest["method"];

@@ -14,8 +14,18 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"DELETE", {:community, "/membership"}, :ends_voice},
     {"PUT", {:community, "/channels"}, :ends_voice},
     {"PUT", {:community, "/roles"}, :ends_voice},
+    {"PUT", {:community, "/settings"}, :keeps_voice},
+    {"POST", {:community, "/channel-settings"}, :keeps_voice},
+    {"PATCH", {:community, "/channel-settings/:id"}, :channels},
+    {"POST", {:community, "/channel-settings/:id/move"}, :channels},
+    {"POST", {:community, "/channel-settings/:id/delete"}, :channels},
+    {"PATCH", {:community, "/channel-permissions/:id"}, :channels},
+    {"POST", {:community, "/channel-permissions/:id/sync"}, :channels},
     {"POST", {:community, "/moderation/timeouts"}, :ends_voice},
+    {"POST", {:community, "/moderation/timeout-removals"}, :keeps_voice},
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
+    {"POST", {:community, "/bans"}, :ends_voice},
+    {"POST", {:community, "/bans/removals"}, :keeps_voice},
     {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
     {"POST", {:community, "/invites"}, :keeps_voice},
@@ -25,6 +35,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/threads/:id"}, :keeps_voice},
     {"POST", "/v1/channels/:id/messages", :keeps_voice},
+    {"POST", {:community, "/channels/:id/messages"}, :keeps_voice},
+    {"PATCH", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
     {"POST", {:community, "/voice/admit"}, :keeps_voice},
     {"POST", {:community, "/voice/grant"}, :keeps_voice},
     {"POST", {:community, "/voice/renew"}, :keeps_voice},
@@ -44,7 +57,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   defp url({:community, path}), do: community() <> url(path)
-  defp url(path), do: String.replace(path, ":id", "thread-1")
+  defp url(path), do: path |> String.replace("/messages/:id", "/messages/msg-1") |> String.replace(":id", "thread-1")
 
   defp send_empty(conn, method, route),
     do: dispatch(conn, @endpoint, method, url(route), if(method == "DELETE", do: nil, else: "{}"))
@@ -87,8 +100,26 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        %{member: target, generation: 3, until: 1_800_000_000_000, revision: 1, retry: false}},
       {"POST", {:community, "/moderation/kicks"}, %{target: target, target_generation: 3, request_id: "k"},
        %{member: target, generation: 3, revision: 4, retry: false}},
+      {"POST", {:community, "/bans"}, %{target: target, request_id: "b"}, %{member: target, retry: false}},
       {"POST", {:community, "/ownership/transfer"}, %{target: target, target_generation: 3, revision: 1},
-       %{member: target, revision: 2, retry: false}}
+       %{member: target, revision: 2, retry: false}},
+      {"PATCH", {:community, "/channel-settings/:id"},
+       %{changes: %{name: %{from: "News", to: "Old news"}}, request_id: "u"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-settings/:id/move"},
+       %{from: %{parent: nil, after: nil}, to: %{parent: "top", after: nil}, request_id: "m"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-settings/:id/delete"}, %{name: "General", request_id: "d"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"PATCH", {:community, "/channel-permissions/:id"},
+       %{
+         changes: [
+           %{type: "role", id: "everyone", from: %{allow: "0", deny: "0"}, to: %{allow: "0", deny: "1048576"}}
+         ],
+         request_id: "p"
+       }, %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}},
+      {"POST", {:community, "/channel-permissions/:id/sync"}, %{from: [], request_id: "s"},
+       %{channel: "thread-1", retry: false, changed: true, voice: ["voice"]}}
     ]
   end
 
@@ -139,6 +170,21 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/membership/session/renew"}, %{next: sha("next")}, asked, :not_told},
       {"POST", {:community, "/ownership/consent"}, %{revision: 1}, [%{member: me, generation: 1, revision: 1}],
        :not_told},
+      {"PUT", {:community, "/settings"},
+       %{
+         revision: 1,
+         from: %{name: "Retro", description: nil, direct: true},
+         name: "Arcade",
+         description: nil,
+         direct: true,
+         request_id: "r"
+       }, [%{revision: 2, retry: false}],
+       :told},
+      {"POST", {:community, "/channel-settings"}, %{name: "News", type: "text", parent: nil, request_id: "c"},
+       [%{channel: "c-1", retry: false, changed: true, voice: []}], :told},
+      {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
+       [%{member: me, generation: 3, revision: 2, retry: false}], :told},
+      {"POST", {:community, "/bans/removals"}, %{target: me, request_id: "u"}, [%{member: me, retry: false}], :not_told},
       {"POST", {:community, "/invites"}, %{max_age: 60, max_uses: 1, request_id: "r"},
        [%{retry: false, code: true, invite: made}], :not_told},
       {"POST", {:community, "/invites/revoke"}, %{id: invite, request_id: "r"}, [%{invite: invite, retry: false}],
@@ -146,11 +192,18 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
+      {"POST", {:community, "/channels/:id/messages"}, %{nonce: "n", content: "Hi"},
+       asked ++ [%{message: text, replay: false}], :not_told},
+      {"PATCH", {:community, "/channels/:id/messages/:id"}, %{nonce: "n", content: "Hi"},
+       asked ++ [%{message: Map.put(text, :editedAt, time), replay: false}], :not_told},
+      {"DELETE", {:community, "/channels/:id/messages/:id"}, %{nonce: "n"}, asked ++ [%{id: "msg-1", replay: false}],
+       :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
-       asked ++ [%{thread: thread, starter: starter, replay: false}], :told},
+       asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},
       {"POST", {:community, "/threads/:id/messages"}, %{nonce: "n", content: "Hi"},
-       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :told},
-      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}], :told}
+       asked ++ [%{thread: thread, message: %{text | id: "fmsg-3"}, replay: false}], :not_told},
+      {"PATCH", {:community, "/threads/:id"}, %{nonce: "n", pinned: true}, [%{thread: thread, replay: false}],
+       :not_told}
     ]
   end
 
@@ -203,15 +256,31 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     for {method, route, body, reply} <- samples() do
       label = "#{method} #{inspect(route)}"
-
       # Saved: seats end and connected clients are told.
       status = if method == "DELETE", do: 204, else: 200
       assert outcome(method, route, body, reply) == {status, 0, :told}, label
 
       # Unclear: no answer, an unknown error, or a success that makes no sense.
+      # Live connections check their rights again, as the change may be saved.
       for unclear <- [nil, %{ok: false, error: "unknown"}, %{ok: true, odd: 1}] do
-        assert outcome(method, route, body, [unclear]) == {503, 0, :not_told}, "#{label} #{inspect(unclear)}"
+        assert outcome(method, route, body, [unclear]) == {503, 0, :told}, "#{label} #{inspect(unclear)}"
       end
+    end
+  end
+
+  test "a changed channel ends only the calls that the answer names, and a repeat ends none" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    named = for {method, route, :channels} <- listed(), do: {method, route}
+    assert named != []
+
+    for {method, route, body, reply} <- samples(), {method, route} in named do
+      label = "#{method} #{inspect(route)}"
+      assert outcome(method, route, body, %{reply | voice: ["another"]}) == {200, 1, :told}, label
+      assert outcome(method, route, body, %{reply | voice: []}) == {200, 1, :told}, label
+      same = %{reply | changed: false, voice: []}
+      # Anyone with the right can send these as often as they like.
+      assert outcome(method, route, body, same) == {200, 1, :not_told}, label
+      assert outcome(method, route, body, %{same | retry: true}) == {200, 1, :not_told}, label
     end
   end
 
@@ -239,7 +308,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
     # It was lost. Seats end at once, and again when the repeat is answered: the
     # commit may have come after the loss, and a seat in between.
-    assert transfer.(6, nil) == {503, 0, :not_told}
+    assert transfer.(6, nil) == {503, 0, :told}
     assert repeat.(6) == {200, 0, :told}
     for revision <- [6, 5, 6], do: assert(repeat.(revision) == {200, 1, :not_told})
 

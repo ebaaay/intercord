@@ -1,5 +1,12 @@
-.ic-message [role="article"] a {
+.ic-message [role="article"] a:not([href^="https://"], [href^="http://"]),
+.ic-quote a {
     pointer-events: none;
+}
+
+/* Discord still draws a mail address in angle brackets as a link. It opens nothing here. */
+.ic-message [role="article"] a:not([href^="https://"], [href^="http://"]) {
+    color: inherit;
+    text-decoration: none;
 }
 
 .ic-rows {

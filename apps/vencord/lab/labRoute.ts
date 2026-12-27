@@ -41,7 +41,7 @@ function privateRequest(route: TestRoute, host: string, request: MemberRequest) 
     checkPins(route);
     const { path, method, credential, limit = 16 * 1024 } = request;
     const body = JSON.stringify(request.body);
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(TIMEOUT_MS)]);
     signal.throwIfAborted();
     return requestJson({
         path, method, hostname: address(route, host), port: route.port, servername: host, ca: route.ca,
@@ -51,7 +51,7 @@ function privateRequest(route: TestRoute, host: string, request: MemberRequest) 
             ...credential && { Authorization: `Bearer ${credential}` },
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
-    }, signal, limit, body, credential, true);
+    }, signal, limit, body, credential, true, request.upload?.moved);
 }
 
 function connection({ gateway }: TestPins, signal: AbortSignal): Connection {

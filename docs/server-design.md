@@ -92,9 +92,75 @@ Following [Discord threads](https://docs.discord.com/developers/topics/threads) 
 - Deliver thread events, search hits, badges, attachment previews and counts only to users who can currently view the parent and thread.
 - Voice uses a separate authenticated control plane and an isolated SFU/TURN media service. The first slice uses transport encryption through the SFU and does not claim operator-resistant E2EE. See [the voice contract](voice-chat.md).
 
+Members read and change messages below
+`/v1/communities/{community}/channels/{channel}/messages`. A host offers these
+routes with `"memberMessageActions": {"version": 1}` in the community metadata.
+
+- `GET` returns the newest 50 messages, or with `cursor` the 50 before it.
+  Messages can have `replyTo`, `parentDeleted` and `editedAt`. `canManage` says
+  whether the member may delete the messages of others, and `change` is an
+  opaque marker of the channel's last edit or deletion. With that marker in
+  `since`, the answer also has the current state of every message that changed
+  after it, in
+  `updated` and `deleted`. `reset` means that the client must drop its older
+  pages.
+- `POST` takes `content`, `nonce`, optional `attachments` and optional `replyTo`.
+- `PATCH /{message}` takes `content` and `nonce`. Only the author may edit.
+- `DELETE /{message}` takes `nonce` and answers 204. The author and members with
+  `MANAGE_MESSAGES` may delete.
+
+Repeating a request with the same nonce changes nothing. A missing or deleted
+message is 404, 429 says how long to wait, and 403 refuses one action without ending the session.
+
+On the live socket at `/v1/communities/{community}/channels/live`, a client names
+the channel it shows with `{"op":"watch","channel":"general"}`. The host answers
+`watching`, or `unwatched` if the member may not read the channel, and then sends
+`{"op":"message","channel":"general","kind":"create"}`, or `update` or `delete`.
+These notices have no content, author or message ID. The worker checks the
+session and the channel before each one, and again after every change of roles,
+channels or members. Notices that arrive close together are combined, up to two
+times a second.
+
+All sockets of a gateway share one queue for these checks, about 30 a second, so
+that they never crowd out reads and posts. The price is delay on a busy host.
+Measured with everyone in one channel on a 4-core machine: with 240 sockets the
+last client heard of a change after 8 to 10 seconds, with 1,000 after 35 to 40,
+while reads and posts of others were answered as usual. After a message only the
+sockets that watch its channel wait for a turn. After a change of roles, channels
+or members every socket that watches a channel does.
+
+Turns go in rounds. In one round each channel gets at most one turn, and so does
+each member, however many sockets and channels they have. What is left over waits
+for the next round, and nobody is passed over for good. A client that has just
+named a channel goes ahead, but at most every second time. Measured with 60 members
+in one channel and one member who watches 20 busy ones: the last of the 60 heard of
+a message after 3.8 seconds, and after 1.9 without that member.
+
+**What still shows between channels.** A notice waits for about one check, a
+thirtieth of a second, for each other channel in which someone waits at that
+moment, and for as many again while clients open channels. That includes channels
+that the member may not see. Someone who measures the delay of many notices can
+therefore learn that something happens elsewhere on the host, but not where, what,
+or how many people watch. Measured with one hidden busy channel and 40 watchers:
+usually 72 instead of 36 milliseconds, and 103 at most. Requests that share the
+storage worker show the same.
+
+A member can have 20 live sockets, all sign-ins together. One more is closed with
+1013. The client then reads by polling and tries again, each time later, up to
+every 30 seconds.
+
+A client also reads its
+channel once a minute, in case a notice was lost or came to another gateway.
+After a notice or a reconnect the client asks with `since`, so nothing is lost,
+only late. When a member signs out, or a replaced
+bearer is used again and that ends the sign-in, its sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
+answers for older clients, without replies, edits or deleted messages.
+
+Uploads need `ATTACH_FILES`, and only the uploader can read a file before a message uses it.
+
 Private attachments use the same host session and channel permission checks as
-messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
-content-addressed `att-` identifier, and returned only through an authenticated
+messages. Uploads are bounded to 8 MiB, stored with scoped metadata and an
+`att-` identifier of their own, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
 The authenticated member API exposes forum threads through
@@ -132,8 +198,10 @@ only `error`.
 An upload answers the same 429, with `burst` and two seconds, while its member
 already has two uploads in progress or the community has four. The gateway
 decides this before it reads the file, because each upload takes several times
-its size in memory. A client may stop sending when it gets the answer. The file
-has to arrive within 15 seconds. A body without a length is cut off after a
-minute.
+its size in memory. A client may stop sending when it gets the answer. A
+slow line has 45 seconds to deliver a file, and each 512 KiB of it have to
+arrive within 15 seconds. An upload that takes longer than 90 seconds in all is
+cut off. A web server in front that passes on only complete files lets
+slower lines take their time.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

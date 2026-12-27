@@ -28,7 +28,7 @@ async function start() {
     const { communityId, name: _name, domain: _domain, origin: _origin, ...service } = config;
     const retro = { origin, domain, communityId, name: "Retro Games" };
     const chess = { origin: "https://chess.unregisteredzone", domain: "chess.unregisteredzone", communityId, name: "Chess Club" };
-    // One community asks for Discord first, several ask for the code first.
+    // Both ask for the code first, with one community and with several.
     const one = await startIdentity({ ...service, ...retro }, keys);
     const several = await startIdentity({ ...service, destinations: [chess, retro] }, keys);
     cleanup.push(() => Promise.all([one.close(), several.close()]));
@@ -36,15 +36,13 @@ async function start() {
 }
 
 // What a person does in the system browser after the app opened the page.
-async function approve({ peer, ca, port }, actor, code, url, codeFirst) {
+async function approve({ peer, ca, port }, actor, code, url) {
     assert.equal(url, issuer + "/pair");
     const { page, jar } = browser({ ca, port, servername: login });
     let view = await page("/pair");
-    assert.equal(view.body.includes('name="handle"'), codeFirst);
-    if (codeFirst) {
-        assert.equal((await page("/pair", { handle: code })).location, "/pair");
-        view = await page("/pair");
-    }
+    assert.ok(view.body.includes('name="handle"') && !jar.size);
+    assert.equal((await page("/pair", { handle: code })).location, "/pair");
+    view = await page("/pair");
     const { location } = await page("/sign-in", { nonce: view.nonce });
     for (const value of jar.values()) peer.secrets.add(value);
     assert.equal((await page(await peer.authorize(location, actor))).location, "/pair");
@@ -135,9 +133,9 @@ async function members({ network, traffic, services }) {
         const { port } = codeFirst ? several : one;
         network.hosts[login].port = port;
         const { native, seen } = await releaseDesktop(issuer, (code, url) =>
-            approve({ peer, ca, port }, actor, code, url, codeFirst));
+            approve({ peer, ca, port }, actor, code, url));
         const person = await visitor(native, accounts[actor]);
-        assert.deepEqual(person.observed, { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer });
+        assert.deepEqual(person.observed, { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer, invites: true });
         const status = await person.signIn();
         assert.deepEqual(seen.opened, [issuer + "/pair"]);
         return { ...person, first: status };
