@@ -170,12 +170,13 @@ export function InviteManager({ modal, pin, actions }: { modal: RenderModalProps
                         <Paragraph weight="medium">{who}</Paragraph>
                         <Paragraph>{left} · Expires {new Date(invite.expires).toLocaleString()}</Paragraph>
                     </div>
-                    {/* One button that changes keeps the focus. A second press changes it back. */}
+                    {/* One button that changes keeps the focus. It stays at the end of the row, under the
+                        pointer, so a double click on "Revoke" ends on "Keep". */}
                     <Flex gap={8}>
+                        {asked && <Button size="small" variant="dangerPrimary" disabled={busy} onClick={() => revoke(invite)}>Revoke now</Button>}
                         <Button size="small" variant={asked ? "secondary" : "dangerSecondary"} disabled={busy}
                             aria-label={asked ? undefined : `Revoke invite. ${who}, ${left}`}
                             onClick={() => setConfirming(asked ? undefined : invite.id)}>{asked ? "Keep" : "Revoke"}</Button>
-                        {asked && <Button size="small" variant="dangerPrimary" disabled={busy} onClick={() => revoke(invite)}>Revoke now</Button>}
                     </Flex>
                 </li>;
             })}

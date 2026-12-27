@@ -173,8 +173,8 @@ test("the list names the maker, use and end of each invite, and revokes only aft
     first().props.onClick();
     await view.ui.settle();
     assert.equal(revoked.length, 0);
-    assert.equal(view.ui.all(({ type }) => type === "button", buttons()).map(node => view.ui.text(node)).join(), "Keep,Revoke now",
-        "the pressed button stays in place and keeps the focus");
+    assert.equal(view.ui.all(({ type }) => type === "button", buttons()).map(node => view.ui.text(node)).join(), "Revoke now,Keep",
+        "the pressed button stays at the end of the row, so the second click of a double click keeps the invite");
     await view.press("Keep");
     const status = view.ui.all(({ props }) => props.role === "status")[0];
     let focused = 0;
