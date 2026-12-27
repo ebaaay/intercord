@@ -6,6 +6,7 @@ mod announcements;
 mod attachments;
 mod catalog;
 mod consent_race;
+mod deadlines;
 mod desktop;
 mod directory;
 mod faults;
