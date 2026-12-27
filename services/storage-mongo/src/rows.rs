@@ -32,6 +32,7 @@ pub(super) const MAX_MEMBER_VALUE: i64 = (1_i64 << 53) - 1;
 pub(super) const MAX_TIMEOUT_SECONDS: i64 = 2_419_200;
 const TIMEOUT_EVENT: &str = "timeout_applied";
 const KICK_EVENT: &str = "member_kicked";
+const TRANSFER_EVENT: &str = "ownership_transfer_receipt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct TimeoutRecord {
@@ -619,6 +620,75 @@ pub(super) fn kick_receipt_row(scope: Scope, receipt: &KickReceipt) -> Document 
         "target": &receipt.target,
         "targetGeneration": receipt.target_generation,
         "revision": receipt.revision
+    }
+}
+
+/// One completed transfer, found by the request that asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TransferReceipt {
+    pub actor: String,
+    pub actor_generation: i64,
+    pub target: String,
+    pub target_generation: i64,
+    /// The ownership revision that the request expected. The transfer made the
+    /// next one.
+    pub expected_revision: i64,
+}
+
+pub(super) fn transfer_receipt_key(scope: Scope, request_id: &str) -> Document {
+    let mut id = key(scope);
+    id.insert("event", TRANSFER_EVENT);
+    id.insert("request", request_id);
+    id
+}
+
+pub(super) fn transfer_receipt(
+    scope: Scope,
+    request_id: &str,
+    row: &Document,
+) -> Result<TransferReceipt, StoreError> {
+    let expected = transfer_receipt_key(scope, request_id);
+    if row.len() != 7
+        || !valid_request_id(request_id)
+        || !row
+            .get_document("_id")
+            .is_ok_and(|id| id.iter().eq(expected.iter()))
+        || row.get_str("event") != Ok(TRANSFER_EVENT)
+    {
+        return Err(Corrupt);
+    }
+    let receipt = TransferReceipt {
+        actor: row.get_str("actor").map_err(|_| Corrupt)?.to_owned(),
+        actor_generation: row.get_i64("actorGeneration").map_err(|_| Corrupt)?,
+        target: row.get_str("target").map_err(|_| Corrupt)?.to_owned(),
+        target_generation: row.get_i64("targetGeneration").map_err(|_| Corrupt)?,
+        expected_revision: row.get_i64("expectedRevision").map_err(|_| Corrupt)?,
+    };
+    if !valid_pairwise_member(&receipt.actor)
+        || !valid_pairwise_member(&receipt.target)
+        || receipt.actor == receipt.target
+        || !(1..=MAX_MEMBER_VALUE).contains(&receipt.actor_generation)
+        || !(1..=MAX_MEMBER_VALUE).contains(&receipt.target_generation)
+        || !(0..MAX_MEMBER_VALUE).contains(&receipt.expected_revision)
+    {
+        return Err(Corrupt);
+    }
+    Ok(receipt)
+}
+
+pub(super) fn transfer_receipt_row(
+    scope: Scope,
+    request_id: &str,
+    receipt: &TransferReceipt,
+) -> Document {
+    doc! {
+        "_id": transfer_receipt_key(scope, request_id),
+        "event": TRANSFER_EVENT,
+        "actor": &receipt.actor,
+        "actorGeneration": receipt.actor_generation,
+        "target": &receipt.target,
+        "targetGeneration": receipt.target_generation,
+        "expectedRevision": receipt.expected_revision
     }
 }
 
