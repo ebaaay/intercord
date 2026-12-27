@@ -314,8 +314,9 @@ db.role_config.find().forEach(({ _id, roles }) => roles
   every connected client read again. The answer is 429 with the wait.
 - **Stored by an operator.** A value that clients refuse does not close the
   community. The worker shows the name without the refused characters and leaves
-  out a bad description or icon. `--check` fails then, and the next save through
-  the settings replaces the bad values.
+  out a bad description or icon, such as an address with capitals in the host
+  name. `--check` fails then and says so, and the next save through the settings
+  replaces the bad values.
 
 The gateway tells connected members to reload after a save, and when the answer
 to one was lost. If a save commits only after the gateway has stopped waiting for
@@ -358,7 +359,10 @@ answers 404, as one that does not exist.
   and answers the same request again. For a deleted category it also lists the
   channels that were in it (`released`). Ten changes in ten seconds for each
   member. A repeated request and one that changes nothing do not count, and they
-  neither end calls nor tell anyone to read again.
+  neither end calls nor tell anyone to read again. If the worker itself had to
+  repeat a change because MongoDB's answer was lost, it answers `unknown`. The
+  gateway then ends every call and tells everyone, and the member's next try
+  learns that the change was saved.
 
 `PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
 owner only.
