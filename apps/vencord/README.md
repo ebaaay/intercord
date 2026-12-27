@@ -8,10 +8,10 @@ Copy the contents of [plugin](plugin) into a Vencord source checkout under `src/
 
 ## Add a server
 
-1. Open Intercord's plugin settings and choose **Add a server**. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
+1. Open Intercord's plugin settings and choose **Add a server**. Once a server is in your sidebar, its right-click menu has **Add another Intercord server** too. Don't paste an Intercord invite in Discord's own **Join a Server**, because that sends it to Discord. Enter a name and a domain with an optional lowercase slug. `games.example/retro` is a placeholder. Use the [Debian lab](../../deploy/README.md) to try `intercord.test/retro`.
 2. Choose how many Discord servers or folders appear above your server. Zero places it at the top. Each folder counts once. Intercord servers keep their positions when Discord servers move, keep creation order for ties and appear at the end if the position exceeds the list length.
 3. Optionally choose **Look up server** to see the advertised name, domain and operator origin. Lookup contacts the domain and its operator. They can see your IP address. Matching community IDs do not establish trust.
-4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. The invite action copies the address and grants no membership or posting rights.
+4. Choose **Add to sidebar**, then click the icon with the external arrow to open the community. Press Escape or select a Discord server to return. Right-click the server or open its header menu to edit it, move it or choose **Remove from sidebar**. **Invite to Server** creates an invite if you are signed in as a member and the host supports invites. Otherwise it copies the address, which grants no membership or posting rights.
 
 Adding a server to the sidebar saves its address without contacting the host. Joining as a member is a separate step. The client keeps joined-community bookmarks per Discord account and can sync them through the strict account-directory transport described in the [account directory contract](../../docs/account-directory.md). The directory never stores host credentials or grants membership. Opening a community fetches its directory and recent history.
 
@@ -85,7 +85,12 @@ Discord updates can break the plugin's component bindings. Run `npm run check:si
 | [ForumConversation.tsx](plugin/ForumConversation.tsx) | Thread list and new threads |
 | [ForumThreadView.tsx](plugin/ForumThreadView.tsx) | One open thread |
 | [rateLimit.ts](plugin/rateLimit.ts), [RateLimitNotice.tsx](plugin/RateLimitNotice.tsx) | Reading and showing the wait after a refused message |
+| [LoadOlder.tsx](plugin/LoadOlder.tsx) | The button for older rows and its messages |
 | [forumThreadPages.ts](plugin/forumThreadPages.ts) | Joining the pages of a thread |
+| [Invites.tsx](plugin/Invites.tsx), [inviteActions.ts](plugin/inviteActions.ts) | Creating, listing and revoking invites |
+| [membershipInvites.ts](plugin/membershipInvites.ts) | The host's invite requests and answers |
+| [inviteCodes.ts](plugin/inviteCodes.ts), [inviteTarget.ts](plugin/inviteTarget.ts) | Pasted invites, whose codes wait in memory until the join and go only to their own community |
+| [InviteWarning.tsx](plugin/InviteWarning.tsx) | The warning when a message contains an invite |
 | [forumList.ts](plugin/forumList.ts) | Loading the thread list |
 | [VoiceConversation.tsx](plugin/VoiceConversation.tsx) | Voice rooms |
 

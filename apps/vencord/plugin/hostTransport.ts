@@ -9,7 +9,7 @@ import WebSocket from "ws";
 
 import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
-import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
+import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 
 export const TIMEOUT_MS = 5000;
 
@@ -65,7 +65,7 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
         // The header alone may still answer.
     }
     const limit = parseRateLimit(doc, response.headers["retry-after"]);
-    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
+    return limit ? new RateLimitedResponse(limit) : new UntimedLimitResponse("Unexpected HTTP status 429");
 }
 
 export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {

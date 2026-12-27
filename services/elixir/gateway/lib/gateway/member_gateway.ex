@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberGateway do
        rights from a member, otherwise `:keeps_voice`. This file then ends voice
        seats and tells connected clients to reload. A `:keeps_voice` route can
        tell them itself with `LiveFeed.publish_catalog/2`, which ends no seat.
+       That notice reaches every member, so use it only for what all may know.
        Add the route to the tables in `test/member/changes_test.exs`.
     5. Add the first path segment to `feature/1` below.
        Add the module to the `alias` list above it. Keep the routes below the
@@ -49,6 +50,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
     ChannelMessages,
     Directory,
     Fields,
@@ -97,6 +99,7 @@ defmodule Intercord.Gateway.MemberGateway do
     415,
     422,
     429,
+    :banned,
     :bad_request,
     :not_sent,
     :not_committed
@@ -148,6 +151,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -189,6 +197,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
