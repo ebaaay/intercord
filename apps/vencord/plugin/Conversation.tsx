@@ -9,7 +9,7 @@ import { MemberList } from "./MemberList";
 import type { MessageQuery } from "./MemberRoles";
 import { attachmentApi } from "./api";
 import { canPost, type Message } from "./chat";
-import type { LoadAttachment } from "./MessageAttachments";
+import type { LoadAttachment } from "./picture";
 import { handleSearchKey } from "./messageKeys";
 import { changeDraft, hasReplyTarget, type Draft, type DraftChange } from "./draft";
 import { Header, TextIcon, MembersIcon, chat, search } from "./discordParts";

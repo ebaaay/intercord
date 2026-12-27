@@ -16,6 +16,7 @@
     "apps/vencord/plugin/history.ts",
     "apps/vencord/plugin/memberLifetime.ts",
     "apps/vencord/plugin/nativeMessage.ts",
+    "apps/vencord/plugin/picture.ts",
     "apps/vencord/plugin/readState.ts",
     "apps/vencord/plugin/replyBar.ts",
     "apps/vencord/plugin/room.ts",
