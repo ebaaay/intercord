@@ -109,11 +109,17 @@ export async function run({client}) {
 
   // At 200 % zoom a window can be this small. Replies and the reply button must both stay within reach.
   const size = page.viewportSize();
+  // In a narrow window the member list covers the chat, as in a text channel, so a person closes it.
+  await page.getByRole("button", {name: "Hide Member List"}).click();
   await page.setViewportSize({width: 470, height: 250});
   assert.ok((await state(page)).height >= 40, "Some of the replies must stay in view");
   const send = page.getByRole("button", {name: "Reply", exact: true});
   await send.scrollIntoViewIfNeeded();
-  assert.equal(await visible(send), true, "The reply button must be within reach");
+  const whole = () => send.evaluate(button => {
+    const {left, top, bottom, width} = button.getBoundingClientRect();
+    return [top + 2, bottom - 2].every(y => button.contains(document.elementFromPoint(left + width / 2, y)));
+  });
+  assert.equal(await whole(), true, "The whole reply button must be within reach");
   await page.setViewportSize(size);
 
   await page.getByRole("button", {name: "Back to threads"}).click();

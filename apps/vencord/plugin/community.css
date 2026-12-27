@@ -360,9 +360,9 @@
     overflow-wrap: anywhere;
 }
 
-/* Discord clips what does not fit in the chat area. */
+/* Discord clips what does not fit in the chat area. It takes only the room that the footer leaves. */
 .ic-forum-scroller {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-height: 3rem;
 }
 

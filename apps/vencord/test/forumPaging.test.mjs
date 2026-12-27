@@ -402,7 +402,7 @@ test("new replies only scroll for someone at the end, and one's own always does"
 test("the thread list and a thread fill the chat area with a scroller, and the reply box can shrink", async () => {
     const css = readFileSync(new URL("../plugin/community.css", import.meta.url), "utf8");
     // Discord clips the area. Without these, the views have nothing to scroll or push the replies out.
-    assert.match(css, /\.ic-forum-scroller \{\s*flex: 1 1 auto;\s*min-height: 3rem;\s*\}/);
+    assert.match(css, /\.ic-forum-scroller \{\s*flex: 1 1 0;\s*min-height: 3rem;\s*\}/);
     assert.match(css, /\.ic-forum-footer \{\s*flex: 0 1 auto;\s*max-height: 60%;\s*overflow-y: auto;/);
     assert.match(css, /\.ic-forum-composer textarea \{[^}]*max-height: 40vh;/);
     const ui = createRuntime(), scrollers = [];
