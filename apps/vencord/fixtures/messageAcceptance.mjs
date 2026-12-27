@@ -268,7 +268,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             const answer = b.text("answer");
             const [late] = await Promise.allSettled([
                 b.view().edit(answer, "last words"),
-                alice.native.kickMember(alice.event, alice.visit, bob.memberId, randomUUID())
+                alice.moderate({ kind: "kick", target: bob.memberId, generation: 1 }, randomUUID())
             ]);
             await until("Bob's session to end", async () => (await bob.status()).state === "disconnected");
             await assert.rejects(bob.native.remove(bob.event, address, origin, id, channel, answer.id, undefined, bob.visit, randomUUID()));
