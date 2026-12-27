@@ -24,6 +24,7 @@ mod roles;
 mod schema;
 mod sessions;
 mod support;
+mod transfers;
 mod two_communities;
 mod voice;
 
