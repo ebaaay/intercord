@@ -2,6 +2,7 @@
 //! that part, so these tests compare its answers with those of the channel
 //! list, which still uses the whole configuration.
 use super::*;
+use std::{thread, time::Duration};
 
 const LETTERS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 const VIEW: u64 = 1 << 10;
@@ -304,4 +305,92 @@ fn a_post_reads_no_other_member() {
         // The author's row, and the row that has the author's Discord ID.
         assert!(read.get_i32("docsExamined").unwrap() <= 1, "{read:?}");
     }
+}
+
+/// Everything that can take the right to post away from `b`, on a worker of
+/// its own.
+fn takes_the_right_away() -> Vec<(&'static str, Value)> {
+    let roles =
+        |assignments: Value, overwrites: Value| role_replace("a2", 1, assignments, overwrites);
+    let held = json!([{"member":id("b"),"generation":1,"roleIds":["writer"]}]);
+    let denied = json!([{"type":"member","id":id("b"),"generation":1,"allow":"0","deny":"2048"}]);
+    let mut no_text = role_replace("a2", 1, held.clone(), json!([]));
+    no_text["roles"][1]["permissions"] = json!("0");
+    vec![
+        ("the assignment", roles(json!([]), json!([]))),
+        ("the role's permission", no_text),
+        ("an overwrite", roles(held, denied)),
+        ("a timeout", apply_timeout("a2", &id("b"), 1, 600, "t")),
+        ("a kick", kick("a2", &id("b"), 1, "k")),
+    ]
+}
+
+/// The post has passed its permission check, but is not stored yet.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_right_that_ends_after_the_check_stops_the_post() {
+    for (what, change) in takes_the_right_away() {
+        let (fixture, mut first, mut second) = two_workers();
+        // After the check, a post looks for its nonce.
+        let reply = held(&fixture, "find", &mut first, || {
+            let reply = second.send(change);
+            assert_eq!(reply["ok"], true, "{what}: {reply}");
+        });
+        let refused = ["denied", "unauthorized"].contains(&reply["error"].as_str().unwrap_or(""));
+        assert!(refused, "{what}: {reply}");
+        assert_counts(&fixture.database(), &[("messages", 0)]);
+    }
+}
+
+/// The post is already being committed. It came first, and the change waits.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_right_that_ends_during_the_commit_comes_second() {
+    for (what, change) in takes_the_right_away() {
+        let (fixture, mut first, mut second) = two_workers();
+        let reply = held(&fixture, "commitTransaction", &mut first, || {
+            let reply = second.send(change);
+            assert_eq!(reply["ok"], true, "{what}: {reply}");
+            // The change is done, so whatever was allowed before is stored.
+            assert_counts(&fixture.database(), &[("messages", 1)]);
+        });
+        assert_eq!(reply["ok"], true, "{what}: {reply}");
+        let again = first.send(json!({"op":"post","session":hash("b"),"channel":"general",
+            "nonce":test_nonce(),"content":"Again"}));
+        assert_eq!(again["ok"], false, "{what}: {again}");
+        assert_counts(&fixture.database(), &[("messages", 1)]);
+    }
+}
+
+fn two_workers() -> (Fixture, Port, Port) {
+    let fixture = Fixture::create();
+    let mut first = start(&fixture);
+    let held = json!([{"member":id("b"),"generation":1,"roleIds":["writer"]}]);
+    assert_eq!(
+        first.send(role_replace("a", 0, held, json!([])))["ok"],
+        true
+    );
+    let mut second = Port::start(&fixture);
+    assert_eq!(second.send(proof(&id("a"), "a2", None))["active"], true);
+    (fixture, first, second)
+}
+
+/// The answer to a post by `b`. MongoDB holds its next `command` for a second
+/// while `meanwhile` runs.
+fn held(fixture: &Fixture, command: &str, port: &mut Port, meanwhile: impl FnOnce()) -> Value {
+    let mut data = doc! {
+        "failCommands": [command], "blockConnection": true, "blockTimeMS": 1_000
+    };
+    if command == "find" {
+        data.insert("namespace", "intercord.nonces");
+    }
+    fixture.fail_commands(doc! {"times": 1}, data);
+    let request = json!({"op":"post","session":hash("b"),"channel":"general",
+        "nonce":test_nonce(),"content":"Hello"});
+    thread::scope(|scope| {
+        let reply = scope.spawn(|| port.send(request));
+        thread::sleep(Duration::from_millis(400));
+        meanwhile();
+        reply.join().unwrap()
+    })
 }
