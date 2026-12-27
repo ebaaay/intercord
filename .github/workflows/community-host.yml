@@ -7,6 +7,8 @@ on:
       - .github/workflows/community-host.yml
       - deploy/host/**
       - deploy/lib/**
+      - deploy/web/**
+      - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - config/**
@@ -22,6 +24,8 @@ on:
       - .github/workflows/community-host.yml
       - deploy/host/**
       - deploy/lib/**
+      - deploy/web/**
+      - deploy/intercord-web.service
       - deploy/intercord-db.service
       - deploy/intercord-host.service
       - config/**
@@ -80,3 +84,10 @@ jobs:
           CONTAINER_FOLDERS=$RUNNER_TEMP/build:$RUNNER_TEMP/mongod:$RUNNER_TEMP/mongosh:$node \
             CONTAINER_PATH=$RUNNER_TEMP/mongosh:$node/bin \
             deploy/lib/test/container.sh deploy/host/test/units.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$node/bin/node"
+      - name: The web server in front of it, with real sessions
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -qq --no-install-recommends nginx
+          sudo systemctl disable --now nginx
+          sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" "PATH=$RUNNER_TEMP/mongosh:$PATH" \
+            deploy/web/test/host.sh "$RUNNER_TEMP/build" "$RUNNER_TEMP/mongod/mongod" "$(command -v node)"
