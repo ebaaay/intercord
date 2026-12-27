@@ -81,6 +81,11 @@ or unsigned-compatible text and overrides as separate allow and deny values.
 Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
 category name never acts as an identity.
 
+A command that asks only about the acting member needs a part of these rows:
+the roles, this member's assignment, and one channel with its category.
+`roles::part_of` defines it and `roles::MemberRights` answers from it. An
+adapter may select the part in any way, but must read it for each command.
+
 ## Migration gate
 
 The adapter remains disabled until it passes the Mongo contract suite for
