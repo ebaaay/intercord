@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.MemberCommunityTest do
     {:post, "/membership/resume"},
     {:post, "/membership/join"},
     {:delete, "/membership/session"},
+    {:post, "/membership/session/renew"},
     {:delete, "/membership"},
     {:post, "/ownership/transfer"},
     {:post, "/ownership/consent"},
