@@ -41,6 +41,13 @@ fn check(file: &OsStr) -> Result<(), Box<dyn Error>> {
         {
             return Err(format!("Unsupported or changed message at index {index}").into());
         }
+        // Any other type draws as something else, such as a pin notice.
+        if row["type"] != 0 && row["type"] != 19 {
+            return Err(format!("Not an ordinary message or reply at index {index}").into());
+        }
+        if (row["type"] == 19) != row["message_reference"].is_object() {
+            return Err(format!("Type and reference disagree at index {index}").into());
+        }
         if row["type"] == 19 {
             let target = message.reply_to.map(|id| id.to_string());
             if target.is_none()

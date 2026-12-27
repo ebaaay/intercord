@@ -21,7 +21,6 @@ const dir = await mkdtemp(join(tmpdir(), "intercord-discord-api-"));
 const saved = [];
 const v1 = id => `/v1/channels/${id}/messages`;
 const v10 = id => `/api/v10/channels/${id}/messages`;
-const byPosition = (a, b) => b.position - a.position;
 
 // What the operator configures for the second start. #sega stays visible in
 // Discord's sense but without its history, the whole Workshop category is hidden
@@ -106,22 +105,31 @@ async function request({url}, path, status = 200, method = "GET", body) {
 // lost is the Discord ID that the deleted message had.
 async function compare(target, {expected, lost, save}) {
   const {communities} = await request(target, "/.well-known/communities");
-  const {guildSnapshot} = await request(target, "/v1/communities/" + communities.retro);
+  const {guildSnapshot, name} = await request(target, "/v1/communities/" + communities.retro);
   const directory = await request(target, `/v1/communities/${communities.retro}/channels`);
   const guild = await request(target, "/api/v10/guilds/" + guildSnapshot.id);
-  assert.deepEqual(fromGuild(guild), directory);
+  const checkGuild = answer => assert.deepEqual(answer, toGuild(directory, {...guildSnapshot, community: communities.retro, name, answer}));
+  checkGuild(guild);
   assert.deepEqual(directory.channels.map(channel => channel.id), Object.keys(expected));
-  if (save) await keep(`${save}-guild`, guild);
+  if (save) {
+    everyFieldCounts(guild, checkGuild);
+    await keep(`${save}-guild`, guild);
+  }
 
-  const users = new Map(directory.members.map(member => [member.discordId, member]));
+  const users = new Map(directory.members.map(member => [member.id, toUser(member)]));
   const history = {};
   for (const channel of directory.channels) {
     const rows = await request(target, v1(channel.id));
     const page = await request(target, v10(channel.discordId));
     assert.equal(rows.length, expected[channel.id], `#${channel.id} has another number of messages`);
     assert.ok(page.every((row, index) => !index || BigInt(row.id) < BigInt(page[index - 1].id)), `#${channel.id} is out of order`);
-    const ids = new Map(page.map(row => [row.intercord_id, row.id]));
-    assert.deepEqual(page.map(row => fromMessage(row, channel, users, ids, lost)).reverse(), rows, "#" + channel.id);
+    const checkPage = answer => {
+      const ids = new Map(answer.map(row => [row.intercord_id, row.id]));
+      assert.deepEqual(answer, rows.map(row => toMessage(row, channel, users, ids, lost)).reverse(), "#" + channel.id);
+    };
+    checkPage(page);
+    // #general has every kind of message.
+    if (save === "before" && channel.id === "general") everyFieldCounts(page, checkPage);
 
     // Walking back in small steps must give the same page.
     const walked = [];
@@ -138,62 +146,105 @@ async function compare(target, {expected, lost, save}) {
   return {directory, guild, history};
 }
 
+// Proves that the comparison leaves nothing out: it must fail when any single
+// value of a real answer is changed or removed, or when an object has one more.
+function everyFieldCounts(answer, check) {
+  const text = JSON.stringify(answer);
+  let tried = 0;
+  const attempt = (path, change) => {
+    const copy = JSON.parse(text);
+    change(path.slice(0, -1).reduce((node, key) => node[key], copy), path.at(-1));
+    tried++;
+    try {
+      check(copy);
+    } catch {
+      return;
+    }
+    throw new Error("Nobody would notice a change of " + path.join("."));
+  };
+  const other = value => typeof value === "boolean" ? !value : typeof value === "number" ? value + 1 : typeof value === "string" ? value + "9" : "9";
+  (function visit(value, path) {
+    if (path.length) attempt(path, (node, key) => { Array.isArray(node) ? node.splice(key, 1) : delete node[key]; });
+    if (value === null || typeof value !== "object") return attempt(path, (node, key) => { node[key] = other(value); });
+    attempt([...path, "more"], (node, key) => { Array.isArray(node) ? node.push("9") : node[key] = "9"; });
+    for (const key of Object.keys(value)) visit(value[key], [...path, key]);
+  })(answer, []);
+  console.log(`Each of ${tried} single changes to a real answer makes the comparison fail.`);
+}
+
 async function keep(name, value) {
   const file = join(dir, name + ".json");
   await writeFile(file, JSON.stringify(value));
   saved.push(file);
 }
 
-function fromMessage(row, channel, users, ids, lost) {
-  assert.equal(row.channel_id, channel.discordId);
-  const author = users.get(row.author.id);
-  assert.equal(row.author.username, author.id);
-  assert.equal(row.author.global_name, author.name);
-  const message = {id: row.intercord_id, authorId: author.id, content: row.content, createdAt: row.timestamp};
-  if (row.edited_timestamp) message.editedAt = row.edited_timestamp;
-  if (row.type === 19) {
-    assert.equal(row.message_reference.channel_id, channel.discordId);
-    message.replyTo = row.message_reference.intercord_id;
+// The whole answer that Discord's format asks for, from what v1 says. A field that
+// is missing here, or that a later change adds, fails the comparison. Only IDs come
+// from the answer itself: checkId says what they must be, and each has one meaning.
+function toMessage(row, channel, users, ids, lost) {
+  const id = ids.get(row.id);
+  checkId(id);
+  // Discord reads the time of a message from its ID.
+  assert.equal(new Date(Number((BigInt(id) >> 22n) + 1_420_070_400_000n)).getTime(), Date.parse(row.createdAt), "The ID has another time");
+  return {
+    id, intercord_id: row.id, channel_id: channel.discordId, author: users.get(row.authorId),
+    content: row.content, timestamp: row.createdAt, edited_timestamp: row.editedAt ?? null,
+    type: row.replyTo ? 19 : 0, flags: 0, mention_everyone: false,
+    mentions: [], mention_roles: [], attachments: [], embeds: [],
+    ...row.replyTo && {message_reference: {
+      channel_id: channel.discordId, message_id: ids.get(row.replyTo) ?? lost, intercord_id: row.replyTo
+    }},
     // v1 only drops a deleted parent. No channel here is longer than its window.
-    assert.equal(row.referenced_message === null, !ids.has(message.replyTo));
-    assert.equal(row.message_reference.message_id, ids.get(message.replyTo) ?? lost, "A reply points at another message");
-  }
-  return message;
+    ...row.replyTo && !ids.has(row.replyTo) && {referenced_message: null}
+  };
 }
 
-// Rebuilds the v1 directory. Headings and name colors come from Discord's own
-// rule: the highest assigned role that is hoisted, or that has a color.
-function fromGuild(guild) {
-  const roles = new Map(guild.roles.map(role => [role.id, role]));
-  const users = new Map(guild.members.map(member => [member.user.id, member.user.username]));
-  const local = id => roles.get(id).intercord_id;
-  const categories = new Map(guild.channels.filter(row => row.type === 4).map(row => [row.id, row.name]));
-  for (const role of guild.roles) {
-    assert.equal(role.color, role.intercord_color ? parseInt(role.intercord_color.slice(1), 16) : 0);
+function toUser({id, discordId, name}) {
+  return {id: discordId, username: id, global_name: name, discriminator: "0", avatar: null};
+}
+
+function checkId(id) {
+  assert.match(id, /^[1-9][0-9]{0,19}$/);
+  assert.ok(BigInt(id) < 2n ** 64n);
+}
+
+function toGuild(directory, {version, id, community, name, answer}) {
+  const roles = new Map(answer.roles.map(role => [role.intercord_id, role.id]));
+  const members = new Map(directory.members.map(member => [member.id, member.discordId]));
+  const categories = new Map(answer.channels.filter(row => row.type === 4).map(row => [row.name, row.id]));
+  const all = [...roles.values(), ...members.values(), ...categories.values(), ...directory.channels.map(row => row.discordId)];
+  all.forEach(checkId);
+  assert.equal(new Set(all).size, all.length, "An ID has two meanings");
+  assert.equal(roles.get("everyone"), id, "@everyone has the community's ID");
+
+  // Headings and name colors, by Discord's own rule: the highest assigned role
+  // that is hoisted, or that has a color.
+  for (const member of directory.members) {
+    const assigned = directory.roles.filter(role => member.roleIds.includes(role.id)).sort((a, b) => b.position - a.position);
+    assert.equal(member.role, assigned.find(role => role.hoist)?.name ?? "Members");
+    assert.equal(member.color, assigned.find(role => role.color)?.color ?? "#C0C5CE");
   }
-  return {
-    ownerId: users.get(guild.owner_id),
-    roles: guild.roles.map(role => ({
-      id: role.intercord_id, name: role.name, position: role.position, hoist: role.hoist,
-      color: role.intercord_color, permissions: role.permissions
-    })),
-    members: guild.members.map(({user, roles: assigned}) => {
-      const ordered = assigned.map(id => roles.get(id)).sort(byPosition);
-      return {
-        id: user.username, name: user.global_name, discordId: user.id, roleIds: assigned.map(local),
-        role: ordered.find(role => role.hoist)?.name ?? "Members",
-        color: ordered.find(role => role.color)?.intercord_color ?? "#C0C5CE"
-      };
-    }),
-    channels: guild.channels.toSorted((a, b) => a.position - b.position).filter(row => row.type !== 4).map(row => ({
-      id: row.intercord_id, name: row.name, discordId: row.id, topic: row.topic,
-      category: categories.get(row.parent_id), type: row.type === 5 ? "announcement" : "text",
-      publicPermissions: row.intercord_public_permissions, guestPermissions: row.intercord_guest_permissions,
-      latestMessageId: row.intercord_latest_message_id,
-      permissionOverwrites: row.permission_overwrites.map(entry => ({
-        ...entry, type: entry.type ? "member" : "role", id: entry.type ? users.get(entry.id) : local(entry.id)
-      }))
+
+  const names = [...new Set(directory.channels.map(channel => channel.category))];
+  const channels = names.flatMap(category => [
+    {id: categories.get(category), guild_id: id, type: 4, name: category, parent_id: null, permission_overwrites: []},
+    ...directory.channels.filter(channel => channel.category === category).map(channel => ({
+      id: channel.discordId, guild_id: id, type: channel.type === "announcement" ? 5 : 0, name: channel.name,
+      parent_id: categories.get(category), topic: channel.topic, intercord_id: channel.id,
+      intercord_latest_message_id: channel.latestMessageId,
+      intercord_public_permissions: channel.publicPermissions, intercord_guest_permissions: channel.guestPermissions,
+      permission_overwrites: channel.permissionOverwrites.map(entry => entry.type === "role" ?
+        {...entry, type: 0, id: roles.get(entry.id)} : {...entry, type: 1, id: members.get(entry.id)})
     }))
+  ]);
+  return {
+    id, name, owner_id: members.get(directory.ownerId), intercord_id: community, intercord_version: version,
+    roles: directory.roles.map(role => ({
+      id: roles.get(role.id), intercord_id: role.id, name: role.name, position: role.position, hoist: role.hoist,
+      color: role.color ? parseInt(role.color.slice(1), 16) : 0, intercord_color: role.color, permissions: role.permissions
+    })),
+    members: directory.members.map(member => ({user: toUser(member), roles: member.roleIds.map(role => roles.get(role))})),
+    channels: channels.map((channel, position) => ({...channel, position}))
   };
 }
 
