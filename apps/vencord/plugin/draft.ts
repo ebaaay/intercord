@@ -1,8 +1,9 @@
 import type { Channel, Message } from "./chat";
+import type { CleanedFile } from "./imageMetadata";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
-export interface DraftAttachment {
-    file: File;
+// Made by `draftAttachment` only, so that no file skips the cleaning.
+export interface DraftAttachment extends CleanedFile {
     nonce: string;
 }
 

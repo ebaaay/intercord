@@ -269,10 +269,34 @@ test("a cursor from an old host key starts the thread again from its newest repl
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(160, 209)]);
     assert.doesNotMatch(view.ui.text(), /Couldn’t load older replies|Loading/);
+    const notice = "This list started again from the newest replies.";
+    assert.ok(view.ui.text().includes(notice));
+    await view.refresh();
+    assert.ok(view.ui.text().includes(notice), "a refresh does not hide it");
     await view.press("Load older replies");
     assert.deepEqual(view.shown(), [2, ...sequence(110, 209)]);
-    assert.equal(reads.length, 5, "one refused read, one restart");
+    assert.ok(!view.ui.text().includes(notice));
+    assert.equal(reads.length, 6, "one refused read, one restart, one refresh");
     assert.deepEqual(view.ended, []);
+});
+
+test("a thread that starts again on one page has nothing older to load", async () => {
+    let last = 207, reads = 0;
+    const view = await open(async (...args) => {
+        reads++;
+        return args[6] && last < 207 ? "expired" : serve(last, args[6] && below(args[6]));
+    });
+    await view.press("Load older replies");
+    last = 30;
+    await view.press("Load older replies");
+    assert.deepEqual(view.shown(), sequence(2, 30));
+    assert.match(view.ui.text(), /Beginning of thread/);
+    const button = view.ui.button("Load older replies");
+    assert.equal(button.props["aria-disabled"], true);
+    const before = reads;
+    button.props.onClick();
+    await view.ui.settle();
+    assert.equal(reads, before);
 });
 
 test("an expired cursor frees the button, also when the host gives out the same one again", async () => {
@@ -303,6 +327,31 @@ test("a quiet thread sends the newest cursor after a refresh that changed no rep
     assert.deepEqual(view.shown(), [2, ...sequence(108, 207)]);
     assert.ok(reads.at(-1).endsWith("E"));
     assert.equal(reads.length, 3);
+});
+
+test("a restart that fails says only that, and the button does nothing while it is dimmed", async () => {
+    const pending = Promise.withResolvers();
+    let reads = 0, offline = false;
+    const view = await open(async (...args) => {
+        reads++;
+        if (args[6]) return pending.promise;
+        if (offline) throw new Error("offline");
+        return serve(100);
+    });
+    offline = true;
+    await view.press("Load older replies");
+    const button = () => view.ui.button("Load older replies").props;
+    assert.equal(button()["aria-disabled"], true);
+    assert.equal(button().disabled, undefined, "it keeps keyboard focus");
+    button().onClick();
+    await view.ui.settle();
+    assert.equal(reads, 2);
+    pending.resolve("expired");
+    await view.ui.settle();
+    assert.equal(reads, 3);
+    assert.match(view.ui.text(), /Can’t refresh this thread/);
+    assert.doesNotMatch(view.ui.text(), /started again/);
+    assert.equal(button()["aria-disabled"], false);
 });
 
 test("an older page that arrives after the thread was closed does nothing", async () => {
@@ -359,4 +408,21 @@ test("an old host's cut-off thread says so", async () => {
     const view = await open(async () => legacy(201));
     assert.match(view.ui.text(), /can only show the first 200 messages/);
     assert.equal(view.ui.button("Load older replies"), undefined);
+});
+
+test("the button for older rows acts only when there is something to do, and says what happened", () => {
+    const ui = createRuntime();
+    const { LoadOlder } = ui.load("LoadOlder.tsx", "LoadOlder");
+    for (const [state, acts, label, status] of [
+        ["idle", true, "Load older messages", ""], ["loading", false, "Load older messages", "Loading…"],
+        ["failed", true, "Retry loading older messages", "Couldn’t load older messages."], ["end", false, "Load older messages", "Beginning of channel"],
+        ["restarted", true, "Load older messages", "This list started again from the newest messages."]
+    ]) {
+        let loads = 0;
+        ui.render(LoadOlder, { state, rows: "messages", list: "channel", load: () => loads++ });
+        const button = ui.button(label);
+        button.props.onClick();
+        assert.deepEqual([loads, button.props["aria-disabled"]], [Number(acts), !acts], state);
+        assert.equal(ui.text(ui.all(({ props }) => props.role === "status")[0]), status);
+    }
 });

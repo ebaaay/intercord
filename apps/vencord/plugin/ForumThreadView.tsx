@@ -6,6 +6,7 @@ import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import { LoadOlder } from "./LoadOlder";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
 import { RateLimitNotice } from "./RateLimitNotice";
 import type { Room } from "./room";
@@ -52,6 +53,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const reload = useRef<(failedOnly?: boolean) => void>(() => {});
     // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
     const [paged, setPaged] = useState(false);
+    const [restarted, setRestarted] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
     const page = useRef<HTMLElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
@@ -87,6 +89,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 setLoaded(old => ({
                     threadId: thread.id, detail: refreshThread(!restart && old?.threadId === thread.id ? old.detail : undefined, result)
                 }));
+                if (restart) setRestarted(true);
                 setOfflineThreadId(undefined);
                 onUpdated(result.thread);
             } catch (err) {
@@ -140,6 +143,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         if (!ForumApi || !session || cursor === undefined || olderState === "loading") return;
         const { current } = view;
         setPaged(true);
+        setRestarted(false);
         setOlder({ cursor, state: "loading" });
         try {
             const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
@@ -257,11 +261,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             onNavigateNextAtEnd={focusReply}>
             {row(detail.starter)}
             {(cursor !== undefined || paged) && <li key="older" className="ic-status">
-                <Button size="small" variant="secondary" aria-disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
-                    {olderState === "failed" ? "Retry loading older replies" : "Load older replies"}
-                </Button>
-                <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies."
-                    : cursor === undefined ? "Beginning of thread" : ""}</span>
+                <LoadOlder rows="replies" list="thread" load={() => void loadOlder()}
+                    state={olderState ?? (cursor === undefined ? "end" : restarted ? "restarted" : "idle")} />
             </li>}
             {detail.replies.map((message, index) => row(message, index === 0))}
             {detail.truncated && <li key="truncated" className="ic-status">
