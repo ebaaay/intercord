@@ -95,7 +95,9 @@ export function liveBridge(connect: LiveConnect) {
             }
             return new Promise(resolve => {
                 waiting = resolve;
-                timer = setTimeout(() => notify(ready ? "idle" : "refresh"), ready ? 20_000 : 4000);
+                // Every client gets a live notice at the same moment. With one fixed
+                // wait after it, all would read their forum together from then on.
+                timer = setTimeout(() => notify(ready ? "idle" : "refresh"), ready ? 16_000 + Math.random() * 8000 : 4000);
             });
         },
         stop() {

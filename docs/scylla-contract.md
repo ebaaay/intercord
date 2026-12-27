@@ -119,6 +119,21 @@ or unsigned-compatible text and overrides as separate allow and deny values.
 Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
 category name never acts as an identity.
 
+## Bans
+
+A ban is one row per scope and member, with the Discord ID that their sign-in
+proved. A sign-in must find it by either, so the adapter needs a second table
+or an equivalent lookup by scope and Discord ID, and both must change together.
+A missing or unreadable answer refuses the sign-in. It never means "not banned".
+
+MongoDB stores the ban, the end of the membership, the receipt and a counter
+that every join compares in one transaction, so a join that did not see the ban
+cannot commit after it. ScyllaDB has no such transaction. The adapter needs a
+replacement that keeps this promise: once a ban has been answered, no join or
+sign-in that relied on the time before it may be accepted. The same holds for
+the moderator. A ban or its removal must fail if they lost the right before it
+was stored.
+
 ## Migration gate
 
 The adapter remains disabled until it passes the Mongo contract suite for

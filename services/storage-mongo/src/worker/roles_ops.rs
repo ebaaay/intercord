@@ -217,6 +217,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Roles {
     type Input = Self;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -235,6 +237,7 @@ impl MemberCommand for Roles {
 impl MemberCommand for ReplaceRoles {
     type Input = Config;
     type Policy = OwnerOnly;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Config), Failure> {
         let config = config_from_wire(self.revision, self.roles, self.assignments, self.channels)?;

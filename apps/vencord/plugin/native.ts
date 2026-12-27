@@ -151,6 +151,28 @@ export async function applyTimeout(event: Event, visit: string, target: string, 
     return membership.applyTimeout(event.sender, visit, target, durationSeconds, requestId);
 }
 
+function validVisit(event: Event, visit: string) {
+    return record(event) && record(event.sender) &&
+        typeof event.sender.once === "function" && typeof event.sender.removeListener === "function" &&
+        typeof visit === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit);
+}
+
+export async function invites(event: Event, visit: string) {
+    if (arguments.length !== 2 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.invites(event.sender, visit);
+}
+
+// The feature checks the values, before it uses the member's credential.
+export async function createInvite(event: Event, visit: string, maxAge: number, maxUses: number, requestId: string) {
+    if (arguments.length !== 5 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.createInvite(event.sender, visit, maxAge, maxUses, requestId);
+}
+
+export async function revokeInvite(event: Event, visit: string, id: string, requestId: string) {
+    if (arguments.length !== 4 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.revokeInvite(event.sender, visit, id, requestId);
+}
+
 export async function kickMember(event: Event, visit: string, target: string, requestId: string) {
     if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
@@ -352,14 +374,14 @@ export async function forumList(event: Event, address: string, origin: string, i
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum list request");
     }
-    return client(event, visit, address).forumList(address, origin, id, channelId, options);
+    return reportLimit(client(event, visit, address).forumList(address, origin, id, channelId, options));
 }
 
 export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string, cursor?: unknown) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum thread request");
     }
-    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor);
+    return reportLimit(client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor));
 }
 
 export async function forumPost(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {

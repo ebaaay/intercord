@@ -9,6 +9,9 @@ defmodule Intercord.Gateway.LiveFeed do
   alias Intercord.Gateway.Retro
 
   @window 32
+  # Of one member, with all their sign-ins together. A client has one socket for
+  # each open community, and a lost connection keeps its own for up to 45 seconds.
+  @max_member_sockets 20
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -52,8 +55,9 @@ defmodule Intercord.Gateway.LiveFeed do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
   end
 
-  def subscribe_catalog(origin, community, cursor) do
-    GenServer.call(__MODULE__, {:subscribe_catalog, {origin, community}, cursor})
+  @doc "`{:error, :full}` when the member has too many sockets already."
+  def subscribe_catalog(origin, community, cursor, member \\ nil) do
+    GenServer.call(__MODULE__, {:subscribe_catalog, {origin, community}, cursor, member})
   end
 
   @impl true
@@ -77,15 +81,19 @@ defmodule Intercord.Gateway.LiveFeed do
     end
   end
 
-  def handle_call({:subscribe_catalog, scope, cursor}, {pid, _}, state) do
-    subscribe_stream(state, {:catalog, scope}, cursor, pid)
+  def handle_call({:subscribe_catalog, scope, cursor, member}, {pid, _}, state) do
+    sockets = Enum.count(stream(state, {:catalog, scope}).listeners, fn {_, {_, owner}} -> owner == member end)
+
+    if member == nil or sockets < @max_member_sockets,
+      do: subscribe_stream(state, {:catalog, scope}, cursor, pid, member),
+      else: {:reply, {:error, :full}, state}
   end
 
-  defp subscribe_stream(state, key, cursor, pid) do
+  defp subscribe_stream(state, key, cursor, pid, member \\ nil) do
     current = stream(state, key)
     ready = %{op: "ready", epoch: current.epoch, seq: current.seq}
     frames = replay(current, cursor, ready)
-    next = put_in(current.listeners[Process.monitor(pid)], pid)
+    next = put_in(current.listeners[Process.monitor(pid)], {pid, member})
     {:reply, {:ok, frames, self()}, Map.put(state, key, next)}
   end
 
@@ -103,7 +111,7 @@ defmodule Intercord.Gateway.LiveFeed do
     current = stream(state, channel)
     seq = current.seq + 1
     event = %{op: "event", epoch: current.epoch, seq: seq, kind: Atom.to_string(kind)}
-    for {_, pid} <- current.listeners, do: send(pid, {:live, event})
+    for {_, {pid, _}} <- current.listeners, do: send(pid, {:live, event})
     next = %{current | seq: seq, recent: Enum.take([event | current.recent], @window)}
     {:noreply, Map.put(state, channel, next)}
   end
@@ -115,7 +123,7 @@ defmodule Intercord.Gateway.LiveFeed do
   def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
 
   defp tell(state, scope, message) do
-    for {_, pid} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)
+    for {_, {pid, _}} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)
     {:noreply, state}
   end
 

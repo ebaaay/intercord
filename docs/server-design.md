@@ -119,18 +119,36 @@ the channel it shows with `{"op":"watch","channel":"general"}`. The host answers
 These notices have no content, author or message ID. The worker checks the
 session and the channel before each one, and again after every change of roles,
 channels or members. Notices that arrive close together are combined, up to two
-times a second. All sockets of a gateway share one queue for these checks, about
-30 a second, so that they never crowd out reads and posts. The price is delay on a busy
-host. Measured with everyone in one channel on a 4-core machine: with 240
-sockets the last client heard of a change after 8 to 10 seconds, with 1,000
-after 35 to 40, while reads and posts of others were answered as usual. After a
-message only the sockets that watch its channel take a turn. After a change of
-roles, channels or members every socket that watches a channel takes one, and
-notices about messages wait behind them. A busy channel holds up quiet ones for
-the same reason. A client also reads its
+times a second.
+
+All sockets of a gateway share one queue for these checks, about 30 a second, so
+that they never crowd out reads and posts. The price is delay on a busy host.
+Measured with everyone in one channel on a 4-core machine: with 240 sockets the
+last client heard of a change after 8 to 10 seconds, with 1,000 after 35 to 40,
+while reads and posts of others were answered as usual. After a message only the
+sockets that watch its channel wait for a turn. After a change of roles, channels
+or members every socket that watches a channel does.
+
+The turn goes round the channels in which someone waits, and within a channel
+round the members. The sockets of one member only wait for each other. A client
+that has just named a channel goes ahead, but at most every second time.
+
+**What still shows between channels.** A notice waits for about one check, a
+thirtieth of a second, for each other channel in which someone waits at that
+moment, and for as many again while clients open channels. That includes channels
+that the member may not see. Someone who measures the delay of many notices can
+therefore learn that something happens elsewhere on the host, but not where, what,
+or how many people watch. Requests that share the storage worker show the same.
+
+A member can have 20 live sockets, all sign-ins together. One more is closed with
+1013. The client then reads by polling and tries again, each time later, up to
+every 30 seconds.
+
+A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
 After a notice or a reconnect the client asks with `since`, so nothing is lost,
-only late. When a member signs out, that session's sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
+only late. When a member signs out, or a replaced
+bearer is used again and that ends the sign-in, its sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
 answers for older clients, without replies, edits or deleted messages.
 
 Private attachments use the same host session and channel permission checks as
