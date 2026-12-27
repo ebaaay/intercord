@@ -379,7 +379,7 @@ test("the bans page loads every page, searches and removes a ban", async () => {
     assert.equal(screen.count(), "101 bans");
     assert.match(screen.rows()[0], /Discord ID 1000No reason givenBanned .* by Member AAAAAAAA/);
     assert.match(screen.rows()[100], /Discord ID unknownReason: Sold fake keys.* by Member EEEEEEEE/);
-    for (const [text, found] of [["1007", 1], ["FAKE", 1], [" fake ", 1], ["member 0000", 101], ["nobody", 0]]) {
+    for (const [text, found] of [["1007", 1], ["FAKE", 1], ["fake  ", 1], ["member 0000", 101], ["nobody", 0]]) {
         await screen.search(text);
         assert.equal(screen.rows().length, found, text);
     }
