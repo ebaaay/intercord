@@ -250,7 +250,7 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal((await permit("member", members[1], { allow: view, deny: "0" })).state, "saved");
             await shown;
             const { rules, synced } = await owner.permissions(made.channel);
-            assert.deepEqual([synced, rules], [false, [{ type: "role", id: "everyone", allow: "0", deny: view }, { type: "member", id: members[1], allow: view, deny: "0" }]]);
+            assert.deepEqual([synced, rules], [false, [{ type: "member", id: members[1], allow: view, deny: "0" }, { type: "role", id: "everyone", allow: "0", deny: view }]]);
             const gone = member.watch(seen => !listed("updates")(seen));
             assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
             await gone;
