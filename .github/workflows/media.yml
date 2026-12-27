@@ -1,18 +1,22 @@
 name: Thumbnails
 
-# Run only for the isolated thumbnail process and its systemd unit.
+# Run only for the isolated thumbnail process, its systemd unit and its caller.
 on:
   workflow_dispatch:
   pull_request:
     paths:
       - .github/workflows/media.yml
       - deploy/intercord-media*
+      - services/elixir/gateway/lib/gateway/thumbnails.ex
+      - services/elixir/gateway/test/thumbnails_service_test.exs
       - services/media/**
   push:
     branches: [main]
     paths:
       - .github/workflows/media.yml
       - deploy/intercord-media*
+      - services/elixir/gateway/lib/gateway/thumbnails.ex
+      - services/elixir/gateway/test/thumbnails_service_test.exs
       - services/media/**
 
 permissions:
@@ -54,6 +58,21 @@ jobs:
           MEDIA_LARGE="$RUNNER_TEMP/large" cargo test --locked --release --test thumbnail -- --ignored write_samples
       - name: Run the real systemd unit on this disposable machine
         run: sudo python3 tests/unit.py --disposable-machine "$RUNNER_TEMP/large"
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: '27'
+          elixir-version: '1.18'
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - run: mix deps.get --check-locked
+      - name: Run the gateway's side against the real unit
+        run: bash services/media/tests/gateway.sh
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
