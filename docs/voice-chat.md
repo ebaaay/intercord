@@ -78,13 +78,16 @@ The signaling socket can drop while the audio still flows, because they use diff
 
 **The gateway holds the seat for 10 seconds** after it notices the lost socket, but never past the lease. The SFU seat, the slots and the audio stay as they are, and the others in the room see no change. It holds only a seat whose first `answer` it has sent. It holds nothing after `leave`, `closed`, a refused message or a passed limit. A kick or any other revocation ends a held seat at once, like any seat.
 
-**The client keeps its audio and opens a new socket** with the current bearer. Its `join` has `resume: true`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. `resume` and `takeover` are never both true. The gateway continues the seat only for the same sign-in, member, membership generation, channel and kind of seat. A live lease is enough, so a slow worker does not get in the way. This also works while the old socket still looks open to the gateway, because the client often notices first. The gateway then closes the old socket without ending the seat.
+**The client keeps its audio and opens a new socket** with the current bearer. Its `join` has `resume: true`, `takeover: false`, the same `channel_id` and `seat`, and the current `muted` and `deafened`. `resume` and `takeover` are never both true. The gateway continues the seat only for the same sign-in, member, membership generation, channel and kind of seat. A live lease is enough, so a slow worker does not get in the way. This also works while the old socket still looks open to the gateway, because the client often notices first. The gateway then closes the old socket without a `closed` message and without ending the seat. Whatever still arrives from the old socket, including its loss, no longer concerns the seat.
 
 | Answer to `resume: true` | Meaning | What the client does |
 | --- | --- | --- |
 | `ready` with `resumed: true` | The seat goes on | Sends no offer, except as described below |
 | `ready` with `resumed: false` | The seat was over, and this is a fresh admission | Drops the old connection and all slots, then sends a first offer as after any `join` |
-| `closed` | The seat was over and the fresh admission was refused | As for any `closed` |
+| `closed` | The seat was over and the fresh admission was refused, for example as `replaced` because another session holds the member's seat now | As for any `closed` |
+| The socket closes without `closed` | The gateway refused this attempt, but the seat still runs | As for a lost socket: tries again until its 10 seconds are over |
+
+A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The held seat keeps the rest of its 10 seconds.
 
 After `resumed: true`:
 
@@ -167,7 +170,7 @@ A `left` for a member the client does not know changes nothing. `speaking` leave
 | `authority` | A kick, timeout, or change of roles, channels or owner, or someone leaving the community, also when it happens during a `join` (409) | Retry once |
 | `full` | The room has no free place, or the SFU refused with `limit` | Wait for the member |
 | `replaced` | The member joined again elsewhere, or an automatic retry found a seat of another session | Wait for the member |
-| `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), the member joined too often, the member resumed too often, the SFU refused for another reason, or the SFU, its connection to this client or the TURN service was lost | Retry with a growing delay |
+| `unavailable` | The worker could not be reached during a `join`, too many admissions were waiting (429), the member joined too often, the SFU refused for another reason, or the SFU, its connection to this client or the TURN service was lost | Retry with a growing delay |
 | `protocol` | The gateway refused a message or a limit was passed, or the SFU refused with `offer` | Wait for the member. The same offer would fail again |
 
 Every end stops capture and closes the peer connection before anything else. A lost socket is not an end as long as the seat can be resumed. "Wait for the member" means that only a new action by the member joins again.
@@ -225,7 +228,7 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 | `candidate` | At most 32 after each offer | Stops at 32 |
 | `participants` and `speaking` | At most one of each every 250 ms for each connection | |
 
-Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages, which give `unavailable`. The client waits longer than the gateway requires, so that network delay does not cause this.
+Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
 
 The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds.
 
