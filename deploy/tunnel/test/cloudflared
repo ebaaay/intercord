@@ -1,0 +1,48 @@
+#!/usr/bin/python3
+"""A stand-in for cloudflared. It never leaves this machine. It takes the same
+arguments, says that it is ready, and passes on one request each second."""
+import hashlib
+import http.client
+import http.server
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+
+if sys.argv[1:] == ["tunnel", "run", "--help"]:
+    print("   --token-file value  Filepath at which to read the tunnel token.")
+    sys.exit(0)
+if (sys.argv[1:6] != ["tunnel", "--no-autoupdate", "--loglevel", "warn", "--metrics"] or
+        sys.argv[7:11] != ["--grace-period", "5s", "run", "--token-file"]):
+    sys.exit("other arguments: " + str(len(sys.argv)))
+
+
+def behaves(name):
+    return os.path.exists("/opt/intercord-tunnel/test-" + name)
+
+
+if behaves("refused"):
+    sys.exit("not a valid token")
+with open(sys.argv[11]) as file:
+    print("token", hashlib.sha256(file.read().encode()).hexdigest(), flush=True)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if behaves("stubborn") else lambda *_: sys.exit(0))
+# Its page with the status, for everybody on this machine.
+address, port = sys.argv[6].split(":")
+status = http.server.ThreadingHTTPServer((address, int(port)), http.server.BaseHTTPRequestHandler)
+threading.Thread(target=status.serve_forever, daemon=True).start()
+print("status", status.server_port, flush=True)
+with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
+    address = os.environ["NOTIFY_SOCKET"]
+    notify.connect("\0" + address[1:] if address[0] == "@" else address)
+    notify.send(b"READY=1")
+while True:
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", 418, timeout=2)
+        connection.request("GET", "/.well-known/communities", headers={
+            "Host": "community.unregisteredzone", "X-Forwarded-Proto": "https", "CF-Connecting-IP": "203.0.113.7"})
+        print("answer", connection.getresponse().status, flush=True)
+    except OSError:
+        print("answer none", flush=True)
+    time.sleep(1)
