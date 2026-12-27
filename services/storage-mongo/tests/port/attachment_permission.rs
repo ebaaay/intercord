@@ -284,7 +284,7 @@ fn deleting_a_message_closes_only_its_own_files() {
         join(&mut port, id, seed);
     }
     let everyone = ["owner", "author", "reader"];
-    let mut upload = |port: &mut Port, data: &str| {
+    let upload = |port: &mut Port, data: &str| {
         let request = upload_to("author", "general", &test_nonce(), data);
         file_id(&accepted(port, request))
     };
