@@ -207,6 +207,7 @@ impl MemberCommand for Timeouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attempt::Attempt;
     use crate::worker::{
         dispatch::offline,
         wire::{
@@ -271,8 +272,8 @@ mod tests {
             bytes.extend(payload.as_bytes());
             let mut replies = vec![];
             offline(|worker| {
-                serve(bytes.as_slice(), &mut replies, |op, body| {
-                    worker.dispatch(op, body)
+                serve(bytes.as_slice(), &mut replies, |within, op, body| {
+                    worker.dispatch(&Attempt::within(within), op, body)
                 })
                 .unwrap();
             });
