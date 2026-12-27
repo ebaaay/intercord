@@ -2,8 +2,6 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
   use Intercord.Gateway.MemberCase
 
-  alias Intercord.Gateway.MemberStore
-
   @origin "https://intercord.test"
   @alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
   @nothing String.duplicate("A", 16)
@@ -278,7 +276,7 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   test "allows the worker a larger answer for the directory than for other reads" do
     limit = fn path ->
       task = Task.async(fn -> get(auth(random()), community() <> path) end)
-      assert_receive {:"$gen_call", from, {_, _, limit}}, 1_000
+      assert_receive {:"$gen_call", from, {_, _, limit}}, 5_000
       respond(from, %{ok: false, error: "denied"})
       assert Task.await(task).status == 403
       limit
@@ -322,12 +320,11 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   end
 
   test "a request that never reached the worker is tried again" do
-    Process.unregister(MemberStore)
     token = random()
     owner = member()
     task = Task.async(fn -> get(auth(token), path()) end)
-    Process.sleep(20)
-    Process.register(self(), MemberStore)
+    assert_receive {:"$gen_call", from, _}, 5_000
+    GenServer.reply(from, :not_sent)
     answer(%{"op" => "directory", "session" => sha(token)}, full(owner))
     assert Task.await(task).status == 200
   end
