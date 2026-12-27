@@ -5,6 +5,7 @@
 
 /** Receive slots in every offer. */
 const SLOTS = 16;
+const MAX_MEMBERS = 64;
 const ANSWER_MS = 10_000;
 /** The gateway holds a seat this long after its socket dropped. */
 const HOLD_MS = 10_000;
@@ -103,6 +104,9 @@ interface Link {
     ready: boolean;
     resume: boolean;
     closed: boolean;
+    readyAt: number;
+    /** Treats the connection as lost. */
+    fail(): void;
 }
 
 interface Call {
@@ -114,6 +118,10 @@ interface Call {
     playbacks: VoicePlayback[];
     /** The offer whose answer is missing. */
     offering: boolean;
+    /** Its answer is here and being applied. */
+    applying: boolean;
+    /** The socket was lost before the answer came, so the host may have used the offer already. */
+    unanswered: boolean;
     /** The gateway keeps a seat only once it has answered the first offer. */
     answered: boolean;
     offeredAt: number;
@@ -123,6 +131,10 @@ interface Call {
     /** The next `participants` is the whole room, not a change. */
     wholeRoom: boolean;
     resumes: number;
+    /** Counts the choices of a microphone. Only the last one is used. */
+    choice: number;
+    /** Candidates that came before the answer they belong to. */
+    early: RTCIceCandidateInit[];
 }
 
 export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: VoiceSnapshot) => void) {
@@ -163,8 +175,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         }, ms));
     }
 
-    // Capture and media stop before anything else, whatever ended the call.
-    function release() {
+    // Capture and media stop before anything else, whatever ended the call and
+    // whatever fails afterwards. Only then is the host told.
+    function release(leaving = false) {
         const old = call;
         call = undefined;
         clear(...timers.keys());
@@ -172,6 +185,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         for (const track of old.stream?.getTracks() ?? []) track.stop();
         old.peer?.close();
         for (const playback of old.playbacks) playback.stop();
+        if (leaving && old.link?.ready && !old.link.closed) send(old.link, "leave");
         drop(old.link);
         participants = new Map();
         speaking = new Set();
@@ -179,7 +193,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function drop(link: Link | undefined) {
         if (!link || link.closed) return;
         link.closed = true;
-        link.wire?.close();
+        try { link.wire?.close(); } catch { /* It is gone already. */ }
     }
 
     function finish(reason: VoiceEnd, cause?: unknown) {
@@ -212,28 +226,36 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     async function begin(channelId: string, seat: VoiceSeat, takeover: boolean) {
         release();
         const current: Call = call = {
-            channelId, seat, playbacks: [], offering: false, answered: false, offeredAt: -Infinity, renewedAt: -Infinity,
-            restart: false, wholeRoom: true, resumes: 0
+            channelId, seat, playbacks: [], offering: false, applying: false, unanswered: false, answered: false, offeredAt: -Infinity, renewedAt: -Infinity,
+            restart: false, wholeRoom: true, resumes: 0, choice: 0, early: []
         };
         phase = "joining";
         notify();
-        if (seat === "publish") {
-            let stream: MediaStream;
-            try {
-                stream = await devices.capture();
-            } catch (cause) {
-                if (call === current) finish("microphone", cause);
-                return;
-            }
-            // The member may have left while the system asked for permission.
-            if (call !== current) {
-                for (const track of stream.getTracks()) track.stop();
-                return;
-            }
-            hold(current, stream);
-            notify();
-        }
+        // Only a click opens the microphone right away. An automatic retry waits
+        // until the host has agreed, see connect(). Whoever was told may also have
+        // left meanwhile.
+        if (call !== current || takeover && !await openMicrophone(current)) return;
         open(current, false, takeover);
+    }
+
+    // False if the call is over, with nothing left open.
+    async function openMicrophone(current: Call) {
+        if (current.seat !== "publish" || current.stream) return true;
+        let stream: MediaStream;
+        try {
+            stream = await devices.capture();
+        } catch (cause) {
+            if (call === current) finish("microphone", cause);
+            return false;
+        }
+        // The member may have left while the system asked for permission.
+        if (call !== current) {
+            for (const track of stream.getTracks()) track.stop();
+            return false;
+        }
+        hold(current, stream);
+        notify();
+        return call === current;
     }
 
     function hold(current: Call, stream: MediaStream) {
@@ -247,31 +269,38 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         }
     }
 
-    // For another device, or the next one when the current one went away. The call
-    // goes on without a microphone if there is none.
+    // For another device, or the next one when the current one went away. If that
+    // fails, a microphone that still works stays, and otherwise the call goes on
+    // without one.
     async function changeMicrophone() {
         const current = call;
         if (!current || current.seat !== "publish" || !current.stream) return;
-        const old = current.stream;
+        const mine = current.choice += 1;
+        let stream: MediaStream | undefined;
         try {
-            const stream = await devices.capture();
-            if (call !== current || current.stream !== old) {
+            stream = await devices.capture();
+            if (call !== current || current.choice !== mine) {
                 for (const track of stream.getTracks()) track.stop();
                 return;
             }
+            const old = current.stream;
             hold(current, stream);
+            for (const track of old.getTracks()) track.stop();
             error = undefined;
             await current.peer?.getTransceivers()[0]?.sender.replaceTrack(stream.getAudioTracks()[0]);
         } catch (cause) {
-            if (call !== current) return;
+            // An open microphone that sends nowhere would only mislead.
+            for (const track of stream?.getTracks() ?? []) track.stop();
+            if (call !== current || current.choice !== mine) return;
             error = cause;
         }
-        for (const track of old.getTracks()) track.stop();
-        notify();
+        if (call === current) notify();
     }
 
     function open(current: Call, resume: boolean, takeover: boolean) {
-        const link: Link = current.link = { sent: 0, received: 0, ready: false, resume, closed: false };
+        const link: Link = current.link = {
+            sent: 0, received: 0, ready: false, resume, closed: false, readyAt: 0, fail: () => { if (active()) lost(current, link); }
+        };
         const active = () => call === current && current.link === link && !link.closed;
         after("answer", ANSWER_MS, () => lost(current, link));
         try {
@@ -290,7 +319,11 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
 
     function send(link: Link, type: string, body: object = {}) {
         link.sent += 1;
-        link.wire?.send(JSON.stringify({ version: 1, seq: link.sent, type, ...body }));
+        try {
+            link.wire?.send(JSON.stringify({ version: 1, seq: link.sent, type, ...body }));
+        } catch {
+            queueMicrotask(link.fail);
+        }
     }
 
     // The socket ended without a `closed` message.
@@ -301,11 +334,12 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         if (status === 403) return finish("denied");
         if (!current.answered) return finish("unavailable");
         // The gateway forgets an offer without an answer, so this connection must offer again.
-        if (current.offering) current.restart = true;
+        if (current.offering) current.unanswered = true;
         current.offering = false;
+        // A host that resumes and drops again at once must not get a flood of sockets.
+        if (link.ready && devices.now() - link.readyAt >= HOLD_MS) current.resumes = 0;
         if (!timers.has("hold")) {
             // Audio goes on meanwhile. The seat and the lease stay valid at the host.
-            current.resumes = 0;
             after("hold", HOLD_MS, () => finish("unavailable"));
         }
         clear("renew", "steady", "restart");
@@ -331,7 +365,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
                 }
                 case "candidate": {
                     const { candidate, sdp_mid: sdpMid, sdp_mline_index: sdpMLineIndex } = signal;
-                    current.peer?.addIceCandidate({ candidate, sdpMid, sdpMLineIndex }).catch(() => {});
+                    if (current.answered && !current.offering && !current.applying) {
+                        current.peer?.addIceCandidate({ candidate, sdpMid, sdpMLineIndex }).catch(() => {});
+                    } else if (current.early.push({ candidate, sdpMid, sdpMLineIndex }) > MAX_CANDIDATES) throw new Error("Too many candidates");
                     return;
                 }
                 case "participants": {
@@ -339,6 +375,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
                     current.wholeRoom = false;
                     for (const member of signal.left) next.delete(member);
                     for (const entry of signal.set) next.set(entry.member, entry);
+                    const slots = [...next.values()].flatMap(({ slot }) => slot === null ? [] : [slot]);
+                    // Otherwise one voice could play under two names, or a list grow without end.
+                    if (next.size > MAX_MEMBERS || new Set(slots).size !== slots.length) throw new Error("Impossible room");
                     participants = next;
                     applyControls();
                     return notify();
@@ -357,6 +396,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         // Only the first `ready` of a connection can bring a new seat, and only a resume can keep one.
         if (first ? resumed && !link.resume : !resumed) throw new Error("Unexpected seat");
         link.ready = true;
+        if (first) link.readyAt = devices.now();
         current.turn = turn;
         // Counted from now on this side, so a wrong clock does not matter.
         after("lease", expires, () => finish("expired"));
@@ -375,7 +415,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             // The first offer after a resume needs no gap.
             current.offeredAt = -Infinity;
             phase = current.peer?.connectionState === "connected" ? "connected" : "reconnecting";
-            if (current.restart || current.peer?.connectionState !== "connected") restartIce(current);
+            if (current.restart || current.unanswered || current.peer?.connectionState !== "connected") restartIce(current);
             return notify();
         }
         connect(current).catch(cause => { if (call === current) finish("unavailable", cause); });
@@ -392,12 +432,17 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         return { iceServers: [{ urls, username, credential }], iceTransportPolicy: "relay", bundlePolicy: "max-bundle" };
     }
 
-    // A new seat needs a new connection. The microphone stays open.
+    // A new seat needs a new connection. A microphone that is already open stays open.
     async function connect(current: Call) {
+        if (!await openMicrophone(current)) return;
+        const { link } = current;
+        // The socket may have been lost meanwhile. That has its own way on.
+        if (!link || link.closed) return;
         current.peer?.close();
         for (const playback of current.playbacks.splice(0)) playback.stop();
-        current.answered = current.offering = current.restart = false;
+        current.answered = current.offering = current.applying = current.unanswered = current.restart = false;
         current.wholeRoom = true;
+        current.early = [];
         participants = new Map();
         speaking = new Set();
         const peer = current.peer = devices.peer(servers(current.turn!));
@@ -413,7 +458,7 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
         peer.onconnectionstatechange = () => { if (active()) mediaChanged(current, peer); };
         after("connect", CONNECT_MS, () => finish("unavailable"));
         notify();
-        await offer(current, peer);
+        if (active()) await offer(current, peer);
     }
 
     async function offer(current: Call, peer: RTCPeerConnection, options?: RTCOfferOptions) {
@@ -449,8 +494,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
 
     async function answer(current: Call, link: Link, sdp: string) {
         const { peer } = current;
-        current.offering = false;
         clear("answer");
+        current.offering = false;
+        current.applying = true;
         try {
             await peer!.setRemoteDescription({ type: "answer", sdp });
         } catch (cause) {
@@ -458,7 +504,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
             return;
         }
         if (call !== current || current.peer !== peer) return;
+        current.applying = false;
         current.answered = true;
+        for (const candidate of current.early.splice(0)) peer!.addIceCandidate(candidate).catch(() => {});
         // The network may have changed again while this answer was on its way.
         if (current.restart && current.link === link) restartIce(current);
     }
@@ -466,7 +514,9 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function mediaChanged(current: Call, peer: RTCPeerConnection) {
         const state = peer.connectionState;
         if (state === "connected") {
-            clear("connect", "disconnected");
+            // It healed by itself, so a restart that was still waiting is not needed.
+            clear("connect", "disconnected", "restart");
+            current.restart = false;
             if (current.link?.ready && !current.link.closed) phase = "connected";
             return notify();
         }
@@ -488,12 +538,13 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     function restartIce(current: Call) {
         current.restart = true;
         const { peer, link, turn } = current;
-        if (!peer || !turn || !link?.ready || link.closed || current.offering) return;
+        if (!peer || !turn || !link?.ready || link.closed || current.offering || current.applying) return;
         const wait = current.offeredAt + OFFER_GAP_MS - devices.now();
         if (wait > 0) return after("restart", wait, () => restartIce(current));
         clear("restart", "disconnected");
-        current.restart = false;
-        after("connect", CONNECT_MS, () => finish("unavailable"));
+        current.restart = current.unanswered = false;
+        // A connection that is still up keeps carrying the call whatever comes of the restart.
+        if (peer.connectionState !== "connected") after("connect", CONNECT_MS, () => finish("unavailable"));
         try {
             peer.setConfiguration(servers(turn));
         } catch (cause) {
@@ -523,10 +574,8 @@ export function createVoiceEngine(devices: VoiceDevices, changed: (snapshot: Voi
     }
 
     function leave(reason?: VoiceEnd) {
-        const link = call?.link;
         place = undefined;
-        if (link?.ready && !link.closed) send(link, "leave");
-        release();
+        release(true);
         phase = "idle";
         ended = reason;
         error = undefined;

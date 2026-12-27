@@ -413,10 +413,18 @@ const checks = {
             // A dead gateway first counts as a lost socket, and the microphone stays open for up to 10 seconds.
             await until(`the microphone closing after ${what}`, what === "a dead gateway" ? 12_000 : 500, async () => await live("a") === 0 || "still open")
                 .catch(error => fail(error.message));
+            // It must also stay closed while the client tries again. After a kick the first try comes after half a second,
+            // and this gateway admits it. The other two ends never let a back in.
+            const captures = await browsers.a.run("return window.voiceProbe.captures()");
+            const watched = what === "a kick" ? 400 : 4000;
+            for (const until = Date.now() + watched; Date.now() < until; await sleep(50)) {
+                if (await live("a") !== 0) fail(`the microphone opened again after ${what}`);
+            }
+            if (what !== "a kick" && await browsers.a.run("return window.voiceProbe.captures()") !== captures) fail(`the microphone opened for a moment after ${what}`);
             await controls.leave("a");
         }
         await signaling.start();
-        return `closed after ${Object.keys(ends).join(", ")}`;
+        return `closed after ${Object.keys(ends).join(", ")}, and closed while trying to reach a dead gateway`;
     }
 };
 let cut = async name => browsers[name].cut();
@@ -652,6 +660,14 @@ const proofs = () => [
         return () => browsers.a.run(`MediaStreamTrack.prototype.stop = window.realStop;
             for (const { connection } of window.voiceProbe.peers) for (const { track } of connection.getSenders()) track?.stop();`);
     }, /has 2 open microphones in a call, not 1|microphone closing after leaving/],
+    ["every_end_stops_the_microphone", "the page opens the microphone again two seconds after leaving", async () => {
+        await browsers.a.run(`window.realLeave = window.voiceClient.leave; window.voiceClient.leave = async () => {
+            await window.realLeave();
+            window.reopen = setTimeout(async () => { window.reopened = await navigator.mediaDevices.getUserMedia({ audio: true }); }, 2000);
+        }`);
+        return () => browsers.a.run(`window.voiceClient.leave = window.realLeave; clearTimeout(window.reopen);
+            window.reopened?.getTracks().forEach(track => track.stop())`);
+    }, /microphone opened again after leaving/],
     ["media_returns_after_an_sfu_restart", "the SFU stays down", staysDown(sfu), /could not rejoin/],
     ["media_returns_after_a_coturn_restart", "coturn stays down", staysDown(turn), /could not rejoin/],
     ["media_returns_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /could not rejoin/]
