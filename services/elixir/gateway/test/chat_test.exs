@@ -493,7 +493,13 @@ defmodule Intercord.Gateway.ChatTest do
           assert json_response(get(build_conn(), @path), 403)
           cursor = "before=" <> Path.basename(wire_target)
 
-          for query <- ["", "?limit=4", "?" <> cursor, "?limit=4&" <> cursor, "?#{cursor}&limit=4"],
+          for query <- [
+                "",
+                "?limit=4",
+                "?" <> cursor,
+                "?limit=4&" <> cursor,
+                "?#{cursor}&limit=4"
+              ],
               do: assert(json_response(get(build_conn(), discord <> query), 403))
 
           refute latest()
