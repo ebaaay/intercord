@@ -149,7 +149,10 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
             const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
             // The menu of a member and its dialogs, which open outside the conversation.
-            const dialogs = createRuntime(), ids = {};
+            const waits = [], ids = {};
+            const dialogs = createRuntime({ globals: {
+                requestAnimationFrame: call => { call(); }, cancelAnimationFrame: stub, setTimeout: call => { waits.push(call); }, clearTimeout: stub
+            } });
             let shown;
             const { offerOwnership, ownershipItem } = dialogs.load("Ownership.tsx", "", {
                 Menu: { MenuGroup: "group", MenuItem: "item" },
@@ -167,9 +170,11 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
             };
             const consent = () => item("intercord-agree", bob), transfer = () => item("intercord-transfer", bob);
             const Shown = () => shown ? shown.render({ onClose() { shown = undefined; } }) : null;
-            const dialog = () => {
+            // The buttons do nothing in the first moment, unless a test asks for it.
+            const dialog = ({ early = false } = {}) => {
                 dialogs.render(Shown, {});
                 if (!shown) return undefined;
+                if (!early) for (const call of waits.splice(0)) call();
                 const one = match => dialogs.all(match)[0];
                 const button = (...labels) => labels.map(dialogs.button).find(Boolean)?.props;
                 return {
@@ -817,6 +822,10 @@ test("recipient consent requires confirmation and shares one submission across d
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
 
     chat.consent().action();
+    // The second of two quick presses of Enter reaches the last button.
+    chat.dialog({ early: true }).confirm.onClick();
+    await setImmediate();
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
     chat.dialog().confirm.onClick();
     chat.dialog().confirm.onClick();
     await setImmediate();

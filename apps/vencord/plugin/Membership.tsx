@@ -11,6 +11,7 @@ import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
 import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
+import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
@@ -564,21 +565,16 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
 function LeaveDialog({ question }: { question: LeaveQuestion; }) {
     useLayoutEffect(() => {
         const { name, direct, run, dismiss } = question;
-        // Discord focuses the last button. The Enter that chose the menu entry
-        // may come twice, and the second must not leave already.
-        let ready = false;
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const frame = requestAnimationFrame(() => { timer = setTimeout(() => { ready = true; }, 500); });
+        const guard = pressGuard();
         const key = openModal(modal => <Modal {...modal} role="alertdialog" title={discordText("1GX6P/", `Leave '${name}'`, { name })}
             subtitle={direct ? discordText("ZHTXVD", `Are you sure you want to leave ${name}?`, { name })
                 : discordText("ZEXC0r", `Are you sure you want to leave ${name}? You won’t be able to re-join this server unless you are re-invited.`, { name })}
             actions={[
                 { text: cancel(), variant: "secondary", onClick: modal.onClose },
-                { text: leaveServer(), variant: "critical-primary", onClick: () => { if (ready) run(); } }
+                { text: leaveServer(), variant: "critical-primary", onClick: () => { if (guard.ready()) run(); } }
             ]} />, { onCloseCallback: dismiss });
         return () => {
-            cancelAnimationFrame(frame);
-            clearTimeout(timer);
+            guard.stop();
             closeModal(key);
         };
     }, [question]);
