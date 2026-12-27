@@ -1,0 +1,358 @@
+defmodule Intercord.Gateway.Member.MemberDirectoryTest do
+  use ExUnit.Case, async: false, parameterize: Intercord.Gateway.MemberCase.communities()
+  use Intercord.Gateway.MemberCase
+
+  alias Intercord.Gateway.MemberStore
+
+  @origin "https://intercord.test"
+  @alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+  @nothing String.duplicate("A", 16)
+
+  defp path(known \\ nil),
+    do: community() <> "/directory" <> if(known, do: "?known=" <> known, else: "")
+
+  # 66 digests. Each given section gets one that differs from "nothing".
+  defp digests(sections, letter \\ "b") do
+    Enum.map_join(0..65, fn n ->
+      if n in sections, do: String.duplicate(letter, 16), else: @nothing
+    end)
+  end
+
+  defp member, do: "m_" <> random()
+
+  defp bucket(ids) do
+    index = ids |> hd() |> index()
+    %{"index" => index, "members" => Enum.map(ids, &%{"id" => &1, "roleIds" => []})}
+  end
+
+  defp index(id), do: @alphabet |> :binary.match(binary_part(id, 2, 1)) |> elem(0)
+
+  defp head(owner) do
+    %{
+      "owner" => owner,
+      "can" => %{"manageRoles" => false, "manageChannels" => false, "moderate" => false, "kick" => false},
+      "roles" => [
+        %{"id" => "everyone", "name" => "@everyone", "position" => 0, "color" => nil, "hoist" => false},
+        %{"id" => "mods", "name" => "Mods", "position" => 1, "color" => "#ff0000", "hoist" => true}
+      ],
+      "channels" => [
+        %{"id" => "games", "name" => "Games", "type" => "category"},
+        %{
+          "id" => "general",
+          "name" => "general",
+          "type" => "text",
+          "categoryId" => "games",
+          "topic" => nil,
+          "slowmode" => 0,
+          "canSend" => true
+        },
+        %{
+          "id" => "help",
+          "name" => "Help",
+          "type" => "forum",
+          "categoryId" => nil,
+          "topic" => "Questions",
+          "slowmode" => 5,
+          "canPost" => true,
+          "canModerate" => false,
+          "forum" => %{
+            "guidelines" => "Be kind.",
+            "tags" => [%{"id" => "bug", "name" => "Bug", "required" => false, "restricted" => false}]
+          }
+        },
+        %{
+          "id" => "voice",
+          "name" => "Voice",
+          "type" => "voice",
+          "categoryId" => "games",
+          "topic" => nil,
+          "slowmode" => 0,
+          "canConnect" => true,
+          "canSpeak" => false
+        }
+      ]
+    }
+  end
+
+  defp full(owner) do
+    page = bucket([owner])
+
+    %{
+      "version" => 1,
+      "digests" => digests([0, 1, page["index"] + 2]),
+      "head" => head(owner),
+      "latest" => %{"general" => "msg-2"},
+      "buckets" => [page]
+    }
+  end
+
+  defp read(token, known, reply) do
+    task = Task.async(fn -> get(auth(token), path(known)) end)
+    expected = %{"op" => "directory", "session" => sha(token)}
+    answer(if(known, do: Map.put(expected, "known", known), else: expected), reply)
+    Task.await(task)
+  end
+
+  test "sends what the worker sent, once it is complete and valid" do
+    token = random()
+    owner = member()
+    reply = full(owner)
+    assert read(token, nil, reply) |> json_response(200) == reply
+
+    # The next request names those digests, and nothing comes back twice.
+    unchanged = %{"version" => 1, "unchanged" => true}
+    assert read(token, reply["digests"], unchanged) |> json_response(200) == unchanged
+
+    # A member with proven and private fields, for someone who may act on them.
+    page = bucket([owner])
+    [row] = page["members"]
+    row = Map.merge(row, %{"discordId" => "175928847299117063", "roleIds" => ["mods"], "generation" => 3})
+    delta = %{
+      "version" => 1,
+      "digests" => digests([0, 1]) |> replace(page["index"] + 2, "c"),
+      "buckets" => [%{page | "members" => [row]}]
+    }
+
+    assert read(token, reply["digests"], delta) |> json_response(200) == delta
+
+    # The last member of a group left. The digest alone says so.
+    empty = %{"version" => 1, "digests" => digests([0, 1]), "buckets" => []}
+    assert read(token, reply["digests"], empty) |> json_response(200) == empty
+  end
+
+  defp replace(digests, section, letter) do
+    rest = (section + 1) * 16
+
+    binary_part(digests, 0, section * 16) <>
+      String.duplicate(letter, 16) <> binary_part(digests, rest, byte_size(digests) - rest)
+  end
+
+  test "the owner's view carries permissions and the revision, and only together" do
+    owner = member()
+    reply = full(owner)
+    can = %{"manageRoles" => true, "manageChannels" => true, "moderate" => true, "kick" => true}
+    roles = Enum.map(reply["head"]["roles"], &Map.put(&1, "permissions", "68608"))
+    managed = Map.merge(reply["head"], %{"can" => can, "roles" => roles, "revision" => 4})
+    assert read(random(), nil, %{reply | "head" => managed}).status == 200
+
+    for wrong <- [
+          Map.delete(managed, "revision"),
+          %{managed | "roles" => reply["head"]["roles"]},
+          %{managed | "can" => reply["head"]["can"]},
+          Map.put(reply["head"], "revision", 4),
+          Map.put(reply["head"], "roles", roles),
+          %{managed | "roles" => Enum.map(roles, &%{&1 | "permissions" => "18446744073709551616"})},
+          %{managed | "roles" => Enum.map(roles, &%{&1 | "permissions" => 8})}
+        ] do
+      assert read(random(), nil, %{reply | "head" => wrong}).status == 503
+    end
+  end
+
+  test "refuses a malformed answer from the worker" do
+    owner = member()
+    good = full(owner)
+    page = hd(good["buckets"])
+    [row] = page["members"]
+    head = good["head"]
+    [category, text, forum, voice] = head["channels"]
+    [everyone, mods] = head["roles"]
+    other = if index(owner) == 0, do: 1, else: 0
+    with_head = &%{good | "head" => Map.merge(head, &1)}
+    with_channel = &with_head.(%{"channels" => [category, &1]})
+    with_member = &%{good | "buckets" => [%{page | "members" => [Map.merge(row, &1)]}]}
+
+    invalid = [
+      %{good | "version" => 2},
+      Map.put(good, "extra", true),
+      Map.delete(good, "head"),
+      Map.delete(good, "latest"),
+      %{good | "digests" => String.slice(good["digests"], 1..-1//1)},
+      %{good | "digests" => digests([])},
+      # Announces members and never sends them, so a client would ask forever.
+      %{good | "buckets" => []},
+      %{good | "buckets" => [page, page]},
+      %{good | "buckets" => [%{page | "members" => []}]},
+      %{good | "buckets" => [%{page | "index" => other}]},
+      %{good | "buckets" => [%{page | "members" => [row, row]}]},
+      with_member.(%{"id" => "guest"}),
+      with_member.(%{"discordId" => "0"}),
+      with_member.(%{"discordId" => nil}),
+      with_member.(%{"generation" => 0}),
+      with_member.(%{"roleIds" => ["mods", "mods"]}),
+      with_member.(%{"roleIds" => ["everyone"]}),
+      with_member.(%{"name" => "Ann"}),
+      %{good | "latest" => %{"general" => "2"}},
+      %{good | "latest" => %{"general" => nil}},
+      with_head.(%{"owner" => "guest"}),
+      with_head.(%{"extra" => 1}),
+      with_head.(%{"can" => Map.delete(head["can"], "kick")}),
+      with_head.(%{"roles" => [mods]}),
+      with_head.(%{"roles" => [everyone, everyone]}),
+      with_head.(%{"roles" => [everyone, %{mods | "color" => "red"}]}),
+      with_head.(%{"roles" => [everyone, %{mods | "position" => 0}]}),
+      with_head.(%{"roles" => [everyone, %{mods | "name" => "bad" <> <<0x202E::utf8>>}]}),
+      with_head.(%{"channels" => [text]}),
+      with_head.(%{"channels" => [category, text, text]}),
+      with_channel.(Map.put(text, "overwrites", [])),
+      with_channel.(Map.put(text, "position", 4)),
+      with_channel.(Map.delete(text, "canSend")),
+      with_channel.(%{text | "categoryId" => "hidden"}),
+      with_channel.(%{text | "type" => "stage"}),
+      with_channel.(Map.delete(forum, "canPost")),
+      with_channel.(put_in(forum["forum"]["tags"], [])),
+      with_channel.(Map.delete(voice, "canSpeak")),
+      %{"version" => 1, "unchanged" => true}
+    ]
+
+    for reply <- invalid do
+      assert read(random(), nil, reply).status == 503, inspect(reply)
+    end
+
+    # Sections that the client already holds must not come again either.
+    assert read(random(), good["digests"], good).status == 503
+  end
+
+  test "names and topics that the worker accepts with spaces around them do not hide the directory" do
+    owner = member()
+    good = full(owner)
+    [category, text | rest] = good["head"]["channels"]
+    [everyone, mods] = good["head"]["roles"]
+    pad = String.duplicate(" ", 9_000)
+    longest = String.duplicate("\u{1F7E9}", 100)
+
+    padded = [
+      %{category | "name" => pad <> "Games" <> pad},
+      %{text | "name" => longest <> pad, "topic" => pad <> String.duplicate("\u{1F7E9}", 1024)}
+      | rest
+    ]
+
+    head = %{good["head"] | "channels" => padded, "roles" => [everyone, %{mods | "name" => pad <> longest}]}
+    reply = %{good | "head" => head}
+    assert read(random(), nil, reply) |> json_response(200) == reply
+
+    # Still 100 characters, and still something besides the spaces.
+    for name <- [longest <> "x", pad] do
+      wrong = %{head | "channels" => [category, %{text | "name" => name} | rest]}
+      assert read(random(), nil, %{reply | "head" => wrong}).status == 503
+    end
+  end
+
+  defp in_group(letter), do: "m_" <> letter <> (random() |> binary_part(1, 42))
+
+  test "refuses a group that the client holds and a member in the wrong group" do
+    [first, second] = [in_group("a"), in_group("b")]
+    [one, two] = [bucket([first]), bucket([second])]
+    known = digests([0, 1, one["index"] + 2])
+    both = replace(known, two["index"] + 2, "c")
+    delta = %{"version" => 1, "digests" => both, "buckets" => [two]}
+    assert read(random(), known, delta).status == 200
+    # The rest of the answer is progress, so only the repeated group is wrong.
+    assert read(random(), known, %{delta | "buckets" => [one, two]}).status == 503
+
+    [row] = one["members"]
+    mixed = %{two | "members" => two["members"] ++ [row]}
+    assert read(random(), known, %{delta | "buckets" => [mixed]}).status == 503
+  end
+
+  test "accepts 5,000 members in one answer and refuses one more" do
+    people = fn count ->
+      0..(count - 1)
+      |> Enum.group_by(&rem(&1, 64))
+      |> Enum.sort()
+      |> Enum.map(fn {index, numbers} ->
+        letter = binary_part(@alphabet, index, 1)
+        # The last character of a 43-character key has only 16 valid values.
+        ids = Enum.map(numbers, &("m_" <> letter <> String.pad_leading("#{&1}", 41, "0") <> "A"))
+        bucket(ids)
+      end)
+    end
+
+    reply = fn buckets ->
+      %{"version" => 1, "digests" => digests(Enum.to_list(2..65)), "buckets" => buckets}
+    end
+
+    assert read(random(), nil, reply.(people.(5_000))).status == 200
+    assert read(random(), nil, reply.(people.(5_001))).status == 503
+  end
+
+  test "allows the worker a larger answer for the directory than for other reads" do
+    limit = fn path ->
+      task = Task.async(fn -> get(auth(random()), community() <> path) end)
+      assert_receive {:"$gen_call", from, {_, _, limit}}, 1_000
+      respond(from, %{ok: false, error: "denied"})
+      assert Task.await(task).status == 403
+      limit
+    end
+
+    # The largest roles and channels need about 4.2 MiB, members 512 KiB more.
+    assert limit.("/directory") == 5 * 1024 * 1024
+    assert limit.("/roles") == 1024 * 1024
+  end
+
+  test "refuses a wrong query, a missing session and other methods before the worker" do
+    token = random()
+    good = digests([0])
+
+    for query <- [
+          "known=",
+          "known=" <> binary_part(good, 0, 1055),
+          "known=" <> good <> "A",
+          "known=" <> good <> "&known=" <> good,
+          "known=" <> String.replace_prefix(good, "b", "%62"),
+          "known=" <> String.replace_prefix(good, "b", "+"),
+          "after=" <> good,
+          "known"
+        ] do
+      assert get(auth(token), community() <> "/directory?" <> query).status == 400
+    end
+
+    assert get(request(), path()).status == 401
+    assert get(auth("short"), path(good)).status == 401
+    assert post(auth(token), path(), "{}").status == 404
+    assert get(auth(token), community() <> "/directory/extra").status == 404
+    assert get(%{auth(token) | host: "other.test"}, path()).status == 404
+    assert get(auth(token), "/v1/communities/other/directory").status == 404
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "a worker without the command, an ended session and a refusal fail closed" do
+    for {error, status} <- [{"invalid", 422}, {"unauthorized", 401}, {"unavailable", 503}] do
+      assert read(random(), nil, %{ok: false, error: error}).status == status
+    end
+  end
+
+  test "a request that never reached the worker is tried again" do
+    Process.unregister(MemberStore)
+    token = random()
+    owner = member()
+    task = Task.async(fn -> get(auth(token), path()) end)
+    Process.sleep(20)
+    Process.register(self(), MemberStore)
+    answer(%{"op" => "directory", "session" => sha(token)}, full(owner))
+    assert Task.await(task).status == 200
+  end
+
+  test "metadata names the directory only when the worker has it" do
+    metadata = fn ping ->
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, Map.merge(%{origin: @origin, communityId: id(), direct: true}, ping))
+      task
+    end
+
+    task = metadata.(%{historyPagination: 1, memberDirectory: 1})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+    assert (Task.await(task) |> json_response(200))["memberDirectory"] == %{"version" => 1}
+
+    task = metadata.(%{historyPagination: 1})
+    answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+    refute Map.has_key?(Task.await(task) |> json_response(200), "memberDirectory")
+
+    for ping <- [
+          %{memberDirectory: 1},
+          %{historyPagination: 1, memberDirectory: 2},
+          %{historyPagination: 1, memberDirectory: true}
+        ] do
+      assert Task.await(metadata.(ping)).status == 503
+    end
+  end
+end
