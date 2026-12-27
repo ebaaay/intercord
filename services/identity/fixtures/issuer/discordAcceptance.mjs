@@ -54,7 +54,7 @@ export async function startDiscordIssuer() {
         }
         async function start(code) {
             const blank = await visit("/pair");
-            assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !jar.has(beginCookie));
+            assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !blank.headers["set-cookie"]);
             assert.equal((await visit("/pair", { handle: code })).status, 303);
             const first = await visit("/pair");
             assert.ok(first.status === 200 && first.nonce && first.body.includes('action="/sign-in"') &&
