@@ -193,7 +193,10 @@ fn the_first_marks_create_the_collection() {
         let changes = [&first, &second].map(|reply| usize::from(reply["changed"] == true));
         assert_eq!(changes[0] + changes[1], 2 - round % 2, "{round}");
         assert_eq!(positions(&state(&mut left, "phone")), read);
+        // Renaming needs more rights than the worker has.
+        fixture.grant(None);
         fixture.rename("read_states", &format!("round-{round}"));
+        fixture.grant(Some(WORKER_RIGHTS));
     }
 
     // Leaving works without it as well.
