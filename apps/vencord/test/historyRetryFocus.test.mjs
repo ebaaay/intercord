@@ -67,6 +67,7 @@ function standardRoom(hasSemanticTitle = true) {
             if (changed(deps, hooks[slot]?.deps)) hooks[slot] = { deps, value: get() };
             return hooks[slot].value;
         },
+        Announcements: "announcements",
         useLayoutEffect(fn, deps) {
             const slot = position++;
             if (changed(deps, hooks[slot]?.deps)) layout.push(fn);

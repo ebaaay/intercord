@@ -43,6 +43,7 @@ defmodule Intercord.Gateway.MemberGateway do
     MemberProof,
     MemberStore,
     RequestBody,
+    UploadSlots,
     VoiceLeases
   }
 
@@ -51,6 +52,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Directory,
     Fields,
     Forum,
+    Invites,
     MemberDirectory,
     Messages,
     Moderation,
@@ -70,17 +72,34 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
-  something or may have. `:id` stands for one path segment.
+  something or may have. `:id` stands for one path segment. `:transfers` is
+  `:ends_voice` for the ownership transfer, which counts only once.
   """
-  @callback changes() :: [{method :: String.t(), path, :ends_voice | :keeps_voice}]
+  @callback changes() :: [
+              {method :: String.t(), path, :ends_voice | :transfers | :keeps_voice}
+            ]
 
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
 
-  # Errors that mean nothing changed. `:not_sent` never reached the worker. The
-  # caller of such a request may be anyone, so it must not end anyone's seat.
-  @refusals [400, 401, 403, 404, 409, 413, 415, 422, 429, :bad_request, :not_sent]
+  # Errors that mean nothing changed. `:not_sent` never reached the worker, and
+  # `:not_committed` means that the worker gave up before its commit. The caller
+  # of such a request may be anyone, so it must not end anyone's seat.
+  @refusals [
+    400,
+    401,
+    403,
+    404,
+    409,
+    413,
+    415,
+    422,
+    429,
+    :bad_request,
+    :not_sent,
+    :not_committed
+  ]
 
   @impl true
   def init(opts), do: opts
@@ -133,7 +152,18 @@ defmodule Intercord.Gateway.MemberGateway do
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
         end
         |> halt()
+        |> complete()
     end
+  after
+    UploadSlots.release()
+  end
+
+  defp complete(%{state: :upgraded} = conn), do: conn
+
+  # The answer is sent. A body that nobody wants must not hold the slot.
+  defp complete(conn) do
+    UploadSlots.release()
+    RequestBody.discard(conn)
   end
 
   # The one community this gateway serves comes from its configuration. Its
@@ -155,6 +185,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels" | _] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
+      ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
@@ -201,10 +232,10 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Any other label counts as `:ends_voice`, and any error that is not a known
   # refusal may be a change that was saved.
-  defp serve(conn, config, method, path, _) do
+  defp serve(conn, config, method, path, effect) do
     case dispatch(conn, config, method, path) do
       {:ok, data} ->
-        authority_changed(config, data)
+        authority_changed(config, data, effect)
 
       {:error, code} = refused when code in @refusals ->
         refused
@@ -263,8 +294,21 @@ defmodule Intercord.Gateway.MemberGateway do
 
   # Seats end first, whatever happens to the notice. An error from that means
   # they may still be live, so it is not a success.
-  defp authority_changed(config, data) do
-    ended = end_voice(config)
+  #
+  # The former owner can repeat a transfer from any session, long after it. Only
+  # the first answer that arrives here counts, also when it is a repeat because
+  # the one before it was lost.
+  defp authority_changed(config, %{revision: revision, retry: repeat} = data, :transfers) do
+    case VoiceLeases.revoke_transfer({config.origin, config.community}, revision, repeat) do
+      {:ok, false} -> {:ok, data}
+      {:ok, true} -> changed(config, data, :ok)
+      error -> changed(config, data, error)
+    end
+  end
+
+  defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))
+
+  defp changed(config, data, ended) do
     LiveFeed.publish_catalog(config.origin, config.community)
     with :ok <- ended, do: {:ok, data}
   end

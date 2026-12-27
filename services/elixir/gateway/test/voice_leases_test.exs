@@ -259,6 +259,7 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
           VoiceLeases.revoke(@scope, "token", "session-a"),
           VoiceLeases.revoke_session(@scope, "session-a"),
           VoiceLeases.revoke_scope(@scope),
+          VoiceLeases.revoke_transfer(@scope, 1, false),
           VoiceLeases.subscribe(@scope)
         ] do
       assert result == unavailable
