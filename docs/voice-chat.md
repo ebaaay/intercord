@@ -87,7 +87,7 @@ The signaling socket can drop while the audio still flows, because they use diff
 | `closed` | The seat was over and the fresh admission was refused, for example as `replaced` because another session holds the member's seat now | As for any `closed` |
 | The socket closes without `closed` | The gateway refused this attempt, but the seat still runs | As for a lost socket: tries again until its 10 seconds are over |
 
-A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The held seat keeps the rest of its 10 seconds.
+A refused attempt never ends a seat that still runs. If the new socket's `join` is malformed or the budget for resumes is used up, the gateway closes only that socket, without a `closed` message. The held seat keeps the rest of its 10 seconds. If the seat is already over, there is nothing to protect, so the gateway sends `closed` with `unavailable` for a used up budget and `protocol` for a malformed `join`.
 
 After `resumed: true`:
 
@@ -183,8 +183,8 @@ The gateway uses the reason in this table, not the one in the lease event. A lea
 - **Lease countdown:** the client counts down `expires_in_ms` from the moment `ready` arrives. At zero it ends the call itself and acts as for `expired`. It does not wait for the gateway.
 - **Lost capability:** if the community no longer advertises `voiceChat`, the client sends `leave` and ends the call.
 - **Lost socket:** if it drops without `closed`, the client resumes the seat. It tries after a random time up to 0.5 seconds, then after about 0.3, 1.2 and 2.7 seconds, each time from half to one and a half times as long. If it has no `ready` 10 seconds after the loss, or never had an `answer`, it ends the call and acts as for `unavailable`. If the upgrade itself is refused, 401 counts as `session`, 403 as `denied` and anything else as a lost socket.
-- **Retry with a growing delay:** send a new `join` with `takeover: false` and `resume: false`. Wait 1 second, then double it up to 30 seconds. Add a random part of up to half the delay each time. Stop after 10 attempts and ask the member.
-- **Retry once:** wait a random time between 0.5 and 3 seconds, because every seat in the community may have ended at once. A second `authority` waits for the member.
+- **Retry with a growing delay:** send a new `join` with `takeover: false` and `resume: false`. The microphone stays closed until the gateway has sent `ready`. Wait 1 second, then double it up to 30 seconds. Add a random part of up to half the delay each time. Stop after 10 attempts and ask the member.
+- **Retry once:** the same `join`, also with the microphone closed until `ready`. Wait a random time between 0.5 and 3 seconds, because every seat in the community may have ended at once. A second `authority` waits for the member.
 - **Reset:** both counts start again when a seat has been ready for 60 seconds, or when the member joins by hand.
 
 There is no separate `error` message. If the gateway cannot decide a renewal because the worker is unreachable, it sends nothing. The client may ask again until the lease expires.
@@ -221,14 +221,14 @@ The voice socket must enforce these. The decoders cannot, because they see one m
 | First `join` | Within 5 seconds of the upgrade | Sends it at once |
 | All `join` messages of one member in one community | A budget of 10, refilled by one every 6 seconds. Refused ones count too | |
 | All `join` messages with `resume: true` of one member in one community | A separate budget of 10, refilled by one every 6 seconds | |
-| First `offer` | Within 10 seconds of the first `ready`, unless it says `resumed: true` | Has the microphone open before `join` |
+| First `offer` | Within 10 seconds of the first `ready`, unless it says `resumed: true` | After a click, opens the microphone before `join`. For an automatic retry, only after `ready` |
 | All messages | A budget of 100, refilled by 10 each second | Stays well below it |
 | `renew` | At least 10 seconds apart | Renews when half the lease is left, but never within 15 seconds of its last `renew`, answered or not |
 | `offer` | At least 5 seconds apart, and not before the last answer. The first one after a resume is free | Waits 6 seconds |
 | `candidate` | At most 32 after each offer | Stops at 32 |
 | `participants` and `speaking` | At most one of each every 250 ms for each connection | |
 
-Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
+Passing a limit closes the seat as `protocol`, except for the two budgets of `join` messages. Too many fresh joins give `unavailable`. Too many resumes close only the new socket while the seat still runs, as [Resuming](#resuming) describes. The client waits longer than the gateway requires, so that network delay does not cause this.
 
 The gateway merges updates that come faster. A merged `participants` has only the last state of each member, in `set` or in `left`. `speaking` has only the newest list. For a slow connection the gateway holds at most one waiting update of each kind. It closes the connection when an update has waited for 2 seconds.
 
@@ -275,7 +275,7 @@ The SFU must check more than the signature.
 - The SFU closes the transport at `expires_at` unless a later grant for the same seat has extended it.
 - It accepts no grant until it holds a live cancellation subscription, described below.
 
-An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat never outlives the 15-minute member session that admitted it, so an SFU that remembers used IDs for 15 minutes cannot be made to open one twice.
+An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat can last much longer than one member session, as long as its lease is renewed. The SFU remembers an ID for 15 minutes after its seat has ended. No grant lasts longer than one minute and the gateway signs none for an ended seat, so an ID cannot be opened twice.
 
 The gateway derives the signing seed from the host admission key with a separate HMAC domain for each origin and community, so the admission key itself never signs a grant. An SFU pins the matching `Intercord.Gateway.VoiceGrant.public_key/1` value. Replacing the admission key also replaces this key.
 
