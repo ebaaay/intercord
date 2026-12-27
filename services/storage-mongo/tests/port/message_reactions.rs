@@ -18,9 +18,9 @@ fn react(seed: &str, message: &str, emoji: &str, reacted: bool) -> Value {
         "emoji":emoji,"reacted":reacted})
 }
 
-fn remove(seed: &str, message: &str, nonce: &str, emoji: Option<&str>, who: Option<&str>) -> Value {
+fn remove(seed: &str, message: &str, name: &str, emoji: Option<&str>, who: Option<&str>) -> Value {
     let mut body = json!({"op":"reactions_remove","session":hash(seed),"channel":"general",
-        "message":message,"nonce":named(nonce)});
+        "message":message,"nonce":named(name)});
     if let Some(emoji) = emoji {
         body["emoji"] = json!(emoji);
     }
@@ -108,6 +108,79 @@ fn counts_agree(db: &Database) {
         }
     }
     assert_eq!(stored, counted);
+}
+
+/// The first transaction commits, loses its answer and then has to run again.
+/// The first request must prompt a live notice. A separate repeat stays quiet.
+fn checks_notice_after_lost_commit(reacted: bool, moderator: bool) {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = community(&fixture);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    if !reacted {
+        changes(&mut port, react("ann", "msg-1", THUMB, true));
+    }
+    let request = if moderator {
+        remove("owner", "msg-1", "lost", Some(THUMB), Some(ANN))
+    } else {
+        react("ann", "msg-1", THUMB, reacted)
+    };
+    let history = db.collection::<Document>("message_changes");
+    let count = || history.count_documents(doc! {}).run().checked();
+    let before = count();
+    let counter = counter_next(&db);
+    let later = doc! {
+        "failCommands": ["commitTransaction"], "errorCode": 251,
+        "errorLabels": ["TransientTransactionError"]
+    };
+    let reply = super::deadlines::lose_answer(
+        &fixture,
+        &mut port,
+        40_000,
+        later,
+        doc! {"times":1},
+        request.clone(),
+        || count() > before,
+    );
+    let expected = if reacted {
+        json!([seen(THUMB, 1, true)])
+    } else {
+        json!([])
+    };
+    assert_eq!(
+        reply,
+        json!({"ok":true,"changed":true,"reactions":expected})
+    );
+    assert_eq!(keeps(&mut port, request), expected);
+    assert_eq!(count(), before + 1);
+    assert_eq!(counter_next(&db), counter + 1);
+    let audit = db.collection::<Document>("audit");
+    assert_eq!(
+        audit
+            .count_documents(doc! {"event":"reactions_removed"})
+            .run()
+            .checked(),
+        u64::from(moderator)
+    );
+    counts_agree(&db);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_add_with_a_lost_commit_answer_still_notifies() {
+    checks_notice_after_lost_commit(true, false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_own_removal_with_a_lost_commit_answer_still_notifies() {
+    checks_notice_after_lost_commit(false, false);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_moderator_removal_with_a_lost_commit_answer_still_notifies() {
+    checks_notice_after_lost_commit(false, true);
 }
 
 /// Everyone may also start reactions.

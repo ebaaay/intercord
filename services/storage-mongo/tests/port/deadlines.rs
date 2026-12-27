@@ -71,7 +71,7 @@ fn lost_commit(
 /// The next commit takes effect, but its answer says that the server is
 /// shutting down. The driver looks for the server again for some seconds, and
 /// `later` applies to the commits that it then repeats.
-fn lose_answer(
+pub(super) fn lose_answer(
     fixture: &Fixture,
     port: &mut Port,
     ms: u64,

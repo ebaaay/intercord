@@ -518,7 +518,8 @@ impl Store<'_> {
         let mut own = self.own_reactions(session, channel, *seq, member)?;
         let answer = |changed: bool, counts: Vec<(String, i64)>, own: &[(String, DateTime)]| json!({"ok":true, "changed":changed, "reactions":as_seen(counts, own)});
         if own.iter().any(|entry| entry.0 == *emoji) == *reacted {
-            return Ok(Ok(answer(false, counts, &own)));
+            // This retry may be seeing the change made by the same request.
+            return Ok(Ok(answer(self.commit_was_unclear(), counts, &own)));
         }
         let now = DateTime::now();
         if *reacted {
@@ -624,7 +625,8 @@ impl Store<'_> {
         }
         let own = self.own_reactions(session, channel, *seq, actor)?;
         Ok(Ok(json!({
-            "ok":true, "changed":!repeated && !nothing, "reactions":as_seen(counts, &own)
+            "ok":true, "changed":(!repeated && !nothing) || self.commit_was_unclear(),
+            "reactions":as_seen(counts, &own)
         })))
     }
 

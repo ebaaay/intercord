@@ -164,7 +164,8 @@ defmodule Intercord.Gateway.Member.Reactions do
   defp accepted({:error, _} = error), do: error
   defp accepted(_), do: {:error, 503}
 
-  # Nobody needs to read again for a request that changed nothing.
+  # A worker retry may have found an earlier commit of this request. The worker
+  # signals a possible change then, so only a known no-op stays quiet.
   defp announce({:ok, false, data}, _, _), do: {:ok, data}
   defp announce({:ok, true, data}, config, channel), do: ChannelMessages.announce({:ok, data}, config, channel, :update)
   defp announce(error, config, channel), do: ChannelMessages.announce(error, config, channel, :update)
