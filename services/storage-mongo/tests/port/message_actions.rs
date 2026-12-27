@@ -403,7 +403,10 @@ fn moderators_delete_but_never_edit() {
 
     // A kick ends it all.
     assert_eq!(port.send(kick("owner", ANN, 1, "k"))["ok"], true);
-    port.reject(delete("ann", "other", "msg-1", "d9"), "unauthorized");
+    port.reject(
+        delete("ann", "other", "msg-1", "d9"),
+        "unauthorized: kicked",
+    );
     assert_eq!(deletions(&db).len(), 4);
 }
 
@@ -912,7 +915,10 @@ fn a_lost_permission_stops_a_deletion_on_the_other_worker() {
     assert_eq!(port.send(removed)["ok"], true);
     other.reject(delete("bob-2", "general", "msg-2", "d2"), "denied");
     assert_eq!(port.send(kick("owner", BOB, 1, "k"))["ok"], true);
-    other.reject(delete("bob-2", "general", "msg-2", "d2"), "unauthorized");
+    other.reject(
+        delete("bob-2", "general", "msg-2", "d2"),
+        "unauthorized: kicked",
+    );
     assert_eq!(row(&db, "general", 2).get_str("content"), Ok("two"));
     assert_eq!(deletions(&db).len(), 1);
 }
@@ -1556,10 +1562,10 @@ fn a_change_past_its_deadline_is_all_or_nothing() {
     assert_eq!(within(&mut port, 500, last.clone()).0["error"], "unknown");
     let (reply, _) = within(&mut port, 5_000, kick("owner", ANN, 1, "kick"));
     assert_eq!(reply["ok"], true, "{reply}");
-    port.reject(last, "unauthorized");
+    port.reject(last, "unauthorized: kicked");
     port.reject(
         edit("ann", "general", "msg-1", "e6", "after"),
-        "unauthorized",
+        "unauthorized: kicked",
     );
     assert_eq!(row(&db, "general", 1).get_str("content"), Ok("last"));
     assert_eq!(count("message_changes"), 7);
