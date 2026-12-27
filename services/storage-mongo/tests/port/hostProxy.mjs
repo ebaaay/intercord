@@ -25,12 +25,12 @@ export function createHostProxy(host) {
     const credentials = new Set();
     // `ended` is the last bearer that signed out. Set `backend` to a port.
     // `liveSockets` counts the live sockets that Phoenix accepted.
-    // `block` cuts one bearer's client off until `unblock`.
+    // `block` cuts one bearer's client off until `unblock`, or only its live sockets.
     const traffic = { received, credentials, ended: undefined, backend: undefined, liveSockets: 0, handler, upgrade, block, unblock };
-    const blocked = new Set(), sockets = new Map();
+    const blocked = new Map(), sockets = new Map();
 
-    function block(authorization) {
-        blocked.add(authorization);
+    function block(authorization, onlyLive = false) {
+        blocked.set(authorization, onlyLive ? "live" : "all");
         for (const [socket, owner] of sockets) if (owner === authorization) socket.destroy();
     }
 
@@ -60,7 +60,7 @@ export function createHostProxy(host) {
             return;
         }
         record(incoming);
-        if (blocked.has(incoming.headers.authorization)) return outgoing.destroy();
+        if (blocked.get(incoming.headers.authorization) === "all") return outgoing.destroy();
         const headers = { host, "x-forwarded-proto": "https" };
         for (const name of ["authorization", "content-type", "content-length"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];

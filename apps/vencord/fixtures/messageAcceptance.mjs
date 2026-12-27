@@ -202,10 +202,16 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             await b.view().remove(removed);
             assert.ok(await a.sees("a deletion", () => !a.find(removed.id)) < LIVE_MS);
 
-            // Bob's connection drops. Alice deletes a message that Bob scrolled
+            // Only Bob's live socket breaks, so Bob hears of a post by polling.
+            network.block(bob.credential, true);
+            await until("polling without a socket", () => b.polling());
+            await a.say("without a notice");
+            await b.sees("a post that nobody announced", () => b.text("without a notice"));
+
+            // Bob's connection drops altogether. Alice deletes a message that Bob scrolled
             // back to, corrects another, and deletes the answered question.
             network.block(bob.credential);
-            await until("polling", () => b.polling());
+            await until("a failed read", () => b.view().offline);
             a.view().loadOlder(() => {});
             await until("Alice's older messages", () => a.find("msg-5"));
             await a.view().remove(a.find("msg-5"));
@@ -266,7 +272,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             await a.view().remove(a.find(answer.id));
             await a.sees("the last deletion", () => !a.find(answer.id));
             kept = a.history();
-            assert.equal(kept.length, 70);
+            assert.equal(kept.length, 71);
             members[0].id = alice.memberId;
         },
         async afterRestart({ gatewayCA: renewed }) {
@@ -281,7 +287,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             // A number is never used again, also after everything restarted.
             await a.say("after the restart");
             await a.sees("the new message", () => a.text("after the restart"));
-            assert.equal(a.text("after the restart").id, "msg-75");
+            assert.equal(a.text("after the restart").id, "msg-76");
         },
         close
     };
