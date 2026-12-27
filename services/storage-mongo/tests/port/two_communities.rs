@@ -33,10 +33,11 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 20] = [
+const COLLECTIONS: [&str; 21] = [
     "attachment_nonces",
     "attachments",
     "audit",
+    "bans",
     "channel_tombstones",
     "chat_counters",
     "community_settings",
@@ -213,6 +214,10 @@ fn say(seed: &str, channel: &str, nonce: &str, content: &str) -> Value {
 
 fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
+}
+
+fn ban(seed: &str, target: &str) -> Value {
+    json!({"op":"ban","session":hash(seed),"target":target,"request_id":"request"})
 }
 
 fn owned(op: &str, seed: &str) -> Value {
@@ -552,6 +557,16 @@ fn communities_sharing_a_database_stay_separate() {
     );
     two.reject(read("dan-2", "general"), "unauthorized");
     assert_eq!(one.send(read("dan-1", "general"))["ok"], true);
+    // Gus is banned there, and stays a member here.
+    let gus = format!("m_{}", "g".repeat(43));
+    for (port, seed) in [(&mut one, "gus-1"), (&mut two, "gus-2")] {
+        assert_eq!(port.send(proof(&gus, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(two.send(ban("ann-2", &gus))["ok"], true);
+    two.reject(proof(&gus, "gus-4", Some(2)), "banned");
+    assert_eq!(one.send(read("gus-1", "general"))["ok"], true);
+    assert_eq!(one.send(proof(&gus, "gus-3", None))["active"], true);
+    assert_eq!(one.send(owned("bans", "ann-1"))["bans"], json!([]));
     for seed in ["bob-2", "cara-2"] {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
@@ -636,6 +651,7 @@ fn communities_sharing_a_database_stay_separate() {
         kick("bob-1", &dan, 1, "request"),
         settings("bob-1", "Retro Games", "First", "request"),
         restored("bob-1", "First", "Retro Games"),
+        ban("bob-1", &gus),
     ] {
         let reply = one.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

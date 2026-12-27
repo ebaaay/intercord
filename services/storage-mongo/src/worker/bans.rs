@@ -28,6 +28,7 @@ use mongodb::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 const PAGE: usize = 100;
 
@@ -147,7 +148,9 @@ impl Store<'_> {
             .find_one(doc! {
                 "_id.origin": self.scope.origin,
                 "_id.community": self.scope.community_id,
-                "discord_id": discord_id,
+                // The index covers only rows where this is a string. MongoDB
+                // uses it only for a query that says so too.
+                "discord_id": { "$eq": discord_id, "$type": "string" },
             })
             .session(session)
             .run()?;
@@ -283,6 +286,9 @@ impl Store<'_> {
         else {
             return Err(corrupt());
         };
+        // The person has no membership to change. The fence is for the actor, who
+        // may be losing the permission at this moment.
+        self.departure_fence(session)?;
         let removed = self
             .db
             .collection::<Document>("bans")
@@ -295,8 +301,8 @@ impl Store<'_> {
         self.commit_action(session, &request.receipt(event, generation, generation))
     }
 
-    /// One page of bans in the order of their member keys.
-    fn bans(&self, session: &mut ClientSession, after: Option<&str>) -> MongoResult<Value> {
+    /// Every ban after this member key.
+    fn bans_after(&self, after: Option<&str>) -> Document {
         let bound = |id: &str| {
             rows::member_key(Member {
                 scope: self.scope,
@@ -304,11 +310,57 @@ impl Store<'_> {
             })
         };
         // Every key starts with `m_`, and "`" follows "_".
-        let range = doc! { "_id": { "$gt": bound(after.unwrap_or("m_")), "$lt": bound("m`") } };
+        doc! { "_id": { "$gt": bound(after.unwrap_or("m_")), "$lt": bound("m`") } }
+    }
+
+    /// Whether everyone whom the audit log calls banned still has their ban. The
+    /// worker cannot tell a lost row from a lifted ban, so `--check` asks this.
+    pub(super) fn bans_are_kept(&self) -> MongoResult<bool> {
+        let mut session = self.client.start_session().snapshot(true).run()?;
+        // Bans and removals of one person take turns, so the last one was a ban
+        // if there is one more of them. Receipts hold no time to sort by.
+        let mut open = BTreeMap::<String, i64>::new();
+        for (event, step) in [
+            (rows::ActionEvent::Banned, 1),
+            (rows::ActionEvent::Unbanned, -1),
+        ] {
+            let bound = |request: &str| rows::action_receipt_key(self.scope, event, request);
+            let mut cursor = self
+                .db
+                .collection::<Document>("audit")
+                // Request IDs are ASCII letters, digits, "_" and "-".
+                .find(doc! { "_id": { "$gt": bound(""), "$lt": bound("~") } })
+                .session(&mut session)
+                .run()?;
+            while let Some(row) = cursor.next(&mut session) {
+                let row = row?;
+                let request = row
+                    .get_document("_id")
+                    .and_then(|id| id.get_str("request"))
+                    .map_err(|_| corrupt())?;
+                let receipt = rows::action_receipt(self.scope, event, request, &row)
+                    .map_err(Error::custom)?;
+                *open.entry(receipt.target).or_default() += step;
+            }
+        }
         let mut cursor = self
             .db
             .collection::<Document>("bans")
-            .find(range)
+            .find(self.bans_after(None))
+            .session(&mut session)
+            .run()?;
+        while let Some(row) = cursor.next(&mut session) {
+            open.remove(&rows::ban(self.scope, &row?).map_err(Error::custom)?.member);
+        }
+        Ok(open.values().all(|bans| *bans <= 0))
+    }
+
+    /// One page of bans in the order of their member keys.
+    fn bans(&self, session: &mut ClientSession, after: Option<&str>) -> MongoResult<Value> {
+        let mut cursor = self
+            .db
+            .collection::<Document>("bans")
+            .find(self.bans_after(after))
             .sort(doc! { "_id": 1 })
             .limit(PAGE as i64 + 1)
             .session(&mut *session)

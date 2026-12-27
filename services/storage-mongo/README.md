@@ -341,13 +341,17 @@ A kick shares the departure transaction with `leave`. It strips role assignments
 
 ## Bans
 
-A ban is about the person, not one membership. The `bans` collection holds one row per banned member key, with the Discord ID that their sign-in proved, who banned them, when, and an optional reason. Sign-in and joining read it before the join policy and before any invite, by member key and by Discord ID, inside the admission transaction. A banned person is refused however they come back, also if their member key changes, and their attempt does not spend an invite. Someone who never signed in with a proof that has a Discord ID is recognised by their member key only.
+A ban is about the person, not one membership. The `bans` collection holds one row per banned member key, with the Discord ID that their sign-in proved, who banned them, when, and an optional reason. Sign-in and joining read it before the join policy and before any invite, by member key and by Discord ID, inside the admission transaction. A banned person is refused however they come back with the same Discord account, also if their member key changes, and their attempt does not spend an invite. A second Discord account is another person to the host and is not refused. Someone who never signed in with a proof that has a Discord ID is recognised by their member key only.
 
 `ban` needs `BAN_MEMBERS` or `ADMINISTRATOR` and follows the rank rule of `kick`: by rank an administrator can be banned, the owner and oneself never. It takes a member and a request ID, but no generation, so it also works for someone who left. An active member departs in the same transaction, as in a kick. Their sessions end at once and the gateway ends voice seats. `unban` and `bans` need the same permission and no rank. Lifting a ban gives nothing back: the person joins again, without roles, and a timeout that is still running applies. `bans` lists 100 rows at a time by member key; `after` asks for the next page. Each ban and removal leaves one receipt (`member_banned`, `member_unbanned`), and an exact repeat returns it. Banning someone who is banned, or lifting a ban that does not exist, answers `conflict`.
 
 The refusal is `banned`, and only a verified sign-in proof that was not used before gets it. The gateway answers 403 with `{"error":"Forbidden","code":"banned"}`; every other refusal has no `code`. An older gateway answers 503 instead.
 
-`--init` creates the collection and its index. An existing database needs no preparation: without the collection nobody is banned, and the first ban creates it. Until it has the index, each sign-in reads every ban of the database, which only matters with many. Update every worker of a community, because older ones do not check bans. A ban does not delete messages.
+`--init` creates the collection and its index. An existing database needs no preparation: without the collection nobody is banned, and the first ban creates it. Until it has the index, each sign-in reads every ban of the database, which only matters with many. A ban does not delete messages.
+
+Update every worker of a community, because older ones do not check bans and let a banned person join again. The others then answer `conflict` to a second ban and `unavailable` to `unban`. Kick the person first. After that the ban holds again and can be lifted.
+
+The worker takes a missing row for no ban, so a restore that loses `bans` would let everyone back in. `--check` compares the collection with the receipts and fails if somebody was banned, was not unbanned since, and has no ban. It also fails on a damaged ban or receipt. Restore `bans` and `audit` from the same backup, then run it again. A running worker does not repeat this comparison.
 
 ## Public and private forum projection
 

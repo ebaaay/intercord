@@ -215,8 +215,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    /// For `--check` only: what a worker runs without, but the operator must
+    /// repair. It reads every ban and its receipts.
     pub(super) fn sound(&self) -> bool {
-        self.store.settings_are_sound()
+        self.store.settings_are_sound() && self.store.bans_are_kept().unwrap_or(false)
     }
 
     pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
