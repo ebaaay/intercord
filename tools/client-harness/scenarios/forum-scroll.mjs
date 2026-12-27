@@ -132,7 +132,7 @@ export async function run({client}) {
   // The same keys in a text channel.
   await page.setViewportSize({width: 1400, height: 420});
   await client.openRoom("general");
-  const messages = () => page.evaluate(() => document.querySelector(".ic-history .ic-scroller").scrollTop);
+  const messages = () => page.evaluate(() => document.querySelector(".ic-history").firstElementChild.scrollTop);
   await client.eventually(async () => await messages() > 100, true, "The channel must open at its end");
   const end = await messages();
   await client.composer.click();
