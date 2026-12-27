@@ -2,7 +2,7 @@
 // the real decoder and holds a seat whose connection dropped, but checks no member, lease or grant, and enforces no
 // expiry or rate limit.
 import { createHmac, randomBytes } from "node:crypto";
-import { parseVoiceSignalJson } from "../../../packages/protocol/voice.ts";
+import { parseVoiceSignalJson } from "../../../apps/vencord/plugin/voiceSignal.ts";
 
 export const stub = true;
 

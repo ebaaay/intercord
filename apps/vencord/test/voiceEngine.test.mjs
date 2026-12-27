@@ -1,6 +1,6 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
-import { parseVoiceSignalJson } from "../../../packages/protocol/voice.ts";
+import { parseVoiceSignalJson } from "../plugin/voiceSignal.ts";
 import { createVoiceEngine } from "../plugin/voiceEngine.ts";
 
 const ME = "m_" + "a".repeat(42) + "A", BO = "m_" + "b".repeat(42) + "A", CY = "m_" + "c".repeat(42) + "A";

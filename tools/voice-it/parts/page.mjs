@@ -1,5 +1,5 @@
 /* global window, RTCPeerConnection */
-// The plugin's own call engine and playback, in the test page. Only the decoder comes from packages/protocol.
+// The plugin's own call engine, playback and decoder, in the test page.
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 
@@ -53,6 +53,6 @@ async function moduleUrl(path) {
 
 export default async () => {
     const [engine, audio, decoder] = await Promise.all(
-        ["apps/vencord/plugin/voiceEngine.ts", "apps/vencord/plugin/voiceAudio.ts", "packages/protocol/voice.ts"].map(moduleUrl));
+        ["apps/vencord/plugin/voiceEngine.ts", "apps/vencord/plugin/voiceAudio.ts", "apps/vencord/plugin/voiceSignal.ts"].map(moduleUrl));
     return `await (${installClient})(${JSON.stringify({ engine, audio, decoder })});`;
 };

@@ -7,7 +7,7 @@ import {
     MAX_VOICE_SIGNAL_BYTES,
     MAX_VOICE_SLOTS,
     parseVoiceSignalJson,
-} from "../../../packages/protocol/voice.ts";
+} from "../plugin/voiceSignal.ts";
 
 function expand(frame) {
     return frame.replace(/<<(.+?)\*([0-9]+)>>/gs, (_, text, count) =>

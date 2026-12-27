@@ -7,7 +7,6 @@ on:
     paths:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
-      - packages/protocol/voice.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**
@@ -19,7 +18,6 @@ on:
     paths:
       - .github/workflows/voice-integration.yml
       - tools/voice-it/**
-      - packages/protocol/voice.ts
       - services/sfu/**
       - services/elixir/gateway/lib/gateway/**/voice*
       - services/elixir/gateway/lib/gateway/voice*/**

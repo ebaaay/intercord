@@ -25,7 +25,7 @@ use str0m::{
 
 type Error = Box<dyn std::error::Error>;
 
-/// `MAX_VOICE_SLOTS` in packages/protocol/voice.ts.
+/// `MAX_VOICE_SLOTS` in apps/vencord/plugin/voiceSignal.ts.
 const SLOTS: usize = 16;
 
 struct Seat {

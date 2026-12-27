@@ -4,11 +4,11 @@ Intercord uses two licenses, each covering a different part of the repository. O
 
 | Original project material | License |
 | --- | --- |
-| The Vencord workspace under `apps/vencord/`, including the plugin, tests and local documentation | [GNU General Public License version 3 or any later version](../apps/vencord/plugin/LICENSE) (`GPL-3.0-or-later`) |
+| The Vencord workspace under `apps/vencord/`, including the plugin, tests and local documentation, except the file below | [GNU General Public License version 3 or any later version](../apps/vencord/plugin/LICENSE) (`GPL-3.0-or-later`) |
 | Everything else, including the Elixir gateway, Rust storage, shared protocol package, deployment tools and general documentation | [GNU Affero General Public License version 3 only](../LICENSE) (`AGPL-3.0-only`) |
-| `packages/protocol/voice.ts`, the decoder for voice messages, which the plugin and the voice tests share | Either of the two, at your choice (`AGPL-3.0-only OR GPL-3.0-or-later`) |
+| [voiceSignal.ts](../apps/vencord/plugin/voiceSignal.ts), the decoder for voice messages, which the plugin and the voice tests share | Either of the two, at your choice (`AGPL-3.0-only OR GPL-3.0-or-later`) |
 
-The shared decoder began in the protocol package under the AGPL. Its authors made it available under the GPL as well, so that the plugin can contain it. Contributions to that file are made under both licenses. This covers no other file.
+The shared decoder began in the protocol package under the AGPL. Its author allowed its use under the GPL as well, so that the plugin can contain it. Contributions to that file are made under both licenses. This covers no other file.
 
 Dependencies and third-party material retain their own licenses and notices. These terms grant no rights to redistribute Discord's proprietary assets. When moving code between components, check its original terms. Moving a file does not change the permissions its authors granted.
 
