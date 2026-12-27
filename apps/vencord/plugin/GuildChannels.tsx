@@ -77,15 +77,43 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
     }));
     const scroller = useRef<Scroller | null>(null);
     const navigator = useRowNavigator({ id: "intercord-channels", scroller, defaultFocused: "ic-channel-" + selected });
+    const latestGroups = useRef(groups);
     useLayoutEffect(() => {
-        const section = groups.findIndex(g => g.items.some(c => c.id === selected));
-        if (section < 0) return;
-        const row = groups[section].items.findIndex(c => c.id === selected);
-        const show = () => scroller.current?.scrollToIndex?.({ section, row, animate: false });
-        show();
-        // A list that has just appeared is not measured yet, so it ignores the first call.
-        const frame = requestAnimationFrame(show);
-        return () => cancelAnimationFrame(frame);
+        latestGroups.current = groups;
+    }, [groups]);
+    useLayoutEffect(() => {
+        const show = () => {
+            const groups = latestGroups.current;
+            const section = groups.findIndex(g => g.items.some(c => c.id === selected));
+            if (section < 0) return false;
+            const row = groups[section].items.findIndex(c => c.id === selected);
+            scroller.current?.scrollToIndex?.({ section, row, animate: false });
+            return true;
+        };
+        const node = scroller.current?.getScrollerNode?.();
+        const top = node?.scrollTop ?? 0;
+        if (!show()) return;
+        if (node) {
+            if (node.scrollTop !== top) return;
+            const row = document.getElementById("ic-channel-" + selected);
+            if (row && node.contains(row)) {
+                const bounds = row.getBoundingClientRect();
+                const viewport = node.getBoundingClientRect();
+                if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return;
+            }
+        }
+        // A newly mounted list may ignore the first call until it has been measured.
+        let scrolled = false;
+        const markScroll = () => { scrolled = true; };
+        node?.addEventListener("scroll", markScroll, { once: true });
+        const frame = requestAnimationFrame(() => {
+            node?.removeEventListener("scroll", markScroll);
+            if (!scrolled && (scroller.current?.getScrollerNode?.()?.scrollTop ?? 0) === top) show();
+        });
+        return () => {
+            node?.removeEventListener("scroll", markScroll);
+            cancelAnimationFrame(frame);
+        };
     }, [selected]);
 
     const renderSection = ({ section }: Position) => {

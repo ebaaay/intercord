@@ -116,25 +116,71 @@ test("losing the open channel continues in the next one, but only for someone wh
     assert.equal(view.dom.focused.className, "ic-loading");
 });
 
-test("the open channel is shown once a new channel list is measured, and only when it changes", () => {
+function channelList(bind) {
     const view = mount("GuildChannels.tsx", "GuildChannels");
-    let measured = false;
-    const shown = [];
-    const scroller = { getScrollerNode: () => null, scrollToIndex: ({ section, row }) => { if (measured) shown.push([section, row]); } };
-    view.bindList(function () { this.setListRef(scroller); return h("list"); });
+    view.bindList(function () { this.setListRef(bind(this)); return h("list"); });
     const show = (selected, channels = ["general", "news", "off"]) => view.ui.render(view.GuildChannels, {
         ids: { category: key => key }, read: { muted: new Set(), unread: new Set(), pinned: new Set() }, selected, select() {}, channels: channels.map(id => channel(id))
     });
+    return { show, frame: view.dom.frame };
+}
+
+test("the open channel is shown once a new channel list is measured, and only when it changes", () => {
+    let measured = false;
+    const shown = [];
+    const scroller = { getScrollerNode: () => null, scrollToIndex: ({ section, row }) => { if (measured) shown.push([section, row]); } };
+    const { show, frame } = channelList(() => scroller);
     show("news");
     assert.deepEqual(shown, []);
     measured = true;
-    view.dom.frame();
+    frame();
     assert.deepEqual(shown, [[0, 1]]);
     show("news", ["general", "news"]);
-    view.dom.frame();
+    frame();
     assert.equal(shown.length, 1, "another directory moves nothing");
     show("general", ["general", "news"]);
     assert.deepEqual(shown.at(-1), [0, 0]);
+});
+
+test("the channel-list retry finds the selected ID after a channel is inserted above it", () => {
+    let measured = false;
+    const shown = [];
+    const { show, frame } = channelList(list => ({
+        scrollToIndex({ section, row }) {
+            if (measured) shown.push(list.getAnchorId(section, row));
+        }
+    }));
+    show("news");
+    show("news", ["new", "general", "news", "off"]);
+    measured = true;
+    frame();
+    assert.deepEqual(shown, ["news"]);
+});
+
+test("the channel-list retry preserves user scrolling whether the first attempt worked or not", async t => {
+    for (const measured of [true, false]) {
+        await t.test(measured ? "measured on entry" : "not measured on entry", () => {
+            let ready = measured;
+            const node = new EventTarget();
+            node.scrollTop = 0;
+            let calls = 0;
+            const { show, frame } = channelList(() => ({
+                getScrollerNode: () => node,
+                scrollToIndex() {
+                    calls++;
+                    if (ready) node.scrollTop = 34;
+                }
+            }));
+            show("news");
+            assert.equal(node.scrollTop, measured ? 34 : 0);
+            node.scrollTop = 12;
+            node.dispatchEvent(new Event("scroll"));
+            ready = true;
+            frame();
+            assert.equal(node.scrollTop, 12);
+            assert.equal(calls, 1);
+        });
+    }
 });
 
 test("the channel list scrolls to a newly opened channel, and not on other changes", async () => {
