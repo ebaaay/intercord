@@ -178,6 +178,7 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
     end
 
     assert status.(%{"roles" => told}) == 503
+    assert status.(%{"can" => %{head["can"] | "moderate" => true, "ban" => 1}, "roles" => told}) == 503
   end
 
   test "refuses a malformed answer from the worker" do
