@@ -61,7 +61,10 @@ fn start(fixture: &Fixture) -> Port {
         port.send(json!({"op":"leave","session":hash("f")}))["ok"],
         true
     );
-    assert_eq!(port.send(proof(&id("f"), "f", Some(2)))["revision"], 3);
+    // The same session name as before, but a proof works only once.
+    let mut again = proof(&id("f"), "f", Some(2));
+    again["proof"] = json!(hash("a second proof"));
+    assert_eq!(port.send(again)["revision"], 3);
     port
 }
 
