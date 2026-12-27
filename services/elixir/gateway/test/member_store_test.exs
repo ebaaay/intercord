@@ -119,16 +119,27 @@ defmodule Intercord.Gateway.MemberStoreTest do
   test "the worker learns how much time is left, queue included" do
     pid = store()
     fake(pid, true)
-    first = Task.async(fn -> MemberStore.request(%{op: "slow"}) end)
-    Process.sleep(50)
-    assert {:ok, %{"received" => received}} = MemberStore.request(%{op: "echo", word: "ä"})
+    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm(go) end)
+    now = fn -> System.monotonic_time(:millisecond) end
+
+    # The first command is answered once this file exists.
+    first = Task.async(fn -> MemberStore.request(%{op: "hold", until: go}) end)
+    assert eventually(fn -> :sys.get_state(pid).current end)
+    asked = now.()
+    second = Task.async(fn -> MemberStore.request(%{op: "echo", word: "ä"}) end)
+    assert eventually(fn -> :queue.len(:sys.get_state(pid).waiting) == 1 end)
+    Process.sleep(300)
+    File.write!(go, "")
     assert {:ok, _} = Task.await(first)
+    assert {:ok, %{"received" => received}} = Task.await(second)
+    passed = now.() - asked
 
     assert %{"within_ms" => within, "command" => %{"op" => "echo", "word" => "ä"}} =
              Jason.decode!(received)
 
-    # `slow` takes 400 ms.
-    assert within in 3_000..4_800
+    # It has waited for at least 300 ms, and for no longer than all of this took.
+    assert within in (5_000 - passed)..4_700
   end
 
   test "a worker that misses its deadline is given up and cannot answer later" do
