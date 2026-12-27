@@ -79,7 +79,11 @@ export function GuildChannels({ ids, address, onInvite, read, channels, categori
         const section = groups.findIndex(g => g.items.some(c => c.id === selected));
         if (section < 0) return;
         const row = groups[section].items.findIndex(c => c.id === selected);
-        scroller.current?.scrollToIndex?.({ section, row, animate: false });
+        const show = () => scroller.current?.scrollToIndex?.({ section, row, animate: false });
+        show();
+        // A list that has just appeared is not measured yet, so it ignores the first call.
+        const frame = requestAnimationFrame(show);
+        return () => cancelAnimationFrame(frame);
     }, [selected]);
 
     const renderSection = ({ section }: Position) => {

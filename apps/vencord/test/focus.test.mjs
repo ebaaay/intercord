@@ -116,6 +116,27 @@ test("losing the open channel continues in the next one, but only for someone wh
     assert.equal(view.dom.focused.className, "ic-loading");
 });
 
+test("the open channel is shown once a new channel list is measured, and only when it changes", () => {
+    const view = mount("GuildChannels.tsx", "GuildChannels");
+    let measured = false;
+    const shown = [];
+    const scroller = { getScrollerNode: () => null, scrollToIndex: ({ section, row }) => { if (measured) shown.push([section, row]); } };
+    view.bindList(function () { this.setListRef(scroller); return h("list"); });
+    const show = (selected, channels = ["general", "news", "off"]) => view.ui.render(view.GuildChannels, {
+        ids: { category: key => key }, read: { muted: new Set(), unread: new Set(), pinned: new Set() }, selected, select() {}, channels: channels.map(id => channel(id))
+    });
+    show("news");
+    assert.deepEqual(shown, []);
+    measured = true;
+    view.dom.frame();
+    assert.deepEqual(shown, [[0, 1]]);
+    show("news", ["general", "news"]);
+    view.dom.frame();
+    assert.equal(shown.length, 1, "another directory moves nothing");
+    show("general", ["general", "news"]);
+    assert.deepEqual(shown.at(-1), [0, 0]);
+});
+
 test("the channel list scrolls to a newly opened channel, and not on other changes", async () => {
     const view = await community(channel("general"), channel("news"));
     const { scrolled } = view.dom.document;

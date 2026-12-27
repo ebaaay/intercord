@@ -14,5 +14,6 @@ export const required = [
   "read-only-channel",
   "no-data-crosses",
   "two-hosts",
+  "channel-list-scroll",
   "forum-scroll"
 ];
