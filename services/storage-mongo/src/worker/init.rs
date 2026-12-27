@@ -11,7 +11,10 @@ use super::{
     rows::{self, OwnerInvite},
     schema::{collections, Collection, Index, IndexState},
 };
-use crate::Store;
+use crate::{
+    display::{displayable, MAX_DESCRIPTION, MAX_NAME},
+    Store,
+};
 use intercord_storage::{
     admission::Scope,
     roles::{self, Channel, Config, Role},
@@ -37,8 +40,6 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
   --join invite  people need an invite, which the owner can create through the host";
-const MAX_NAME: usize = 100;
-const MAX_DESCRIPTION: usize = 160;
 
 /// Server error codes. The driver does not name them.
 const UNAUTHORIZED: i32 = 13;
@@ -60,6 +61,7 @@ pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
     NoSocket(PathBuf),
+    OtherUser,
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
@@ -97,6 +99,11 @@ impl fmt::Display for Refusal {
                 "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
                  changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
                 path.display()
+            ),
+            Self::OtherUser => write!(
+                out,
+                "MongoDB runs as another system user, so this user cannot open its socket. Run \
+                 MongoDB, the gateway and this command as the same user. Nothing was changed."
             ),
             Self::Exists(collection) => write!(
                 out,
@@ -173,6 +180,7 @@ impl From<Problem> for Refusal {
         match problem {
             Problem::Setting(name) => Self::Config(name),
             Problem::NoSocket(path) => Self::NoSocket(path),
+            Problem::OtherUser => Self::OtherUser,
         }
     }
 }
@@ -302,43 +310,6 @@ fn served(community: &str) -> bool {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
         })
-}
-
-/// A subset of what the worker, the gateway and the client accept. A name that
-/// a client refuses would sign out every member.
-fn displayable(value: &str, max: usize) -> bool {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(
-                c,
-                '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{200b}'
-            )
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}')
-            || matches!(
-                c,
-                '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            )
-            || matches!(c, '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}')
-            || matches!(c, '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
-    };
-    // Allowed next to a visible character, as in emoji, but blank alone. With
-    // the ones above, these are Unicode's Default_Ignorable_Code_Point.
-    let blank = |c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '\u{34f}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-            )
-            || matches!(
-                c,
-                '\u{200c}' | '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}'
-            )
-    };
-    value == value.trim()
-        // The client's saved list of communities counts these, not characters.
-        && value.encode_utf16().count() <= max
-        && !value.chars().any(hidden)
-        && value.chars().any(|c| !blank(c))
 }
 
 /// Rows of one community. A key holds its scope directly, or one level down in

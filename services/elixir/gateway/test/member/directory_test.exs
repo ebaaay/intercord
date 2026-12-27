@@ -415,6 +415,36 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
            }
   end
 
+  test "a stored description or icon that clients refuse is left out" do
+    for {branding, shown} <- [
+          {%{description: "Re\u202Etro", icon: "https://intercord.test/icon.png"},
+           %{"icon" => "https://intercord.test/icon.png"}},
+          {%{description: "Games", icon: "https://intercord.test:99999/icon.png"}, %{"description" => "Games"}},
+          {%{description: String.duplicate("e\u0301", 100), icon: 1}, %{}}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: "Retro", branding: Map.put(branding, :version, 1)})
+      assert json_response(Task.await(task), 200)["branding"] == Map.put(shown, "version", 1)
+    end
+
+    # Older names stay visible, although they could not be saved today.
+    for name <- ["Re\u200Btro", String.duplicate("😀", 100)] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: name, branding: %{version: 1}})
+      assert json_response(Task.await(task), 200)["name"] == name
+    end
+
+    # Without a name there is nothing to show.
+    for name <- ["Re\u202Etro", "\uFEFF", String.duplicate("e\u0301", 51)] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: name, branding: %{version: 1}})
+      assert Task.await(task).status == 503
+    end
+  end
+
   test "channel catalog routes preserve owner revision and reject malformed entries" do
     token = encode(:crypto.strong_rand_bytes(32))
 

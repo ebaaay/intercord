@@ -295,7 +295,7 @@ test("unsent text comes back after an ended session or a closed view, only for t
     // The view reads only these from a member session here.
     const member = address => ({
         visit: "visit-" + ++visits, domain: address, origin: "https://" + address, id: "retro", memberId: guest.id,
-        check() {}, disconnect: assert.fail, ownership: async () => undefined, ownerChannels: async () => undefined
+        check() {}, renamed() {}, disconnect: assert.fail, ownership: async () => undefined, ownerChannels: async () => undefined
     });
     assert.equal(await text("101", "one.example", member("one.example"), "Not sent yet"), "");
     assert.equal(await text("101", "one.example", member("one.example")), "Not sent yet");

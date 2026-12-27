@@ -7,6 +7,7 @@ import ts from "typescript";
 
 import { splitInvite } from "../plugin/inviteCodes.ts";
 import { canonicalAddress } from "../plugin/protocol.ts";
+import { MAX_SHORTCUT } from "../plugin/rail.ts";
 
 const source = readFileSync(new URL("../plugin/index.tsx", import.meta.url), "utf8");
 const start = source.indexOf("function Editor(");
@@ -28,7 +29,8 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, canonicalAddress, splitInvite, forgetCommunity: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
+        settings, canonicalAddress, splitInvite, MAX_SHORTCUT,
+        forgetCommunity: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;

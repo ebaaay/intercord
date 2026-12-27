@@ -11,6 +11,9 @@ import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
+import type { ChannelAction } from "./membershipChannelEditor";
+import type { ModerationAction } from "./membershipModeration";
+import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
@@ -121,6 +124,26 @@ export async function replaceChannels({ sender }: Event, visit: string, expected
     return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
 }
 
+export async function readChannel({ sender }: Event, visit: string, id: string) {
+    return membership.readChannel(sender, visit, id);
+}
+
+export async function readChannelPermissions({ sender }: Event, visit: string, id: string) {
+    return membership.readChannelPermissions(sender, visit, id);
+}
+
+export async function changeChannel({ sender }: Event, visit: string, action: ChannelAction, requestId: string) {
+    return membership.changeChannel(sender, visit, action, requestId);
+}
+
+export async function readSettings({ sender }: Event, visit: string) {
+    return membership.readSettings(sender, visit);
+}
+
+export async function saveSettings({ sender }: Event, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+    return membership.saveSettings(sender, visit, before, values, requestId);
+}
+
 export async function transfer(event: Event, visit: string, target: string) {
     if (arguments.length !== 3 || !record(event) || !record(event.sender) ||
         typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
@@ -140,16 +163,8 @@ export async function timeouts(event: Event, visit: string) {
     return membership.timeouts(event.sender, visit);
 }
 
-export async function applyTimeout(event: Event, visit: string, target: string, durationSeconds: number, requestId: string) {
-    if (arguments.length !== 5 || !record(event) || !record(event.sender) ||
-        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
-        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target) ||
-        typeof durationSeconds !== "number" || !Number.isSafeInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 2_419_200 ||
-        typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
-        throw new Error("Invalid member timeout request");
-    }
-    return membership.applyTimeout(event.sender, visit, target, durationSeconds, requestId);
+export async function moderate({ sender }: Event, visit: string, action: ModerationAction, requestId: string) {
+    return membership.moderate(sender, visit, action, requestId);
 }
 
 function validVisit(event: Event, visit: string) {
@@ -174,15 +189,8 @@ export async function revokeInvite(event: Event, visit: string, id: string, requ
     return membership.revokeInvite(event.sender, visit, id, requestId);
 }
 
-export async function kickMember(event: Event, visit: string, target: string, requestId: string) {
-    if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
-        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
-        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target) ||
-        typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
-        throw new Error("Invalid member kick request");
-    }
-    return membership.kickMember(event.sender, visit, target, requestId);
+export async function bans({ sender }: Event, visit: string, after?: string) {
+    return membership.bans(sender, visit, after);
 }
 
 export async function voiceAdmit(event: Event, visit: string, channelId: string, seat: "listen" | "publish") {

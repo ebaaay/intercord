@@ -11,7 +11,7 @@ import { createLoader } from "./pluginLoader.mjs";
 // the controls supplied to Discord: no host, network, timers or effects.
 function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits) {
     const state = [messages];
-    let cursor, input, menu, rows, row;
+    let cursor, input, menu, opened, rows, row;
     const stub = () => {};
     const host = {
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
@@ -25,8 +25,10 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
         changeDraftAttachments, draftAttachment, attachmentApi: {},
-        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
+        Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { opened = render(); menu = opened.type(opened); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
+        // The menu asks who may act on the author. Without a session, nobody.
+        React: { createElement: (type, props) => ({ type, ...props }) },
         ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
     };
     const React = {
@@ -55,7 +57,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
         const transcript = view.chat.children.find(child => child?.messages);
         transcript.type(transcript);
         function select(member) {
-            openMemberMenu({ preventDefault: stub, stopPropagation: stub }, member, view.members.find);
+            openMemberMenu({ preventDefault: stub, stopPropagation: stub }, member, view.members.find, {});
             const item = menu.children.find(child => child.id === "filter");
             assert.equal(item.label, "Messages by " + member.name);
             item.action();
@@ -65,11 +67,18 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
             row.onContextMenuCapture({ target: { closest: () => null }, preventDefault: stub, stopPropagation: stub });
             return menu.reply;
         }
+        // Whom a menu on this message, or on the quote above it, is about.
+        function menuAuthor(message, quote = false) {
+            DiscordMessage(rows.find(props => props.message === message));
+            const target = { closest: selector => quote && selector === ".ic-quote" ? {} : null };
+            row.onContextMenuCapture({ target, preventDefault: stub, stopPropagation: stub });
+            return opened.author?.id;
+        }
         function composer() {
             const element = view.chat.children.find(child => child?.draft);
             return element.type(element);
         }
-        return { select, composer, rows: rows.map(props => props.message.id), input, openReply, clear: () => transcript.find("") };
+        return { select, composer, rows: rows.map(props => props.message.id), input, openReply, menuAuthor, clear: () => transcript.find("") };
     };
 }
 
@@ -166,6 +175,14 @@ test("transcript search finds dotted and dotless i in text and author names", ()
         view().input.onChange({ target: { value } });
         assert.deepEqual(view().rows, ["m0", "m1", "m2"], value);
     }
+});
+
+test("the menu of a message is about its author, and that of a quote about the quoted one", () => {
+    const parent = { id: "parent", authorId: "ren", content: "Hello", createdAt: "2026-01-01T00:00:00Z" };
+    const answer = { ...parent, id: "answer", authorId: "kai", replyTo: "parent" };
+    const members = ["ren", "kai"].map(id => ({ id, name: id }));
+    const view = fixture([parent, answer])(members);
+    assert.deepEqual([view.menuAuthor(parent), view.menuAuthor(answer), view.menuAuthor(answer, true)], ["ren", "kai", "ren"]);
 });
 
 test("choosing Reply from an open menu uses the draft at selection time", async () => {

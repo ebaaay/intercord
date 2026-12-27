@@ -5,7 +5,7 @@ import {
 import { resolveCommunity } from "./discover";
 import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { parseAddress } from "./protocol";
-import { RateLimitedResponse } from "./rateLimit";
+import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
 import { color, identifier, label, nameColor, record, snowflake } from "./validation";
@@ -24,6 +24,8 @@ export interface Role {
     hoist: boolean;
     // A member receives these only if they may manage roles.
     permissions?: string;
+    // Known to members who may act on others. Nobody can time these out.
+    administrator?: boolean;
 }
 
 export interface PermissionOverwrite {
@@ -571,9 +573,11 @@ export type Write =
 export class ForbiddenResponse extends Error {}
 export class UnauthorizedResponse extends Error {}
 export class InvalidResponse extends Error {}
-export class TooLargeResponse extends Error {}
-export class BadRequestResponse extends Error {}
 export class NotFoundResponse extends Error {}
+export class TooLargeResponse extends Error {}
+// The host has as many as it can hold. Waiting does not help.
+export class FullResponse extends UntimedLimitResponse {}
+export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
 export class UnavailableResponse extends Error {}

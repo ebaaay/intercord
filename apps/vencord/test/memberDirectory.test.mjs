@@ -127,7 +127,7 @@ test("rejects every malformed or repeated part", async () => {
         "a bad colour": head({ roles: [everyone, { ...red, color: "red" }] }),
         "text direction characters": head({ roles: [everyone, { ...red, name: "a\u202eb" }] }),
         "a role manager without permissions": head({ can: { ...rights, manageRoles: true }, revision: 3 }),
-        "a manager without a revision": head({ can: { ...rights, manageChannels: true } }),
+        "a manager without a revision": head({ can: { ...rights, manageRoles: true }, roles: [{ ...everyone, permissions: "0" }] }),
         "a missing right": head({ can: { manageRoles: false } }), "a missing category": channel({ categoryId: "hidden" }),
         "a missing right to send": head({ channels: [silent] }),
         "a right that is not a boolean": head({ can: { ...rights, kick: "yes" } }), "a repeated channel": head({ channels: [text("general"), text("general")] }),
@@ -212,6 +212,48 @@ test("spaces around a name do not count towards its limit", async () => {
     assert.deepEqual([directory.members[1].role, directory.channels[0].name, directory.channels[0].topic.length], [longest, longest, 1024]);
     host.head = { ...host.head, channels: [{ ...text("general"), name: longest + "x" }] };
     await assert.rejects(read(), /text/);
+});
+
+test("only an exact true offers a right, and an older host offers none", async () => {
+    const { host, read } = sample();
+    for (const [right, name = right] of [["manageCommunity"], ["managePermissions"], ["editChannels", "manageChannels"]]) {
+        for (const [sent, expected] of [[true, true], [false, false], [undefined, false]]) {
+            host.head.can = { ...rights, [right]: sent };
+            if (sent === undefined) delete host.head.can[right];
+            assert.equal((await read()).directory.can[name], expected);
+        }
+        for (const wrong of [1, "true", null, {}]) {
+            host.head.can = { ...rights, [right]: wrong };
+            await assert.rejects(read(), /Invalid member directory/);
+        }
+    }
+    // Replacing the whole list of channels, which only the owner of an older host could do.
+    host.head.can = { ...rights, manageChannels: true };
+    assert.equal((await read()).directory.can.manageChannels, false);
+});
+
+test("only a host that says so lets a member ban, and names the administrator roles", async () => {
+    const { host, read } = sample();
+    const administrators = async () => (await read()).directory.roles.map(role => role.administrator);
+    // A host from before bans sends neither.
+    host.head.can = { ...rights, kick: true, moderate: true };
+    delete host.head.can.ban;
+    assert.equal((await read()).directory.can.ban, false);
+    assert.deepEqual(await administrators(), [undefined, undefined, undefined, undefined]);
+    host.head.can.ban = true;
+    host.head.roles = host.head.roles.map(role => ({ ...role, administrator: role.id === "blue" }));
+    const { can, roles, members } = (await read()).directory;
+    assert.equal(can.ban, true);
+    assert.deepEqual(roles.filter(role => role.administrator).map(role => role.id), ["blue"]);
+    assert.ok(members[1].roles.some(role => role.administrator));
+    for (const wrong of [1, "true", null]) {
+        host.head.can.ban = wrong;
+        await assert.rejects(read(), /Invalid member directory/);
+        host.head.can.ban = true;
+        host.head.roles[0] = { ...host.head.roles[0], administrator: wrong };
+        await assert.rejects(read(), /Invalid member directory/);
+        host.head.roles[0] = { ...host.head.roles[0], administrator: false };
+    }
 });
 
 test("what a newer host adds is ignored and never shown, granted or stored", async () => {
