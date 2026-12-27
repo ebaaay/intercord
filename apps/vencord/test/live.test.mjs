@@ -19,7 +19,9 @@ function fixture(t) {
         };
         connections.push(socket);
         return socket;
-    }, () => notifications.push("refresh"), ready => notifications.push(ready), () => notifications.push("revoked"));
+    }, {
+        invalidate: () => notifications.push("refresh"), status: ready => notifications.push(ready), revoked: () => notifications.push("revoked")
+    });
     t.after(session.stop);
     return { connections, notifications, tick: ms => t.mock.timers.tick(ms), stop: session.stop };
 }
@@ -167,7 +169,7 @@ test("connection and ping failures enter the same retry loop", t => {
         if (++attempts === 1) throw new Error("offline");
         handlers.message('{"op":"ready","epoch":"boot-1","seq":1}');
         return { send() { throw new Error("closed"); }, close() {} };
-    }, () => {});
+    }, { invalidate() {} });
     t.mock.timers.tick(1000);
     t.mock.timers.tick(15_000);
     t.mock.timers.tick(2000);

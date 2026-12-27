@@ -2,8 +2,8 @@ defmodule Intercord.Gateway.RequestBodyTest do
   # Requests over a real connection. `Phoenix.ConnTest` has none, so it cannot
   # notice when a request and the next one on its connection get out of step.
   use ExUnit.Case, async: false
-  import Intercord.Gateway.MemberCase, only: [member_gateway: 1]
-  alias Intercord.Gateway.Retro
+  import Intercord.Gateway.MemberCase, only: [active: 1, command: 0, member_gateway: 1, random: 0, respond: 2]
+  alias Intercord.Gateway.{LabStore, RequestBody, Retro}
 
   @token String.duplicate("A", 43)
 
@@ -29,7 +29,14 @@ defmodule Intercord.Gateway.RequestBodyTest do
         ] do
       test "the next request is intact after a body that is #{name}", %{socket: socket} do
         path = "/v1/communities/#{Retro.id()}#{unquote(path)}"
-        assert exchange(socket, unquote(method), path, unquote(body)) == unquote(status)
+        request = Task.async(fn -> exchange(socket, unquote(method), path, unquote(body)) end)
+
+        if unquote(path) == "/attachments" do
+          {from, %{"op" => "auth"}} = command()
+          respond(from, active("m_" <> random()))
+        end
+
+        assert Task.await(request) == unquote(status)
         # Only this path without a session answers 401. A damaged one does not.
         assert next(socket, "/v1/communities/#{Retro.id()}/channels") == 401
         assert next(socket, "/v1/communities/#{Retro.id()}/channels") == 401
@@ -44,6 +51,71 @@ defmodule Intercord.Gateway.RequestBodyTest do
     assert exchange(socket, "POST", path, ~s({"content":7})) == 422
     assert next(socket, "/.well-known/communities") == 200
     assert next(socket, "/.well-known/communities") == 200
+  end
+
+  test "the next request is intact after a post that the demo accepts", %{socket: socket} do
+    path = Path.join(System.tmp_dir!(), "request-body-#{System.unique_integer([:positive])}")
+    hash = :crypto.hash(:sha256, @token)
+    opts = [origin: "https://intercord.test", token_hash: hash, path: path, limit: 10]
+    Application.put_env(:gateway, :lab, opts)
+
+    on_exit(fn ->
+      Application.delete_env(:gateway, :lab)
+      File.rm(path)
+    end)
+
+    start_supervised!({LabStore, opts})
+    body = ~s({"content":"hello","nonce":"request-body-test"})
+    assert exchange(socket, "POST", "/v1/channels/general/messages", body) == 200
+    assert next(socket, "/.well-known/communities") == 200
+  end
+
+  test "a second read finds an empty body, not the next request" do
+    conn = Plug.Test.conn("POST", "/", "first") |> RequestBody.start()
+    assert RequestBody.read(conn, 100) == {:ok, "first"}
+    assert RequestBody.read(conn, 100) == {:ok, ""}
+  end
+
+  describe "a body that nobody wants" do
+    # Answers at once and then drops the body, for at most 300 ms, or 0 ms.
+    def init(opts), do: opts
+
+    def call(conn, _) do
+      limit = if conn.request_path == "/late", do: 0, else: 300
+      conn |> Plug.Conn.send_resp(200, "ok") |> RequestBody.discard(limit)
+    end
+
+    setup context do
+      server =
+        start_supervised!(
+          {Bandit, plug: __MODULE__, ip: :loopback, port: 0, startup_log: false},
+          id: :discarding
+        )
+
+      {:ok, {_, port}} = ThousandIsland.listener_info(server)
+      {:ok, socket} = :gen_tcp.connect(~c"localhost", port, [:binary, active: false, nodelay: true])
+      send_head(socket, "POST", context[:path] || "/", ["content-length: 6000000\r\n"])
+      assert status(socket) == 200
+      %{socket: socket}
+    end
+
+    test "is dropped, and the connection goes on", %{socket: socket} do
+      :ok = :gen_tcp.send(socket, String.duplicate(" ", 6_000_000))
+      assert next(socket, "/") == 200
+    end
+
+    test "closes the connection if it stops coming", %{socket: socket} do
+      :ok = :gen_tcp.send(socket, String.duplicate(" ", 100_000))
+      assert {:error, reason} = :gen_tcp.recv(socket, 0, 3_000)
+      assert reason != :timeout
+    end
+
+    @tag path: "/late"
+    test "closes the connection when the time is over, although more is coming", %{socket: socket} do
+      :gen_tcp.send(socket, String.duplicate(" ", 6_000_000))
+      assert {:error, reason} = :gen_tcp.recv(socket, 0, 3_000)
+      assert reason != :timeout
+    end
   end
 
   # The body follows in a packet of its own, as it does for most clients.

@@ -108,8 +108,10 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
         type, key: props?.key, props: { ...props, ...items.length && { children: items } }
     });
 
+    const cloneElement = (element, props) => ({ ...element, props: { ...element.props, ...props } });
+
     return {
-        text, all,
+        text, all, element: createElement,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
         button: label => all(({ type }) => type === "button").find(node => text(node).trim() === label),
         render(type, props) {
@@ -134,11 +136,17 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 classes: (...names) => names.filter(Boolean).join(" "), ReactDOM: { createPortal: node => node }, Tooltip: empty,
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
-                GuildSidebar: empty, MemberList: empty, React: { createElement, Fragment: children }, ...overrides
+                createSpread: () => ({ run: read => read(), stop() {} }),
+                GuildSidebar: empty, MemberList: empty,
+                useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
+                RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
+                RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),
+                React: { createElement, cloneElement, Fragment: children }, ...overrides
             };
             const document = { hidden: false, addEventListener: stub, removeEventListener: stub, getElementById: empty };
             const globals = {
-                document, crypto, Error, window: { innerWidth: 500 },
+                document, crypto, Error, window: { innerWidth: 500, document, addEventListener: stub, removeEventListener: stub },
+                requestAnimationFrame: stub, cancelAnimationFrame: stub,
                 setInterval: stub, clearInterval: stub, setTimeout: stub, clearTimeout: stub,
                 React: { createElement, Fragment: children }, ...extra
             };

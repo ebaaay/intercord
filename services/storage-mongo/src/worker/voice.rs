@@ -90,6 +90,7 @@ impl Policy for Seat {
 impl MemberCommand for VoiceAdmit {
     type Input = Self;
     type Policy = Seat;
+    const NEEDS_SETTLED: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {

@@ -7,7 +7,7 @@ import { copyToClipboard } from "@utils/clipboard";
 import { getIntlMessage } from "@utils/discord";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { findByCodeLazy, findByPropsLazy, findComponentByCodeLazy, findExportedComponentLazy } from "@webpack";
-import { Avatar, IconUtils, Modal, openModal, Popout, showToast, TextArea, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { Avatar, closeModal, IconUtils, Modal, openModal, Popout, showToast, TextArea, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
@@ -15,7 +15,7 @@ import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
-import { escapeFirst, handleSubmitKey, quickDelete } from "./messageKeys";
+import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -56,6 +56,9 @@ interface Props {
     parentMember?: Member;
     find: FindMessages;
     groupId: string;
+    attachmentsId?: string;
+    restoreFocus?: () => void;
+    limitTabs?: () => void;
     actions?: {
         edit: (message: Message, content: string) => Promise<void>;
         remove: (message: Message) => Promise<void>;
@@ -88,15 +91,25 @@ function InlineEdit({ message, save, close }: {
         return () => { mounted.current = false; };
     }, []);
     const [value, setValue] = useState(message.content);
+    // The text that this edit started from. Another device can change it meanwhile.
+    const [base, setBase] = useState(message.content);
     const [busy, setBusy] = useState(false);
     const [failed, setFailed] = useState(false);
     const valid = (!!value.trim() || !!message.attachments && !value) && Array.from(value).length <= 2000;
     // Saving disables the field, which drops focus. Escape still belongs to this
     // edit: it waits for a running save and cancels an idle or failed one.
     useLayoutEffect(() => escapeFirst("edit", () => { if (!busy) close(); }), [busy]);
+    const replaced = !busy && message.content !== base && message.content !== value;
+    useLayoutEffect(() => {
+        // Nothing was typed, so go on from the new text.
+        if (!replaced || value !== base) return;
+        setBase(message.content);
+        setValue(message.content);
+    }, [replaced, message.content]);
     async function submit() {
         if (busy || !valid) return;
-        if (value === message.content) return close();
+        // An untouched text never overwrites a newer one.
+        if (value === message.content || value === base) return close();
         setBusy(true);
         setFailed(false);
         try {
@@ -119,6 +132,7 @@ function InlineEdit({ message, save, close }: {
             disabled={busy} autoFocus rows={1} autosize maxRows={10}
             error={failed ? getIntlMessage("INLINE_NOTICE_GENERIC_ERROR") : undefined} />
         <div className="ic-edit-actions">
+            <span role="status">{replaced && "This message was changed elsewhere. Saving replaces the new text."}</span>
             {!valid && <span role="status">{2000 - Array.from(value).length}</span>}
             <Button variant="secondary" size="small" onClick={close} disabled={busy}>{getIntlMessage("CANCEL")}</Button>
             <Button size="small" onClick={submit} disabled={busy || !valid}>{getIntlMessage("SAVE")}</Button>
@@ -141,8 +155,8 @@ function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, memb
     }, [ids, channel, message, member?.name, preview]);
 }
 
-function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, buttons, editor, preview, find }: Pick<Props,
-    "ids" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
+function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find }: Pick<Props,
+    "ids" | "attachmentsId" | "channel" | "message" | "member" | "groupId" | "parent" | "parentMember" | "find"> & {
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
@@ -181,7 +195,11 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         message={record} isGroupStart={groupId === message.id} compact={compact} hideAccessories
         inlineEditor={editor} subscribeToComponentDispatch={false} /></>;
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
-        compact={compact} groupId={ids.message(channel.id, groupId)} intercord={{ buttons, editor, reply }} />;
+        compact={compact} groupId={ids.message(channel.id, groupId)}
+        intercord={{
+            buttons, editor, reply,
+            describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId].filter(Boolean).join(" ") || undefined
+        }} />;
 }
 
 function messageStyle(message: Message, member?: Member) {
@@ -221,8 +239,10 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal, fin
 
 type MenuActions = Parameters<typeof openMessageMenu>[1];
 
-function MessageActions({ handlers, menu }: { handlers: MenuActions; menu: (event: MouseEvent) => void; }) {
+function MessageActions({ handlers, menu, limitTabs }: Pick<Props, "limitTabs"> & { handlers: MenuActions; menu: (event: MouseEvent) => void; }) {
     const shift = useShift(window);
+    // Rows keep their toolbar after use, and Shift adds buttons to all of them.
+    useLayoutEffect(() => limitTabs?.(), [shift]);
     return <>
         {shift && <Action label={getIntlMessage("COPY_ID_MESSAGE")} icon={Id} onClick={handlers.copyId} />}
         {handlers.edit && <Action label={getIntlMessage("EDIT_MESSAGE")} icon={Edit} onClick={handlers.edit} />}
@@ -260,10 +280,24 @@ export function DiscordMessage(props: Props) {
         setShowAuthor(open => open === which ? undefined : which);
     }
 
+    // The dialog is outside this row. When someone else deletes the message, or
+    // the member may no longer do it, there is nothing left to confirm.
+    const dialog = useRef<string | undefined>(undefined);
+    useLayoutEffect(() => {
+        if (removable) return () => {
+            if (dialog.current) closeModal(dialog.current);
+        };
+    }, [removable]);
+
     function remove(event: MouseEvent | React.KeyboardEvent) {
         if (!actions || !removable) return;
         if (event?.shiftKey) actions.remove(message).catch(errorToast);
-        else openModal(modal => <DeleteConfirmation {...props} modal={modal} />);
+        else dialog.current = openModal(modal => <DeleteConfirmation {...props} modal={modal} />, {
+            onCloseCallback() {
+                dialog.current = undefined;
+                props.restoreFocus?.();
+            }
+        });
     }
     const handlers: MenuActions = {
         edit: own ? () => setEditRequested(true) : undefined,
@@ -295,10 +329,13 @@ export function DiscordMessage(props: Props) {
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
                 if (!authorTarget(e.target) && (e.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
-                if (removable && !e.defaultPrevented && e.target instanceof Element && quickDelete(e.nativeEvent, e.target, editing)) {
+                const pressed = e.defaultPrevented || !(e.target instanceof Element) ? undefined :
+                    quickDelete(e.nativeEvent, e.target, editing) ? "remove" as const : messageAction(e.nativeEvent, e.target, editing);
+                const run = pressed && handlers[pressed];
+                if (run) {
                     e.preventDefault();
                     e.stopPropagation();
-                    remove(e);
+                    run(e as unknown as MouseEvent);
                 }
                 if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
@@ -309,7 +346,7 @@ export function DiscordMessage(props: Props) {
             <ErrorBoundary fallback={() => <div className="ic-message-fallback">
                 <strong>{props.member?.name}</strong> {props.message.content}
             </div>}>
-                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} />}
+                <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
                     editor={editing ? <InlineEdit message={message} save={actions.edit}
                         close={() => {
                             setEditRequested(false);

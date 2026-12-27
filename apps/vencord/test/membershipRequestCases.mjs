@@ -12,6 +12,8 @@ export const methods = ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "get"];
 // [feature, method, path, body]
 export const requests = [
     ["chat", "GET", base + "/channels"],
+    ["chat", "GET", base + "/directory"],
+    ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264)],
     ["chat", "GET", messages],
     ["chat", "GET", messages + "?limit=50"],
     ["chat", "GET", messages + "?limit=50&attachments=1"],

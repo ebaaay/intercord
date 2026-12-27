@@ -52,3 +52,14 @@ export function checkedSums(origin, { ordinary, test }) {
   }
   return sha256;
 }
+
+// Everything that differs from the commit. The whole plugin folder is copied into the build, so
+// there it also lists files that an ignore rule hides, and files git was told not to compare.
+export function uncommitted(git, sources, plugin) {
+  const lines = (...args) => git(...args).split("\n").filter(Boolean);
+  return [
+    ...lines("status", "--porcelain", "--untracked-files=all", "--", ...sources),
+    ...lines("ls-files", "--others", "--ignored", "--exclude-standard", "--", plugin).map(path => "hidden by an ignore rule: " + path),
+    ...lines("ls-files", "-v", "--", ...sources).filter(line => !line.startsWith("H ")).map(line => "not compared by git: " + line.slice(2))
+  ];
+}

@@ -19,10 +19,14 @@ const prefix = join(cache, `vencord-${vencord.commit.slice(0, 12)}`);
 const pointer = prefix + ".path";
 
 function run(command, args, cwd) {
-  const { status, error } = spawnSync(command, args, { cwd, stdio: "inherit" });
+  const { status, error } = spawnSync(command, args, { cwd, env: gitEnv(), stdio: "inherit" });
   if (error) throw error;
   if (status !== 0) throw new Error(`${basename(command)} ${args.join(" ")} exited with ${status}`);
 }
+
+// A git hook sets GIT_DIR and more. With those, the download below would move the HEAD of the
+// repository that started the hook, so git never sees them here.
+export const gitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)));
 
 function readyCheckout() {
   if (!existsSync(pointer)) return;
@@ -38,6 +42,14 @@ function npmCli() {
   return cli;
 }
 
+// One commit of a repository in an existing empty folder.
+export function checkoutCommit(repository, commit, folder) {
+  const git = (...args) => run("git", args, folder);
+  git("init", "--quiet");
+  git("fetch", "--quiet", "--depth", "1", repository, commit);
+  git("checkout", "--quiet", "--force", commit);
+}
+
 // Download the pinned commit into an empty folder and install its locked dependencies.
 // Git checks what it fetches against the commit, and pnpm checks what it downloads against the lockfile.
 // pnpm trusts files that are already in `store`, so give it an empty one unless speed matters more.
@@ -47,10 +59,7 @@ export function downloadVencord(work, store) {
   const pnpm = join(work, "pnpm");
   mkdirSync(checkout);
   mkdirSync(pnpm);
-  const git = (...args) => run("git", args, checkout);
-  git("init", "--quiet");
-  git("fetch", "--quiet", "--depth", "1", vencord.repository, vencord.commit);
-  git("checkout", "--quiet", "--force", vencord.commit);
+  checkoutCommit(vencord.repository, vencord.commit, checkout);
   for (const name of ["package.json", "package-lock.json"]) cpSync(join(tool, name), join(pnpm, name));
   run(process.execPath, [npmCli(), "ci", "--ignore-scripts", "--no-audit", "--no-fund"], pnpm);
   run(process.execPath, [join(pnpm, "node_modules/pnpm/bin/pnpm.mjs"), "install", "--frozen-lockfile", "--ignore-scripts",

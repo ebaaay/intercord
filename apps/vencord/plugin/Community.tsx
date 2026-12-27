@@ -13,7 +13,11 @@ import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
+import { guardHeldKeys } from "./messageKeys";
+import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createSpread } from "./liveSpread";
+import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
@@ -93,11 +97,16 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const spread = useMemo(createSpread, []);
+    useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
     const messageRefresh = useRef<() => void>(() => {});
     const [liveKey, setLiveKey] = useState<string>();
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
+
+    // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
+    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
 
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
@@ -123,11 +132,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
-        document.addEventListener("visibilitychange", check);
         return () => {
             stop();
             clearInterval(timer);
-            document.removeEventListener("visibilitychange", check);
         };
     }, [address, source, session]);
 
@@ -144,10 +151,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 let notice = await first;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     if (notice !== "idle") {
-                        // The directory does not say who owns the community.
-                        readOwnership(true);
-                        refreshDirectory.current();
-                        messageRefresh.current();
+                        spread.run(() => {
+                            // The directory does not say who owns the community.
+                            readOwnership(true);
+                            refreshDirectory.current();
+                            messageRefresh.current();
+                        });
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
                     forumRefresh.current(notice === "idle");
@@ -194,6 +203,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [address, accountId, attempt, session]);
 
+    useLayoutEffect(() => guardHeldKeys(window), []);
+    // As in Discord, choosing a channel continues in its message box. So does losing
+    // the open one, unless the user is elsewhere.
+    const chosen = useRef<string | undefined>(undefined);
+    const shown = useRef<string | undefined>(undefined);
+    const page = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const lost = !!shown.current && shown.current !== channel?.id && document.activeElement === document.body;
+        shown.current = channel?.id;
+        if (!lost && (!chosen.current || chosen.current !== channel?.id)) return;
+        chosen.current = undefined;
+        focusView(page.current);
+    });
+
     useEffect(() => {
         if (!server || !channel) return;
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
@@ -236,12 +259,13 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
                     : undefined} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} selected={channel.id} select={next => {
+                channels={server.channels} categories={server.categories} selected={channel.id} select={next => {
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
+                    chosen.current = next.id;
                 }} />} />, sidebar)}
-        <div className="ic-community" onKeyDownCapture={event => {
+        <div className="ic-community" ref={page} onKeyDownCapture={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
             if (field) {

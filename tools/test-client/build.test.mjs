@@ -9,8 +9,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { signInOrigin } from "../../apps/vencord/plugin/signInOrigin.ts";
-import { installLocked } from "../plugin-types/vencord.mjs";
-import { checkedSums, files, isNetworkPath, newFolder } from "./checks.mjs";
+import { checkoutCommit, gitEnv, installLocked } from "../plugin-types/vencord.mjs";
+import { checkedSums, files, isNetworkPath, newFolder, uncommitted } from "./checks.mjs";
 
 const script = fileURLToPath(new URL("build.mjs", import.meta.url));
 const repository = fileURLToPath(new URL("../..", import.meta.url));
@@ -22,6 +22,22 @@ function setup(t) {
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
   return { folder, run, out: join(folder, "client") };
+}
+
+function git(cwd, ...args) {
+  const { status, stdout, stderr } = spawnSync("git", args, { cwd, env: gitEnv(), encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  return stdout.trimEnd();
+}
+
+// A repository with one plugin file and one commit.
+function sample(folder) {
+  mkdirSync(join(folder, "plugin"), { recursive: true });
+  git(folder, "init", "--quiet");
+  writeFileSync(join(folder, "plugin/index.ts"), "one\n");
+  git(folder, "add", "plugin/index.ts");
+  git(folder, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "one");
+  return folder;
 }
 
 // Whoever chooses the project's address changes this test in the same commit.
@@ -37,7 +53,7 @@ test("a test build has the address once and the repository stays as it was", t =
   assert.equal(status, 0, stderr);
   assert.equal(readFileSync(constant, "utf8"), before);
   const { sha256, ...about } = JSON.parse(readFileSync(join(out, "build.json"), "utf8"));
-  const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).stdout.trim();
+  const head = git(repository, "rev-parse", "HEAD");
   assert.deepEqual([about.signInOrigin, about.commit], [origin, head]);
   assert.deepEqual(readdirSync(out).sort(), ["build.json", "package.json", ...Object.keys(sha256)].sort());
   let named = 0;
@@ -120,4 +136,49 @@ test("a wrong address or wrong arguments are refused before anything is built", 
   assert.match(run(origin, join(repository, "client")).stderr, /outside the repository/);
   for (const args of [[], [origin], [origin, out, "more"]]) assert.match(run(...args).stderr, /Usage/);
   assert.deepEqual(readdirSync(folder), []);
+});
+
+test("a download started from a git hook leaves the hook's repository alone", t => {
+  const { folder } = setup(t);
+  const hooked = sample(join(folder, "hooked")), source = sample(join(folder, "source")), checkout = join(folder, "checkout");
+  writeFileSync(join(source, "plugin/index.ts"), "two\n");
+  git(source, "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-am", "two");
+  const state = () => [git(hooked, "rev-parse", "HEAD"), git(hooked, "symbolic-ref", "HEAD"), git(hooked, "status", "--porcelain")];
+  const before = state(), commit = git(source, "rev-parse", "HEAD");
+  mkdirSync(checkout);
+  const hook = { GIT_DIR: join(hooked, ".git"), GIT_WORK_TREE: hooked, GIT_INDEX_FILE: join(hooked, ".git/index") };
+  t.after(() => Object.keys(hook).forEach(name => delete process.env[name]));
+  Object.assign(process.env, hook);
+  checkoutCommit(source, commit, checkout);
+  assert.deepEqual(state(), before);
+  assert.equal(git(checkout, "rev-parse", "HEAD"), commit);
+});
+
+test("plugin files that git hides are found", t => {
+  const { folder } = setup(t);
+  const cases = {
+    clean: [() => {}, []],
+    exclude: [root => {
+      writeFileSync(join(root, ".git/info/exclude"), "extra.ts\n");
+      writeFileSync(join(root, "plugin/extra.ts"), "x");
+    }, ["hidden by an ignore rule: plugin/extra.ts"]],
+    global: [root => {
+      writeFileSync(join(root, ".git/ignore"), "extra.ts\n");
+      git(root, "config", "core.excludesFile", join(root, ".git/ignore"));
+      writeFileSync(join(root, "plugin/extra.ts"), "x");
+    }, ["hidden by an ignore rule: plugin/extra.ts"]],
+    untracked: [root => {
+      git(root, "config", "status.showUntrackedFiles", "no");
+      writeFileSync(join(root, "plugin/extra.ts"), "x");
+    }, ["?? plugin/extra.ts"]],
+    ...Object.fromEntries(["--assume-unchanged", "--skip-worktree"].map(flag => [flag, [root => {
+      git(root, "update-index", flag, "plugin/index.ts");
+      writeFileSync(join(root, "plugin/index.ts"), "changed");
+    }, ["not compared by git: plugin/index.ts"]]]))
+  };
+  for (const [name, [change, expected]] of Object.entries(cases)) {
+    const root = sample(join(folder, "case" + name));
+    change(root);
+    assert.deepEqual(uncommitted((...args) => git(root, ...args), ["plugin"], "plugin"), expected, name);
+  }
 });
