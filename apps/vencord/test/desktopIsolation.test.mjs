@@ -96,7 +96,7 @@ function fixture() {
     };
     const React = { createElement: (type, props, ...children) => ({ ...props, type, children }) };
     const globals = {
-        React, crypto, window: { innerWidth: 1200 },
+        React, crypto, window: { innerWidth: 1200, document: {}, addEventListener: stub, removeEventListener: stub },
         document: { addEventListener: stub, removeEventListener: stub, getElementById: stub },
         setTimeout: stub, clearTimeout: stub, setInterval: stub, clearInterval: stub
     };

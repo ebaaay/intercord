@@ -84,18 +84,15 @@ defmodule Intercord.Gateway.MemberStore do
     Process.flag(:trap_exit, true)
     send(self(), :connect)
 
-    {:ok, Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false})}
+    {:ok,
+     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false})}
   end
 
   @impl true
   def handle_info(:connect, %{port: nil} = state) do
     case open(state.executable) do
-      nil ->
-        {:noreply, disconnect(state)}
-
-      port ->
-        {:noreply,
-         start(%{state | port: port}, :connect, ~s({"op":"ping"}), @max_reply, @timeout)}
+      nil -> {:noreply, disconnect(state)}
+      port -> {:noreply, start(%{state | port: port}, :connect, ~s({"op":"ping"}), @max_reply, @timeout)}
     end
   end
 

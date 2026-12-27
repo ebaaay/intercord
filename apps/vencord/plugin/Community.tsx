@@ -14,7 +14,10 @@ import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { keepDrafts, keptDrafts } from "./draftStore";
+import { guardHeldKeys } from "./messageKeys";
+import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
@@ -98,6 +101,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
+    // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
+    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
+
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
     useEffect(() => {
@@ -122,11 +128,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
-        document.addEventListener("visibilitychange", check);
         return () => {
             stop();
             clearInterval(timer);
-            document.removeEventListener("visibilitychange", check);
         };
     }, [address, source, session]);
 
@@ -195,6 +199,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         if (session && server && drafts) keepDrafts({ accountId, address, origin: server.origin, id: server.id }, drafts);
     }, [session, server, drafts, accountId, address]);
 
+    useLayoutEffect(() => guardHeldKeys(window), []);
+    // As in Discord, choosing a channel continues in its message box. So does losing
+    // the open one, unless the user is elsewhere.
+    const chosen = useRef<string | undefined>(undefined);
+    const shown = useRef<string | undefined>(undefined);
+    const page = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        const lost = !!shown.current && shown.current !== channel?.id && document.activeElement === document.body;
+        shown.current = channel?.id;
+        if (!lost && (!chosen.current || chosen.current !== channel?.id)) return;
+        chosen.current = undefined;
+        focusView(page.current);
+    });
+
     useEffect(() => {
         if (!server || !channel) return;
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
@@ -241,8 +259,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
+                    chosen.current = next.id;
                 }} />} />, sidebar)}
-        <div className="ic-community" onKeyDownCapture={event => {
+        <div className="ic-community" ref={page} onKeyDownCapture={event => {
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
             const field = event.currentTarget.querySelector<HTMLInputElement>(".ic-search input");
             if (field) {
