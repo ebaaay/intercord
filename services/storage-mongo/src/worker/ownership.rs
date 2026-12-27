@@ -255,6 +255,7 @@ impl MemberCommand for ConsentOwnership {
 impl MemberCommand for TransferOwnership {
     type Input = Self;
     type Policy = TransferFrom;
+    const CHANGES_RIGHTS: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)

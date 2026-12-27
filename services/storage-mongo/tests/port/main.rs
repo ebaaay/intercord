@@ -9,6 +9,7 @@ mod consent_race;
 mod deadlines;
 mod desktop;
 mod directory;
+mod fair_counter;
 mod faults;
 mod fixture;
 mod forum;

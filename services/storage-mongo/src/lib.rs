@@ -4,6 +4,7 @@
 
 mod attempt;
 mod rows;
+mod turn;
 mod worker;
 
 pub use worker::{commands, run_init, run_owner_invite, run_port, schema, Access, Command};
@@ -26,6 +27,7 @@ use mongodb::{
     sync::{Client, ClientSession, Database},
 };
 use std::{thread, time::Duration};
+use turn::Turn;
 
 /// How long a caller without its own deadline waits, retries included.
 const DEFAULT_TIME: Duration = Duration::from_secs(120);
@@ -59,6 +61,7 @@ pub struct Store<'a> {
     scope: Scope<'a>,
     /// The deadline of the command that uses this store.
     attempt: Option<Attempt>,
+    turn: Turn,
 }
 
 struct Snapshot<'a> {
@@ -156,6 +159,7 @@ fn classify(error: Error) -> StoreError {
 fn run_transaction<T>(
     session: &mut ClientSession,
     deadline: &Attempt,
+    turn: &Turn,
     mut operation: impl FnMut(&mut ClientSession) -> MongoResult<T>,
 ) -> MongoResult<T> {
     let mut pause = Duration::from_millis(2);
@@ -202,14 +206,21 @@ fn run_transaction<T>(
                 error
             }
         };
-        if deadline.remaining() <= pause || !deadline.live() {
+        // Somebody else had the shared row, which is soon free again. Any other
+        // error may mean that the server is gone, so ask less and less often.
+        let wait = if turn.lost(&error) {
+            turn::pause()
+        } else {
+            pause
+        };
+        if deadline.remaining() <= wait || !deadline.live() {
             return Err(if uncertain {
                 Error::custom(StoreError::CommitUnknown)
             } else {
                 error
             });
         }
-        thread::sleep(pause);
+        thread::sleep(wait);
         pause = (pause * 3 / 2).min(Duration::from_millis(250));
         continue 'transaction;
     }
@@ -223,6 +234,7 @@ impl<'a> Store<'a> {
             db: client.database(database),
             scope,
             attempt: None,
+            turn: Turn::default(),
         }
     }
 
@@ -233,6 +245,7 @@ impl<'a> Store<'a> {
             db: self.db.clone(),
             scope: self.scope,
             attempt: Some(attempt.clone()),
+            turn: Turn::default(),
         }
     }
 
@@ -851,7 +864,8 @@ impl<'a> Store<'a> {
             None => Attempt::within(DEFAULT_TIME),
         };
         let mut attempt = || {
-            run_transaction(&mut session, &deadline, |session| {
+            run_transaction(&mut session, &deadline, &self.turn, |session| {
+                self.begin_turn(session)?;
                 let scope = self
                     .read(session, "policies", rows::key(self.scope))?
                     .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -896,7 +910,7 @@ impl<'a> Store<'a> {
                     }
                     _ => timeout,
                 };
-                operation(
+                let result = operation(
                     session,
                     Snapshot {
                         policy,
@@ -908,7 +922,9 @@ impl<'a> Store<'a> {
                         discord_id,
                         timeout,
                     },
-                )
+                )?;
+                self.end_turn(session)?;
+                Ok(result)
             })
         };
 

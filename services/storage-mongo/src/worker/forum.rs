@@ -1060,7 +1060,7 @@ impl Store<'_> {
         let summary = self.thread_value(&thread)?;
         let starter_value = self.message_value(&starter)?;
         let core = json!({"ok": true, "thread": summary, "starter": starter_value});
-        self.advance(session, seen, doc! {"next": 2_i64})?;
+        self.advance(session, seen, 2, 0)?;
         self.db
             .collection::<Document>("forum_threads")
             .insert_one(self.thread_doc(&thread))
@@ -1362,7 +1362,7 @@ impl Store<'_> {
         let summary = self.thread_value(&thread)?;
         let message_value = self.message_value(&message)?;
         let core = json!({"ok": true, "thread": summary, "message": message_value});
-        self.advance(session, seen, doc! {"next": 1_i64})?;
+        self.advance(session, seen, 1, 0)?;
         changed(
             self.db
                 .collection::<Document>("forum_threads")
@@ -1487,7 +1487,7 @@ impl Store<'_> {
         );
         let summary = self.thread_value(&thread)?;
         let core = json!({"ok": true, "thread": summary});
-        self.advance(session, seen, doc! {"next": 1_i64})?;
+        self.advance(session, seen, 1, 0)?;
         changed(
             self.db
                 .collection::<Document>("forum_threads")

@@ -1,8 +1,8 @@
 //! One channel, append-only. The message, durable nonce receipt, and
 //! sequence number commit together. A retry never advances the counter.
 use super::{
-    attachment, changed, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure,
-    Member, Membership, MongoResult, Reply, Store, MAX_MEMBERS,
+    attachment, corrupt, pairwise, rows, ClientSession, DateTime, Document, Failure, Member,
+    Membership, MongoResult, Reply, Store, MAX_MEMBERS,
 };
 use mongodb::bson::{doc, Bson};
 use serde::Serialize;
@@ -230,33 +230,16 @@ impl Store<'_> {
                 .ok_or_else(corrupt)?,
             _ => return Err(corrupt()),
         };
+        let next = next - self.ahead();
         if next < 0 {
             return Err(corrupt());
         }
         Ok((next, departures))
     }
 
-    pub(super) fn advance(
-        &self,
-        session: &mut ClientSession,
-        seen: i64,
-        increments: Document,
-    ) -> MongoResult<()> {
-        changed(
-            self.db
-                .collection::<Document>("chat_counters")
-                .update_one(
-                    doc! {"_id":rows::key(self.scope), "next":seen},
-                    doc! {"$inc":increments},
-                )
-                .session(session)
-                .run()?,
-        )
-    }
-
     pub(crate) fn departure_fence(&self, session: &mut ClientSession) -> MongoResult<()> {
         let current = self.counter(session)?;
-        self.advance(session, current, doc! {"departures":1_i64})
+        self.advance(session, current, 0, 1)
     }
 
     fn channel_key(&self, channel: &str) -> Document {
@@ -565,7 +548,7 @@ impl Store<'_> {
             row.insert("attachments", references);
         }
         let msg = self.message(&row, channel, seq)?;
-        self.advance(session, seen, doc! {"next":1_i64})?;
+        self.advance(session, seen, 1, 0)?;
         self.db
             .collection::<Document>("messages")
             .insert_one(row)
