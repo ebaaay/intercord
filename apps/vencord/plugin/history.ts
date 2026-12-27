@@ -7,6 +7,7 @@ import { uploadDraftAttachments, type Draft } from "./draft";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
+import { refreshWhenShown } from "./shownRefresh";
 
 export function useHistory({ address, server: { origin, id, liveDelivery, members }, session, channel, revoked, refreshDirectory,
     attachmentReceipts, beginDelete }: Room) {
@@ -48,6 +49,8 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         let timer: ReturnType<typeof setTimeout>;
         let busy = false;
         let queued = false;
+        // A read was due while the client was hidden.
+        let missed = false;
         let streaming = !session && !!live && !!liveDelivery;
         const key = crypto.randomUUID();
         function revoke() {
@@ -83,7 +86,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         }
         async function poll() {
             clearTimeout(timer);
-            if (document.hidden || stopped) return;
+            if (stopped) return;
+            missed = document.hidden;
+            if (missed) return;
             if (busy) {
                 queued = true;
                 return;
@@ -196,14 +201,14 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
         pollNow.current = poll;
         poll();
         subscribe();
-        document.addEventListener("visibilitychange", poll);
+        const stopShown = refreshWhenShown(poll, () => missed);
         return () => {
             stopped = true;
             sync.invalidate();
             pollNow.current = () => {};
             if (streaming) live?.unwatch(key).catch(() => {});
             clearTimeout(timer);
-            document.removeEventListener("visibilitychange", poll);
+            stopShown();
         };
     }, [address, origin, id, channel.id, sync, liveDelivery?.version, refreshDirectory, session]);
 
@@ -232,9 +237,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
+                        const uploaded = unlessLimited(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit);
+                        }, session.visit), true);
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");

@@ -176,6 +176,9 @@ impl MemberCommand for ApplyTimeout {
 impl MemberCommand for RemoveTimeout {
     type Input = Self;
     type Policy = ActOnMember;
+    /// Nothing outlives the check here. The removal writes the counter that role
+    /// changes, kicks and timeouts write too, so it cannot pass an open commit.
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)
@@ -297,6 +300,7 @@ impl MemberCommand for Timeouts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attempt::Attempt;
     use crate::worker::{
         dispatch::offline,
         wire::{
@@ -401,8 +405,8 @@ mod tests {
             bytes.extend(payload.as_bytes());
             let mut replies = vec![];
             offline(|worker| {
-                serve(bytes.as_slice(), &mut replies, |op, body| {
-                    worker.dispatch(op, body)
+                serve(bytes.as_slice(), &mut replies, |within, op, body| {
+                    worker.dispatch(&Attempt::within(within), op, body)
                 })
                 .unwrap();
             });

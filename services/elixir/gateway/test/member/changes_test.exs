@@ -19,8 +19,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/moderation/kicks"}, :ends_voice},
     {"POST", {:community, "/bans"}, :ends_voice},
     {"POST", {:community, "/bans/removals"}, :keeps_voice},
-    {"POST", {:community, "/ownership/transfer"}, :ends_voice},
+    {"POST", {:community, "/ownership/transfer"}, :transfers},
     {"POST", {:community, "/ownership/consent"}, :keeps_voice},
+    {"POST", {:community, "/invites"}, :keeps_voice},
+    {"POST", {:community, "/invites/revoke"}, :keeps_voice},
     {"POST", {:community, "/attachments"}, :keeps_voice},
     {"POST", {:community, "/forums/:id/threads"}, :keeps_voice},
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
@@ -126,6 +128,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       |> Map.merge(%{id: att, size: 2, sha256: String.duplicate("b", 64), createdAt: time})
       |> Map.put(:channelId, "general")
 
+    invite = "inv-" <> String.duplicate("a", 32)
+
+    made = %{id: invite, inviter: me, created: 1, expires: 60_001, remaining: 1, maxUses: 1}
+
     {:ok, proof} = MemberProof.verify(config, issue(key, me).token)
     offer = MemberProof.offer(config, proof, 0)
     asked = [active(me)]
@@ -149,7 +155,11 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       {"POST", {:community, "/moderation/timeout-removals"}, %{target: me, target_generation: 3, request_id: "u"},
        [%{member: me, generation: 3, revision: 2, retry: false}], :told},
       {"POST", {:community, "/bans/removals"}, %{target: me, request_id: "u"}, [%{member: me, retry: false}], :not_told},
-      {"POST", {:community, "/attachments"}, upload, [%{attachment: stored, replay: false}], :not_told},
+      {"POST", {:community, "/invites"}, %{max_age: 60, max_uses: 1, request_id: "r"},
+       [%{retry: false, code: true, invite: made}], :not_told},
+      {"POST", {:community, "/invites/revoke"}, %{id: invite, request_id: "r"}, [%{invite: invite, retry: false}],
+       :not_told},
+      {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
@@ -203,7 +213,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   test "every route that ends voice seats does so when it changed something or may have" do
-    ends = for {method, route, :ends_voice} <- listed(), do: {method, route}
+    ends = for {method, route, effect} <- listed(), effect != :keeps_voice, do: {method, route}
     assert Enum.sort(ends) == Enum.sort(for {method, route, _, _} <- samples(), do: {method, route})
     {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
@@ -219,6 +229,45 @@ defmodule Intercord.Gateway.Member.ChangesTest do
         assert outcome(method, route, body, [unclear]) == {503, 0, :not_told}, "#{label} #{inspect(unclear)}"
       end
     end
+  end
+
+  test "a repeated transfer ends voice seats only if its first answer never arrived" do
+    restart = fn ->
+      :ok = stop_supervised(VoiceLeases)
+      start_supervised!(VoiceLeases)
+    end
+
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
+    target = "m_" <> random()
+
+    transfer = fn revision, reply ->
+      body = %{target: target, target_generation: 3, revision: revision - 1, request_id: "t-#{revision}"}
+      outcome("POST", {:community, "/ownership/transfer"}, body, [reply])
+    end
+
+    first = &transfer.(&1, %{member: target, revision: &1, retry: false})
+    repeat = &transfer.(&1, %{member: target, revision: &1, retry: true})
+
+    # The first answer arrived. The former owner can repeat the request forever.
+    assert first.(5) == {200, 0, :told}
+    for _ <- 1..3, do: assert(repeat.(5) == {200, 1, :not_told})
+    assert repeat.(4) == {200, 1, :not_told}
+
+    # It was lost. Seats end at once, and again when the repeat is answered: the
+    # commit may have come after the loss, and a seat in between.
+    assert transfer.(6, nil) == {503, 0, :not_told}
+    assert repeat.(6) == {200, 0, :told}
+    for revision <- [6, 5, 6], do: assert(repeat.(revision) == {200, 1, :not_told})
+
+    # After a restart this gateway has seen no answer.
+    restart.()
+    assert repeat.(6) == {200, 0, :told}
+    assert repeat.(6) == {200, 1, :not_told}
+
+    # A real transfer always counts, even if a restored backup counts lower.
+    assert first.(2) == {200, 0, :told}
+    assert repeat.(2) == {200, 1, :not_told}
+    assert repeat.(3) == {200, 0, :told}
   end
 
   # Runs `request` while another member is in a call, and counts the seats left.
@@ -329,6 +378,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
 
       # The worker never received the command.
       assert outcome(method, route, body, :not_sent) == {503, 1, :not_told}
+
+      # The worker gave up before its commit.
+      unchanged = %{ok: false, error: "unavailable"}
+      assert outcome(method, route, body, unchanged) == {503, 1, :not_told}
 
       # The gateway refused the body and asked nobody.
       if body, do: assert(outcome(method, route, %{}, []) == {422, 1, :not_told})

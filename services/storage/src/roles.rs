@@ -12,6 +12,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // Permission bits, with Discord's names and values. A stored role may hold any
 // 64-bit value: validation accepts bits without a name here and keeps them, and
 // they grant nothing. Naming a bit does not change that.
+pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
@@ -23,6 +24,10 @@ pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
+// Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
+// `MANAGE_CHANNELS` and `MANAGE_THREADS` stopped skipping slowmode in Discord.
+// They never did here.
+pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
 // Named for later features. Nothing checks these yet.
 pub const BAN_MEMBERS: u64 = 1 << 2;
@@ -399,6 +404,18 @@ pub fn can_post(
     Ok(channel_bits(config, member, owner, channel)? & required == required)
 }
 
+/// Whether the channel's slowmode does not apply to this member: the owner,
+/// administrators and members with `BYPASS_SLOWMODE` in this channel. It gives
+/// no right to write there, and the burst limit still applies.
+pub fn skips_slowmode(
+    config: &Config,
+    member: (&str, i64),
+    owner: &str,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    Ok(channel_bits(config, Some(member), Some(owner), channel)? & BYPASS_SLOWMODE != 0)
+}
+
 /// Resolve admission bits for an audio-only voice seat.
 ///
 /// This checks the durable channel kind before applying the shared permission
@@ -477,8 +494,8 @@ pub fn can_moderate(
 /// Whether an exact-generation member holds a server-wide permission, as the
 /// owner, through `ADMINISTRATOR` or directly.
 ///
-/// This decides what a member is shown. It does not permit a change: use
-/// [`decide_member_action`] before acting on a member.
+/// Channel overwrites do not apply. This says nothing about any other member:
+/// use [`decide_member_action`] before acting on one.
 pub fn holds(config: &Config, member: (&str, i64), owner: (&str, i64), permission: u64) -> bool {
     member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | permission) != 0
 }
@@ -720,6 +737,7 @@ mod tests {
             | CONNECT
             | SPEAK
             | MODERATE_MEMBERS
+            | BYPASS_SLOWMODE
             | MANAGE_GUILD;
         let mut config = config();
         for role in &mut config.roles {
@@ -747,6 +765,85 @@ mod tests {
                 MemberDecision::Denied
             );
         }
+    }
+
+    #[test]
+    fn community_permissions_need_a_role_at_the_exact_generation() {
+        let mut config = config();
+        for role in &mut config.roles {
+            role.permissions = 0;
+        }
+        let member = config.assignments[0].member.clone();
+        let generation = config.assignments[0].generation;
+        let assigned = config.assignments[0].role_ids[0].clone();
+        let (exact, stale) = (
+            (member.as_str(), generation),
+            (member.as_str(), generation + 1),
+        );
+        let other = ("another member", generation);
+        let holds =
+            |config: &Config, who, owner| super::holds(config, who, owner, CREATE_INSTANT_INVITE);
+        assert!(!holds(&config, exact, other));
+        for (permissions, held) in [
+            (CREATE_INSTANT_INVITE, true),
+            (ADMINISTRATOR, true),
+            (MANAGE_GUILD, false),
+            (!(CREATE_INSTANT_INVITE | ADMINISTRATOR), false),
+        ] {
+            let role = config.roles.iter_mut().find(|role| role.id == assigned);
+            role.unwrap().permissions = permissions;
+            assert_eq!(holds(&config, exact, other), held);
+            assert!(!holds(&config, stale, other));
+        }
+        assert!(holds(&config, exact, exact));
+        assert!(!holds(&config, exact, stale));
+    }
+
+    #[test]
+    fn slowmode_has_a_permission_of_its_own_in_each_channel() {
+        assert_eq!(BYPASS_SLOWMODE, 1 << 52);
+        let mut config = config();
+        let member = (MEMBER, 1);
+        let skips = |config: &Config, member, owner| {
+            skips_slowmode(config, member, owner, "general").unwrap()
+        };
+        let manage_threads = 1 << 34;
+        for (role, overwrite, expected) in [
+            (0, None, false),
+            (
+                MANAGE_MESSAGES | MANAGE_CHANNELS | manage_threads,
+                None,
+                false,
+            ),
+            (BYPASS_SLOWMODE, None, true),
+            (ADMINISTRATOR, None, true),
+            (0, Some((BYPASS_SLOWMODE, 0)), true),
+            (BYPASS_SLOWMODE, Some((0, BYPASS_SLOWMODE)), false),
+            (ADMINISTRATOR, Some((0, BYPASS_SLOWMODE)), true),
+        ] {
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                skips(&config, member, "m_owner"),
+                expected,
+                "{role} {overwrite:?}"
+            );
+        }
+        config.channels[0].overwrites.clear();
+        config.roles[1].permissions = BYPASS_SLOWMODE;
+        assert!(!skips(&config, (MEMBER, 2), "m_owner"));
+        config.roles[1].permissions = 0;
+        assert!(skips(&config, member, MEMBER));
+        // It does not open the channel.
+        config.roles[0].permissions = 0;
+        config.roles[1].permissions = BYPASS_SLOWMODE;
+        assert_eq!(
+            permissions(&config, Some(member), None, "general", Action::Send),
+            Ok(0)
+        );
     }
 
     #[test]
@@ -831,8 +928,10 @@ mod tests {
     }
 
     #[test]
-    fn unused_permission_bits_have_discords_values() {
+    fn permission_bits_have_discords_values() {
         for (permission, bit) in [
+            (CREATE_INSTANT_INVITE, 0),
+            (MANAGE_GUILD, 5),
             (BAN_MEMBERS, 2),
             (MANAGE_CHANNELS, 4),
             (ADD_REACTIONS, 6),

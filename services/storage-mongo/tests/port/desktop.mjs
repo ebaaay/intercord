@@ -89,6 +89,7 @@ async function ready(route, name) {
         membership: { version: 1, direct: true },
         signIn: { version: 1, issuer: "https://id.intercord.test" },
         historyPagination: { version: 1 },
+        invites: { version: 1 },
         messageAttachments: { version: 1 },
         forumPagination: { version: 1 },
         memberDirectory: { version: 1 },

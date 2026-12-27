@@ -45,7 +45,10 @@ export function MemberRoles({ ids, member, avatar, find, close }: Props) {
             </Heading>
         </div>
         {roles.length > 0 && <ErrorBoundary fallback={() => <div>{roles.map(role => role.name).join(", ")}</div>}>
-            <RoleList guild={guild} roles={roles} />
+            {/* Discord sets an orientation, which a list may not have. */}
+            <div ref={node => { node?.querySelector('[role="list"]')?.removeAttribute("aria-orientation"); }}>
+                <RoleList guild={guild} roles={roles} />
+            </div>
         </ErrorBoundary>}
         {moderates && <Button size="small" variant="secondary" aria-haspopup="menu"
             onClick={event => openMemberMenu(event, member, find, ids, close)}>Moderate</Button>}

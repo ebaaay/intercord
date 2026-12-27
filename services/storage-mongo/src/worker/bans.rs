@@ -227,6 +227,9 @@ impl Store<'_> {
                     self.depart(session, member, generation, "banned")?,
                 ),
                 Membership::Inactive { generation, .. } => {
+                    // They ended with the membership, unless an older worker
+                    // handled that.
+                    self.end_invites_of(session, request.target)?;
                     self.departure_fence(session)?;
                     (generation, generation)
                 }
@@ -398,6 +401,9 @@ fn answer(target: &str, outcome: ActionOutcome) -> Reply {
 impl MemberCommand for Ban {
     type Input = Self;
     type Policy = ActOnMember;
+    /// Nothing outlives the check here. It writes the counter that role changes,
+    /// kicks and timeouts write too, so it cannot pass an open commit.
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target) || !valid_id(&self.request_id) {
@@ -426,11 +432,11 @@ impl MemberCommand for Ban {
         let outcome = ctx
             .store
             .ban_in_transaction(ctx.session, &request, moderator.decision)?;
-        // A retry can arrive after the ban was lifted and the person is back,
-        // so only the ban itself ends sessions. Other workers, and this one
-        // after a lost answer, refuse the departed generation from the database.
-        if matches!(outcome, ActionOutcome::Committed { retry: false, .. }) {
-            ctx.after = After::EndMember(input.target.clone());
+        // A ban of an active member ends the generation before this revision,
+        // which can never be active again, so an exact retry may end it too. A
+        // person who came back after an unban has a newer one.
+        if let ActionOutcome::Committed { revision, .. } = outcome {
+            ctx.after = After::EndGeneration(input.target.clone(), revision - 1);
         }
         Ok(answer(&input.target, outcome))
     }
@@ -439,6 +445,9 @@ impl MemberCommand for Ban {
 impl MemberCommand for Unban {
     type Input = Self;
     type Policy = ManageBans;
+    /// Nothing outlives the check here. It writes the counter that role changes,
+    /// kicks and timeouts write too, so it cannot pass an open commit.
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target) || !valid_id(&self.request_id) {
