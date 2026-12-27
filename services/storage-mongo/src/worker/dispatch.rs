@@ -16,6 +16,7 @@ use super::{
     ownership::TransferReceipt,
     schema::Collection,
     session::{establish, Admit, Auth, Renew},
+    upgrade::Mismatch,
     wire::{Digest, Request},
     Failure, Reply, FEATURES,
 };
@@ -100,6 +101,26 @@ pub(super) trait MemberCommand: Request {
 
     fn policy(input: &Self::Input) -> Self::Policy;
 
+    /// Whether the command also has work outside the database that would make
+    /// its transaction long, such as writing a file.
+    const HAS_SLOW_PART: bool = false;
+
+    /// Whether this request needs that work. Asked in a transaction of its own,
+    /// after the session and the policy have passed.
+    fn needs_slow_part(
+        _: &Self::Input,
+        _: &mut Context<'_>,
+        _: <Self::Policy as Policy>::Granted,
+    ) -> MongoResult<bool> {
+        Ok(false)
+    }
+
+    /// Runs once, between that transaction and the command's own. Everything is
+    /// checked again after it, so it must be harmless if `run` then refuses.
+    fn slow_part(_: &Self::Input, _: Option<&AttachmentObjects>) -> Result<(), Failure> {
+        Ok(())
+    }
+
     /// Runs once the session and the policy have passed. A transaction that
     /// has to start over runs it again, so anything outside the database
     /// belongs in `ctx.after`.
@@ -145,7 +166,17 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
     let mut registered = command::<C>(<C::Policy as Policy>::ACCESS, |worker, store, body| {
         let (session, input) = parse::<C>(body)?.prepare()?;
         let grant = worker.presented(&session.0)?;
-        let (reply, after) = worker.authorized::<C>(store, &grant, &input)?;
+        if C::HAS_SLOW_PART {
+            let (needed, _) =
+                worker.authorized::<C>(store, &grant, &input, |input, ctx, granted| {
+                    Ok(Ok(Value::Bool(C::needs_slow_part(input, ctx, granted)?)))
+                })?;
+            store.stored_nothing();
+            if needed == Value::Bool(true) {
+                C::slow_part(&input, worker.attachment_objects.as_ref())?;
+            }
+        }
+        let (reply, after) = worker.authorized::<C>(store, &grant, &input, C::run)?;
         worker.finish(grant.id, after);
         Ok(reply)
     });
@@ -171,7 +202,7 @@ pub(super) const fn renewal() -> Command {
         let Some(grant) = grant else {
             return worker.reused(&session.0);
         };
-        worker.authorized::<Auth>(store, &grant, &Auth { session })?;
+        worker.authorized::<Auth>(store, &grant, &Auth { session }, Auth::run)?;
         // The gateway was told that nothing happened.
         store.still_wanted().map_err(|_| Failure::Unavailable)?;
         let mut grants = worker.grants.lock().unwrap();
@@ -300,6 +331,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    pub(super) fn upgrade_mismatch(&self) -> Option<Mismatch> {
+        self.store.upgrade_mismatch()
+    }
+
     pub(super) fn sound(&self) -> bool {
         self.store.settings_are_sound()
     }
@@ -309,7 +344,7 @@ impl Worker<'_> {
         self.store.bans_are_kept().unwrap_or(false)
     }
 
-    /// Commands that create the optional indexes that are missing.
+    /// For `--check`: what to do about optional indexes that are missing or wrong.
     pub(super) fn slow_without(&self) -> Vec<String> {
         self.store.slow_without().unwrap_or_default()
     }
@@ -324,6 +359,7 @@ impl Worker<'_> {
         store: &Store<'_>,
         grant: &Grant,
         input: &C::Input,
+        run: impl Fn(&C::Input, &mut Context<'_>, <C::Policy as Policy>::Granted) -> MongoResult<Reply>,
     ) -> Result<(Value, After), Failure> {
         // A copy, so that no lock is held while the database works.
         let transfers = self.completed_transfers.lock().unwrap();
@@ -367,7 +403,7 @@ impl Worker<'_> {
                 after: After::Nothing,
             };
             let result = C::policy(input).check(&mut ctx).and_then(|granted| match granted {
-                Ok(granted) => C::run(input, &mut ctx, granted),
+                Ok(granted) => run(input, &mut ctx, granted),
                 Err(refusal) => Ok(Err(refusal)),
             });
             let after = ctx.after;

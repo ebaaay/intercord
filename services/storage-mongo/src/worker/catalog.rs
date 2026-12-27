@@ -156,6 +156,13 @@ pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Chann
     roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
 }
 
+/// Whether a member may also post files there, as the `post` and
+/// `attachment_upload` commands decide it.
+pub(super) fn attaches(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_attach(config, member, Some(owner), &channel.id).unwrap_or(false)
+}
+
 /// Whether a voice seat may listen, and whether it may also speak.
 pub(super) fn voice_seats(
     config: &Config,
@@ -357,6 +364,9 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
                 value["canConnect"] = json!(connect);
                 value["canSpeak"] = json!(speak);
             } else if channel.kind != "forum" {
+                if channel.kind != "category" {
+                    value["canAttach"] = json!(attaches(&config, grant, owner, channel));
+                }
                 value["latestMessageId"] =
                     json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
             } else {

@@ -281,6 +281,7 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp valid_catalog_capabilities?(channel, _type, _mode) do
     (is_nil(Map.get(channel, "canSend")) or is_boolean(Map.get(channel, "canSend"))) and
+      (is_nil(Map.get(channel, "canAttach")) or is_boolean(Map.get(channel, "canAttach"))) and
       (is_nil(Map.get(channel, "canPost")) or is_boolean(Map.get(channel, "canPost"))) and
       (is_nil(Map.get(channel, "canModerate")) or is_boolean(Map.get(channel, "canModerate")))
   end
@@ -375,6 +376,11 @@ defmodule Intercord.Gateway.Member.Directory do
         base =
           if is_boolean(channel["canSend"]),
             do: Map.put(base, :canSend, channel["canSend"]),
+            else: base
+
+        base =
+          if is_boolean(channel["canAttach"]),
+            do: Map.put(base, :canAttach, channel["canAttach"]),
             else: base
 
         base =

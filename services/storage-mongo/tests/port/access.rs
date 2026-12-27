@@ -134,8 +134,8 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
     }
     let catalog = forum_channels("Be kind.", forum_tags(&[("bug", "Bug", false, false)]));
     assert_eq!(port.send(replace_channels("owner", 0, catalog))["ok"], true);
-    let post = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
-    let thread = port.send(post)["thread"]["id"].clone();
+    let opened = forum_post("owner", "help", &test_nonce(), "Title", &[], "Text");
+    let thread = port.send(opened)["thread"]["id"].clone();
     let upload = attachment_upload(
         "owner",
         "general",
@@ -145,11 +145,11 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "YWI=",
     );
     let file = port.send(upload)["attachment"]["id"].clone();
-    // The examples of editing and deleting name this message of the owner's.
-    assert_eq!(
-        port.send(super::post("owner", "Text"))["message"]["id"],
-        "msg-1"
-    );
+    // Only its uploader can read a file that no message uses. The examples of
+    // editing and deleting name this message of the owner's.
+    let mut post = post("owner", "With a file");
+    post["attachments"] = json!([file]);
+    assert_eq!(port.send(post)["message"]["id"], "msg-1");
 
     // Everyone sees channels and their history. The moderator may also time
     // members out and kick them.

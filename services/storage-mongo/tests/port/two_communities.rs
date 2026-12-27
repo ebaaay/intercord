@@ -33,7 +33,7 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 23] = [
+const COLLECTIONS: [&str; 24] = [
     "attachment_nonces",
     "attachments",
     "audit",
@@ -57,6 +57,7 @@ const COLLECTIONS: [&str; 23] = [
     "policies",
     "proofs",
     "role_config",
+    "upgrades",
 ];
 
 type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
@@ -565,7 +566,7 @@ fn communities_sharing_a_database_stay_separate() {
     borrowed["attachments"] = json!([only_one]);
     two.reject(borrowed, "invalid");
     two.reject(attachment_get("ann-2", &only_one), "denied");
-    assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
+    one.reject(attachment_get("bob-1", &only_one), "denied");
 
     // Dan is timed out in the second community only. Bob and Cara agree to own
     // it, but Ann keeps it for now.
@@ -679,6 +680,7 @@ fn communities_sharing_a_database_stay_separate() {
     let mut with_file = say("ann-1", "general", &n4, "one e");
     with_file["attachments"] = json!([only_one]);
     posted(&mut one, with_file, "msg-5");
+    assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
     for request in [
         forum_reply("ann-1", &thread, &r3, "one last"),
         forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),

@@ -6,7 +6,7 @@
 //! delta and the paging. A digest names content and never grants anything.
 use super::{
     access::AnyMember,
-    catalog::{can_post_forum, forum_value, listed, posts, voice_seats},
+    catalog::{attaches, can_post_forum, forum_value, listed, posts, voice_seats},
     chat::exact_key,
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
@@ -525,6 +525,7 @@ fn directory_channel(
         }
         _ => {
             value["canSend"] = json!(posts(config, grant, owner, channel));
+            value["canAttach"] = json!(attaches(config, grant, owner, channel));
         }
     }
     Ok(value)

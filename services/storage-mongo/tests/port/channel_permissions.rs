@@ -1,4 +1,5 @@
 //! What roles and members may do in single channels, with the real worker.
+use super::attachment_permission::{accepted, file_id, post_with, upload_to, ATTACH};
 use super::*;
 use std::{sync::Barrier, thread, time::Duration};
 
@@ -426,6 +427,79 @@ fn two_people_keep_each_others_rules_or_hear_of_them() {
     }
     let refused = one.send(edit("ann", &help, &[(guest, NONE, (0, SEND))]));
     assert_eq!(refused["error"], "rate_limited", "{refused}");
+}
+
+/// Whether the member may attach files. The directory, an upload and a post with
+/// a file that is uploaded already must agree.
+#[track_caller]
+fn attaches(port: &mut Port, seed: &str, channel: &str, file: &str) -> bool {
+    let reply = port.send(json!({"op":"directory","session":hash(seed)}));
+    let channels = reply["head"]["channels"].as_array().unwrap();
+    let shown = channels.iter().find(|shown| shown["id"] == channel);
+    let shown = shown.unwrap()["canAttach"] == true;
+    let upload = port.send(upload_to(seed, channel, &test_nonce(), "YQ=="));
+    let post = port.send(post_with(seed, channel, &test_nonce(), file));
+    for reply in [&upload, &post] {
+        assert_eq!(reply["ok"], shown, "{reply}");
+        assert!(shown || *reply == failed("denied"), "{reply}");
+    }
+    shown
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_rule_about_files_works_at_once() {
+    let mut host = host(ATTACH);
+    let (top, help) = (host.top.clone(), host.help.clone());
+    let (everyone, lead, bob) = (role("everyone"), role("lead"), member("bob"));
+    let person = ("member", bob.as_str());
+    let (allow, deny) = ((ATTACH, 0), (0, ATTACH));
+    let upload = upload_to("bob", &help, &test_nonce(), "Yg==");
+    let file = file_id(&accepted(&mut host.two, upload));
+    assert!(attaches(&mut host.two, "bob", &help, &file));
+
+    // A category, a channel, a role and a member, always changed on the other worker.
+    for (channel, target, from, to, allowed) in [
+        (&top, everyone, NONE, deny, false),
+        (&top, lead, NONE, allow, true),
+        (&top, lead, allow, NONE, false),
+        (&help, person, NONE, allow, true),
+        (&help, person, allow, deny, false),
+        (&help, person, deny, NONE, false),
+        (&help, everyone, deny, NONE, true),
+        (&help, lead, NONE, deny, false),
+    ] {
+        forget_the_limit(&host.db);
+        done(&host.one.send(edit("ann", channel, &[(target, from, to)])));
+        assert_eq!(attaches(&mut host.two, "bob", &help, &file), allowed);
+        // Text needs no right to attach files.
+        assert!(says(&mut host.two, "bob", &help));
+    }
+    // Back to the category, which denies everyone, and then to one that does not.
+    forget_the_limit(&host.db);
+    done(&host.one.send(sync("ann", &help, &[rule(lead, deny)])));
+    assert!(!attaches(&mut host.two, "bob", &help, &file));
+    done(&host.one.send(edit("ann", &top, &[(everyone, deny, NONE)])));
+    assert!(attaches(&mut host.two, "bob", &help, &file));
+
+    // Who may not attach files can neither give that right nor take it.
+    host.permit(MANAGER);
+    forget_the_limit(&host.db);
+    for to in [allow, deny] {
+        for target in [everyone, lead, person] {
+            let request = edit("bob", &help, &[(target, NONE, to)]);
+            host.two.reject(request, "denied");
+        }
+    }
+    done(&host.one.send(edit("ann", &help, &[(everyone, NONE, deny)])));
+    let own = [rule(everyone, deny)];
+    host.two.reject(sync("bob", &help, &own), "denied");
+    host.permit(MANAGER | ATTACH);
+    forget_the_limit(&host.db);
+    done(&host.one.send(sync("ann", &help, &own)));
+    done(&host.two.send(edit("bob", &help, &[(everyone, NONE, deny)])));
+    // This took the right from Bob as well, so he cannot bring it back.
+    host.two.reject(sync("bob", &help, &own), "denied");
 }
 
 /// The gateway ends the calls in the voice channels that a change names.

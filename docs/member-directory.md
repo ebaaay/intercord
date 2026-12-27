@@ -44,7 +44,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
-      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true}
+      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true, "canAttach": true}
     ]
   },
   "latest": {"general": "msg-7"},

@@ -519,7 +519,9 @@ impl Store<'_> {
             else {
                 continue;
             };
-            let mut erased = doc! {"data":"", "filename":"", "contentType":"", "nonce":""};
+            // `revoked` closes the file to everyone, so it needs no state.
+            let mut erased =
+                doc! {"data":"", "filename":"", "contentType":"", "nonce":"", "state":""};
             if !row.contains_key("storage") {
                 erased.extend(
                     doc! {"author":"", "channel":"", "size":"", "sha256":"", "createdAt":""},

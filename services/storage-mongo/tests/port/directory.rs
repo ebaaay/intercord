@@ -556,7 +556,7 @@ fn communities_with_the_same_ids_do_not_mix() {
     assert!(a.member(&member).is_none() && b.member(&member).is_some());
 }
 
-/// `canSend` must say what the `post` command does, whoever may post where.
+/// `canSend` and `canAttach` must say what the commands do, whoever may post where.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn both_directories_agree_with_the_post_command() {
@@ -566,8 +566,8 @@ fn both_directories_agree_with_the_post_command() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "8192")]);
+    // Manage messages, which decides who may announce, and attach files.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);
@@ -586,7 +586,18 @@ fn both_directories_agree_with_the_post_command() {
         let older = port.send(json!({"op":"channels","session":hash(seed)}));
         for n in 0..3 {
             let (new, old) = (&view.head["channels"][n], &older["channels"][n]);
-            assert_eq!((&new["id"], &new["canSend"]), (&old["id"], &old["canSend"]));
+            for field in ["id", "canSend", "canAttach"] {
+                assert_eq!(new[field], old[field], "{field}");
+            }
+            let mut upload = super::attachment_permission::upload_to(
+                seed,
+                new["id"].as_str().unwrap(),
+                &test_nonce(),
+                "aGVsbG8=",
+            );
+            upload["session"] = json!(hash(seed));
+            let reply = port.send(upload);
+            assert_eq!(reply["ok"], new["canAttach"], "{seed} in {}", new["id"]);
             let mut message = post(seed, "hello");
             message["channel"] = new["id"].clone();
             let reply = port.send(message);

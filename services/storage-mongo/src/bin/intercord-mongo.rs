@@ -1,3 +1,4 @@
+use intercord_storage_mongo::{Ended, Mismatch};
 use std::{env, io, process::ExitCode};
 
 fn main() -> ExitCode {
@@ -13,18 +14,28 @@ fn main() -> ExitCode {
             io::stdout().lock(),
             io::stderr().lock(),
         ),
+        Some(flag) if flag == "--upgrade" => {
+            intercord_storage_mongo::run_upgrade(args, io::stdout().lock(), io::stderr().lock())
+        }
         flag => {
             let check = match (flag, args.next()) {
                 (None, None) => false,
                 (Some(flag), None) if flag == "--check" => true,
                 _ => return ExitCode::FAILURE,
             };
-            intercord_storage_mongo::run_port(
+            let ended = intercord_storage_mongo::run_port(
                 check,
                 io::stdin().lock(),
                 io::stdout().lock(),
                 io::stderr().lock(),
-            )
+            );
+            match ended {
+                Ended::Done => true,
+                Ended::Failed => false,
+                // The gateway knows these two codes.
+                Ended::Mismatch(Mismatch::Older) => return ExitCode::from(3),
+                Ended::Mismatch(Mismatch::Newer) => return ExitCode::from(4),
+            }
         }
     };
     if done {

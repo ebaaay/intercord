@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 mod access;
 mod announcements;
+mod attachment_permission;
 mod attachments;
 mod bans;
 mod catalog;
@@ -38,6 +39,7 @@ mod support;
 mod timeout_removal;
 mod transfers;
 mod two_communities;
+mod upgrade;
 mod upload_flood;
 mod voice;
 

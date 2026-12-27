@@ -236,8 +236,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_rights?(%{"canConnect" => connect, "canSpeak" => speak} = channel, "voice"),
     do: map_size(channel) == 8 and is_boolean(connect) and is_boolean(speak)
 
-  defp valid_rights?(%{"canSend" => send} = channel, type) when type in ["text", "announcement"],
-    do: map_size(channel) == 7 and is_boolean(send)
+  defp valid_rights?(%{"canSend" => send, "canAttach" => attach} = channel, type)
+       when type in ["text", "announcement"],
+       do: map_size(channel) == 8 and is_boolean(send) and is_boolean(attach)
 
   defp valid_rights?(_, _), do: false
 

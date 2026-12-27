@@ -145,7 +145,11 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
     switch (doc.type) {
         case "text":
         case "announcement":
-            return { ...base, type: doc.type, canSend: flag(doc.canSend) };
+            // Hosts from before the permission to attach files do not send it.
+            return {
+                ...base, type: doc.type, canSend: flag(doc.canSend),
+                ...doc.canAttach !== undefined && { canAttach: flag(doc.canAttach) }
+            };
         case "forum":
             return {
                 ...base, type: doc.type, canSend: false, canPost: flag(doc.canPost), canModerate: flag(doc.canModerate),

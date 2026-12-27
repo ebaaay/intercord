@@ -33,6 +33,7 @@ mod ownership;
 mod roles_ops;
 pub mod schema;
 mod session;
+mod upgrade;
 mod voice;
 mod wire;
 
@@ -41,6 +42,7 @@ pub use dispatch::{commands, Command};
 use dispatch::{Feature, Runner, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
+pub use upgrade::{run_upgrade, Mismatch};
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
@@ -155,59 +157,75 @@ const FEATURES: &[Feature] = &[
     ownership::FEATURE,
     roles_ops::FEATURE,
     session::FEATURE,
+    upgrade::FEATURE,
     voice::FEATURE,
 ];
 
+/// How `run_port` ended.
+pub enum Ended {
+    Done,
+    Failed,
+    /// The community and this version do not match. The gateway recognizes the
+    /// exit code, so that it can tell the operator.
+    Mismatch(Mismatch),
+}
+
 /// Entry point for the gateway's local subprocess, never a network listener.
-/// Returning false is fatal. Startup and --check never create missing data.
-/// `advice` gets what `--check` recommends when nothing is wrong, and what is
-/// wrong with the community's settings.
+/// Startup and --check never create missing data. `errors` gets one line when
+/// the community and this version do not match, what is wrong with the
+/// community's settings, or what `--check` recommends when nothing is wrong.
 pub fn run_port(
     check: bool,
     input: impl io::Read,
     output: impl io::Write,
-    mut advice: impl io::Write,
-) -> bool {
+    mut errors: impl io::Write,
+) -> Ended {
     configured(|host| {
         let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
         if !worker.ready() {
-            return false;
+            return match worker.upgrade_mismatch() {
+                Some(mismatch) => {
+                    let _ = writeln!(errors, "{mismatch}");
+                    Ended::Mismatch(mismatch)
+                }
+                None => Ended::Failed,
+            };
         }
         if check {
             if !worker.sound() {
                 let _ = writeln!(
-                    advice,
+                    errors,
                     "The community's name, description, icon or settings revision cannot be used \
                      as it is stored. Members can still use the community, but the check fails \
                      until the value is corrected. A common case is an icon address with capital \
                      letters in the host name."
                 );
-                return false;
+                return Ended::Failed;
             }
             if !worker.bans_are_kept() {
-                return false;
+                return Ended::Failed;
             }
-            for command in worker.slow_without() {
-                let _ = writeln!(
-                    advice,
-                    "An index is missing. Everything works without it, but some commands read many \
-                     more rows, also those of other communities. Create it in the MongoDB shell: \
-                     {command}"
-                );
+            for advice in worker.slow_without() {
+                let _ = writeln!(errors, "{advice}");
             }
-            return true;
+            return Ended::Done;
         }
         let runner = Runner::new(worker);
-        wire::serve(input, output, |within, op, body| {
+        let served = wire::serve(input, output, |within, op, body| {
             runner.run(within, op, body)
-        })
-        .is_ok()
+        });
+        if served.is_ok() {
+            Ended::Done
+        } else {
+            Ended::Failed
+        }
     })
-    .unwrap_or(false)
+    .unwrap_or(Ended::Failed)
 }
 
-/// The operator's configuration. `--init` and `--owner-invite` use the store
-/// directly. The gateway cannot reach them: its requests go through `Worker`.
+/// The operator's configuration. `--init`, `--owner-invite` and `--upgrade` use
+/// the store directly. The gateway cannot reach them: its requests go through
+/// `Worker`.
 struct Configured<'a> {
     store: Store<'a>,
     attachment_limits: config::AttachmentLimits,

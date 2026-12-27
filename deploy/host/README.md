@@ -53,12 +53,27 @@ Any user of a machine can take a free port and wait there for what was meant for
 
 | Task | Command |
 | --- | --- |
-| Update | Update the checkout, build into a new folder, then `deploy/host/intercord-host.sh install` again. It restarts a running host and says whether it works. |
+| Update | Update the checkout, build into a new folder, then `deploy/host/intercord-host.sh install` again. It restarts a running host and says whether it works. If it does not, the new version may need [an upgrade of the database](#upgrade-the-database). |
 | Go back to the last version that worked | `deploy/host/intercord-host.sh rollback`. This changes the programs, not the data. After an update that also upgraded the database, restore a backup instead. |
 | See messages | `journalctl -u intercord-host -u intercord-db` |
 | Ask for its health | `curl --unix-socket /run/intercord-gateway/web.sock http://localhost/health` |
 
-<!-- `intercord-mongo --upgrade` goes here. -->
+### Upgrade the database
+
+Some versions need a one-time change in the database. `install` does not make it, because you need a backup first. It then ends with "This version does not work", and `journalctl -u intercord-host` says "This community needs an upgrade". Nobody can use the community until you have done this, as root:
+
+```sh
+systemctl stop intercord-host intercord-db
+(umask 077; tar -cf /root/before-upgrade.tar /var/lib/intercord-host /etc/intercord-host)
+systemctl start intercord-db
+deploy/host/intercord-host.sh mongo --upgrade
+deploy/host/intercord-host.sh mongo --check
+systemctl start intercord-host
+```
+
+If `--upgrade` says that MongoDB is not available, the database is still starting. Wait a few seconds and run it again. Go on only when it and `--check` succeed. It is safe to repeat, and [can take some minutes](../../services/storage-mongo/README.md#upgrading-an-existing-community) with many files.
+
+To stay on the old version instead, run `rollback` before `--upgrade`. If you went back later, run `--upgrade` again when you return to the new version.
 
 <!-- Backup and restore go here. -->
 

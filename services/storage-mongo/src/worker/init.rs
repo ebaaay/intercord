@@ -10,6 +10,7 @@ use super::{
     owner_invite::{needs_terminal, Fresh},
     rows::{self, OwnerInvite},
     schema::{collections, Collection, Index, IndexState},
+    upgrade,
 };
 use crate::{
     display::{displayable, MAX_DESCRIPTION, MAX_NAME},
@@ -255,8 +256,8 @@ impl Community {
     }
 
     /// The first rows of a community. Members can see the one channel, read its
-    /// history and post in it.
-    fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Document); 4] {
+    /// history, post in it and attach files.
+    fn rows(&self, scope: Scope, invite: OwnerInvite) -> [(&'static str, Vec<Document>); 5] {
         let key = rows::key(scope);
         let config = Config {
             revision: 0,
@@ -268,7 +269,8 @@ impl Community {
                 hoist: false,
                 permissions: roles::VIEW_CHANNEL
                     | roles::SEND_MESSAGES
-                    | roles::READ_MESSAGE_HISTORY,
+                    | roles::READ_MESSAGE_HISTORY
+                    | roles::ATTACH_FILES,
             }],
             assignments: vec![],
             channels: vec![Channel {
@@ -288,17 +290,19 @@ impl Community {
             // First, because two runs for one community meet at this row.
             (
                 "policies",
-                doc! { "_id": &key, "direct": self.direct, "joins": 0_i64,
-                "owner_invite": rows::owner_invite_row(invite) },
+                vec![doc! { "_id": &key, "direct": self.direct, "joins": 0_i64,
+                "owner_invite": rows::owner_invite_row(invite) }],
             ),
             (
                 "community_settings",
-                doc! { "_id": &key, "name": &self.name,
+                vec![doc! { "_id": &key, "name": &self.name,
                 "description": self.description.clone().map_or(Bson::Null, Bson::String),
-                "icon": null, "revision": 0_i64 },
+                "icon": null, "revision": 0_i64 }],
             ),
-            ("chat_counters", doc! { "_id": &key, "next": 0_i64 }),
-            ("role_config", rows::role_config_row(scope, &config)),
+            ("chat_counters", vec![doc! { "_id": &key, "next": 0_i64 }]),
+            ("role_config", vec![rows::role_config_row(scope, &config)]),
+            // A new community starts with everything that later ones upgrade to.
+            (upgrade::UPGRADES, upgrade::finished(scope)),
         ]
     }
 }
@@ -389,10 +393,10 @@ impl Store<'_> {
                 for collection in collections() {
                     self.check_vacant(session, collection)?;
                 }
-                for (name, row) in community.rows(self.scope, invite) {
+                for (name, rows) in community.rows(self.scope, invite) {
                     self.db
                         .collection::<Document>(name)
-                        .insert_one(row)
+                        .insert_many(rows)
                         .session(&mut *session)
                         .run()
                         .map_err(|error| match code(&error) {
@@ -648,25 +652,30 @@ mod tests {
             digest: InviteDigest([7; 32]),
             expires: 5,
         };
-        let [policies, settings, counters, role_config] = community.rows(SCOPE, invite);
+        let rows = community.rows(SCOPE, invite);
         assert_eq!(
-            [policies.0, settings.0, counters.0, role_config.0],
+            rows.each_ref().map(|(name, _)| *name),
             [
                 "policies",
                 "community_settings",
                 "chat_counters",
-                "role_config"
+                "role_config",
+                "upgrades"
             ]
         );
-        let (policy, joins) = rows::policy(SCOPE, &policies.1).ok().unwrap();
+        let [policies, settings, _, role_config, _] =
+            rows.each_ref().map(|(_, rows)| rows[0].clone());
+        let (policy, joins) = rows::policy(SCOPE, &policies).ok().unwrap();
         assert!(!policy.allow_direct && joins == 0);
-        assert_eq!(policies.1.get_bool("direct"), Ok(true));
-        assert!(rows::owner_invite(&policies.1).ok().unwrap() == Some(invite));
-        let settings = rows::settings(SCOPE, &settings.1).ok().unwrap();
+        assert_eq!(policies.get_bool("direct"), Ok(true));
+        assert!(rows::owner_invite(&policies).ok().unwrap() == Some(invite));
+        let settings = rows::settings(SCOPE, &settings).ok().unwrap();
         assert_eq!(settings.name, "A");
         assert_eq!(settings.description.as_deref(), Some("B"));
-        let config = rows::role_config(SCOPE, &role_config.1).ok().unwrap();
+        let config = rows::role_config(SCOPE, &role_config).ok().unwrap();
         assert_eq!(roles::validate(&config, |_| None), Ok(()));
+        // The upgrade has nothing left to grant.
+        assert!(!roles::grant_attach_files(&mut config.clone()));
     }
 
     #[test]

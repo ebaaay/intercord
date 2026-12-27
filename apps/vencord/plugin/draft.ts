@@ -15,6 +15,8 @@ export interface Draft {
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
+    // The host refused the last attempt, and no earlier one may have been posted.
+    refused?: boolean;
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
     // Why the last attempt ended before the message was posted.
@@ -71,6 +73,7 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     if (draft.sending) return draft;
     const next: Draft = { ...draft, attachments };
     delete next.failedNonce;
+    delete next.refused;
     if (!attachments.length) delete next.attachments;
     return next;
 }
@@ -125,12 +128,18 @@ export function hasReplyTarget({ reply }: Draft, messages?: readonly Message[]) 
     return !!reply && !!messages?.some(message => message.id === reply.id);
 }
 
+// Only the message of an error survives desktop IPC.
+export function refusedByHost(error: unknown) {
+    return error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message);
+}
+
 // Settle only this attempt, even if the channel is removed and reopened.
 // The current draft may have switched to the textarea while we waited.
 export async function deliverDraft(draft: Draft, update: (change: DraftChange) => void, send: SendDraft, rules?: LimitRules) {
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
+    delete pending.refused;
     delete pending.unsent;
     update(pending);
     try {
@@ -138,10 +147,12 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
         // An earlier try with this nonce may have been posted without our knowing.
-        const unclear = draft.failedNonce && !draft.unsent;
+        const unclear = draft.failedNonce && !draft.unsent && !draft.refused;
         const unsent = unclear ? undefined : unposted.get(error as object);
+        const refused = !unclear && refusedByHost(error);
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...limited && { limited: { ...limited, rules } } } : current);
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...refused && { refused },
+                ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }
     update(current => current.sending === attempt ? clearSentDraft(current) : current);

@@ -134,6 +134,28 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     end
   end
 
+  test "the right to attach files is a separate flag and must be a boolean" do
+    token = random()
+
+    general = %{"id" => "general", "name" => "general", "type" => "text", "parentId" => nil, "position" => 0,
+                "topic" => nil, "slowmode" => 0, "canSend" => true}
+
+    read = fn channel ->
+      task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
+      answer(%{"op" => "channels", "session" => sha(token)}, %{revision: 1, members: [], channels: [channel]})
+      Task.await(task)
+    end
+
+    for can_attach <- [true, false] do
+      response = read.(Map.put(general, "canAttach", can_attach))
+      assert [%{"canSend" => true, "canAttach" => ^can_attach}] = json_response(response, 200)["channels"]
+    end
+
+    assert [channel] = json_response(read.(general), 200)["channels"]
+    refute Map.has_key?(channel, "canAttach")
+    for invalid <- ["true", 1, %{}], do: assert(read.(Map.put(general, "canAttach", invalid)).status == 503)
+  end
+
   test "voice channel directory preserves separate connect and speak capabilities" do
     token = random()
     general = %{

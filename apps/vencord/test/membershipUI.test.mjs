@@ -10,7 +10,7 @@ import { address, alice, base, bob, first as destination, fixture as hostFixture
 import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
-const { canPost } = await import("../plugin/chat.ts");
+const { canAttach, canPost } = await import("../plugin/chat.ts");
 const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
@@ -54,7 +54,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         useEffect(run) { cleanup.push(run()); },
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
-        useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
+        useChannelRecord: stub, classes: stub, canAttach, canPost, hasReplyTarget, record,
         createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
         forgetInvite, splitInvite, waitingInvite
     };

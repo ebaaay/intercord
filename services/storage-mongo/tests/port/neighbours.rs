@@ -227,12 +227,8 @@ fn no_command_reads_the_rows_of_other_communities() {
     assert_eq!(listed, every, "each command needs one request in this test");
 
     let mut wide = vec![];
-    for request in requests {
-        let op = request["op"].clone();
-        let entries = fixture.profiled(|| {
-            ok(request);
-        });
-        for entry in &entries {
+    let mut look = |op: &str, entries: &[Document]| {
+        for entry in entries {
             let read = (number(entry, "docsExamined"), number(entry, "keysExamined"));
             let plan = entry.get_str("planSummary").unwrap_or_default();
             // A scan that stops at the first match can be short by luck.
@@ -241,6 +237,23 @@ fn no_command_reads_the_rows_of_other_communities() {
                 wide.push(format!("{op} {ns} {plan}: {read:?} rows and keys"));
             }
         }
+    };
+    // Not a command of the gateway, but it reads by range too.
+    let entries = fixture.profiled(|| super::upgrade::upgrade(&fixture));
+    let read = |name: &str| {
+        let ns = format!("intercord.{name}");
+        entries.iter().any(|entry| entry.get_str("ns") == Ok(&ns))
+    };
+    assert!(["attachments", "messages", "upgrades"]
+        .into_iter()
+        .all(read));
+    look("--upgrade", &entries);
+    for request in requests {
+        let op = request["op"].as_str().unwrap().to_owned();
+        let entries = fixture.profiled(|| {
+            ok(request);
+        });
+        look(&op, &entries);
     }
     assert!(wide.is_empty(), "{wide:#?}");
 }

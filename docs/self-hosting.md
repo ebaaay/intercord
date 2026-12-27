@@ -215,7 +215,7 @@ Between two starts of a service its folder is gone, and only root can create a n
 
 Always run the services as these units. A sign-in service that was started by hand with `nohup` ends when you close the terminal: it treats that as a normal stop, so that it can still end the Discord tokens it holds.
 
-<!-- Upgrading the database (`intercord-mongo --upgrade`) goes here. -->
+**An update of the community host can need [an upgrade of the database](../deploy/host/README.md#upgrade-the-database).** `install` does not do that by itself. It says that the new version does not work, and the messages of `intercord-host` say that the community needs an upgrade.
 
 <!-- Backup and restore go here, with the timer. -->
 

@@ -45,6 +45,7 @@ export interface Channel {
     type: "category" | "text" | "announcement" | "forum" | "voice";
     canSend?: boolean;
     canPost?: boolean;
+    canAttach?: boolean;
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
@@ -168,6 +169,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         throw new Error("Missing roles");
     }
     if ("canPost" in doc && typeof doc.canPost !== "boolean") throw new Error("Invalid channel");
+    if ("canAttach" in doc && typeof doc.canAttach !== "boolean") throw new Error("Invalid channel");
     if ("canModerate" in doc && typeof doc.canModerate !== "boolean") throw new Error("Invalid channel");
     if ("canConnect" in doc && typeof doc.canConnect !== "boolean") throw new Error("Invalid channel");
     if ("canSpeak" in doc && typeof doc.canSpeak !== "boolean") throw new Error("Invalid channel");
@@ -191,6 +193,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         topic: label(doc.topic, 1024, true), type: doc.type,
         ...typeof doc.canSend === "boolean" && { canSend: doc.canSend },
         ...typeof doc.canPost === "boolean" && { canPost: doc.canPost },
+        ...typeof doc.canAttach === "boolean" && { canAttach: doc.canAttach },
         ...typeof doc.canModerate === "boolean" && { canModerate: doc.canModerate },
         ...typeof doc.canConnect === "boolean" && { canConnect: doc.canConnect },
         ...typeof doc.canSpeak === "boolean" && { canSpeak: doc.canSpeak },
@@ -277,6 +280,11 @@ export function canPost(channel: Channel) {
     const open = channel.type === "text" ? channel.canSend !== false : channel.type === "announcement" && channel.canSend === true;
     return open && canRead(channel) && (channel.guestPermissions === undefined ||
         (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
+}
+
+// Older hosts have no separate permission for files and send no flag.
+export function canAttach(channel: Channel) {
+    return channel.canSend === true && channel.canAttach !== false && canPost(channel);
 }
 
 // Forum parent channels never accept direct messages. Posting is governed by
@@ -866,6 +874,9 @@ export function createChat(connect: (address: string) => Connection) {
                 // Members may correct and remove messages where they may no longer post.
                 const allowed = memberActions && write.method !== "POST" ? canRead(channel) : canPost(channel);
                 if (connection.canSend !== true || !allowed) throw new Error("Read-only channel");
+                if ("body" in write && record(write.body) && "attachments" in write.body && !canAttach(channel)) {
+                    throw new Error("Attachments are not permitted");
+                }
                 const suffix = write.method === "POST" ? "" : "/" + write.messageId;
                 return connection.request(host, (wire ? api : memberActions ? scoped : legacy) + suffix, 16 * 1024, write);
             },
@@ -1006,7 +1017,7 @@ export function createChat(connect: (address: string) => Connection) {
         return {
             async upload(channelId: string, input: unknown) {
                 const channel = directory.channels.find(entry => entry.id === channelId);
-                if (!connection.canSend || !channel || channel.canSend !== true || !canPost(channel)) {
+                if (!connection.canSend || !channel || !canAttach(channel)) {
                     throw new Error("Attachment upload is not permitted");
                 }
                 const body = { channel: channelId, ...parseAttachmentUpload(input), ...scoped && { scoped: true as const } };

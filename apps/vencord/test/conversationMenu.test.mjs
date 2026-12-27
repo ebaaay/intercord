@@ -23,7 +23,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
             const index = cursor++;
             return [state[index] ?? initial, value => { state[index] = value; }];
         },
-        getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, changeDraft,
+        getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, canAttach: () => true, changeDraft,
         changeDraftAttachments, draftAttachment, attachmentApi: {},
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { opened = render(); menu = opened.type(opened); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,

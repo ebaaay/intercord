@@ -53,7 +53,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
           "categoryId" => "games",
           "topic" => nil,
           "slowmode" => 0,
-          "canSend" => true
+          "canSend" => true,
+          "canAttach" => true
         },
         %{
           "id" => "help",
@@ -238,6 +239,8 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       with_channel.(Map.put(text, "overwrites", [])),
       with_channel.(Map.put(text, "position", 4)),
       with_channel.(Map.delete(text, "canSend")),
+      with_channel.(Map.delete(text, "canAttach")),
+      with_channel.(%{text | "canAttach" => "yes"}),
       with_channel.(%{text | "categoryId" => "hidden"}),
       with_channel.(%{text | "type" => "stage"}),
       with_channel.(Map.delete(forum, "canPost")),

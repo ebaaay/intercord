@@ -10,7 +10,7 @@ use super::{
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{self, Action, Config};
+use intercord_storage::roles::{self, Config};
 use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
@@ -161,6 +161,8 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) struct TextChannel {
     channel: String,
     write: bool,
+    /// Whether the message carries files.
+    files: bool,
 }
 
 pub(super) struct TextGrant {
@@ -174,6 +176,7 @@ impl TextChannel {
         Self {
             channel: channel.to_owned(),
             write: false,
+            files: false,
         }
     }
 }
@@ -193,16 +196,12 @@ impl Policy for TextChannel {
             return Ok(Err(Failure::Denied));
         };
         let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let allowed = if self.write {
-            roles::can_post(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
-        } else {
-            let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
-            !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
-                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
-                    .map_err(|_| corrupt())?
-                    & required
-                    == required
+        let rule = match (self.write, self.files) {
+            (false, _) => roles::can_read,
+            (true, false) => roles::can_post,
+            (true, true) => roles::can_attach,
         };
+        let allowed = rule(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?;
         if !allowed {
             return Ok(Err(Failure::Denied));
         }
@@ -236,6 +235,7 @@ impl MemberCommand for Post {
         TextChannel {
             channel: input.channel.clone(),
             write: true,
+            files: !input.attachments.is_empty(),
         }
     }
 
