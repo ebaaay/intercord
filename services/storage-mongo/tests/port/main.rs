@@ -23,6 +23,7 @@ mod rate_limit_wait;
 mod roles;
 mod schema;
 mod sessions;
+mod slowmode;
 mod support;
 mod transfers;
 mod two_communities;
