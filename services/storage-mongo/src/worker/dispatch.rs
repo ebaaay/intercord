@@ -1,6 +1,7 @@
 //! The only way from a request to a handler.
 //!
-//! A command is registered through `public`, `proof`, `sign_out` or `member`.
+//! A command is registered through `public`, `gateway`, `proof`, `sign_out` or
+//! `member`.
 //! Each accepts only a type that declares what the command needs, so a command
 //! without a policy does not compile. The worker's fields are private to this
 //! module: a handler reaches the database through the context it is given, and
@@ -63,6 +64,11 @@ pub(super) trait PublicCommand: Request {
     fn run(self, host: &Host<'_>) -> Reply;
 }
 
+/// A question of the gateway about members, without a session. It only reads.
+pub(super) trait GatewayCommand: Request {
+    fn run(self, store: &Store<'_>) -> Reply;
+}
+
 /// Starts a session from a fresh identity proof. Dispatch spends the proof.
 pub(super) trait ProofCommand: Request {
     fn admit(self) -> Admit;
@@ -102,6 +108,15 @@ pub(super) const fn public<C: PublicCommand>() -> Command {
     command::<C>(Access::Public, |worker, store, body| {
         parse::<C>(body)?.run(&Host { worker, store })
     })
+}
+
+/// The answer decides about others, so it must not miss an open commit.
+pub(super) const fn gateway<C: GatewayCommand>() -> Command {
+    let mut registered = command::<C>(Access::Gateway, |_, store, body| {
+        parse::<C>(body)?.run(store)
+    });
+    registered.settled = true;
+    registered
 }
 
 pub(super) const fn proof<C: ProofCommand>() -> Command {
@@ -430,21 +445,23 @@ pub(super) fn offline(test: impl FnOnce(&Worker<'_>)) {
     ));
 }
 
+/// What a worker without sessions says to one request.
+#[cfg(test)]
+pub(super) fn answer(worker: &Worker<'_>, request: &Value) -> Value {
+    worker
+        .dispatch(
+            &Attempt::within(Duration::from_secs(5)),
+            request["op"].as_str().unwrap(),
+            request.to_string().as_bytes(),
+        )
+        .unwrap_or_else(Failure::reply)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{super::session::Deadline, *};
     use serde_json::json;
     use std::collections::HashSet;
-
-    fn answer(worker: &Worker<'_>, request: &Value) -> Value {
-        worker
-            .dispatch(
-                &Attempt::within(Duration::from_secs(5)),
-                request["op"].as_str().unwrap(),
-                request.to_string().as_bytes(),
-            )
-            .unwrap_or_else(Failure::reply)
-    }
 
     #[test]
     fn every_command_refuses_a_missing_and_an_unknown_session() {
@@ -455,7 +472,7 @@ mod tests {
                 let mut without = example.clone();
                 without.as_object_mut().unwrap().remove("session");
                 let (missing, unknown) = match command.access {
-                    Access::Public => {
+                    Access::Public | Access::Gateway => {
                         assert!(example.get("session").is_none(), "{}", command.op);
                         continue;
                     }
@@ -486,6 +503,7 @@ mod tests {
             names
         };
         assert_eq!(open(Access::Public), ["ping", "settings"]);
+        assert_eq!(open(Access::Gateway), ["voice_review"]);
         assert_eq!(open(Access::Proof), ["join", "resume"]);
         assert_eq!(open(Access::SignOut), ["revoke"]);
         assert_eq!(

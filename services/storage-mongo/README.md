@@ -238,8 +238,8 @@ session of the same membership generation, and gets the same revision with
 owner and `denied` to anyone else. Without a `request_id`, only the session that
 made the transfer can repeat it, and only until the worker restarts. Adding a
 `request_id` to such a repeat stores no receipt, so that is also denied after a
-restart. A repeat ends voice seats only if this gateway has seen no answer to
-the transfer since it started. A recipient departure
+restart. A repeat has the voice seats reviewed only if this gateway has not
+completed a review for the transfer since it started. A recipient departure
 removes any pending consent, so a rejoin requires a fresh decision. A timeout
 removes it too. Consent takes the same write fence as timeouts, departures and
 transfers. One that races a timeout or departure of the same member either
@@ -349,7 +349,9 @@ The worker answers by that deadline, even if MongoDB does not. It keeps running,
 
 A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
 
-After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
+After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. The gateway ends every call when the answer to a change that can take rights away is lost.
+
+After each such change that was committed, the gateway asks with `voice_review` which of its live voice seats are still allowed. It names no session, because the gateway asks for itself. The answer comes from one snapshot, by the rules of `voice_admit`.
 
 ## Changing the worker
 

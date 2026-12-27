@@ -13,6 +13,9 @@ use mongodb::error::Result as MongoResult;
 pub enum Access {
     /// Host metadata. Needs no session and changes nothing.
     Public,
+    /// Asked by the gateway for a decision of its own. It names no session, so
+    /// no route may pass a member's request to it or its answer to a member.
+    Gateway,
     /// Spends a fresh identity proof and starts a session.
     Proof,
     /// Ends the session that it names, if there is one.
