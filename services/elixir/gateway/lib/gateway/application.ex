@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, Retro}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, Retro, WebSocketFile}
 
   @impl true
   def start(_type, _args) do
@@ -21,6 +21,7 @@ defmodule Intercord.Gateway.Application do
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
             {Intercord.Gateway.UploadSlots, []},
+            NoticeTurns,
             LiveFeed,
             Endpoint,
             # Last, so that its end takes nothing else down.
@@ -31,23 +32,18 @@ defmodule Intercord.Gateway.Application do
 
     # A store restart can straddle a durable write and its notification.
     # Start fresh stream epochs and disconnect existing sockets in that case.
+    endpoint = Application.fetch_env!(:gateway, Endpoint)
+    :ok = WebSocketFile.check!(endpoint)
+
+    # If the endpoint fails later, its old socket is in the way. Then the whole
+    # gateway ends, and its supervisor starts it with an empty folder.
     with {:ok, pid} <-
            Supervisor.start_link(children,
              strategy: :rest_for_one,
              name: Intercord.Gateway.Supervisor
            ) do
-      open_socket(Application.fetch_env!(:gateway, Endpoint))
+      :ok = WebSocketFile.open!(endpoint)
       {:ok, pid}
-    end
-  end
-
-  # For the web server, whose user is in the group of the gateway's user. If the
-  # endpoint fails later, the old socket is in its way, so the whole gateway ends
-  # and starts again.
-  defp open_socket(config) do
-    case config[:server] && config[:http][:ip] do
-      {:local, path} -> File.chmod!(path, 0o660)
-      _ -> :ok
     end
   end
 
@@ -61,6 +57,6 @@ defmodule Intercord.Gateway.Application do
         lab -> [{LabStore, lab}]
       end
 
-    stores ++ [LiveFeed, Endpoint]
+    stores ++ [NoticeTurns, LiveFeed, Endpoint]
   end
 end

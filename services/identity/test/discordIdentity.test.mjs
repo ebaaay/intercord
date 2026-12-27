@@ -6,7 +6,7 @@ import { connect } from "node:net";
 import { test } from "node:test";
 
 import { startIdentity } from "../src/startIdentity.mjs";
-import { browser, challenge, discord, host, issuer, local, materials, provider, random, scope } from "./productPeer.mjs";
+import { browser, challenge, discord, enterCode, host, issuer, local, materials, pairingCode, provider, random, scope } from "./productPeer.mjs";
 
 const beginCookie = "__Host-IntercordBegin";
 const identityCookie = "__Host-IntercordIdentity";
@@ -122,7 +122,7 @@ async function setup(t, options = {}) {
 
     async function prompt(actor) {
         const b = browser(client);
-        const first = await b.page("/pair");
+        const first = await enterCode(b, await pairingCode(client));
         assert.ok(first.status === 200 && first.nonce && first.body.includes('action="/sign-in"') &&
             !first.body.includes('name="handle"') && first.body.includes("Retro &amp; Friends"));
         const redirect = await b.page("/sign-in", { nonce: first.nonce });
@@ -196,8 +196,11 @@ test("browser start, logout and pairing require a signed live session and same-o
     const { client, peer, begin } = await setup(t);
     const b = browser(client);
     const a = await begin();
-    const first = await b.page("/pair");
-    assert.equal((await b.page("/pair", { handle: a.handle })).status, 403);
+    for (const [fields, extra] of [
+        [{ handle: random() }], [{ handle: a.handle, nonce: random() }], [{ handle: a.handle }, { origin: scope.origin }],
+        [{ handle: a.handle }, { origin: "null" }], [{ handle: a.handle }, { "content-type": "text/plain" }]
+    ]) assert.ok((await b.page("/pair", fields, extra)).status === 403 && !b.jar.size);
+    const first = await enterCode(b, a.handle);
     assert.equal((await b.page("/sign-in", { nonce: first.nonce }, { origin: scope.origin })).status, 403);
     assert.equal((await b.page("/sign-in", { nonce: random() })).status, 403);
     assert.equal((await b.page("/sign-in", { nonce: first.nonce, actor: "alice" })).status, 403);
@@ -238,7 +241,8 @@ test("a cancelled, malformed or untrusted provider response never produces an id
         const res = await b.page(path);
         assert.ok(res.location === "/failed" && !res.body && !b.jar.has(identityCookie), mode);
         assert.ok((await b.page(b.path)).location === "/failed" && !b.jar.has(identityCookie), mode);
-        assert.ok((await b.page("/pair")).body.includes('action="/sign-in"'));
+        const again = await b.page("/pair");
+        assert.ok(again.status === 200 && again.body.includes('name="handle"') && !again.nonce);
     }
     assert.deepEqual(peer.stats, { authorize: 7, grant: 6, profile: 3, rejected: 0, aborted: 0 });
 });
@@ -311,7 +315,8 @@ test("each approval expires with its browser's provider grant, not the cookie's 
     const now = Date.now.bind(Date);
     t.mock.method(Date, "now", () => now() + 1001);
     assert.equal((await short.redeem()).status, 403);
-    assert.ok((await alice.page("/pair")).body.includes('action="/sign-in"'));
+    const expired = await alice.page("/pair");
+    assert.ok(expired.body.includes('name="handle"') && !expired.body.includes("@alice"));
     await active.finish();
 });
 

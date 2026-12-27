@@ -14,5 +14,7 @@ export type Room = {
     revoked: () => void; refreshDirectory: React.MutableRefObject<() => void>;
     forumRefresh?: React.MutableRefObject<(idle?: boolean) => void>;
     attachmentReceipts?: WeakMap<DraftAttachment, string>;
+    liveKey?: string;
+    messageRefresh?: React.MutableRefObject<() => void>;
     beginDelete: ReturnType<typeof useReadState>["beginDelete"];
 };

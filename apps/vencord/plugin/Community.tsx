@@ -102,6 +102,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
+    const messageRefresh = useRef<() => void>(() => {});
+    const [liveKey, setLiveKey] = useState<string>();
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
@@ -151,7 +153,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         let pause = 2000;
         const next = async () => {
             try {
-                let notice = await live.watchDirectory(key, session.visit, origin, communityId);
+                const first = live.watchDirectory(key, session.visit, origin, communityId);
+                // The open channel asks for its notices on this same socket.
+                setLiveKey(key);
+                let notice = await first;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
                     if (notice !== "idle") {
@@ -159,6 +164,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             // The directory does not say who owns the community.
                             readOwnership(true);
                             refreshDirectory.current();
+                            messageRefresh.current();
                         });
                     }
                     // An idle notice comes after about 20 quiet seconds.
@@ -173,6 +179,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 // Polling continues while there is no live route.
             }
             if (stopped) return;
+            // The open channel's notices ended with it. It asks again on the new one.
+            setLiveKey(undefined);
             // The native side ends a watch that nobody asked about for a minute,
             // as after sleep. The first notice of a new one reads what was missed.
             again = setTimeout(next, pause);
@@ -182,6 +190,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         return () => {
             stopped = true;
             clearTimeout(again);
+            setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
     }, [origin, communityId, session]);
@@ -353,17 +362,22 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership, ownershipChanged: refreshOwnership, attachmentReceipts,
+                ownership, ownershipChanged: refreshOwnership, attachmentReceipts, liveKey, messageRefresh,
                 beginDelete: read.beginDelete,
-                revoked: session?.disconnect ?? (() => setView(current => {
-                    if (!current || current.owners.get(draftKey) !== owner) return current;
-                    const channels = current.server.channels.filter(c => c.id !== channel.id);
-                    return {
-                        source: current.source, server: { ...current.server, channels },
-                        channel: current.channel?.id === channel.id ? channels[0] : current.channel,
-                        ...syncChannelDrafts(channels, current)
-                    };
-                }))
+                revoked: session && !server.memberMessageActions ? session.disconnect : () => {
+                    // Losing one channel does not end a visit. If the session is
+                    // over, this check finds out.
+                    session?.check();
+                    setView(current => {
+                        if (!current || current.owners.get(draftKey) !== owner) return current;
+                        const channels = current.server.channels.filter(c => c.id !== channel.id);
+                        return {
+                            source: current.source, server: { ...current.server, channels },
+                            channel: current.channel?.id === channel.id ? channels[0] : current.channel,
+                            ...syncChannelDrafts(channels, current)
+                        };
+                    });
+                }
             }}
                 expanded={expanded} toggle={() => setExpanded(!expanded)}
                 restoreAdmissionFocus={session?.admissionFocus && (title => session.admissionFocus?.restore({

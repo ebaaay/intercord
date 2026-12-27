@@ -97,6 +97,18 @@ export interface HistoryPage {
     messages: Message[];
     authors: string[];
     nextCursor: string | null;
+    // Only from a host with memberMessageActions.
+    changes?: HistoryChanges;
+}
+
+// The host's marker of the channel's last edit or deletion, and what became of
+// the messages that changed after the marker the client named.
+export interface HistoryChanges {
+    latest: string;
+    updated: Message[];
+    deleted: string[];
+    reset: boolean;
+    canManage: boolean;
 }
 
 export interface Attachment {
@@ -396,13 +408,68 @@ function parseMemberHistoryMessage(doc: unknown, allowAttachments: boolean): Mes
     };
 }
 
-export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments = false): HistoryPage {
-    if (!record(doc) || Object.keys(doc).length !== 3 || !("messages" in doc) || !("authors" in doc) ||
-        !("nextCursor" in doc)) {
-        throw new Error("Invalid member history page");
+// A message with the optional fields for replies and edits.
+export function parseMemberMessage(doc: unknown): Message {
+    if (!record(doc)) throw new Error("Invalid member history message");
+    const { editedAt, replyTo, parentDeleted, ...plain } = doc;
+    const message = parseMemberHistoryMessage(plain, true);
+    if ("editedAt" in doc) {
+        if (typeof editedAt !== "string" || !/\.\d{3}Z$/.test(editedAt) || timestamp(editedAt) < message.createdAt) {
+            throw new Error("Invalid message timestamp");
+        }
+        message.editedAt = editedAt;
     }
+    if ("replyTo" in doc) {
+        if (memberMessageSequence(replyTo) >= memberMessageSequence(message.id)) throw new Error("Invalid reply target");
+        message.replyTo = replyTo as string;
+    }
+    if ("parentDeleted" in doc) {
+        if (parentDeleted !== true || !message.replyTo) throw new Error("Invalid reply target");
+        message.parentDeleted = true;
+    }
+    return message;
+}
+
+function ascending(ids: string[]) {
+    return ids.every((id, i) => i === 0 || memberMessageSequence(ids[i - 1]) < memberMessageSequence(id));
+}
+
+export function parseMessagePage(doc: unknown, before?: bigint, since?: string): HistoryPage {
+    if (!record(doc) || Object.keys(doc).length !== 8) throw new Error("Invalid member history page");
+    const { messages, authors, nextCursor, canManage, change, updated: changed, deleted: gone, reset } = doc;
+    if (typeof canManage !== "boolean" || typeof reset !== "boolean" || !changeMarker(change) ||
+        !Array.isArray(changed) || changed.length > 100 || !Array.isArray(gone) || gone.length > 100 ||
+        (reset || since === undefined) && (changed.length || gone.length) || reset && since === undefined) {
+        throw new Error("Invalid message changes");
+    }
+    const updated = changed.map(parseMemberMessage);
+    const deleted = gone.map(item => {
+        memberMessageSequence(item);
+        return item as string;
+    });
+    const page = historyRows({ messages, authors, nextCursor }, before, parseMemberMessage, updated);
+    const existing = new Set([...page.messages, ...updated].map(message => message.id));
+    if (!ascending(updated.map(message => message.id)) || !ascending(deleted) || deleted.some(item => existing.has(item))) {
+        throw new Error("Invalid message changes");
+    }
+    return { ...page, changes: { latest: change, updated, deleted, reset, canManage } };
+}
+
+// Opaque. The client only hands it back.
+export function changeMarker(value: unknown): value is string {
+    return typeof value === "string" && /^[0-9a-f.]{1,64}$/.test(value);
+}
+
+export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments = false): HistoryPage {
+    if (!record(doc) || Object.keys(doc).length !== 3) throw new Error("Invalid member history page");
+    return historyRows(doc, before, item => parseMemberHistoryMessage(item, allowAttachments), []);
+}
+
+function historyRows(doc: Record<string, unknown>, before: bigint | undefined, parse: (item: unknown) => Message,
+    updated: Message[]): HistoryPage {
+    // The authors of changed messages outside the page count as well.
     if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
-        doc.messages.length > 50 || doc.authors.length > 50) throw new Error("Invalid member history page");
+        doc.messages.length > 50 || doc.authors.length > 50 + updated.length) throw new Error("Invalid member history page");
     if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxSequence)) {
         throw new Error("Invalid member history cursor");
     }
@@ -415,9 +482,9 @@ export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments
     }
     const messages: Message[] = [];
     const sequences: bigint[] = [];
-    const pageAuthors = new Set<string>();
+    const pageAuthors = new Set(updated.map(message => message.authorId));
     for (const item of doc.messages) {
-        const message = parseMemberHistoryMessage(item, allowAttachments);
+        const message = parse(item);
         const sequence = memberMessageSequence(message.id);
         if (sequences.length && sequence <= sequences[sequences.length - 1]) throw new Error("Invalid message order");
         if (before !== undefined && sequence >= before) throw new Error("Invalid message order");
@@ -426,7 +493,7 @@ export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments
         sequences.push(sequence);
         pageAuthors.add(message.authorId);
     }
-    if (pageAuthors.size !== authors.size) throw new Error("Invalid member history authors");
+    if (pageAuthors.size !== authors.size || [...pageAuthors].some(author => !authors.has(author))) throw new Error("Invalid member history authors");
     let nextCursor: string | null;
     if (doc.nextCursor === null) nextCursor = null;
     else {
@@ -496,10 +563,10 @@ export type Write =
     | { method: "POST"; body: ReturnType<typeof parseSend> | {
         content: string; nonce: string; enforce_nonce: true; message_reference?: { channel_id: string; message_id: string; };
     }; }
-    | { method: "PATCH"; messageId?: string; body: { content: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
-    | { method: "DELETE"; messageId: string; body?: never; }
+    | { method: "PATCH"; messageId?: string; body: { content: string; nonce?: string; } | { nonce: string; pinned?: boolean; locked?: boolean; archived?: boolean; }; }
+    | { method: "DELETE"; messageId: string; body?: { nonce: string; }; }
     | { method: "POST"; body: { nonce: string; title: string; tags: string[]; content: string; visibility?: ForumVisibility; } |
-        { nonce: string; content: string; attachments: string[]; } | { nonce: string; content: string; } |
+        { nonce: string; content: string; attachments: string[]; replyTo?: string; } | { nonce: string; content: string; } |
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
@@ -587,6 +654,7 @@ export function createChat(connect: (address: string) => Connection) {
             previous.guildSnapshot?.id !== current.guildSnapshot?.id ||
             previous.messageActions?.version !== current.messageActions?.version ||
             previous.historyPagination?.version !== current.historyPagination?.version ||
+            previous.memberMessageActions?.version !== current.memberMessageActions?.version ||
             previous.messageAttachments?.version !== current.messageAttachments?.version;
     }
 
@@ -729,16 +797,22 @@ export function createChat(connect: (address: string) => Connection) {
         const api = `/api/v10/channels/${channel.discordId}/messages`;
         const memberPagination = !!connection.member && !!data.historyPagination;
         const memberAttachments = memberPagination && !!data.messageAttachments;
+        const memberActions = memberPagination && !!data.memberMessageActions;
+        const scoped = `/v1/communities/${data.id}/channels/${channel.id}/messages`;
         return {
-            wire, memberAttachments,
-            async history(cursor?: string) {
+            wire, memberAttachments, memberActions,
+            async history(cursor?: string, since?: string) {
+                if (since !== undefined && (!memberActions || !changeMarker(since))) throw new Error("Invalid message change");
                 if (memberPagination) {
                     const before = cursor === undefined ? undefined : parseMemberHistoryCursor(cursor);
                     const query = "?limit=50" + (cursor === undefined ? "" : `&cursor=${cursor}`) +
                         (memberAttachments ? "&attachments=1" : "");
+                    const changes = [cursor !== undefined && "cursor=" + cursor, since !== undefined && "since=" + since]
+                        .filter(Boolean).join("&");
+                    const path = memberActions ? scoped + (changes && "?" + changes) : legacy + query;
                     let doc: unknown;
                     try {
-                        doc = await connection.request(host, legacy + query, 1024 * 1024);
+                        doc = await connection.request(host, path, 1024 * 1024);
                     } catch (error) {
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             return "revoked" as const;
@@ -750,6 +824,7 @@ export function createChat(connect: (address: string) => Connection) {
                     }
                     // The page authors are authoritative for this page, including
                     // departed authors who are not in the active directory.
+                    if (memberActions) return parseMessagePage(doc, before, since);
                     return parseHistoryPage(doc, before, memberAttachments);
                 }
                 if (cursor !== undefined && !channel.discordId) throw new Error("Pagination requires Discord history");
@@ -781,18 +856,25 @@ export function createChat(connect: (address: string) => Connection) {
                 return page;
             },
             target(local: string, remote?: string) {
+                if (memberActions) memberMessageSequence(local);
                 return wire ? targets.verify(channel, identifier(local), remote) : identifier(local);
             },
             write(write: Write) {
-                if (connection.canSend !== true || !canPost(channel)) throw new Error("Read-only channel");
+                if (connection.member && !memberActions && (write.method !== "POST" || "replyTo" in write.body)) {
+                    throw new Error("Unsupported member action");
+                }
+                // Members may correct and remove messages where they may no longer post.
+                const allowed = memberActions && write.method !== "POST" ? canRead(channel) : canPost(channel);
+                if (connection.canSend !== true || !allowed) throw new Error("Read-only channel");
                 const suffix = write.method === "POST" ? "" : "/" + write.messageId;
-                return connection.request(host, (wire ? api : legacy) + suffix, 16 * 1024, write);
+                return connection.request(host, (wire ? api : memberActions ? scoped : legacy) + suffix, 16 * 1024, write);
             },
             acknowledgement(doc: unknown): Message {
                 if (!wire) {
-                    const message = memberAttachments ? parseMemberHistoryMessage(doc, true) :
+                    const message = memberActions ? parseMemberMessage(doc) : memberAttachments ? parseMemberHistoryMessage(doc, true) :
                         parseMessage(doc, currentDirectory(session, data).members);
-                    if (connection.member && (message.authorId !== connection.member.memberId || message.editedAt || message.replyTo)) {
+                    if (connection.member && (message.authorId !== connection.member.memberId ||
+                        !memberActions && (message.editedAt || message.replyTo))) {
                         throw new Error("Unexpected member acknowledgement");
                     }
                     return message;
@@ -966,8 +1048,8 @@ export function createChat(connect: (address: string) => Connection) {
             const directory = currentDirectory(session, data);
             return { ...structuredClone(directory), canSend, ...member && { memberId: member.memberId } };
         },
-        async history(address: string, origin: string, id: string, channelId: string, cursor?: string) {
-            return (await messages(address, origin, id, channelId)).history(cursor);
+        async history(address: string, origin: string, id: string, channelId: string, cursor?: string, since?: string) {
+            return (await messages(address, origin, id, channelId)).history(cursor, since);
         },
         async forumList(address: string, origin: string, id: string, channelId: string, options?: unknown) {
             return memberForum(address, origin, id, channelId).list(options);
@@ -994,12 +1076,14 @@ export function createChat(connect: (address: string) => Connection) {
             replyTo?: string, replyDiscordId?: string, attachmentIds?: unknown) {
             const attachments = attachmentIds === undefined ? undefined : parseAttachmentIds(attachmentIds);
             const local = attachments ? {
-                content: content === "" ? "" : messageContent(content), nonce: identifier(nonce), attachments
+                content: content === "" ? "" : messageContent(content), nonce: identifier(nonce), attachments,
+                ...replyTo !== undefined && { replyTo: identifier(replyTo) }
             } : parseSend(content, nonce, replyTo);
             const room = await messages(address, origin, id, channelId);
-            if (attachments && (!room.memberAttachments || replyTo !== undefined || replyDiscordId !== undefined)) {
+            if (attachments && (!room.memberAttachments || replyTo !== undefined && !room.memberActions || replyDiscordId !== undefined)) {
                 throw new Error("Message attachments unavailable");
             }
+            if (room.memberActions && replyTo !== undefined) room.target(replyTo);
             if (room.wire && !replyTo && replyDiscordId !== undefined) throw new Error("Unexpected reply target");
             const body = room.wire ? {
                 content, nonce, enforce_nonce: true as const,
@@ -1017,21 +1101,31 @@ export function createChat(connect: (address: string) => Connection) {
             room.remember(message);
             return message;
         },
-        async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string) {
+        async edit(address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string,
+            nonce?: string) {
             const room = await messages(address, origin, id, channelId);
+            // Only the host knows whether the message has files, which allow no text.
+            const text = room.memberActions && content === "" ? "" : messageContent(content);
             const doc = await room.write({
-                method: "PATCH", messageId: room.target(messageId, messageDiscordId), body: { content: messageContent(content) }
+                method: "PATCH", messageId: room.target(messageId, messageDiscordId),
+                body: room.memberActions ? { content: text, nonce: identifier(nonce) } : { content: text }
             });
             const message = room.acknowledgement(doc);
-            if (message.id !== messageId || message.content !== content || (room.wire && message.discordId !== messageDiscordId)) {
+            if (room.memberActions && message.id === messageId && message.editedAt) {
+                // A repeated edit returns the message as it is now, perhaps edited again.
+                return message;
+            }
+            if (room.memberActions || message.id !== messageId || message.content !== content || (room.wire && message.discordId !== messageDiscordId)) {
                 throw new Error("Unexpected edit acknowledgement");
             }
             return message;
         },
-        async remove(address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string) {
+        async remove(address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, nonce?: string) {
             const room = await messages(address, origin, id, channelId);
-            const doc = await room.write({ method: "DELETE", messageId: room.target(messageId, messageDiscordId) });
-            if (room.wire ? doc !== undefined : !record(doc) || doc.id !== messageId) throw new Error("Unexpected deletion acknowledgement");
+            const target = room.target(messageId, messageDiscordId);
+            const doc = await room.write(room.memberActions ? { method: "DELETE", messageId: target, body: { nonce: identifier(nonce) } } :
+                { method: "DELETE", messageId: target });
+            if (room.wire || room.memberActions ? doc !== undefined : !record(doc) || doc.id !== messageId) throw new Error("Unexpected deletion acknowledgement");
             return { id: messageId };
         }
     };

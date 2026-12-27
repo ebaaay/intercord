@@ -1,0 +1,68 @@
+name: Sign-in service unit
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/sign-in-service.yml
+      - deploy/identity/**
+      - deploy/lib/**
+      - deploy/intercord-id.service
+      - services/identity/package*.json
+      - services/identity/src/**
+      - services/identity/test/productPeer.mjs
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/sign-in-service.yml
+      - deploy/identity/**
+      - deploy/lib/**
+      - deploy/intercord-id.service
+      - services/identity/package*.json
+      - services/identity/src/**
+      - services/identity/test/productPeer.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  # Installing and going back, for every unit that uses deploy/lib.
+  releases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fail, kill and interrupt every step
+        run: time deploy/lib/test/releases.sh
+  sign-in-unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install, start, stop, update and remove the service
+        run: sudo env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT" deploy/identity/test/units.sh "$(command -v node)"
+  # As in a Proxmox container with nesting, where some limits cannot work.
+  sign-in-unit-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install, start, stop, update and remove the service in a container
+        run: |
+          node=$(dirname "$(dirname "$(command -v node)")")
+          CONTAINER_FOLDERS=$node CONTAINER_PATH=$node/bin \
+            deploy/lib/test/container.sh deploy/identity/test/units.sh "$node/bin/node"

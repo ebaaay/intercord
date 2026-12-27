@@ -703,6 +703,7 @@ mod tests {
                 "ban",
                 "bans",
                 "channel_permissions",
+                "channel_read",
                 "channel_settings",
                 "create_channel",
                 "delete_channel",
