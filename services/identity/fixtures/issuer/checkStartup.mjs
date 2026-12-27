@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmod, mkdtemp, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { createServer as createTlsServer } from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +12,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { createDiscordIdentity } from "../../src/discordIdentity.mjs";
 import { startIdentity } from "../../src/startIdentity.mjs";
 import { local, materials } from "../../test/productPeer.mjs";
 
@@ -129,4 +131,33 @@ test("a Unix socket takes the place of the port", async t => {
     app.close();
     await app.closed;
     await assert.rejects(stat(socket), { code: "ENOENT" });
+    // In a folder of everybody, or of a group, others could take its place.
+    for (const mode of [0o777, 0o1777, 0o770]) {
+        await chmod(folder, mode);
+        await assert.rejects(startIdentity({ ...config, socket }, keys), { report: "identity.json rejected: socket" });
+    }
+});
+
+// A connection that is already broken has no addresses either, so a missing one
+// may count only where no connection has any.
+test("only a Unix socket may do without addresses", async t => {
+    const folder = await mkdtemp(join(tmpdir(), "identity-"));
+    t.after(() => rmdir(folder));
+    const { config: { issuer, clientId, origin, domain, communityId, name }, keys, ca } = materials();
+    const { signingSeed, memberKey, sessionKey, cert, key } = keys;
+    for (const unixSocket of [false, true]) {
+        const app = createDiscordIdentity({
+            issuer, clientId, signingSeed, memberKey, sessionKey, clock: Date.now, unixSocket,
+            destination: { origin, domain, communityId, name }
+        });
+        t.after(() => app.dispose());
+        for (const socketPath of [undefined, join(folder, "web.sock")]) {
+            const server = createTlsServer({ cert, key, minVersion: "TLSv1.3", ALPNProtocols: ["http/1.1"] }, app.handler);
+            server.listen(socketPath ? { path: socketPath } : { host: "127.0.0.1", port: 0 });
+            await once(server, "listening");
+            const { status } = await local({ ca, socketPath, port: server.address().port }, "/pair");
+            await server[Symbol.asyncDispose]();
+            assert.equal(status, unixSocket === Boolean(socketPath) ? 200 : 403, JSON.stringify({ unixSocket, socketPath }));
+        }
+    }
 });
