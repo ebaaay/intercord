@@ -128,7 +128,8 @@ defmodule Intercord.Gateway.MemberGateway do
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
                 timeout: 45_000,
-                max_frame_size: 256
+                max_frame_size: 256,
+                max_fragmented_message_size: 256
               )
             rescue
               WebSockAdapter.UpgradeError ->
