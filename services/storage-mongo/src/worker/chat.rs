@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    sync::atomic::Ordering,
 };
 use time::OffsetDateTime;
 
@@ -359,7 +360,7 @@ impl Store<'_> {
     /// deleted one has no author. The partial index can serve only a query on
     /// the parts of the key, and the index on `_id` only one on whole keys.
     fn live_messages(&self, channel: &str, before: Option<i64>) -> (Document, Document) {
-        if !self.live_index.get() {
+        if !self.live_index.load(Ordering::Relaxed) {
             let mut filter = self.message_bounds(channel);
             if let Some(before) = before {
                 let first = self.message_key(channel, 1);

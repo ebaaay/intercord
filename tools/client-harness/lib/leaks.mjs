@@ -1,0 +1,93 @@
+import {account} from "./discord.mjs";
+import {names} from "./session.mjs";
+
+// Every string in a record on its own. Encoding the whole record would escape a body a second time.
+function strings(value) {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.entries(value).flatMap(([key, item]) => [key, ...strings(item)]) : [];
+}
+
+function decodeUrl(text) {
+  try {
+    return text.includes("%") ? [decodeURIComponent(text)] : [];
+  } catch {
+    return [];
+  }
+}
+
+// A slash can belong to base64 or separate the parts of a path, so try every stretch between slashes.
+function stretches(run) {
+  const parts = run.split("/");
+  if (parts.length > 16) return [run, ...parts];
+  return parts.flatMap((_, from) => parts.slice(from).map((_, count) => parts.slice(from, from + count + 1).join("/")));
+}
+
+function decodeBase64(text) {
+  const runs = [...text.matchAll(/[A-Za-z0-9+/_-]{16,}={0,2}/g)].flatMap(([run]) => stretches(run)).filter(run => run.length >= 16);
+  return runs.map(run => Buffer.from(run, "base64").toString()).filter(decoded => !decoded.includes("\ufffd"));
+}
+
+// Also what a URL or base64 text says. Compressed or encrypted copies would not be found.
+function readable(record) {
+  const texts = strings(record);
+  const plain = [...texts, ...texts.flatMap(decodeUrl)];
+  const decoded = plain.flatMap(decodeBase64);
+  return [...new Set([...plain, ...decoded, ...decoded.flatMap(decodeUrl)])].join("\n");
+}
+
+const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Short values such as "ren" are parts of ordinary words, so all values must stand alone.
+function matcher(value) {
+  const forms = [...new Set([value, JSON.stringify(value).slice(1, -1)])].map(escape);
+  return new RegExp(`(?<![\\p{L}\\p{N}_-])(?:${forms.join("|")})(?![\\p{L}\\p{N}_-])`, "u");
+}
+
+function search(records, secrets, label) {
+  const patterns = secrets.filter(([, value]) => value).map(([name, value]) => [name, matcher(value)]);
+  return records.flatMap(record => {
+    const text = readable(record);
+    return patterns.filter(([, pattern]) => pattern.test(text)).map(([name]) => `${label}: ${name} in ${text.replace(/\s+/g, " ").slice(0, 160)}`);
+  });
+}
+
+// What an operator stores: names, topics and IDs of its community, channels, categories, roles and members,
+// and every message with its ID.
+export async function operatorData(operator) {
+  const community = await operator.community();
+  const guild = await operator.guild();
+  const data = [["host", operator.host], ["guest token", operator.token], ["community ID", community], ["community name", guild.name], ["guild ID", guild.id]];
+  for (const channel of guild.channels) {
+    data.push([`channel name ${channel.name}`, channel.name], [`channel ID of ${channel.name}`, channel.id], [`channel ID of ${channel.name}`, channel.intercord_id], [`topic of ${channel.name}`, channel.topic]);
+    if (channel.type === 4) continue;
+    for (const message of await operator.history(channel.id)) {
+      data.push([`message ID ${message.intercord_id}`, message.intercord_id], [`message ID ${message.id}`, message.id], [`message "${message.content}"`, message.content]);
+    }
+  }
+  for (const {user} of guild.members) data.push([`member name ${user.global_name}`, user.global_name], [`member ID of ${user.global_name}`, user.id],
+    [`member ID of ${user.global_name}`, user.username]);
+  for (const role of guild.roles) data.push([`role ID of ${role.name}`, role.id]);
+  // Includes messages that were edited or deleted later.
+  for (const {body} of operator.received) {
+    const content = body && JSON.parse(body).content;
+    if (content) data.push([`message "${content}"`, content]);
+  }
+  return data;
+}
+
+// The guest lab has no reason to learn who the user is. A member session will send the Discord user ID
+// on purpose, so a member scenario needs its own rule for that one value.
+export function findLeaks({operators, data, sessions, assets}) {
+  const secrets = [...new Map([...data, ...names.map(name => ["pin name", name])].map(entry => [entry.join("\0"), entry])).values()];
+  return [
+    ...operators.flatMap(({host, received}) => search(received, [
+      ["Discord token", account.token], ["Discord cookie", account.cookie], ["Discord user ID", account.id],
+      ["Discord email", account.email], ["Discord username", account.username]
+    ], "Discord data at " + host)),
+    ...sessions.flatMap(({answered, frames}) => [
+      ...search(answered, secrets, "Operator data in a Discord request"),
+      ...search(frames, secrets, "Operator data in a Gateway frame")
+    ]),
+    ...search(assets.requests, secrets, "Operator data in an asset request")
+  ];
+}

@@ -10,7 +10,7 @@ use mongodb::{
     options::IndexOptions,
     IndexModel,
 };
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 pub struct Collection {
     pub name: &'static str,
@@ -227,7 +227,8 @@ impl Store<'_> {
         self.counter(&mut session)?;
         // Each ping looks again, so a new index is used without a restart.
         let live = self.index_state("messages", &LIVE_MESSAGES)?;
-        self.live_index.set(live == IndexState::Accepted);
+        self.live_index
+            .store(live == IndexState::Accepted, Ordering::Relaxed);
         Ok(policy.allow_direct)
     }
 

@@ -9,6 +9,20 @@ import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimi
 import { RateLimitNotice } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
+import { RowList, useListItem } from "./listNavigator";
+import { focusHeading } from "./rowFocus";
+
+function ThreadMessage({ message, author, rowRef }: { message: ForumMessage; author: string; rowRef?: React.Ref<HTMLLIElement>; }) {
+    const id = "ic-thread-post-" + message.id;
+    const date = new Date(message.createdAt);
+    return <li key={message.id} ref={rowRef} className="ic-forum-message">
+        <div {...useListItem(message.id)} role="article" aria-labelledby={`${id}-author ${id}-time ${id}-text`}>
+            <strong id={id + "-author"}>{author}</strong>
+            <time id={id + "-time"} className="ic-forum-time" dateTime={date.toISOString()}>{date.toLocaleString()}</time>
+            <p id={id + "-text"}>{message.content}</p>
+        </div>
+    </li>;
+}
 
 export interface ReplyDraft {
     text: string;
@@ -44,6 +58,16 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
     const [paged, setPaged] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
+    const page = useRef<HTMLElement>(null);
+    const heading = useRef<HTMLHeadingElement>(null);
+    const focusReply = () => page.current?.querySelector<HTMLElement>(".ic-forum-composer textarea")?.focus();
+    useLayoutEffect(() => focusHeading(heading.current), []);
+    // Sending disables the form, which drops focus.
+    const wasSending = useRef(false);
+    useLayoutEffect(() => {
+        if (wasSending.current && !busy && document.activeElement === document.body) focusReply();
+        if (!busy) wasSending.current = false;
+    }, [busy]);
     const detail = loaded?.threadId === thread.id ? loaded.detail : undefined;
     const cursor = detail?.nextCursor ?? undefined;
     // A failure or a pending read belongs to one cursor, so a reset clears it.
@@ -139,6 +163,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         const { attempt } = draft;
         const nonce = attempt?.key === text ? attempt.nonce : crypto.randomUUID();
         update(current => ({ ...current, attempt: { key: text, nonce } }));
+        wasSending.current = true;
         setBusy(true);
         setError(undefined);
         setLimited(undefined);
@@ -186,16 +211,13 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         }
     }
     const shown = detail?.thread ?? thread;
-    const row = (message: ForumMessage, first = false) => <li key={message.id} ref={first ? firstReply : undefined} className="ic-forum-message">
-        <strong>{forumMemberName(members, message.authorId)}</strong>
-        <span className="ic-forum-time">{new Date(message.createdAt).toLocaleString()}</span>
-        <p>{message.content}</p>
-    </li>;
+    const row = (message: ForumMessage, first = false) => <ThreadMessage key={message.id} message={message}
+        rowRef={first ? firstReply : undefined} author={forumMemberName(members, message.authorId)} />;
     const tagName = (id: string) => tags.find(tag => tag.id === id)?.name ?? id;
-    return <main className="ic-forum">
+    return <main className="ic-forum" ref={page} aria-label={shown.title + " (thread)"}>
         <div className="ic-forum-toolbar">
             <Button size="small" variant="secondary" onClick={onBack}>Back to threads</Button>
-            <h2 className="ic-ellipsis">{shown.title}</h2>
+            <h2 className="ic-ellipsis" ref={heading}>{shown.title}</h2>
         </div>
         <div className="ic-forum-meta">
             {shown.tags.map(tag => <span className="ic-forum-tag" key={tag}>{tagName(tag)}</span>)}
@@ -217,10 +239,11 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         </div>}
         {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
         {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
-        {detail ? <ol className="ic-forum-messages">
+        {detail ? <RowList id="intercord-thread" label={"Messages in " + shown.title} className="ic-forum-messages"
+            onNavigateNextAtEnd={focusReply}>
             {row(detail.starter)}
             {(cursor !== undefined || paged) && <li key="older" className="ic-status">
-                <Button size="small" variant="secondary" disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
+                <Button size="small" variant="secondary" aria-disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
                     {olderState === "failed" ? "Retry loading older replies" : "Load older replies"}
                 </Button>
                 <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies."
@@ -230,7 +253,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             {detail.truncated && <li key="truncated" className="ic-status">
                 This community’s server can only show the first 200 messages. Later replies are saved but not shown here.
             </li>}
-        </ol> : !!session && !!ForumApi && !offline && !errorMessage &&
+        </RowList> : !!session && !!ForumApi && !offline && !errorMessage &&
             <div className="ic-loading" role="status">Loading thread…</div>}
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
             <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
