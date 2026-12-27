@@ -415,6 +415,12 @@ test("destinations: startup accepts only a short, distinct and public reviewed l
         mode: "fixture", issuer: "https://id.test", clientId: "0", port: 443, proofFormat: "icp3",
         tlsSha256: "0".repeat(64), publicKeySha256: "0".repeat(64)
     })) await rejects({ [field]: value }, field);
+    // A Unix socket can take the place of the port, but not stand next to it.
+    const { port, ...portless } = config;
+    for (const socket of ["", "web.sock", "/web.sock", "/run/x/../web.sock", "/run/x//web.sock", "/" + "a".repeat(60) + "/" + "b".repeat(60), 4443]) {
+        await assert.rejects(startIdentity({ ...portless, socket }, { ...keys }).then(app => app.close()), { report: "identity.json rejected: socket" });
+    }
+    await rejects({ socket: "/run/x/web.sock" }, "keys");
     // The original layout has no entries to count.
     const { destinations: _, ...flat } = { ...config, ...single };
     for (const [field, value] of Object.entries({ origin: issuer, domain: "chess.local", communityId: "chess", name: "" })) {
