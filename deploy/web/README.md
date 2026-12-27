@@ -38,6 +38,7 @@ systemctl enable --now intercord-web
 - `CF-Connecting-IP` is the header in which a Cloudflare tunnel sends the address of the client. For another web server, use the header that you set there, such as `X-Real-IP`. **It must overwrite a header of that name from the client.** Without the right header, all people share the limits of one.
 - It must pass on the name of the site in `Host` and set `X-Forwarded-Proto` to `https`. Everything else gets 404.
 - The port is below 1024 because only root gives those out. Any user of the machine could take a higher one while nginx is stopped, and would then receive the requests.
+- **The server believes this header from every program on this machine.** Any user of the machine can connect to the port and claim any address in `CF-Connecting-IP`, and so avoid the limits for one client. This gives them nobody's session. The limits for everybody together still count. Give accounts on this machine only to people whom you trust.
 - Both names arrive on the same port. nginx tells them apart by `Host` and answers no other name.
 
 ## The limits
@@ -52,13 +53,13 @@ One client is one IPv4 address or one IPv6 /64.
 | Other pages of the sign-in service | 3 a second | 20 a second |
 | Requests to the community | 20 a second | |
 | Open connections for live changes | 10 | 1,000 |
-| Uploads of members | 4 at once | 128 arriving, 8 at the gateway |
+| Uploads of members. Senders without a session take none of these places | 4 at once | 128 arriving, 8 at the gateway |
 
 Short bursts above these are allowed, so five people behind one address can sign in at the same time. A refused request gets 429 or 503 with `Retry-After`, which the app understands. A person sees a sentence that asks to wait a moment and load the page again. Many people behind one address, as in a school, share the numbers of one client. To change them, edit the lines marked `SETTING` in [nginx.conf](nginx.conf) and run the command again.
 
-Two limits for sign-in also count a whole IPv6 /48, because one customer often has that many addresses. Requests that the sign-in service would refuse anyway do not count. **Somebody with many different networks can still use up the limits for everybody**, and then nobody can sign in until that stops. People who are signed in do not notice.
+The four limits for sign-in also count a whole IPv6 /48, because one customer often has that many addresses. Requests that the sign-in service would refuse anyway do not count. **Somebody with many different networks can still use up the limits for everybody**, and then nobody can sign in until that stops. People who are signed in do not notice.
 
-Before a file arrives, nginx asks the gateway whether the sender is a member. A stranger is refused at once and cannot take a place for longer than a few seconds.
+Before a file arrives, nginx asks the gateway whether the sender is a member. A stranger is refused at once and never takes the place of a member.
 
 Connections that send nothing are ended after ten seconds. nginx has room for 6,144 of them. More than that is an attack that only your provider or a service such as Cloudflare can stop.
 

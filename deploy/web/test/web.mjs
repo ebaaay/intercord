@@ -166,7 +166,7 @@ const steps = {
             assert.equal(await reaches(signIn, "GET " + path), 404, path);
         }
         // Names that are not ours, and requests that did not come over HTTPS.
-        for (const host of ["other.unregisteredzone", "127.0.0.1", "x." + community, community + ".other", signIn + ":418", "", community + "@" + signIn]) {
+        for (const host of ["other.unregisteredzone", "127.0.0.1", "x." + community, community + ".other", signIn + ":418", community + ":418", "", community + "@" + signIn]) {
             const { status } = await call(host, "/.well-known/communities");
             assert.ok([400, 404].includes(status), host + " " + status);
             assert.ok([400, 404].includes((await call(host, "/pair")).status), host);
@@ -195,6 +195,49 @@ const steps = {
         assert.ok(await passed(3, () => start("2001:db8:1:1:ffff:1:2:3")) <= 1);
         about(await passed(12, () => start("2001:db8:1:2::1")), 5, "starts from the next /64");
         about(await passed(20, () => comeBack("203.0.113.9")), 10, "returns from one address");
+        await s.close();
+    },
+
+    async returns() {
+        const s = await standIns();
+        about(await passed(20, () => comeBack("2001:db8:2:1::1")), 10, "returns from one /64");
+        about(await passed(12, () => comeBack("2001:db8:2:2::1")), 5, "returns from the next /64");
+        await s.close();
+    },
+
+    // The service takes 64 connections. The web server leaves half of them free.
+    async places() {
+        const waiting = [];
+        const s = await standIns(name => name === "sign-in" && new Promise(done => waiting.push(done)));
+        const pages = Array.from({ length: 45 }, () => call(signIn, "/pair"));
+        await delay(1500);
+        assert.equal(waiting.length, 32, "requests at once: " + waiting.length);
+        for (const done of waiting) done();
+        const results = (await Promise.all(pages)).map(({ status }) => status);
+        assert.deepEqual([results.filter(status => status === 200).length, results.filter(status => status === 503).length], [32, 13]);
+        await s.close();
+    },
+
+    // Ten /64 of one /48 open pages and ask for results all the time. Others
+    // still get both.
+    async networks() {
+        const s = await standIns();
+        const ask = from => call(signIn, "/v1/native/redeem", { method: "POST", from });
+        let count = 0;
+        const attack = setInterval(() => {
+            for (let i = 0; i < 14; i++) {
+                const from = "2001:db8:66:" + count++ % 10 + "::1";
+                (i < 4 ? call(signIn, "/pair", { from }) : ask(from)).catch(() => {});
+            }
+        }, 100);
+        await delay(8000);
+        for (let i = 0; i < 8; i++) {
+            const from = client();
+            assert.deepEqual([(await call(signIn, "/pair", { from })).status, (await ask(from)).status], [200, 200], "person " + i);
+            await delay(500);
+        }
+        clearInterval(attack);
+        await delay(500);
         await s.close();
     },
 
@@ -349,7 +392,8 @@ const steps = {
         await s.close();
     },
 
-    // Strangers who send files that never end. Before, 64 of them blocked all uploads.
+    // Strangers who send files that never end, or who come back at once after
+    // each refusal, take no place of a member.
     async strangers() {
         const s = await standIns(), stranger = "X-Test-Stranger: 1\r\n";
         const refused = await call(community, uploadPath, { method: "POST", headers: { "x-test-stranger": "1" }, body: randomBytes(3_000_000) });
@@ -376,13 +420,27 @@ const steps = {
         for (const socket of slow) socket.destroy();
         console.log("64 slow files of strangers, renewed " + opened + " times. Files of a member: " + answers.join(" "));
         assert.ok(answers.every(status => status === 200));
-        // More of them than there are places, once. The places are soon free.
-        await delay(6000);
-        slow = Array.from({ length: 140 }, (_, i) => endless(community, uploadPath, "2001:db8:98:" + (i >> 2) + "::1", stranger));
-        const trickle = setInterval(() => slow.forEach(socket => socket.write("x")), 1000);
-        await delay(7000);
-        assert.equal((await call(community, uploadPath, { method: "POST", body: randomBytes(100_000) })).status, 200, "strangers keep their places");
-        clearInterval(trickle);
+        // 64 /64 of one /48 and 64 other addresses, each with four at a time.
+        slow = Array.from({ length: 512 });
+        opened = 0;
+        const again = setInterval(() => slow.forEach((socket, i) => {
+            if (socket && !socket.answer && !socket.destroyed) return;
+            const place = i >> 2;
+            slow[i] = endless(community, uploadPath, place < 64 ? "2001:db8:98:" + place + "::1" : "198.18.9." + place, stranger);
+            // Do not end the one before. nginx still reads from it.
+            if (socket) setTimeout(() => socket.destroy(), 6000);
+            opened++;
+        }), 500);
+        await delay(2000);
+        const others = [];
+        for (let i = 0; i < 15; i++) {
+            others.push((await call(community, uploadPath, { method: "POST", body: randomBytes(100_000) })).status);
+            await delay(500);
+        }
+        clearInterval(again);
+        console.log(opened + " files of strangers who came back at once. Files of a member: " + others.join(" "));
+        assert.ok(opened > 2000 && others.every(status => status === 200));
+        assert.ok(s.seen.filter(line => line.startsWith("community POST")).length === 35, "a stranger's file reached the gateway");
         for (const socket of slow) socket.destroy();
         await s.close();
     },
@@ -468,14 +526,17 @@ const steps = {
         console.log("2,000 idle or half-sent connections to the web server: both answer");
         await end(sockets);
 
-        // 2. One client that returns from Discord with made-up codes.
-        // One after the other, because all at once would only meet the limit for pages.
+        // 2. One client that returns from Discord with made-up codes, five with
+        // each code of the app. It prepares them straight at the service, so
+        // that only the limit for returns counts.
         const attack = async (times, options) => {
             const before = exchanges;
+            let handle;
             for (let i = 0; i < times; i++) {
-                const first = await visit("/pair", undefined, options);
-                if (first.status !== 200) continue;
-                const { location, cookie } = await visit("/sign-in", first, options);
+                if (i % 5 === 0) handle = await pairingCode();
+                const { cookie: entered } = await visit("/pair", { handle }, { direct: true });
+                const first = await visit("/pair", { cookie: entered }, { direct: true });
+                const { location, cookie } = await visit("/sign-in", first, { direct: true });
                 const state = new URL(location ?? "https://none/").searchParams.get("state");
                 if (state) await visit("/oauth/discord/callback?" + new URLSearchParams({ code: "made-up", iss: "https://discord.com", state }), { cookie }, options);
             }
@@ -489,6 +550,17 @@ const steps = {
         const spread = await attack(40, {});
         assert.ok(spread >= 1 && spread <= 22, "from many addresses: " + spread);
         console.log("40 made-up returns caused " + open + " requests to Discord without the web server, " + limited + " with it, " + spread + " when every request has another address");
+
+        // 3. Visitors who open the page and go no further.
+        for (let i = 0; i < 1000; i += 10) {
+            const answers = await Promise.all(Array.from({ length: 10 }, () => visit("/pair", undefined, { direct: true })));
+            assert.ok(answers.every(({ status, cookie }) => status === 200 && !cookie));
+        }
+        const entered = await visit("/pair", { handle: await pairingCode() });
+        assert.equal(entered.status, 303);
+        const { nonce, cookie } = await visit("/pair", entered);
+        assert.match((await visit("/sign-in", { nonce, cookie })).location, /^https:\/\/discord\.com\//);
+        console.log("1,000 visitors opened the page, and a sign-in still starts");
         service.kill("SIGTERM");
         await once(service, "exit");
         await discord[Symbol.asyncDispose]();
@@ -513,8 +585,8 @@ async function visit(path, form, { direct = false, from } = {}) {
     const host = signIn, headers = {};
     let body;
     if (form?.cookie) headers.cookie = form.cookie;
-    if (form?.nonce) {
-        body = new URLSearchParams({ nonce: form.nonce }).toString();
+    if (form?.nonce || form?.handle) {
+        body = new URLSearchParams(form.handle ? { handle: form.handle } : { nonce: form.nonce }).toString();
         Object.assign(headers, { origin: "https://" + host, "content-type": "application/x-www-form-urlencoded", "content-length": body.length });
     }
     const method = body ? "POST" : "GET";
@@ -530,6 +602,21 @@ async function visit(path, form, { direct = false, from } = {}) {
     }
     const cookie = answer.headers["set-cookie"]?.map(entry => entry.split(";")[0]).filter(entry => !entry.endsWith("=")).join("; ");
     return { status: answer.status, location: answer.headers.location, cookie: cookie || form?.cookie, nonce: answer.body.match(/name="nonce" value="([\w-]{43})"/)?.[1] };
+}
+
+// A sign-in that the app starts, straight at the service. Returns its code.
+async function pairingCode() {
+    const { request: secure } = await import("node:https");
+    const body = JSON.stringify({ origin: "https://" + community, community_id: id, challenge: randomBytes(32).toString("base64url"), intent: "join" });
+    const outgoing = secure({
+        socketPath: signInSocket, servername: signIn, ca: cert, path: "/v1/native/attempts", method: "POST", agent: false,
+        headers: { host: signIn, "content-type": "application/json", "content-length": body.length }, signal: AbortSignal.timeout(4000)
+    });
+    outgoing.end(body);
+    const [response] = await once(outgoing, "response");
+    const answer = await text(response);
+    assert.equal(response.statusCode, 200, answer);
+    return JSON.parse(answer).pairing_handle;
 }
 
 // The service with its own source. Only the way to discord.com is replaced.
