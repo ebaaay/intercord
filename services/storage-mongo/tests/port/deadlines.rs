@@ -8,12 +8,6 @@ use std::{
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MEMBER: &str = "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
-    let started = Instant::now();
-    let reply = port.send_bytes(format!(r#"{{"within_ms":{ms},"command":{command}}}"#).as_bytes());
-    (reply, started.elapsed())
-}
-
 fn message(nonce: &str) -> Value {
     let mut request = post("owner", "Hello");
     request["nonce"] = json!(nonce);

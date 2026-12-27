@@ -422,6 +422,10 @@ impl Store<'_> {
             return Ok(ActionOutcome::Denied);
         };
         let membership = rows::membership(member, Some(&row)).map_err(Error::custom)?;
+        // Serialize with other changes to the timeout, role changes, departures
+        // and ownership transfers. Do it before looking for the timeout: one whose
+        // commit is still open is not there yet, and would come after the answer.
+        self.departure_fence(session)?;
         // Nothing to end is a conflict, so that a moderator who acts on an old
         // list learns that it is old.
         if !matches!(
@@ -442,9 +446,7 @@ impl Store<'_> {
             .filter(|revision| *revision <= rows::MAX_MEMBER_VALUE)
             .ok_or_else(corrupt)?;
 
-        // Serialize with other changes to the timeout, role changes, departures
-        // and ownership transfers. The row stays, as it does after its expiry.
-        self.departure_fence(session)?;
+        // The row stays, as it does after its expiry.
         let record = rows::TimeoutRecord {
             member: request.target.to_owned(),
             generation: request.target_generation,
