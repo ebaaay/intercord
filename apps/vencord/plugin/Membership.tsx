@@ -13,6 +13,7 @@ import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
 import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
+import type { RoleEdits, RoleReplacementResult, RoleSnapshot } from "./roleCatalog";
 
 type Destination = Extract<MembershipObservation, { state: "ready"; }>;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -117,6 +118,8 @@ export interface MemberVisit {
     changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
     readSettings: () => Promise<CommunitySettings | undefined>;
     saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
+    ownerRoles: () => Promise<RoleSnapshot | undefined>;
+    replaceRoles: (revision: number, edits: RoleEdits) => Promise<RoleReplacementResult>;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -431,6 +434,16 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return { state: "unauthorized" } as const;
                 const result = await bridge.saveSettings(visit, before, values, requestId);
                 // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            ownerRoles() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.ownerRoles(visit).catch(reconcileSession);
+            },
+            async replaceRoles(revision: number, edits: RoleEdits) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.replaceRoles(visit, revision, edits);
                 if (result.state === "unauthorized") check();
                 return result;
             },
