@@ -2,10 +2,19 @@ use discord_protocol::{GuildDto, MemberDto, MessageDto, permissions};
 use model::permissions::effective;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::{env, error::Error, fs};
+use std::{env, error::Error, ffi::OsStr, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let bytes = fs::read(env::args_os().nth(1).expect("history or guild file"))?;
+    let mut files = env::args_os().skip(1).peekable();
+    files.peek().expect("history or guild files");
+    for file in files {
+        check(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn check(file: &OsStr) -> Result<(), Box<dyn Error>> {
+    let bytes = fs::read(file)?;
     let raw: Value = serde_json::from_slice(&bytes)?;
     if raw.is_object() {
         return check_guild(&bytes, &raw);
@@ -31,6 +40,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             || message.edited != !row["edited_timestamp"].is_null()
         {
             return Err(format!("Unsupported or changed message at index {index}").into());
+        }
+        // Any other type draws as something else, such as a pin notice.
+        if row["type"] != 0 && row["type"] != 19 {
+            return Err(format!("Not an ordinary message or reply at index {index}").into());
+        }
+        if (row["type"] == 19) != row["message_reference"].is_object() {
+            return Err(format!("Type and reference disagree at index {index}").into());
         }
         if row["type"] == 19 {
             let target = message.reply_to.map(|id| id.to_string());

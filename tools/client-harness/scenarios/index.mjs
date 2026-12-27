@@ -3,6 +3,7 @@
 export const required = [
   "open-community",
   "native-rows",
+  "name-colors",
   "hover-and-menus",
   "menu-after-thread",
   "send-reply-edit-delete",
@@ -14,5 +15,6 @@ export const required = [
   "read-only-channel",
   "no-data-crosses",
   "two-hosts",
+  "channel-list-scroll",
   "forum-scroll"
 ];

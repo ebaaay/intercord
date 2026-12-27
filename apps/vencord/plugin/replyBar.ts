@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 interface Props {
     name: string;
     color?: string;
+    roleName?: string;
     jump(): void;
     cancel(): void;
 }
@@ -26,7 +27,7 @@ export function captureReplyBar(source: string) {
     const close = bar.match(/(\(0,\w+\.jsx\)\(\w+,\{onClick:)function\(\w+\)\{[^{}]{1,100}\},("aria-label":\w+\.intl\.string\(\w+\.t\.jSnJGT\))\}\)/);
     if (!shell || !text || !name || !actions || !close) return source;
     const render = shell[1] + '"ic-reply-description",children:' + shell[2] + ',{username:ic.name})}),' +
-        shell[3] + 'onClick:ic.jump,' + text[1] + '(_,key)=>' + name[1] + 'ic.name,colorString:ic.color},key)})})}),' +
+        shell[3] + 'onClick:ic.jump,' + text[1] + '(_,key)=>' + name[1] + 'ic.name,colorString:ic.color,roleName:ic.roleName},key)})})}),' +
         actions[1] + close[1] + 'ic.cancel,' + close[2] + '})]})]})]})})';
     return source.slice(0, -1) + ';$self.bindReplyBar(ic=>' + render + ')}';
 }
