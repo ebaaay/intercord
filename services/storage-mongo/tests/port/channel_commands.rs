@@ -717,7 +717,7 @@ fn a_change_cannot_store_more_than_the_community_can_read() {
     rows.replace_one(doc! {"_id":key()}, row).run().checked();
 
     let before = revision(&db);
-    let full = failed("full");
+    let full = failed("too_many");
     assert_eq!(one.send(delete("ann", &top, "Top")), full);
     assert_eq!(one.send(create("ann", "more", "text", None)), full);
     assert_eq!(revision(&db), before);

@@ -14,6 +14,7 @@ pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 // Permission bits, with Discord's names and values. A stored role may hold any
 // 64-bit value: validation accepts bits without a name here and keeps them, and
 // they grant nothing. Naming a bit does not change that.
+pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
 pub const KICK_MEMBERS: u64 = 1 << 1;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
@@ -507,8 +508,8 @@ pub fn can_moderate(
 /// Whether an exact-generation member holds a server-wide permission, as the
 /// owner, through `ADMINISTRATOR` or directly.
 ///
-/// This decides what a member is shown. It does not permit a change: use
-/// [`decide_member_action`] before acting on a member.
+/// Channel overwrites do not apply. This says nothing about any other member:
+/// use [`decide_member_action`] before acting on one.
 pub fn holds(config: &Config, member: (&str, i64), owner: (&str, i64), permission: u64) -> bool {
     member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | permission) != 0
 }
@@ -770,6 +771,38 @@ mod tests {
     }
 
     #[test]
+    fn community_permissions_need_a_role_at_the_exact_generation() {
+        let mut config = config();
+        for role in &mut config.roles {
+            role.permissions = 0;
+        }
+        let member = config.assignments[0].member.clone();
+        let generation = config.assignments[0].generation;
+        let assigned = config.assignments[0].role_ids[0].clone();
+        let (exact, stale) = (
+            (member.as_str(), generation),
+            (member.as_str(), generation + 1),
+        );
+        let other = ("another member", generation);
+        let holds =
+            |config: &Config, who, owner| super::holds(config, who, owner, CREATE_INSTANT_INVITE);
+        assert!(!holds(&config, exact, other));
+        for (permissions, held) in [
+            (CREATE_INSTANT_INVITE, true),
+            (ADMINISTRATOR, true),
+            (MANAGE_GUILD, false),
+            (!(CREATE_INSTANT_INVITE | ADMINISTRATOR), false),
+        ] {
+            let role = config.roles.iter_mut().find(|role| role.id == assigned);
+            role.unwrap().permissions = permissions;
+            assert_eq!(holds(&config, exact, other), held);
+            assert!(!holds(&config, stale, other));
+        }
+        assert!(holds(&config, exact, exact));
+        assert!(!holds(&config, exact, stale));
+    }
+
+    #[test]
     fn slowmode_has_a_permission_of_its_own_in_each_channel() {
         assert_eq!(BYPASS_SLOWMODE, 1 << 52);
         let mut config = config();
@@ -898,8 +931,10 @@ mod tests {
     }
 
     #[test]
-    fn unused_permission_bits_have_discords_values() {
+    fn permission_bits_have_discords_values() {
         for (permission, bit) in [
+            (CREATE_INSTANT_INVITE, 0),
+            (MANAGE_GUILD, 5),
             (BAN_MEMBERS, 2),
             (MANAGE_CHANNELS, 4),
             (ADD_REACTIONS, 6),
