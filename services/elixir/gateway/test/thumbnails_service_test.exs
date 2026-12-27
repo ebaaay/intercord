@@ -42,13 +42,25 @@ defmodule Intercord.Gateway.ThumbnailsServiceTest do
   end
 
   test "waits for a place that someone else holds", %{sample: sample} do
-    path = System.fetch_env!("INTERCORD_TEST_MEDIA_SOCKET")
-    {:ok, other} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: 4, active: false])
-    {:ok, _} = :gen_tcp.recv(other, 0, 5_000)
+    other = hold(System.fetch_env!("INTERCORD_TEST_MEDIA_SOCKET"))
     # The service ends that connection by itself after ten seconds.
     started = System.monotonic_time(:millisecond)
     assert {:ok, _} = Thumbnails.make(sample.("clear.png"), "m")
     assert System.monotonic_time(:millisecond) - started > 5_000
     :gen_tcp.close(other)
+  end
+
+  # The process of the test before may not have left yet.
+  defp hold(path) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, packet: 4, active: false])
+
+    case :gen_tcp.recv(socket, 0, 5_000) do
+      {:ok, _} ->
+        socket
+
+      {:error, :closed} ->
+        Process.sleep(100)
+        hold(path)
+    end
   end
 end
