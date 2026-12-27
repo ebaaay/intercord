@@ -109,7 +109,18 @@ const uploadPath = "/v1/communities/" + id + "/attachments";
 // How many of these requests at once are let through. The others must be told
 // when to try again.
 async function passed(times, run) {
-    const answers = await Promise.all(Array.from({ length: times }, run));
+    return allowed(await Promise.all(Array.from({ length: times }, run)));
+}
+// The same one after another. Only this gives an exact number: nginx checks a
+// limit first and counts the request later, so each further worker process can
+// let one more through. See ngx_http_limit_req_handler and _account in
+// https://github.com/nginx/nginx/blob/release-1.24.0/src/http/modules/ngx_http_limit_req_module.c#L243
+async function passedInTurn(times, run) {
+    const answers = [];
+    for (let i = 0; i < times; i++) answers.push(await run());
+    return allowed(answers);
+}
+function allowed(answers) {
     for (const { status, headers } of answers) {
         if (status === 200) continue;
         assert.equal(status, 429);
@@ -189,24 +200,36 @@ const steps = {
     async clients() {
         const s = await standIns();
         about(await passed(20, () => start("203.0.113.9")), 10, "starts from one address");
-        about(await passed(20, () => start("2001:db8:1:1::1")), 10, "starts from one /64");
+        const first = await passedInTurn(20, () => start("2001:db8:1:1::1"));
+        about(first, 10, "starts from one /64");
         // It is one client however the address is written. The next /64 is not,
         // but only 15 pass for the whole /48.
-        assert.ok(await passed(3, () => start("2001:db8:1:1:ffff:1:2:3")) <= 1);
-        about(await passed(12, () => start("2001:db8:1:2::1")), 5, "starts from the next /64");
+        const extra = await passedInTurn(3, () => start("2001:db8:1:1:ffff:1:2:3"));
+        assert.ok(first + extra <= 11, "starts from another address of the /64: " + extra + " passed");
+        const rest = await passedInTurn(12, () => start("2001:db8:1:2::1"));
+        assert.equal(first + extra + rest, 15, "starts from one /48");
         about(await passed(20, () => comeBack("203.0.113.9")), 10, "returns from one address");
         await s.close();
     },
 
     async returns() {
         const s = await standIns();
-        about(await passed(20, () => comeBack("2001:db8:2:1::1")), 10, "returns from one /64");
-        // The next /64 gets what is left of the 15 for the whole /48. The limit
-        // for everybody is only a little higher, so the proof is that somebody
-        // else still gets through right afterwards.
-        const rest = await passed(30, () => comeBack("2001:db8:2:2::1"));
-        assert.ok(rest >= 4 && rest <= 6, "returns from the next /64: " + rest + " passed");
-        assert.equal((await comeBack()).status, 200, "one /48 used up the limit for everybody");
+        const first = await passedInTurn(20, () => comeBack("2001:db8:2:1::1"));
+        assert.equal(first, 10, "returns from one /64");
+        const rest = await passedInTurn(10, () => comeBack("2001:db8:2:2::1"));
+        assert.equal(first + rest, 15, "returns from one /48");
+        await delay(3000);
+        const refill = await passed(5, () => comeBack("2001:db8:2:2::1"));
+        assert.ok(refill <= 1, "the /48 return limit refilled too far: " + refill);
+        assert.equal((await comeBack()).status, 200, "another /48 can still return");
+        await s.close();
+    },
+
+    // Requests at the same moment get one more at most, with two worker processes.
+    async together() {
+        const s = await standIns();
+        let i = 0;
+        about(await passed(30, () => start("2001:db8:3:" + (i++ % 10) + "::1")), 15, "starts at once from one /48");
         await s.close();
     },
 
