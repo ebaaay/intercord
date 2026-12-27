@@ -217,6 +217,9 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     </Modal>;
 }
 
-export function openModeration(source: SettingsSource, target: Target, kind: DialogKind, onDone?: () => void) {
-    openModal(modal => <ModerationDialog modal={modal} source={source} target={target} kind={kind} onDone={onDone} />);
+interface Options { onDone?: () => void; restoreFocus?: () => void; }
+
+export function openModeration(source: SettingsSource, target: Target, kind: DialogKind, { onDone, restoreFocus }: Options = {}) {
+    openModal(modal => <ModerationDialog modal={modal} source={source} target={target} kind={kind} onDone={onDone} />,
+        { onCloseCallback: restoreFocus });
 }

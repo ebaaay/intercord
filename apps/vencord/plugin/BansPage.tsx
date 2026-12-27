@@ -85,10 +85,10 @@ export function BansPage({ session, source, server, guard }: SettingsPageProps) 
                         onClick={() => openModeration(source, {
                             id: ban.member, name, discordId: ban.discordId ?? undefined,
                             alike: bans.some(other => other.member !== ban.member && memberName(other.member) === name)
-                        }, "unban", () => {
+                        }, "unban", { onDone: () => {
                             setBans(current => current.filter(entry => entry.member !== ban.member));
                             tell(`${name} is no longer banned.`);
-                        })}>Remove ban</Button>
+                        } })}>Remove ban</Button>
                 </li>;
             })}
         </ul>

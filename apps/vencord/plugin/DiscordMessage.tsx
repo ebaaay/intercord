@@ -279,12 +279,12 @@ export function DiscordMessage(props: Props) {
     };
     function menu(event: MouseEvent) {
         const author = (event.target as Element).closest(".ic-quote") ? props.parentMember : member;
-        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find, props.ids);
+        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find, props.ids, { restoreFocus: props.restoreFocus });
         if (editing) {
             event.stopPropagation();
             return;
         }
-        openMessageMenu(event, handlers, props.ids, author);
+        openMessageMenu(event, handlers, props.ids, author, props.restoreFocus);
     }
 
     // Intercept the native header before its Discord profile and mention handlers.
@@ -325,7 +325,7 @@ export function DiscordMessage(props: Props) {
         {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(undefined)}
             renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />}
-                find={find} close={() => setShowAuthor(undefined)} />}>
+                find={find} from={{ close: () => setShowAuthor(undefined), restoreFocus: props.restoreFocus }} />}>
             {() => null}
         </Popout>}
     </>;

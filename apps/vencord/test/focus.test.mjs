@@ -57,7 +57,7 @@ const channel = (id, type = "text") => ({
 async function community(...channels) {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
-    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {} };
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {}, renamed() {} };
     const view = mount("Community.tsx", "Session", {
         GuildSidebar: ({ list }) => list,
         GuildChannels: ({ channels, select }) => channels.map(item =>

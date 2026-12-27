@@ -278,11 +278,11 @@ test("the title is text, and an ID tells two members with the same short name ap
 
 async function menu(person, { timeouts = [], server = directory, ended = false, answer } = {}) {
     const { calls, session } = visit({ timeouts: answer ?? { members: [], timeouts } });
-    const place = source(session, server), ids = {}, ui = createRuntime(), opened = [];
+    const place = source(session, server), ids = {}, ui = createRuntime(), opened = [], restoreFocus = () => {};
     place.state.ended = ended;
     const module = ui.load("ModerationMenu.tsx", "", {
         Menu: { MenuGroup: ({ children }) => children, MenuItem: ({ label, action }) => ({ type: "button", props: { onClick: action, children: label } }) },
-        openModeration: (_source, who, kind) => opened.push([kind, who.id])
+        openModeration: (_source, who, kind, options) => opened.push([kind, who.id, options.restoreFocus === restoreFocus])
     });
     const stop = module.offerModeration(ids, place);
     // The popout's button, for the same member.
@@ -292,7 +292,7 @@ async function menu(person, { timeouts = [], server = directory, ended = false, 
     button.render(() => { shown = !!person && popout.useCanModerate(ids, person.id); return null; }, {});
     await button.settle();
     calls.length = 0;
-    ui.render(() => module.useModerationItems(ids, person, () => opened.push("left")), {});
+    ui.render(() => module.useModerationItems(ids, person, { close: () => opened.push("left"), restoreFocus }), {});
     await ui.settle();
     const labels = () => ui.all(({ type }) => type === "button").map(node => ui.text(node));
     return { ui, labels, opened, calls, button: shown, stop };
@@ -304,7 +304,7 @@ test("the menu offers only what the host would accept for this member", async ()
     plain.ui.button("Ban Member BBBBBBBB").props.onClick();
     // What the menu was opened from closes first. Behind the dialog it would take
     // the first Escape.
-    assert.deepEqual(plain.opened, ["left", ["ban", bob]]);
+    assert.deepEqual(plain.opened, ["left", ["ban", bob, true]]);
     assert.equal(plain.button, true);
     plain.stop();
 
@@ -381,7 +381,7 @@ test("the bans page loads every page, searches and removes a ban", async () => {
     assert.equal(screen.count(), "0 of 101 loaded bans match.");
     await screen.search("fake");
     screen.ui.find("Remove ban of Member 00000000").props.onClick();
-    const [from, who, kind, done] = screen.opened[0];
+    const [from, who, kind, { onDone: done }] = screen.opened[0];
     // The window follows the community itself, also after this page has gone.
     assert.equal(from, screen.place);
     assert.deepEqual([who.id, who.alike, kind], [last[0].member, true, "unban"]);
@@ -397,7 +397,7 @@ test("a ban that is removed while later pages load stays away", async () => {
     const screen = await bansPage(after => after ? waiting.promise : { bans: first, more: true });
     assert.equal(screen.rows().length, 100);
     screen.ui.all(({ type, props }) => type === "button" && props["aria-label"])[99].props.onClick();
-    const [, who, , done] = screen.opened[0];
+    const [, who, , { onDone: done }] = screen.opened[0];
     assert.equal(who.id, first[99].member);
     done();
     waiting.resolve({ bans: [ban(100)], more: false });

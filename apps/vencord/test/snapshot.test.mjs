@@ -213,7 +213,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
     const host = {
         findComponentByCodeLazy: key => key, findByCodeLazy: () => () => ({}), findCssClassesLazy: () => ({}),
         classes: () => "", useMemo: make => make(), useCallback: fn => fn, useRef: () => ({}), useStateFromStores: () => false,
-        canModerate: () => false
+        useCanModerate: () => false
     };
     const React = { createElement: (type, props, ...children) => ({ type, ...props, children }) };
     function load(file, modules = {}) {
@@ -242,7 +242,7 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
             const item = view.renderRow({ section, row: index, rowIndex: index });
             const popout = item.type(item);
             const { name } = popout.children[0]({}, { isShown: false });
-            const slot = popout.renderPopout();
+            const slot = popout.renderPopout({ closePopout() {} });
             const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
             return { name: name.children[0], color: name.style.color, pills };
         }

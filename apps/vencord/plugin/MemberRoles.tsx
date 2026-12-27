@@ -8,7 +8,7 @@ import type { MouseEvent, ReactNode } from "react";
 
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
-import { useCanModerate, useModerationItems } from "./ModerationMenu";
+import { type MenuOrigin, useCanModerate, useModerationItems } from "./ModerationMenu";
 
 // The invite view renders Discord's read-only role pills from supplied data.
 // The profile variant instead resolves assignments through GuildRoleStore.
@@ -22,11 +22,10 @@ interface Props {
     member: Member;
     avatar: ReactNode;
     find: FindMessages;
-    // Closes the popout that shows this.
-    close: () => void;
+    from: MenuOrigin;
 }
 
-export function MemberRoles({ ids, member, avatar, find, close }: Props) {
+export function MemberRoles({ ids, member, avatar, find, from }: Props) {
     const moderates = useCanModerate(ids, member.id);
     const guild = useMemo(() => ({ id: ids.guild, features: new Set<string>() }), [ids]);
     const roles = useMemo(() => {
@@ -37,7 +36,7 @@ export function MemberRoles({ ids, member, avatar, find, close }: Props) {
     }, [ids, member]);
 
     return <Dialog className="ic-member-popout" aria-label={member.name}
-        onContextMenuCapture={event => openMemberMenu(event, member, find, ids, close)}>
+        onContextMenuCapture={event => openMemberMenu(event, member, find, ids, from)}>
         <div className="ic-member-heading">
             {avatar}
             <Heading tag="h3" className="ic-ellipsis" style={{ color: member.color }}>
@@ -51,12 +50,12 @@ export function MemberRoles({ ids, member, avatar, find, close }: Props) {
             </div>
         </ErrorBoundary>}
         {moderates && <Button size="small" variant="secondary" aria-haspopup="menu"
-            onClick={event => openMemberMenu(event, member, find, ids, close)}>Moderate</Button>}
+            onClick={event => openMemberMenu(event, member, find, ids, from)}>Moderate</Button>}
     </Dialog>;
 }
 
-function MemberMenu({ ids, member, find, close }: Omit<Props, "avatar" | "close"> & Partial<Pick<Props, "close">>) {
-    const moderation = useModerationItems(ids, member, close);
+function MemberMenu({ ids, member, find, from }: Omit<Props, "avatar">) {
+    const moderation = useModerationItems(ids, member, from);
     return <Menu.Menu navId="intercord-member" onClose={ContextMenuApi.closeContextMenu}>
         <Menu.MenuItem id="filter" label={`Messages by ${member.name}`} action={() => find({ authorId: member.id })} />
         <Menu.MenuItem id="copy-name" label="Copy name" action={() => copyWithToast(member.name)} />
@@ -65,8 +64,8 @@ function MemberMenu({ ids, member, find, close }: Omit<Props, "avatar" | "close"
     </Menu.Menu>;
 }
 
-export function openMemberMenu(event: MouseEvent, member: Member, find: Props["find"], ids: ViewIds, close?: () => void) {
+export function openMemberMenu(event: MouseEvent, member: Member, find: Props["find"], ids: ViewIds, from: MenuOrigin = {}) {
     event.preventDefault();
     event.stopPropagation();
-    ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} close={close} />);
+    ContextMenuApi.openContextMenu(event, () => <MemberMenu ids={ids} member={member} find={find} from={from} />);
 }

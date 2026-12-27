@@ -15,6 +15,14 @@ export function offerModeration(ids: ViewIds, source: SettingsSource) {
 
 interface Target { id: string; name: string; }
 
+// Where a menu was opened.
+export interface MenuOrigin {
+    // Closes a popout. Behind the dialog it would take the first Escape.
+    close?: () => void;
+    // Returns to the row once the dialog has closed.
+    restoreFocus?: () => void;
+}
+
 function offered(source: SettingsSource | undefined, target: string) {
     if (!source || source.ended()) return [];
     return moderationKinds.filter(kind => !moderationRefusal(source.current(), source.session.memberId, target, kind));
@@ -48,9 +56,7 @@ export function useCanModerate(ids: ViewIds, target: string) {
 const labels: Record<ModerationKind, string> = { timeout: "Time out", endTimeout: "Remove timeout from", kick: "Kick", ban: "Ban" };
 
 // A hook, because Discord's menu accepts only its own items as children.
-// `leave` closes what the menu was opened from. Behind the dialog it would take
-// the first Escape.
-export function useModerationItems(ids: ViewIds, target: Target | undefined, leave?: () => void) {
+export function useModerationItems(ids: ViewIds, target: Target | undefined, from: MenuOrigin = {}) {
     const source = sources.get(ids);
     const kinds = target ? offered(source, target.id) : [];
     const timedOut = useTimedOut(source, target?.id ?? "", kinds.includes("endTimeout"));
@@ -59,8 +65,8 @@ export function useModerationItems(ids: ViewIds, target: Target | undefined, lea
         const label = kind === "timeout" && timedOut ? "Change timeout of" : labels[kind];
         return <Menu.MenuItem key={kind} id={"ic-" + kind} label={`${label} ${target.name}`} color={kind === "endTimeout" ? undefined : "danger"}
             action={() => {
-                leave?.();
-                openModeration(source, target, kind);
+                from.close?.();
+                openModeration(source, target, kind, { restoreFocus: from.restoreFocus });
             }} />;
     });
     return items.length ? <Menu.MenuGroup key="moderation">{items}</Menu.MenuGroup> : null;

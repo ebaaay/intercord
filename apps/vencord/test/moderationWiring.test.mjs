@@ -65,7 +65,7 @@ test("only who can do something gets the button in the popout, which closes befo
     for (const can of [all, none]) {
         const view = setup(can);
         const { MemberRoles } = view.ui.load("MemberRoles.tsx", "", view.host);
-        view.ui.render(MemberRoles, { ids: view.ids, member: person(bob, 0), avatar: null, find() {}, close: () => view.left.push(view.opened.length) });
+        view.ui.render(MemberRoles, { ids: view.ids, member: person(bob, 0), avatar: null, find() {}, from: { close: () => view.left.push(view.opened.length) } });
         await view.ui.settle();
         assert.deepEqual(view.labels(), can === all ? ["Moderate"] : []);
         if (can === none) continue;
