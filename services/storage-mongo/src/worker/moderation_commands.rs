@@ -181,6 +181,7 @@ impl MemberCommand for RemoveTimeout {
     /// too, before it looks for the timeout. So it waits for an open commit, also
     /// when it then answers that there is nothing to end.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target)

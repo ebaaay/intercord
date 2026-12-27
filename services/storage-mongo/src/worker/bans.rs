@@ -453,6 +453,7 @@ impl MemberCommand for Unban {
     /// it looks for the ban. So it waits for an open commit, also when it then
     /// answers that there is nothing to lift.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !pairwise(&self.target) || !valid_id(&self.request_id) {
@@ -482,6 +483,9 @@ impl MemberCommand for Unban {
 impl MemberCommand for Bans {
     type Input = Self;
     type Policy = ManageBans;
+    /// The list is only a view of that moment.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if self.after.as_deref().is_some_and(|after| !pairwise(after)) {

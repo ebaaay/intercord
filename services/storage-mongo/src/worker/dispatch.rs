@@ -632,6 +632,7 @@ mod tests {
             found,
             [
                 "apply_timeout",
+                "ban",
                 "kick",
                 "leave",
                 "replace_channels",
