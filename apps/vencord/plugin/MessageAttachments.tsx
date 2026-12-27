@@ -87,13 +87,20 @@ function Picture({ file, load, alone, limitTabs }: AttachmentProps & { alone: bo
     function open() {
         if (picture.state !== "ready") return;
         viewed = picture.url;
+        function closed() {
+            document.removeEventListener("keydown", escape, true);
+            returnToRow(button.current);
+        }
+        // The viewer doesn't call onClose for this key.
+        function escape(event: KeyboardEvent) {
+            if (event.key === "Escape") closed();
+        }
+        document.addEventListener("keydown", escape, true);
         // The address stays inside this window. With a width and no height the viewer uses it as it
         // is, and without media options it has no button or menu that would report it.
         openImageModal({ url: picture.url, width: picture.size.width, alt: file.filename }, {
             shouldHideMediaOptions: true,
-            onClose() {
-                returnToRow(button.current);
-            }
+            onClose: closed
         } as Parameters<typeof openImageModal>[1]);
     }
 

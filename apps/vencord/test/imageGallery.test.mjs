@@ -46,7 +46,7 @@ function image(name, bytes = png(24, 18)) {
 
 // A chat with an element for every picture. scroll() says how far each one is from the reader.
 function chat({ setting = { useSetting: () => true }, load, drawable = true } = {}) {
-    const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), elements = new Map();
+    const urls = [], revoked = [], opened = [], closed = [], downloads = [], asked = [], timers = [], observers = new Set(), keys = new Set(), elements = new Map();
     let focused = 0, limited = 0;
     class IntersectionObserver {
         constructor(report, { rootMargin }) {
@@ -64,7 +64,10 @@ function chat({ setting = { useSetting: () => true }, load, drawable = true } = 
                 createObjectURL: blob => urls.push(blob) && "blob:" + (urls.length - 1),
                 revokeObjectURL: url => revoked.push(url)
             },
-            document: { createElement: () => ({ click() { downloads.push(this.download); } }) }
+            document: {
+                addEventListener: (_type, run) => keys.add(run), removeEventListener: (_type, run) => keys.delete(run),
+                createElement: () => ({ click() { downloads.push(this.download); } })
+            }
         },
         commit(_tree, all) {
             const boxes = all(({ props }) => props.className === "ic-picture");
@@ -83,7 +86,7 @@ function chat({ setting = { useSetting: () => true }, load, drawable = true } = 
         return load(id);
     };
     return {
-        ui, urls, revoked, opened, closed, downloads, asked, focused: () => focused, limited: () => limited,
+        ui, keys, urls, revoked, opened, closed, downloads, asked, focused: () => focused, limited: () => limited,
         show: files => ui.render(({ files }) => files && ui.element(MessageAttachments, { id: "names", files, load: answer, limitTabs: () => limited++ }), { files }),
         async scroll(...places) {
             places.forEach((at, index) => { elements.get(index).at = at; });
@@ -200,8 +203,10 @@ test("a click opens Discord's viewer with nothing but the local picture, and it 
     assert.deepEqual({ ...item }, { url: "blob:0", width: 24, alt: "photo.png" });
     assert.equal(options.shouldHideMediaOptions, true);
     options.onClose();
-    assert.equal(page.focused(), 1);
+    assert.deepEqual([page.focused(), page.keys.size], [1, 0]);
     open();
+    for (const key of ["Tab", "Escape"]) for (const run of page.keys) run({ key });
+    assert.deepEqual([page.focused(), page.keys.size], [2, 0]);
     page.show(undefined);
     assert.deepEqual(page.closed, ["Media Viewer Modal"]);
 });
