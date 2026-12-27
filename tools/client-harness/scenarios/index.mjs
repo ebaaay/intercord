@@ -2,6 +2,7 @@
 // a file without a name, fails the run.
 export const required = [
   "open-community",
+  "switch-channels",
   "native-rows",
   "name-colors",
   "hover-and-menus",
