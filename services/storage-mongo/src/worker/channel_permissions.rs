@@ -209,6 +209,7 @@ fn save(
 impl MemberCommand for ChannelPermissions {
     type Input = Self;
     type Policy = ManagePermissions;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -263,6 +264,7 @@ fn valid_target(kind: &str, id: &str) -> bool {
 impl MemberCommand for UpdatePermissions {
     type Input = Self;
     type Policy = ManagePermissions;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         let mut targets = self
@@ -372,6 +374,7 @@ fn active_generation(ctx: &mut Context<'_>, id: &str) -> MongoResult<Option<i64>
 impl MemberCommand for SyncChannel {
     type Input = Self;
     type Policy = ManagePermissions;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
