@@ -1,6 +1,6 @@
 import { Button } from "@components/Button";
 import { classes } from "@utils/misc";
-import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { ScrollerAuto, useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { ChannelView, useChannelRecord } from "./ChannelView";
@@ -169,6 +169,7 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
     return <ChannelView record={record} header={header}
         members={expanded && <MemberList channel={record} ids={ids} find={() => {}} people={people} />}
         chat={<main className={chat.chatContent} aria-label={channel.name + " (forum)"}>
+            <ScrollerAuto className="ic-forum-scroller">
             <div className="ic-forum">
                 {config?.guidelines && <p className="ic-forum-guidelines">{config.guidelines}</p>}
                 {!available && <div className="ic-status">Sign in as a member to view forum threads.</div>}
@@ -222,5 +223,6 @@ export function ForumConversation({ room, expanded, toggle, restoreAdmissionFocu
                         onClick={() => void forum.loadMore()}>{forum.loadingMore ? "Loading…" : "Load more threads"}</Button>}
                 </> : null}
             </div>
+            </ScrollerAuto>
         </main>} />;
 }

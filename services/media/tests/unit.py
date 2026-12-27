@@ -138,8 +138,8 @@ def frames(answer):
 
 def ask(image):
     """Returns None if the unit accepted the request and then gave no result."""
-    # As in README.md: 10 attempts, 100 milliseconds apart.
-    for _ in range(10):
+    # As in README.md: every 100 milliseconds for 20 seconds.
+    for _ in range(200):
         out = frames(talk(frame(HEADER) + frame(image)))
         if out:
             break

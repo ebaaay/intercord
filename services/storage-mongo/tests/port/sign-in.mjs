@@ -2,10 +2,10 @@
 // ordinary desktop build with a pinned sign-in service: no lab route, port or
 // certificate. publicNetwork.mjs stands in for public DNS and the public roots.
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { writeFile } from "node:fs/promises";
-import { createServer, get } from "node:https";
+import { createServer, request } from "node:https";
 import { createInterface } from "node:readline";
 import { mock } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -56,7 +56,8 @@ async function approve({ peer, ca, port }, actor, code, url, codeFirst) {
 }
 
 async function visitor(native, account) {
-    const event = { sender: new EventEmitter() }, visit = randomUUID();
+    const event = { sender: new EventEmitter() };
+    let visit = randomUUID();
     async function settle() {
         const signal = AbortSignal.timeout(30_000);
         for (;;) {
@@ -79,17 +80,29 @@ async function visitor(native, account) {
         directory: () => native.community(event, address, visit),
         history: () => native.history(event, address, origin, id, channel, visit).then(page => page.messages),
         send: (text, nonce) => native.send(event, address, origin, id, channel, text, nonce, undefined, undefined, visit),
+        hide: () => native.hide(event, visit),
+        async back() {
+            visit = randomUUID();
+            const { state, memberId } = await native.observe(event, visit, account, address);
+            return { state, memberId };
+        },
         signOut: () => native.signOut(event, visit),
         status: () => native.status(event, visit)
     };
 }
 
 // Ask the host directly, as `authorization` if given. Returns the status only.
-async function ask({ ca, port }, path, authorization) {
-    const req = get({
+async function ask({ ca, port }, path, authorization, fields) {
+    const body = fields && JSON.stringify(fields);
+    const req = request({
+        method: body ? "POST" : "GET",
         host: "127.0.0.1", port, servername: domain, ca, agent: false, path: "/v1/communities/" + id + path,
-        headers: { host: domain, ...authorization && { authorization } }, signal: AbortSignal.timeout(6000)
+        headers: {
+            host: domain, ...authorization && { authorization },
+            ...body && { "content-type": "application/json", "content-length": Buffer.byteLength(body) }
+        }, signal: AbortSignal.timeout(6000)
     });
+    req.end(body);
     const [response] = await once(req, "response");
     response.resume();
     return response.statusCode;
@@ -164,10 +177,53 @@ async function members({ network, traffic, services }) {
     assert.equal((await again.directory()).memberId, aliceId);
     assert.deepEqual(await again.history(), sent);
 
+    await renewal(app, traffic, network.hosts[domain]);
+
     // The host never sees a Discord code, token, verifier or browser cookie.
     assert.ok(peer.secrets.size > 0 && !leaks(traffic.received, peer.secrets));
     assert.ok(!traffic.received.some(text => /^(?:cookie|x-fixture-.*)$/i.test(text)));
     assert.equal(network.lookups.length, network.connections.length);
+}
+
+// Renewal is due after nine to ten minutes. Bring only that timer forward. The
+// host's clocks are the real ones.
+async function renewal(app, traffic, host) {
+    const { setTimeout: wait } = globalThis;
+    const timers = mock.method(globalThis, "setTimeout", (run, ms, ...args) =>
+        wait(run, ms > 540_000 && ms <= 600_000 ? 300 : ms, ...args));
+    const known = new Set(traffic.credentials);
+    const bob = await app("bob", false);
+    timers.mock.restore();
+    await bob.directory();
+    // Back at a Discord server while the renewal falls due.
+    await bob.hide();
+    const [first] = [...traffic.credentials].filter(bearer => !known.has(bearer));
+    const signal = AbortSignal.timeout(10_000);
+    let second;
+    const path = "/v1/communities/" + id + "/membership/session/renew";
+    while (!traffic.received.includes(path)) await delay(50, undefined, { signal });
+    assert.deepEqual(await bob.back(), { state: "active", memberId: bob.first.memberId });
+    await bob.directory();
+    while (!second) {
+        await delay(50, undefined, { signal });
+        assert.ok((await bob.history()).length);
+        [second] = [...traffic.credentials].filter(bearer => !known.has(bearer) && bearer !== first);
+    }
+    // One request, which holds the next bearer's digest and not the bearer.
+    const digest = createHash("sha256").update(second.slice("Bearer ".length)).digest("hex");
+    assert.equal(traffic.received.filter(text => text === path).length, 1);
+    assert.equal(traffic.received.filter(text => text === JSON.stringify({ next: digest })).length, 1);
+
+    // The old one still works for a moment, and repeating its request changes nothing.
+    assert.equal(await ask(host, "/channels", first), 200);
+    assert.equal(await ask(host, "/membership/session/renew", first, { next: digest }), 200);
+    assert.equal((await bob.status()).state, "active");
+    // A second party with the old bearer ends the sign-in for both.
+    const theirs = createHash("sha256").update("theirs").digest("hex");
+    assert.equal(await ask(host, "/membership/session/renew", first, { next: theirs }), 401);
+    for (const bearer of [first, second]) assert.equal(await ask(host, "/channels", bearer), 401);
+    await assert.rejects(bob.directory());
+    assert.deepEqual(await bob.status(), { state: "disconnected" });
 }
 
 async function run() {
