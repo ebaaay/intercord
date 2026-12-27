@@ -7,21 +7,28 @@
 pub const MAX_ROLES: usize = 250;
 pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
+/// In all channels together. The owner reads them in one answer of at most 1 MiB.
+pub const MAX_ALL_OVERWRITES: usize = 2000;
 pub const MAX_REVISION: i64 = (1_i64 << 53) - 1;
 
 // Permission bits, with Discord's names and values. A stored role may hold any
 // 64-bit value: validation accepts bits without a name here and keeps them, and
 // they grant nothing. Naming a bit does not change that.
+pub const CREATE_INSTANT_INVITE: u64 = 1 << 0;
 pub const KICK_MEMBERS: u64 = 1 << 1;
+pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const ADMINISTRATOR: u64 = 1 << 3;
 pub const MANAGE_CHANNELS: u64 = 1 << 4;
+pub const MANAGE_GUILD: u64 = 1 << 5;
 pub const ADD_REACTIONS: u64 = 1 << 6;
 pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const MANAGE_MESSAGES: u64 = 1 << 13;
+pub const ATTACH_FILES: u64 = 1 << 15;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
 pub const SPEAK: u64 = 1 << 21;
+pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MODERATE_MEMBERS: u64 = 1 << 40;
 // Its own permission since 23 February 2026. On that day `MANAGE_MESSAGES`,
 // `MANAGE_CHANNELS` and `MANAGE_THREADS` stopped skipping slowmode in Discord.
@@ -29,15 +36,12 @@ pub const MODERATE_MEMBERS: u64 = 1 << 40;
 pub const BYPASS_SLOWMODE: u64 = 1 << 52;
 
 // Named for later features. Nothing checks these yet.
-pub const BAN_MEMBERS: u64 = 1 << 2;
 pub const VIEW_AUDIT_LOG: u64 = 1 << 7;
 pub const STREAM: u64 = 1 << 9;
 pub const EMBED_LINKS: u64 = 1 << 14;
-pub const ATTACH_FILES: u64 = 1 << 15;
 pub const MENTION_EVERYONE: u64 = 1 << 17;
 pub const MUTE_MEMBERS: u64 = 1 << 22;
 pub const MOVE_MEMBERS: u64 = 1 << 24;
-pub const MANAGE_ROLES: u64 = 1 << 28;
 pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
 pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
 pub const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
@@ -109,6 +113,25 @@ pub struct Config {
     pub roles: Vec<Role>,
     pub assignments: Vec<Assignment>,
     pub channels: Vec<Channel>,
+}
+
+impl Config {
+    /// The same roles and channels, with only what a timed-out member keeps in
+    /// Discord: `VIEW_CHANNEL` and `READ_MESSAGE_HISTORY`. Use it to decide what
+    /// that member may do, never to store it. The owner and administrators are
+    /// exempt from timeouts, so nobody whom it is for loses sight of a channel.
+    pub fn for_a_timed_out_member(mut self) -> Self {
+        let kept = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        for role in &mut self.roles {
+            role.permissions &= kept;
+        }
+        for channel in &mut self.channels {
+            for overwrite in &mut channel.overwrites {
+                overwrite.allow &= kept;
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -258,6 +281,18 @@ pub fn validate(
     Ok(())
 }
 
+/// Whether a change adds overwrites beyond the limit for all channels together.
+/// A community that already has more can still change everything else.
+pub fn too_many_overwrites(before: &Config, after: &Config) -> bool {
+    let count = |config: &Config| {
+        let channels = config.channels.iter();
+        channels
+            .map(|channel| channel.overwrites.len())
+            .sum::<usize>()
+    };
+    count(after) > MAX_ALL_OVERWRITES.max(count(before))
+}
+
 /// Remove every role assignment and member overwrite for one member.
 ///
 /// The caller must persist the updated aggregate atomically with the member
@@ -278,6 +313,27 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
     changed
 }
 
+/// The overwrites that decide about a channel: its own, or those of the category
+/// that it is synchronized with.
+pub fn channel_overwrites<'a>(
+    config: &'a Config,
+    channel: &'a Channel,
+) -> Result<&'a [Overwrite], &'static str> {
+    if channel.permissions_mode != "category" {
+        return Ok(&channel.overwrites);
+    }
+    let parent = channel
+        .parent_id
+        .as_deref()
+        .ok_or("missing channel category")?;
+    config
+        .channels
+        .iter()
+        .find(|entry| entry.id == parent && entry.kind == "category")
+        .map(|entry| entry.overwrites.as_slice())
+        .ok_or("unknown channel category")
+}
+
 /// Resolve every permission bit a member holds in one channel. The owner and
 /// administrators hold all of them.
 ///
@@ -287,7 +343,7 @@ pub fn remove_member(config: &mut Config, member: &str) -> bool {
 /// assigned-role overwrite tier, and finally the exact-generation member
 /// overwrite. All assigned roles form one tier; an allow wins over a deny
 /// regardless of role position or input order.
-fn channel_bits(
+pub fn channel_bits(
     config: &Config,
     member: Option<(&str, i64)>,
     owner: Option<&str>,
@@ -298,21 +354,7 @@ fn channel_bits(
         .iter()
         .find(|entry| entry.id == channel)
         .ok_or("unknown channel")?;
-    let overwrites = if channel.permissions_mode == "category" {
-        let parent = channel
-            .parent_id
-            .as_deref()
-            .ok_or("missing channel category")?;
-        config
-            .channels
-            .iter()
-            .find(|entry| entry.id == parent && entry.kind == "category")
-            .ok_or("unknown channel category")?
-            .overwrites
-            .as_slice()
-    } else {
-        channel.overwrites.as_slice()
-    };
+    let overwrites = channel_overwrites(config, channel)?;
     let assigned = member
         .and_then(|(id, generation)| {
             config
@@ -393,6 +435,47 @@ pub fn can_post(
     owner: Option<&str>,
     channel: &str,
 ) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, 0)
+}
+
+/// Whether a member may also upload files to one channel and post them there.
+pub fn can_attach(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    may_write(config, member, owner, channel, ATTACH_FILES)
+}
+
+/// Whether a member may read the messages of one channel and the files in them.
+/// Only text and announcement channels hold messages, so changing a channel's
+/// type closes both.
+pub fn can_read(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+) -> Result<bool, &'static str> {
+    let entry = config
+        .channels
+        .iter()
+        .find(|entry| entry.id == channel)
+        .ok_or("unknown channel")?;
+    if !matches!(entry.kind.as_str(), "text" | "announcement") {
+        return Ok(false);
+    }
+    let required = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+    Ok(channel_bits(config, member, owner, channel)? & required == required)
+}
+
+fn may_write(
+    config: &Config,
+    member: Option<(&str, i64)>,
+    owner: Option<&str>,
+    channel: &str,
+    extra: u64,
+) -> Result<bool, &'static str> {
     let entry = config
         .channels
         .iter()
@@ -402,8 +485,31 @@ pub fn can_post(
         "text" => POST,
         "announcement" => POST | MANAGE_MESSAGES,
         _ => return Ok(false),
-    };
+    } | extra;
     Ok(channel_bits(config, member, owner, channel)? & required == required)
+}
+
+/// Add `ATTACH_FILES` wherever `SEND_MESSAGES` is granted, so that everyone who
+/// could upload before that permission existed still can. An overwrite that
+/// already denies it stays as it is. Returns whether anything changed.
+///
+/// Run this once per community. A second run would undo later decisions.
+pub fn grant_attach_files(config: &mut Config) -> bool {
+    let grants = |bits: u64| bits & SEND_MESSAGES != 0 && bits & ATTACH_FILES == 0;
+    let mut changed = false;
+    for role in &mut config.roles {
+        if grants(role.permissions) {
+            role.permissions |= ATTACH_FILES;
+            changed = true;
+        }
+    }
+    for overwrite in config.channels.iter_mut().flat_map(|c| &mut c.overwrites) {
+        if grants(overwrite.allow) && overwrite.deny & ATTACH_FILES == 0 {
+            overwrite.allow |= ATTACH_FILES;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Whether the channel's slowmode does not apply to this member: the owner,
@@ -496,8 +602,8 @@ pub fn can_moderate(
 /// Whether an exact-generation member holds a server-wide permission, as the
 /// owner, through `ADMINISTRATOR` or directly.
 ///
-/// This decides what a member is shown. It does not permit a change: use
-/// [`decide_member_action`] before acting on a member.
+/// Channel overwrites do not apply. This says nothing about any other member:
+/// use [`decide_member_action`] before acting on one.
 pub fn holds(config: &Config, member: (&str, i64), owner: (&str, i64), permission: u64) -> bool {
     member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | permission) != 0
 }
@@ -519,11 +625,19 @@ fn highest_role_position(config: &Config, member: (&str, i64)) -> u16 {
         .unwrap_or(0)
 }
 
+/// Whether an exact-generation member may see and lift bans. A banned person is
+/// no member, so there is no rank to compare. Use [`decide_member_action`] to
+/// ban someone.
+pub fn can_manage_bans(config: &Config, member: (&str, i64), owner: (&str, i64)) -> bool {
+    member == owner || assigned_role_bits(config, Some(member)) & (ADMINISTRATOR | BAN_MEMBERS) != 0
+}
+
 /// What one member can do to another.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberAction {
     Kick,
     TimeOut,
+    Ban,
 }
 
 impl MemberAction {
@@ -531,6 +645,7 @@ impl MemberAction {
         match self {
             Self::Kick => KICK_MEMBERS,
             Self::TimeOut => MODERATE_MEMBERS,
+            Self::Ban => BAN_MEMBERS,
         }
     }
 }
@@ -592,7 +707,7 @@ pub fn decide_member_action(
         MemberAction::TimeOut if administrator(config, Some(target)) => {
             MemberDecision::OnlyShortenTimeout
         }
-        MemberAction::Kick | MemberAction::TimeOut => MemberDecision::Allowed,
+        MemberAction::Kick | MemberAction::TimeOut | MemberAction::Ban => MemberDecision::Allowed,
     }
 }
 
@@ -721,15 +836,18 @@ mod tests {
     #[test]
     fn bits_that_nothing_checks_are_accepted_and_grant_nothing() {
         let checked = KICK_MEMBERS
+            | BAN_MEMBERS
             | ADMINISTRATOR
             | VIEW_CHANNEL
             | SEND_MESSAGES
             | MANAGE_MESSAGES
+            | ATTACH_FILES
             | READ_MESSAGE_HISTORY
             | CONNECT
             | SPEAK
             | MODERATE_MEMBERS
-            | BYPASS_SLOWMODE;
+            | BYPASS_SLOWMODE
+            | MANAGE_GUILD;
         let mut config = config();
         for role in &mut config.roles {
             role.permissions = !checked;
@@ -750,7 +868,8 @@ mod tests {
         }
         assert!(!administrator(&config, member));
         assert!(!can_moderate(&config, member, None));
-        for action in [MemberAction::Kick, MemberAction::TimeOut] {
+        assert!(!can_manage_bans(&config, actor, ("m_owner", 1)));
+        for action in [MemberAction::Kick, MemberAction::TimeOut, MemberAction::Ban] {
             assert_eq!(
                 decide_member_action(&config, action, actor, ("m_other", 1), ("m_owner", 1)),
                 MemberDecision::Denied
@@ -784,6 +903,38 @@ mod tests {
             assert_eq!(bits(Some((MEMBER, 2)), None), Ok(read), "{role}");
             assert_eq!(bits(Some((MEMBER, 2)), Some(MEMBER)), Ok(manage), "{role}");
         }
+    }
+
+    #[test]
+    fn community_permissions_need_a_role_at_the_exact_generation() {
+        let mut config = config();
+        for role in &mut config.roles {
+            role.permissions = 0;
+        }
+        let member = config.assignments[0].member.clone();
+        let generation = config.assignments[0].generation;
+        let assigned = config.assignments[0].role_ids[0].clone();
+        let (exact, stale) = (
+            (member.as_str(), generation),
+            (member.as_str(), generation + 1),
+        );
+        let other = ("another member", generation);
+        let holds =
+            |config: &Config, who, owner| super::holds(config, who, owner, CREATE_INSTANT_INVITE);
+        assert!(!holds(&config, exact, other));
+        for (permissions, held) in [
+            (CREATE_INSTANT_INVITE, true),
+            (ADMINISTRATOR, true),
+            (MANAGE_GUILD, false),
+            (!(CREATE_INSTANT_INVITE | ADMINISTRATOR), false),
+        ] {
+            let role = config.roles.iter_mut().find(|role| role.id == assigned);
+            role.unwrap().permissions = permissions;
+            assert_eq!(holds(&config, exact, other), held);
+            assert!(!holds(&config, stale, other));
+        }
+        assert!(holds(&config, exact, exact));
+        assert!(!holds(&config, exact, stale));
     }
 
     #[test]
@@ -895,6 +1046,141 @@ mod tests {
     }
 
     #[test]
+    fn files_need_attach_files_as_well_as_posting() {
+        let mut config = config();
+        let member = Some((MEMBER, 1));
+        for (role, overwrite, expected) in [
+            (SEND_MESSAGES, None, false),
+            (ATTACH_FILES, None, false),
+            (SEND_MESSAGES | ATTACH_FILES, None, true),
+            (ADMINISTRATOR, Some((0, ATTACH_FILES)), true),
+            (SEND_MESSAGES, Some((ATTACH_FILES, 0)), true),
+            (SEND_MESSAGES | ATTACH_FILES, Some((0, ATTACH_FILES)), false),
+            (
+                SEND_MESSAGES | ATTACH_FILES,
+                Some((0, SEND_MESSAGES)),
+                false,
+            ),
+        ] {
+            config.roles[1].permissions = role;
+            config.channels[0].overwrites = overwrite
+                .map(|(allow, deny)| role_overwrite("member", allow, deny))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                can_attach(&config, member, None, "general"),
+                Ok(expected),
+                "{role} {overwrite:?}"
+            );
+        }
+        assert_eq!(
+            can_attach(&config, member, Some(MEMBER), "general"),
+            Ok(true)
+        );
+        config.channels[0].kind = "announcement".into();
+        config.channels[0].overwrites.clear();
+        config.roles[1].permissions = SEND_MESSAGES | ATTACH_FILES;
+        assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
+        config.roles[1].permissions |= MANAGE_MESSAGES;
+        assert_eq!(can_attach(&config, member, None, "general"), Ok(true));
+        config.channels[0].kind = "forum".into();
+        assert_eq!(
+            can_attach(&config, member, Some(MEMBER), "general"),
+            Ok(false)
+        );
+    }
+
+    #[test]
+    fn granting_attach_files_keeps_exactly_the_old_uploaders() {
+        let member = Some((MEMBER, 1));
+        let choices = [(0, 0), (SEND_MESSAGES, 0), (0, SEND_MESSAGES)];
+        // Every mix of sending at the two roles and the three overwrite tiers.
+        for mix in 0..4 * 27_usize {
+            let mut config = config();
+            for (index, role) in config.roles.iter_mut().enumerate() {
+                role.permissions = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+                if mix >> index & 1 == 1 {
+                    role.permissions |= SEND_MESSAGES;
+                }
+            }
+            let tier = |place: usize| choices[mix / 4 / place % 3];
+            let mut own = role_overwrite(MEMBER, tier(9).0, tier(9).1);
+            own.kind = "member".into();
+            own.generation = Some(1);
+            config.channels[0].overwrites = vec![
+                role_overwrite("everyone", tier(1).0, tier(1).1),
+                role_overwrite("member", tier(3).0, tier(3).1),
+                own,
+            ];
+            let before = can_post(&config, member, None, "general").unwrap();
+            assert_eq!(can_attach(&config, member, None, "general"), Ok(false));
+            grant_attach_files(&mut config);
+            assert_eq!(validate(&config, |_| Some(1)), Ok(()));
+            assert_eq!(
+                can_post(&config, member, None, "general"),
+                Ok(before),
+                "{mix}"
+            );
+            assert_eq!(
+                can_attach(&config, member, None, "general"),
+                Ok(before),
+                "{mix}"
+            );
+            assert!(!grant_attach_files(&mut config));
+        }
+
+        // An explicit denial stays, and roles that cannot send get nothing.
+        let mut config = config();
+        config.channels[0].overwrites = vec![role_overwrite("member", SEND_MESSAGES, ATTACH_FILES)];
+        assert!(grant_attach_files(&mut config));
+        assert_eq!(config.channels[0].overwrites[0].allow, SEND_MESSAGES);
+        assert_eq!(config.roles[0].permissions & ATTACH_FILES, 0);
+        assert_eq!(config.roles[1].permissions, SEND_MESSAGES | ATTACH_FILES);
+    }
+
+    #[test]
+    fn a_synced_channel_follows_its_category() {
+        let member = Some((MEMBER, 1));
+        let all = VIEW_CHANNEL | READ_MESSAGE_HISTORY | SEND_MESSAGES | ATTACH_FILES;
+        let mut config = config();
+        config.roles[0].permissions = all;
+        config.channels[0].kind = "category".into();
+        config.channels[0].id = "private".into();
+        let mut channel = config.channels[0].clone();
+        channel.id = "secret".into();
+        channel.kind = "text".into();
+        channel.position = 1;
+        channel.parent_id = Some("private".into());
+        channel.permissions_mode = "category".into();
+        config.channels.push(channel);
+        let rights = |config: &Config| {
+            [can_read, can_post, can_attach].map(|rule| rule(config, member, None, "secret"))
+        };
+        assert_eq!(rights(&config), [Ok(true); 3]);
+        for (deny, expected) in [
+            (VIEW_CHANNEL, [Ok(false); 3]),
+            (READ_MESSAGE_HISTORY, [Ok(false); 3]),
+            (SEND_MESSAGES, [Ok(true), Ok(false), Ok(false)]),
+            (ATTACH_FILES, [Ok(true), Ok(true), Ok(false)]),
+        ] {
+            config.channels[0].overwrites = vec![role_overwrite("everyone", 0, deny)];
+            assert_eq!(rights(&config), expected, "{deny}");
+            let read = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+            assert_eq!(
+                permissions(&config, member, None, "secret", Action::History),
+                Ok(read & !deny)
+            );
+        }
+        // Once the channel has its own rules, the category's no longer apply.
+        config.channels[1].permissions_mode = "custom".into();
+        assert_eq!(rights(&config), [Ok(true); 3]);
+        // A category that is gone opens nothing.
+        config.channels[1].permissions_mode = "category".into();
+        config.channels[1].parent_id = Some("gone".into());
+        assert!(rights(&config).iter().all(Result::is_err));
+    }
+
+    #[test]
     fn only_text_and_announcement_channels_hold_messages() {
         let mut config = config();
         for (kind, expected) in [
@@ -905,18 +1191,22 @@ mod tests {
             ("category", false),
         ] {
             config.channels[0].kind = kind.into();
-            assert_eq!(
-                can_post(&config, Some((MEMBER, 1)), Some(MEMBER), "general"),
-                Ok(expected),
-                "{kind}"
-            );
+            for rule in [can_read, can_post, can_attach] {
+                assert_eq!(
+                    rule(&config, Some((MEMBER, 1)), Some(MEMBER), "general"),
+                    Ok(expected),
+                    "{kind}"
+                );
+            }
         }
         assert!(can_post(&config, Some((MEMBER, 1)), None, "missing").is_err());
     }
 
     #[test]
-    fn unused_permission_bits_have_discords_values() {
+    fn permission_bits_have_discords_values() {
         for (permission, bit) in [
+            (CREATE_INSTANT_INVITE, 0),
+            (MANAGE_GUILD, 5),
             (BAN_MEMBERS, 2),
             (MANAGE_CHANNELS, 4),
             (ADD_REACTIONS, 6),
@@ -1389,6 +1679,11 @@ mod tests {
         for (action, permission, other) in [
             (MemberAction::Kick, KICK_MEMBERS, MODERATE_MEMBERS),
             (MemberAction::TimeOut, MODERATE_MEMBERS, KICK_MEMBERS),
+            (
+                MemberAction::Ban,
+                BAN_MEMBERS,
+                KICK_MEMBERS | MODERATE_MEMBERS,
+            ),
         ] {
             let decide = |config: &Config, actor, target| {
                 decide_member_action(config, action, actor, target, owner)
@@ -1471,7 +1766,7 @@ mod tests {
             position: 2,
             color: None,
             hoist: false,
-            permissions: KICK_MEMBERS | MODERATE_MEMBERS,
+            permissions: KICK_MEMBERS | MODERATE_MEMBERS | BAN_MEMBERS,
         });
         config.assignments[0].role_ids = vec!["above".into()];
         config.assignments.push(Assignment {
@@ -1484,6 +1779,7 @@ mod tests {
         };
         for actor in [(MEMBER, 1), owner] {
             assert_eq!(decide(&config, MemberAction::Kick, actor), Allowed);
+            assert_eq!(decide(&config, MemberAction::Ban, actor), Allowed);
             assert_eq!(
                 decide(&config, MemberAction::TimeOut, actor),
                 OnlyShortenTimeout
@@ -1521,6 +1817,25 @@ mod tests {
             decide(&config, MemberAction::TimeOut, owner),
             OnlyShortenTimeout
         );
+    }
+
+    #[test]
+    fn bans_are_seen_and_lifted_with_the_permission_alone() {
+        let owner = ("m_owner", 1);
+        let member = (MEMBER, 1);
+        let mut config = config();
+        for (bits, expected) in [
+            (0, false),
+            (KICK_MEMBERS | MODERATE_MEMBERS, false),
+            (BAN_MEMBERS, true),
+            (ADMINISTRATOR, true),
+        ] {
+            config.roles[1].permissions = bits;
+            assert_eq!(can_manage_bans(&config, member, owner), expected);
+            assert!(!can_manage_bans(&config, (MEMBER, 2), owner));
+            assert!(can_manage_bans(&config, owner, owner));
+            assert!(!can_manage_bans(&config, ("m_owner", 2), owner));
+        }
     }
 
     #[test]

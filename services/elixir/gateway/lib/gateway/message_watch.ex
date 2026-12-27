@@ -8,24 +8,29 @@ defmodule Intercord.Gateway.MessageWatch do
   deleted, never which ones or what they say.
 
   The worker checks the session and the channel before every one of these frames,
-  and after every change of roles, channels or members. Each socket checks at
-  most twice a second, and `NoticeTurns` limits all of them together. Events that
-  arrive while a check waits are sent together. A lost event does no harm: a
-  client reads the changes since its last visit from the database.
+  and after every change of roles, channels or members. Each socket has at most
+  two checks a second, and `NoticeTurns` makes the checks of all of them one after
+  the other. Events that arrive while a check waits are sent together. A lost
+  event does no harm: a client reads the changes since its last visit from the
+  database.
   """
 
-  alias Intercord.Gateway.{MemberStore, NoticeTurns}
+  alias Intercord.Gateway.NoticeTurns
 
   @interval_ms 500
   @max_failures 8
 
-  defstruct channel: nil, answer: false, kinds: [], waiting: false, last: nil, failures: 0
+  defstruct channel: nil, answer: false, kinds: [], waiting: false, changed: nil, last: nil, failures: 0
 
   def new, do: %__MODULE__{}
 
   @doc "Watch another channel. The answer waits for its turn like an event."
-  def watch(watch, nil), do: %{watch | channel: nil, answer: false, kinds: []}
-  def watch(watch, channel), do: wait(%{watch | channel: channel, answer: true, kinds: []}, @interval_ms)
+  def watch(watch, channel) do
+    # Its turn may be near. If the check has begun, `checked` asks once more.
+    if watch.waiting, do: NoticeTurns.change(channel)
+    watch = %{watch | channel: channel, answer: channel != nil, kinds: []}
+    if channel, do: wait(watch, @interval_ms), else: watch
+  end
 
   @doc "Something happened in a channel."
   def message(%{channel: channel} = watch, channel, kind) when is_binary(channel) do
@@ -37,33 +42,36 @@ defmodule Intercord.Gateway.MessageWatch do
 
   @doc "Rights may have changed, so check the channel before anything happens in it."
   def recheck(%{channel: nil} = watch), do: watch
-  def recheck(watch), do: wait(watch, @interval_ms)
+  # A check that has already begun may have read the old rights. `checked` then
+  # makes another one.
+  def recheck(watch), do: wait(%{watch | changed: System.monotonic_time()}, @interval_ms)
 
   @doc "The socket's own limit has passed. Queue for a turn."
-  def ask(watch) do
-    NoticeTurns.ask(if watch.answer, do: :answer, else: :notice)
+  def ask(watch, who) do
+    NoticeTurns.ask(if(watch.answer, do: :answer, else: :notice), who, watch.channel)
     watch
   end
 
-  @doc "Use the turn: the frames to send now, or `:revoked` when the session is over."
-  def turn(%{channel: nil} = watch, _session) do
-    NoticeTurns.done(false)
-    {:ok, [], %{watch | waiting: false}}
+  @doc "Use the result of a check: the frames to send now, or `:revoked` when the session is over."
+  def checked(watch, checked, result, began) do
+    watch = %{watch | waiting: false}
+    watch = if result == :unused, do: watch, else: %{watch | last: now()}
+
+    cond do
+      result == {:error, 401} -> :revoked
+      watch.channel == nil -> {:ok, [], watch}
+      # The client went on to another channel, or rights changed meanwhile.
+      watch.channel != checked or (watch.changed != nil and began <= watch.changed) -> {:ok, [], wait(watch, @interval_ms)}
+      true -> use_result(watch, result)
+    end
   end
 
-  def turn(%{channel: channel} = watch, session) do
-    result = MemberStore.request(%{op: "channel_read", session: session, channel: channel})
-    NoticeTurns.done(true)
-    watch = %{watch | waiting: false, last: now()}
-
+  defp use_result(%{channel: channel} = watch, result) do
     case result do
       {:ok, reply} when map_size(reply) == 0 ->
         answer = if watch.answer, do: [%{op: "watching", channel: channel}], else: []
         events = for kind <- watch.kinds, do: %{op: "message", channel: channel, kind: kind}
         {:ok, answer ++ events, %{watch | answer: false, kinds: [], failures: 0}}
-
-      {:error, 401} ->
-        :revoked
 
       # Permission lost, channel removed, or a worker from before this command.
       {:error, code} when code in [403, 404, 422] ->
@@ -78,9 +86,10 @@ defmodule Intercord.Gateway.MessageWatch do
 
   defp wait(%{waiting: true} = watch, _), do: watch
 
+  # The socket asks itself, also when it may do so at once.
   defp wait(watch, interval) do
     since = if watch.last, do: now() - watch.last, else: interval
-    if since >= interval, do: ask(watch), else: Process.send_after(self(), :ask_notice_turn, interval - since)
+    Process.send_after(self(), :ask_notice_turn, max(interval - since, 0))
     %{watch | waiting: true}
   end
 

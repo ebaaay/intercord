@@ -134,6 +134,28 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     end
   end
 
+  test "the right to attach files is a separate flag and must be a boolean" do
+    token = random()
+
+    general = %{"id" => "general", "name" => "general", "type" => "text", "parentId" => nil, "position" => 0,
+                "topic" => nil, "slowmode" => 0, "canSend" => true}
+
+    read = fn channel ->
+      task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
+      answer(%{"op" => "channels", "session" => sha(token)}, %{revision: 1, members: [], channels: [channel]})
+      Task.await(task)
+    end
+
+    for can_attach <- [true, false] do
+      response = read.(Map.put(general, "canAttach", can_attach))
+      assert [%{"canSend" => true, "canAttach" => ^can_attach}] = json_response(response, 200)["channels"]
+    end
+
+    assert [channel] = json_response(read.(general), 200)["channels"]
+    refute Map.has_key?(channel, "canAttach")
+    for invalid <- ["true", 1, %{}], do: assert(read.(Map.put(general, "canAttach", invalid)).status == 503)
+  end
+
   test "voice channel directory preserves separate connect and speak capabilities" do
     token = random()
     general = %{
@@ -415,6 +437,36 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
            }
   end
 
+  test "a stored description or icon that clients refuse is left out" do
+    for {branding, shown} <- [
+          {%{description: "Re\u202Etro", icon: "https://intercord.test/icon.png"},
+           %{"icon" => "https://intercord.test/icon.png"}},
+          {%{description: "Games", icon: "https://intercord.test:99999/icon.png"}, %{"description" => "Games"}},
+          {%{description: String.duplicate("e\u0301", 100), icon: 1}, %{}}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: "Retro", branding: Map.put(branding, :version, 1)})
+      assert json_response(Task.await(task), 200)["branding"] == Map.put(shown, "version", 1)
+    end
+
+    # Older names stay visible, although they could not be saved today.
+    for name <- ["Re\u200Btro", String.duplicate("😀", 100)] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: name, branding: %{version: 1}})
+      assert json_response(Task.await(task), 200)["name"] == name
+    end
+
+    # Without a name there is nothing to show.
+    for name <- ["Re\u202Etro", "\uFEFF", String.duplicate("e\u0301", 51)] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, %{origin: @origin, communityId: id(), direct: true})
+      answer(%{"op" => "settings"}, %{name: name, branding: %{version: 1}})
+      assert Task.await(task).status == 503
+    end
+  end
+
   test "channel catalog routes preserve owner revision and reject malformed entries" do
     token = encode(:crypto.strong_rand_bytes(32))
 
@@ -548,6 +600,30 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
     end
   end
 
+  test "invite support is announced only when the worker has it" do
+    base = %{origin: @origin, communityId: id(), direct: false}
+
+    for {ping, status} <- [
+          {base, 200},
+          {Map.put(base, :invites, 1), 200},
+          {Map.put(base, :invites, 2), 503}
+        ] do
+      task = Task.async(fn -> get(request(), community()) end)
+      answer(%{"op" => "ping"}, ping)
+
+      if status == 200,
+        do: answer(%{"op" => "settings"}, %{name: "Retro Games", branding: %{version: 1}})
+
+      reply = Task.await(task)
+      assert reply.status == status
+
+      if status == 200 do
+        expected = if ping[:invites], do: %{"version" => 1}
+        assert json_response(reply, 200)["invites"] == expected
+      end
+    end
+  end
+
   test "attachment limits are additive and require message attachment support" do
     limits = %{"version" => 1, "maxFileBytes" => 4096, "maxFilesPerMessage" => 2}
     base = %{origin: @origin, communityId: id(), direct: true, historyPagination: 1}
@@ -587,7 +663,7 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
       state = %{
         origin: @origin,
         community: id(),
-        session: session,
+        sign_in: session,
         epoch: "e",
         seq: 0,
         monitor: make_ref()

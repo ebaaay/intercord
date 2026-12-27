@@ -153,6 +153,11 @@ request!(
 impl MemberCommand for React {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    // Discord lets a timed-out member remove their own reaction, but not add
+    // one. The distinction is enforced again in `run` inside the transaction.
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -166,6 +171,9 @@ impl MemberCommand for React {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, granted: TextGrant) -> MongoResult<Reply> {
+        if input.reacted && ctx.timed_out_until.is_some() {
+            return Ok(Err(Failure::Denied));
+        }
         let bits = roles::permissions(
             &granted.config,
             Some((&ctx.actor.member, ctx.actor.revision)),
@@ -183,6 +191,8 @@ impl MemberCommand for React {
 impl MemberCommand for RemoveReactions {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
@@ -211,6 +221,9 @@ impl MemberCommand for RemoveReactions {
 impl MemberCommand for Reactors {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.after.as_deref().is_some_and(|id| !pairwise(id)) {

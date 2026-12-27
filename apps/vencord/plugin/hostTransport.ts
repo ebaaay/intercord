@@ -1,13 +1,18 @@
 // The native process's own HTTPS and WebSocket transport. Nothing here takes a
 // proxy, cookie, redirect, shared agent or address from a host or a renderer.
 import dns from "node:dns";
+import type { ClientRequest } from "node:http";
 import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
+import { pipeline } from "node:stream";
+import { createGunzip } from "node:zlib";
 import WebSocket from "ws";
 
-import { BadRequestResponse, ForbiddenResponse, InvalidResponse, NonceConflict, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { BadRequestResponse, ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import type { MemberLiveHandlers, MemberLiveSocket } from "./desktopMembership";
-import { parseRateLimit, RateLimitedResponse } from "./rateLimit";
+import { parseRateLimit, RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
+import type { Transfer } from "./uploads";
+import { record } from "./validation";
 
 export const TIMEOUT_MS = 5000;
 
@@ -47,9 +52,8 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
-// A refused write says how long to wait. Read no more than that needs.
-async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
-    let doc: unknown;
+// What a refusal says beyond its status. Read no more than that needs.
+async function smallAnswer(response: AsyncIterable<Buffer>): Promise<unknown> {
     try {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -58,15 +62,50 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
             if (size > 1024) throw new Error();
             chunks.push(chunk);
         }
-        doc = JSON.parse(Buffer.concat(chunks).toString());
+        return JSON.parse(Buffer.concat(chunks).toString());
     } catch {
-        // The header alone may still answer.
+        return undefined;
     }
-    const limit = parseRateLimit(doc, response.headers["retry-after"]);
-    return limit ? new RateLimitedResponse(limit) : new Error("Unexpected HTTP status 429");
 }
 
-export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false) {
+// Only two fixed words count. Nothing that the host writes is ever shown.
+async function refusedResponse(response: AsyncIterable<Buffer> & { statusCode?: number; }) {
+    const doc = await smallAnswer(response);
+    const code = record(doc) ? doc.code : undefined;
+    const Refused = response.statusCode === 401 ? UnauthorizedResponse : ForbiddenResponse;
+    return new Refused(`Unexpected HTTP status ${response.statusCode}`,
+        code === "banned" || code === "kicked" && response.statusCode === 401 ? code : undefined);
+}
+
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    // Without a body the header alone may still answer.
+    const doc = await smallAnswer(response);
+    const limit = parseRateLimit(doc, response.headers["retry-after"]);
+    if (limit) return new RateLimitedResponse(limit);
+    // A refusal that names no wait at all.
+    const full = record(doc) && doc.retryAfterMs === undefined && response.headers["retry-after"] === undefined;
+    return new (full ? FullResponse : UntimedLimitResponse)("Unexpected HTTP status 429");
+}
+
+// In pieces, each after the one before has left, so that `moved` follows the line.
+function sendPieces(request: ClientRequest, body: Buffer, moved: Transfer["moved"]) {
+    let sent = 0;
+    function next() {
+        const piece = body.subarray(sent, sent + 65_536);
+        request.write(piece, error => {
+            // The request reports its own errors. The host may also answer early.
+            if (error || request.destroyed) return;
+            sent += piece.length;
+            moved(sent, body.length);
+            if (sent < body.length) next();
+            else request.end();
+        });
+    }
+    next();
+}
+
+export function requestJson(options: https.RequestOptions, signal: AbortSignal, maxBytes: number, body?: string, token?: string, member = false,
+    moved?: Transfer["moved"]) {
     return new Promise<unknown>((resolve, reject) => {
         const fail = () => reject(new UnavailableResponse(signal.aborted ? "Community request timed out" : "Could not reach a public HTTPS host"));
         const request = https.request(options, response => {
@@ -83,6 +122,11 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                 void limitedResponse(response).then(reject);
                 return;
             }
+            // After the bearer or the proof of this person.
+            if (member && (response.statusCode === 401 && token || response.statusCode === 403)) {
+                void refusedResponse(response).then(reject);
+                return;
+            }
             if (response.statusCode !== 200) {
                 const Failure = member && response.statusCode === 401 ? UnauthorizedResponse :
                     response.statusCode === 403 ? ForbiddenResponse :
@@ -90,23 +134,30 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
                             member && response.statusCode === 422 ? InvalidResponse :
                                 member && response.statusCode === 409 ? NonceConflict :
                                     member && response.statusCode === 400 ? BadRequestResponse :
-                                        response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
+                                        member && response.statusCode === 404 ? NotFoundResponse :
+                                            response.statusCode === 429 || (response.statusCode ?? 0) >= 500 ? UnavailableResponse : Error;
                 reject(new Failure(`Unexpected HTTP status ${response.statusCode}`));
                 return response.destroy();
             }
+            // Only a caller that asked for it gets a packed answer. The limit is on
+            // the unpacked bytes, and unpacking stops there.
+            const packed = !!options.headers && "Accept-Encoding" in options.headers && response.headers["content-encoding"] === "gzip";
+            const content = packed ? pipeline(response, createGunzip(), () => {}) : response;
+            content.on("error", fail);
             const tooLarge = () => {
                 reject(new Error(`Community response exceeds ${maxBytes / 1024} KiB`));
-                response.destroy();
+                content.destroy();
             };
             if (Number(response.headers["content-length"]) > maxBytes) return tooLarge();
             const chunks: Buffer[] = [];
             let size = 0;
-            response.on("data", (chunk: Buffer) => {
+            content.on("data", (chunk: Buffer) => {
                 size += chunk.length;
                 if (size > maxBytes) return tooLarge();
                 chunks.push(chunk);
+                if (moved && body) moved(Buffer.byteLength(body), Buffer.byteLength(body));
             });
-            response.on("end", () => {
+            content.on("end", () => {
                 try {
                     const json = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
                     const doc = JSON.parse(json);
@@ -123,7 +174,8 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             socket.destroy();
             fail();
         });
-        request.end(body);
+        if (moved && body) sendPieces(request, Buffer.from(body), moved);
+        else request.end(body);
     });
 }
 

@@ -142,6 +142,46 @@ test("falling back during a pending send preserves the textarea, reply and retry
     assert.equal(drafts.get("news"), other);
 });
 
+test("only a refusal without an unclear try before it says that nothing was sent", async () => {
+    const lost = new Error("Lost acknowledgement");
+    // The error as it arrives through desktop IPC.
+    const denied = new Error("Error invoking remote method: Error: Unexpected HTTP status 403");
+    const cases = [
+        [[denied], [true]],
+        [[denied, denied], [true, true]],
+        // The first try may be stored, whatever the host answers later.
+        [[lost, denied, denied], [undefined, undefined, undefined]],
+        [[denied, lost, denied], [true, undefined, undefined]]
+    ];
+    for (const [errors, expected] of cases) {
+        let draft = { text: "Hi" };
+        const nonces = new Set(), refused = [];
+        for (const error of errors) {
+            await deliverDraft(draft, change => { draft = typeof change === "function" ? change(draft) : change; },
+                async (_, nonce) => { nonces.add(nonce); throw error; });
+            refused.push(draft.refused);
+        }
+        assert.equal(nonces.size, 1);
+        assert.deepEqual(refused, expected);
+        // Another text is another message, so a refusal is certain again.
+        draft = changeDraft(draft, "Changed");
+        await deliverDraft(draft, change => { draft = typeof change === "function" ? change(draft) : change; }, async () => { throw denied; });
+        assert.equal(draft.refused, true);
+    }
+});
+
+test("an upload that fails after an unclear try does not say that nothing was sent", async () => {
+    const file = { file: new File(["hi"], "a.txt"), nonce: "f" };
+    const fail = () => uploadDraftAttachments([file], new WeakMap(), () => true, async () => { throw new Error("offline"); });
+    for (const [first, unsent] of [["Lost acknowledgement", undefined], ["Unexpected HTTP status 403", "failed"]]) {
+        let draft = { text: "", attachments: [file] };
+        const update = change => { draft = typeof change === "function" ? change(draft) : change; };
+        await deliverDraft(draft, update, async () => { throw new Error(first); });
+        await deliverDraft(draft, update, fail);
+        assert.equal(draft.unsent, unsent);
+    }
+});
+
 test("late completion does not recreate a removed draft", async () => {
     for (const lost of [false, true]) {
         let drafts = new Map([["general", { text: "Hi", reply }]]);

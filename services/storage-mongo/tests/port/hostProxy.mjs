@@ -24,7 +24,19 @@ export function createHostProxy(host) {
     const received = [];
     const credentials = new Set();
     // `ended` is the last bearer that signed out. Set `backend` to a port.
-    const traffic = { received, credentials, ended: undefined, backend: undefined, handler };
+    // `liveSockets` counts the live sockets that Phoenix accepted.
+    // `block` cuts one bearer's client off until `unblock`, or only its live sockets.
+    const traffic = { received, credentials, ended: undefined, backend: undefined, liveSockets: 0, handler, upgrade, block, unblock };
+    const blocked = new Map(), sockets = new Map();
+
+    function block(authorization, onlyLive = false) {
+        blocked.set(authorization, onlyLive ? "live" : "all");
+        for (const [socket, owner] of sockets) if (owner === authorization) socket.destroy();
+    }
+
+    function unblock(authorization) {
+        blocked.delete(authorization);
+    }
 
     function record(incoming) {
         received.push(incoming.url, ...incoming.rawHeaders);
@@ -48,6 +60,7 @@ export function createHostProxy(host) {
             return;
         }
         record(incoming);
+        if (blocked.get(incoming.headers.authorization) === "all") return outgoing.destroy();
         const headers = { host, "x-forwarded-proto": "https" };
         for (const name of ["authorization", "content-type", "content-length"]) {
             if (incoming.headers[name]) headers[name] = incoming.headers[name];
@@ -64,6 +77,41 @@ export function createHostProxy(host) {
         outgoing.on("close", () => upstream.destroy());
         incoming.on("error", () => upstream.destroy());
         incoming.pipe(upstream);
+    }
+
+    // The live socket. Without it a client only polls, which would hide a change
+    // that never reached the socket.
+    function upgrade(incoming, client, head) {
+        const port = traffic.backend;
+        client.on("error", () => client.destroy());
+        if (!port || incoming.headers.host !== host || !/^\/v1\/communities\/[\w-]+\/channels\/live(?:\?|$)/.test(incoming.url)) {
+            client.destroy();
+            return;
+        }
+        record(incoming);
+        const { authorization } = incoming.headers;
+        if (blocked.has(authorization)) return client.destroy();
+        sockets.set(client, authorization);
+        client.on("close", () => sockets.delete(client));
+        const headers = { host, "x-forwarded-proto": "https" };
+        for (const name of ["authorization", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version"]) {
+            if (incoming.headers[name]) headers[name] = incoming.headers[name];
+        }
+        const upstream = request({ host: loopback, port, agent: false, headers, path: incoming.url });
+        upstream.on("error", () => client.destroy());
+        upstream.on("response", () => client.destroy());
+        upstream.on("upgrade", (response, server, first) => {
+            traffic.liveSockets++;
+            const lines = Object.entries(response.headers).map(([name, value]) => name + ": " + value);
+            client.write("HTTP/1.1 101 Switching Protocols\r\n" + lines.join("\r\n") + "\r\n\r\n");
+            client.write(first);
+            server.write(head);
+            server.on("error", () => client.destroy());
+            server.on("close", () => client.destroy());
+            client.on("close", () => server.destroy());
+            server.pipe(client).pipe(server);
+        });
+        upstream.end();
     }
 
     return traffic;

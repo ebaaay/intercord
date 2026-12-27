@@ -1,8 +1,8 @@
 //! Reactions: rights, counts, limits, races and what a page shows of them.
 use super::{
     message_actions::{
-        community, delete, edit, forget_limits, marker, moderators, page, page_since, say, sent,
-        sign_in, ANN, BOB, OWNER,
+        community, delete, edit, forget_limits, marker, moderators, named, page, page_since, say,
+        sent, sign_in, ANN, BOB, OWNER,
     },
     *,
 };
@@ -20,7 +20,7 @@ fn react(seed: &str, message: &str, emoji: &str, reacted: bool) -> Value {
 
 fn remove(seed: &str, message: &str, nonce: &str, emoji: Option<&str>, who: Option<&str>) -> Value {
     let mut body = json!({"op":"reactions_remove","session":hash(seed),"channel":"general",
-        "message":message,"nonce":nonce});
+        "message":message,"nonce":named(nonce)});
     if let Some(emoji) = emoji {
         body["emoji"] = json!(emoji);
     }
@@ -176,7 +176,7 @@ fn members_see_the_same_counts_and_their_own_reactions() {
     let both = json!({"ok":true,"members":[ANN, BOB],"more":false});
     assert_eq!(who(&mut port, "owner"), both);
     assert_eq!(port.send(kick("owner", BOB, 1, "k"))["ok"], true);
-    port.reject(react("bob", "msg-1", HEART, false), "unauthorized");
+    port.reject(react("bob", "msg-1", HEART, false), "unauthorized: kicked");
     assert_eq!(who(&mut port, "ann"), both);
     let after = port.send(reactors("ann", "msg-1", HEART, Some(ANN)));
     assert_eq!(after["members"], json!([BOB]));
@@ -324,12 +324,32 @@ fn starting_joining_and_moderating_need_different_rights() {
         }
     }
 
-    // A timeout ends it on the other worker as well.
+    // The other worker sees the timeout before the missing message.
     assert_eq!(
         port.send(apply_timeout("owner", ANN, 1, 60, "t"))["ok"],
         true
     );
-    other.reject(react("ann-2", "msg-1", THUMB, true), "unauthorized");
+    other.reject(react("ann-2", "msg-1", THUMB, true), "denied");
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_timed_out_member_can_remove_their_own_reaction_but_not_add_one() {
+    let fixture = Fixture::create();
+    let mut port = community(&fixture);
+    open(&mut port);
+    sent(&mut port, say("ann", "general", "p1", "text"));
+    changes(&mut port, react("ann", "msg-1", THUMB, true));
+    changes(&mut port, react("owner", "msg-1", HEART, true));
+    assert_eq!(
+        port.send(apply_timeout("owner", ANN, 1, 60, "timeout"))["ok"],
+        true
+    );
+
+    port.reject(react("ann", "msg-1", HEART, true), "denied");
+    let remaining = changes(&mut port, react("ann", "msg-1", THUMB, false));
+    assert_eq!(remaining, json!([seen(HEART, 1, false)]));
+    assert_eq!(shown(&mut port, "ann"), remaining);
 }
 
 /// A right that is lost, or a message that goes, while a reaction waits.
@@ -407,7 +427,12 @@ fn a_waiting_reaction_checks_again() {
     let kicked = kick("owner-2", BOB, 1, "k");
     assert_eq!(
         during(react("bob", "msg-2", HEART, true), kicked),
-        refused("unauthorized")
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
+    );
+    let banned = json!({"op":"ban","session":hash("owner-2"),"target":ANN,"request_id":"b"});
+    assert_eq!(
+        during(react("ann", "msg-2", HEART, true), banned),
+        json!({"ok":false,"error":"unauthorized","because":"banned"})
     );
     counts_agree(&db);
 }
@@ -484,6 +509,10 @@ fn many_changes_at_once_are_all_counted() {
             db.collection::<Document>(name).drop().run().checked();
         }
         check(&fixture, true);
+        if round == 0 {
+            super::upgrade::upgrade(&fixture);
+            check(&fixture, true);
+        }
         assert_eq!(shown(&mut port, "ann"), Value::Null);
         thread::scope(|scope| {
             let port = &mut port;

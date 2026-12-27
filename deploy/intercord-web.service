@@ -1,0 +1,76 @@
+[Unit]
+Description=Intercord web server (nginx with limits)
+Documentation=https://github.com/ebaaay/intercord/blob/main/deploy/web/README.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=intercord-web
+Group=intercord-web
+ExecStart=/usr/sbin/nginx -e stderr -c /etc/intercord-web/nginx.conf
+# Starts new workers with the new settings and certificates before the old ones
+# end, so nobody notices.
+ExecReload=+/usr/bin/kill -HUP $MAINPID
+# Lets running requests end first, for the five seconds in nginx.conf.
+KillSignal=SIGQUIT
+TimeoutStopSec=20
+Restart=always
+RestartSec=5
+RuntimeDirectory=intercord-web
+RuntimeDirectoryMode=0700
+# Uploads wait here. nginx deletes each one when it has been passed on.
+CacheDirectory=intercord-web
+CacheDirectoryMode=0700
+
+MemoryMax=256M
+MemorySwapMax=0
+LimitNOFILE=16384
+# A crash must not write requests with their sessions to disk.
+# With exactly 1 the kernel makes no dump of a crash. With 0 it still hands one
+# to a program such as Ubuntu's apport. If one was made anyway, the filter
+# leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
+TasksMax=16
+
+UMask=0077
+# For ports 80 and 443 only.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+PrivateIPC=true
+ProcSubset=pid
+# "/" leaves out every folder that this unit can write to, so name them.
+NoExecPaths=/ /tmp /var/tmp /dev/shm /var/cache/intercord-web /run/intercord-web
+ExecPaths=/usr/sbin/nginx /usr/lib -/usr/lib64
+# ExecPaths alone would make these writable again, in spite of ProtectSystem.
+# With ReadOnlyPaths instead, systemd 255 would forget ExecPaths.
+BindReadOnlyPaths=/usr/sbin/nginx /usr/lib -/usr/lib64
+RemoveIPC=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/letsencrypt -/etc/intercord-id/keys -/etc/intercord-host -/var/lib/intercord-host
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,18 +1,28 @@
 import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
-import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { closeModal, Modal, openModal, useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import {
     membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
-    type KickResult, type TimeoutResult, type TimeoutState
+    type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { cancel, discordText, leaveServer } from "./discordText";
+import { dropDrafts } from "./draftStore";
+import { type InviteActions, inviteActions } from "./inviteActions";
+import { pressGuard } from "./pressGuard";
+import { forgetInvite, waitingInvite } from "./inviteCodes";
+import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ChannelPermissions } from "./channelRules";
+import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
+import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
+import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
-type Destination = Extract<MembershipObservation, { state: "ready"; }>;
+type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
 type Bridge = NonNullable<typeof membership>;
 
@@ -71,26 +81,6 @@ function timeoutStateResponse(doc: unknown): TimeoutState {
     return { members, timeouts };
 }
 
-function timeoutResultResponse(doc: unknown, target: string): TimeoutResult {
-    if (!record(doc) || Object.keys(doc).length !== 5 || doc.memberId !== target) {
-        throw new Error("Invalid member timeout response");
-    }
-    const targetGeneration = doc.targetGeneration, until = doc.until, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(until, 1) || !timeoutInteger(revision, 0) ||
-        typeof retry !== "boolean") throw new Error("Invalid member timeout response");
-    return { memberId: target, targetGeneration, until, revision, retry };
-}
-
-function kickResultResponse(doc: unknown, target: string): KickResult {
-    if (!record(doc) || Object.keys(doc).length !== 4 || doc.memberId !== target) {
-        throw new Error("Invalid member kick response");
-    }
-    const targetGeneration = doc.targetGeneration, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(revision, 2) || revision !== targetGeneration + 1 ||
-        typeof retry !== "boolean") throw new Error("Invalid member kick response");
-    return { memberId: target, targetGeneration, revision, retry };
-}
-
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -99,16 +89,27 @@ export interface MemberVisit {
     memberId: string;
     memberLabel: string;
     admissionFocus?: AdmissionFocus;
-    check: () => void;
+    // Settles once a session that is over shows so.
+    check: () => void | Promise<void>;
     disconnect: () => void;
-    signOut: () => void;
-    leave: () => void;
+    signOut: () => Promise<void>;
+    // Runs after the question has closed without leaving.
+    leave: (restoreFocus?: () => void) => void;
     ownership: (background?: boolean) => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
     timeouts: () => Promise<TimeoutState | undefined>;
-    applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
-    kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    moderate: (action: ModerationAction, requestId: string) => Promise<ModerationResult>;
+    bans: (after?: string) => Promise<BanPage | undefined>;
+    // The community's name changed while this visit is open.
+    renamed: (name: string) => void;
+    readChannel: (id: string) => Promise<StoredChannel | undefined>;
+    readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
+    changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
+    readSettings: () => Promise<CommunitySettings | undefined>;
+    saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
+    // Unset if the host has no invites that members can manage.
+    invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
     replaceChannels: (revision: number, edits: EditableChannel[]) => Promise<{ state: "saved" | "conflict" | "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; revision?: number; }>;
 }
@@ -118,12 +119,16 @@ interface Prompt {
     destination?: CommunityLocation;
     title: string;
     detail: string;
-    action?: { label: string; invite?: boolean; run: (invite?: string) => void; };
+    action?: { label: string; invite?: boolean; code?: string; run: (invite?: string) => void; };
+    // Why the last try sent nothing. The prompt stays open.
+    problem?: string;
     dismiss: () => void;
     cancel: boolean;
 }
 
-type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: Prompt; };
+interface LeaveQuestion { name: string; direct: boolean; run: () => void; dismiss: () => void; }
+
+type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: LeaveQuestion; };
 
 interface Props {
     accountId: string;
@@ -152,18 +157,21 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         display(next);
     }
 
-    function close() {
+    // Leaving the view keeps a working session for the next visit. Anything
+    // else ends it.
+    function close(leaving = false) {
+        const keep = leaving && current?.state === "active";
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        bridge.close(visit).catch(() => {});
+        (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
-    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
+    function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false, bare = false): View {
         const screen: Prompt = {
-            state: "prompt", destination, title, detail, cancel,
+            state: "prompt", destination: bare ? undefined : destination, title, detail, cancel,
             action: action && {
                 ...action,
                 run: invite => { if (current === screen) action.run(invite); }
@@ -179,16 +187,20 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         return screen;
     }
 
-    function ended(title: string, detail: string) {
+    // `bare` leaves out the addresses. They help with a fault, and this is none.
+    function ended([title, detail]: readonly [title: string, detail: string], bare = false) {
         close();
         prompt(title, detail, { label: "Check again", run() {
             close();
             retry();
-        } });
+        } }, false, bare);
     }
 
-    function disconnected() {
-        ended("Disconnected on this device", "Sign in again to check your membership.");
+    function disconnected(status?: MembershipStatus) {
+        const reason = status?.state === "disconnected" ? status.reason : undefined;
+        if (reason === "banned") return ended(failureText.banned, true);
+        if (reason === "kicked") return ended(["You were kicked from this server", "You can join again. If it asks for an invite, you need a new one."], true);
+        ended(["Disconnected on this device", "Sign in again to check your membership."]);
     }
 
     // Poll only local status. An uncertain response must never replay an exchange
@@ -211,7 +223,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
     }
 
     function expired() {
-        ended("Session expired", "Sign in again to check your membership.");
+        ended(["Session expired", "Sign in again to check your membership."]);
     }
 
     function ready(host: Destination, status: Extract<MembershipStatus, { memberId: string; }>) {
@@ -219,23 +231,36 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         const memberLabel = "Member " + memberId.slice(2, 10);
         function verify(next: MembershipStatus) {
             if (next.state === "expired") return expired();
-            if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected();
+            if (next.state !== status.state || !("memberId" in next) || next.memberId !== memberId) disconnected(next);
         }
         if (status.state === "inactive") {
             admissionFocus?.cancel();
+            const code = waitingInvite(address);
             const screen = prompt("You're not a member yet",
                 host.direct
                     ? "Join to appear in the member list and read and post messages as " + memberLabel + "."
-                    : "Enter an invite code to join and post as " + memberLabel + ".",
+                    : (code ? "The invite you pasted is filled in. Join" : "Enter an invite code to join") + " and post as " + memberLabel + ".",
                 host.direct ? { label: "Join community", run: () => exchange(host, memberId) }
-                    : { label: "Join with invite", invite: true, run: code => exchange(host, memberId, code) }, true);
+                    : { label: "Join with invite", invite: true, code, run: input => {
+                        const pasted = pastedInvite(input ?? "", address, host.aliases);
+                        if ("refused" in pasted) return display({ ...screen as Prompt, problem: pasted.refused });
+                        // It works once at most, whatever the answer is.
+                        forgetInvite(address);
+                        void exchange(host, memberId, pasted.code, pasted.alias);
+                    } }, true);
             watch(screen, 5000, verify);
             return;
         }
+        // A member needs no invite.
+        forgetInvite(address);
 
+        const dropHere = () => {
+            dropDrafts(place => place.accountId === accountId && place.origin === host.origin && place.id === host.id);
+            forgetInvite(address);
+        };
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
-        let confirmation: Prompt | undefined;
+        let confirmation: LeaveQuestion | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
             const state = await bridge.ownership(visit);
@@ -255,7 +280,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             const next = await bridge.status(visit).catch(() => undefined);
             if (current !== screen) throw error;
             if (!next || next.state === "disconnected") {
-                disconnected();
+                disconnected(next);
                 throw error;
             }
             if (next.state === "expired") {
@@ -278,26 +303,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
-        async function submitTimeout(target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.applyTimeout(visit, target, durationSeconds, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return timeoutResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
-        async function submitKick(target: string, requestId: string): Promise<KickResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.kickMember(visit, target, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return kickResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -306,32 +311,34 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (current !== screen) return;
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
+                dropHere();
                 if (current !== waiting) return;
-                if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
+                if (confirmed) ended(["Signed out on this device", "Your membership and other devices are unchanged."]);
                 else disconnected();
             },
-            leave() {
+            leave(restoreFocus) {
                 if (current !== screen) return;
                 if (confirmation) return;
-                const dialog: Prompt = {
-                    state: "prompt", destination, title: "Leave community?", cancel: true,
-                    detail: "Leaving as " + memberLabel + " ends your membership on all devices. You may need an invite to rejoin.",
+                const dialog: LeaveQuestion = {
+                    name: destination?.name ?? host.name, direct: host.direct,
                     dismiss() {
                         if (current !== screen || confirmation !== dialog) return;
                         confirmation = undefined;
                         display(screen);
+                        restoreFocus?.();
                     },
-                    action: { label: "Confirm leave", async run() {
+                    async run() {
                         if (current !== screen || confirmation !== dialog) return;
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
-                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            dropHere();
+                            try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
-                            ended("Left community", "Your sidebar shortcut is still available.");
+                            ended(["Left community", "Your sidebar shortcut is still available."]);
                         }
-                        else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
-                    } }
+                        else if (current === waiting) ended(["Couldn't confirm whether you left", "Sign in again to check your membership."]);
+                    }
                 };
                 confirmation = dialog;
                 display({ ...screen, confirmation });
@@ -341,7 +348,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     // The view already has a verified owner. A brief outage must
                     // not close the visit, only a session that really ended.
                     if (background) return reconcileSession(error);
-                    if (current === screen) ended("Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again.");
+                    if (current === screen) ended(["Couldn't check ownership", "Owner-only controls are unavailable until this session is verified again."]);
                     throw error;
                 });
             },
@@ -357,7 +364,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     const next = await bridge.status(visit).catch(() => undefined);
                     if (current !== screen) throw error;
                     if (!next || next.state === "disconnected") {
-                        disconnected();
+                        disconnected(next);
                         throw error;
                     }
                     if (next.state === "expired") {
@@ -383,7 +390,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                     const next = await bridge.status(visit).catch(() => undefined);
                     if (current !== screen) throw error;
                     if (!next || next.state === "disconnected") {
-                        disconnected();
+                        disconnected(next);
                         throw error;
                     }
                     if (next.state === "expired") {
@@ -398,8 +405,48 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 });
             },
             timeouts: readTimeouts,
-            applyTimeout: submitTimeout,
-            kickMember: submitKick,
+            async moderate(action: ModerationAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.moderate(visit, action, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            bans(after?: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.bans(visit, after).catch(reconcileSession);
+            },
+            renamed(name: string) {
+                if (current !== screen || !destination || destination.name === name) return;
+                destination = { ...destination, name };
+                try { onJoined?.({ ...host, name }); } catch { /* As above. */ }
+            },
+            readChannel(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannel(visit, id).catch(reconcileSession);
+            },
+            readChannelPermissions(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannelPermissions(visit, id).catch(reconcileSession);
+            },
+            async changeChannel(action: ChannelAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.changeChannel(visit, action, requestId);
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            readSettings() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readSettings(visit).catch(reconcileSession);
+            },
+            async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.saveSettings(visit, before, values, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
                 return bridge.ownerChannels(visit);
@@ -413,29 +460,37 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         const check = watch(screen, 5000, verify);
     }
 
-    async function exchange(host: Destination, joining?: string, invite?: string) {
+    async function exchange(host: Destination, joining?: string, invite?: string, alias?: string) {
         admissionFocus?.cancel();
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
             ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
-            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there.", undefined, true);
+            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there. You have two minutes. " +
+                "If no page opened, or it opened with the wrong Discord account, type " +
+                (host.issuer ? host.issuer + "/pair" : "the address from the desktop prompt") +
+                " into the browser where the right account is signed in, and paste the code there.", undefined, true);
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();
-            if (status.state === "disconnected") return disconnected();
+            if (status.state === "disconnected") return disconnected(status);
             if ((status.state === "active" || status.state === "inactive") && /^m_[A-Za-z0-9_-]{43}$/.test(status.memberId) &&
                 (!joining || status.state === "active" && status.memberId === joining)) {
                 ready(host, status);
+            } else if (joining && status.state === "failed" && status.reason === "invite") {
+                ended(failureText.invite);
+            } else if (status.state === "failed" && status.reason === "banned") {
+                ended(failureText.banned, true);
             } else if (joining) {
-                ended("Couldn't confirm your join", "Sign in again to check whether you joined before trying again.");
+                ended(["Couldn't confirm your join", "Sign in again to check whether you joined before trying again."]);
             } else if (status.state === "failed" && status.reason) {
-                ended(...failureText[status.reason]);
+                ended(failureText[status.reason]);
             } else {
-                ended("Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over.");
+                ended(["Couldn't sign in", "Something went wrong, and this client can't tell what. Choose Check again to start over."]);
             }
         }
+        const inviteArgs: [code?: string, alias?: string] = alias === undefined ? [invite] : [invite, alias];
         const status = await (joining
-            ? bridge.join(visit, host.origin, host.id, invite)
+            ? bridge.join(visit, host.origin, host.id, ...inviteArgs)
             : bridge.signIn(visit, host.origin, host.id)).catch(() => ({ state: "failed" as const }));
         if (current !== screen) return;
         if (status.state === "pending") watch(screen, 750, result);
@@ -451,15 +506,20 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         if (host?.state === "unavailable") {
             required.current = true;
             destination = host;
-            return ended("Membership required", "This build of Intercord has no sign-in service, so you can't sign in to this community.");
+            return ended(["Membership required", "This build of Intercord has no sign-in service, so you can't sign in to this community."]);
         }
         if (host?.state === "untrusted") {
             required.current = true;
             destination = host;
-            return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
+            return ended(["Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service."]);
+        }
+        if (host?.state === "active") {
+            required.current = true;
+            destination = host;
+            return ready(host, { state: "active", memberId: host.memberId });
         }
         if (host?.state !== "ready") {
-            return ended("Couldn't verify this community", "Check the address or try again.");
+            return ended(["Couldn't verify this community", "Check the address or try again."]);
         }
         required.current = true;
         destination = host;
@@ -473,7 +533,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
     });
-    return close;
+    return () => close(true);
 }
 
 function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {
@@ -496,9 +556,11 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
             </dl>}
             <div role="status"><Paragraph>{screen.detail}</Paragraph></div>
             {screen.action?.invite && <label>Invite code
-                <input ref={code} type="password" autoComplete="off" required pattern="[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]"
-                    title="Enter the 43-character invite code from the community operator." />
+                <input ref={code} type="password" autoComplete="off" required defaultValue={screen.action.code}
+                    pattern="(?:.*#)?[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]\s*"
+                    title="Paste the invite, or its 43-character code." />
             </label>}
+            <div role="alert">{screen.problem && <Paragraph>{screen.problem}</Paragraph>}</div>
             <div className="ic-membership-buttons">
                 {screen.action && <Button onClick={() => {
                     if (screen.action?.invite && !code.current?.reportValidity()) return;
@@ -510,17 +572,24 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     </main>;
 }
 
-function LeaveDialog({ screen }: { screen: Prompt; }) {
-    const ref = useRef<HTMLDialogElement>(null);
+// Discord's own question, in the app's language.
+function LeaveDialog({ question }: { question: LeaveQuestion; }) {
     useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
-    return <dialog ref={ref} role="alertdialog" aria-label={screen.title}
-        onCancel={event => { event.preventDefault(); screen.dismiss(); }}>
-        <MembershipPrompt screen={screen} />
-    </dialog>;
+        const { name, direct, run, dismiss } = question;
+        const guard = pressGuard();
+        const key = openModal(modal => <Modal {...modal} role="alertdialog" title={discordText("1GX6P/", `Leave '${name}'`, { name })}
+            subtitle={direct ? discordText("ZHTXVD", `Are you sure you want to leave ${name}?`, { name })
+                : discordText("ZEXC0r", `Are you sure you want to leave ${name}? You won’t be able to re-join this server unless you are re-invited.`, { name })}
+            actions={[
+                { text: cancel(), variant: "secondary", onClick: modal.onClose },
+                { text: leaveServer(), variant: "critical-primary", onClick: () => { if (guard.ready()) run(); } }
+            ]} />, { onCloseCallback: dismiss });
+        return () => {
+            guard.stop();
+            closeModal(key);
+        };
+    }, [question]);
+    return null;
 }
 
 export function Membership({ address, accountId, onClose, onJoined, onLeft, children }: Props) {
@@ -552,7 +621,7 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}
-        {view.confirmation && <LeaveDialog screen={view.confirmation} />}
+        {view.confirmation && <LeaveDialog question={view.confirmation} />}
     </>;
     return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
 }

@@ -1,4 +1,5 @@
 //! Attachments: access, retries and limits.
+use super::attachment_permission::file_id;
 use super::*;
 
 #[test]
@@ -34,7 +35,7 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "text/plain",
         data,
     ));
-    let attachment_id = created["attachment"]["id"].as_str().unwrap().to_owned();
+    let attachment_id = file_id(&created);
     // An ID made from the bytes would tell others that they are stored here.
     assert!(!attachment_id.contains(&digest));
     assert_eq!(created["attachment"]["channelId"], "general");
@@ -68,8 +69,10 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "conflict",
     );
 
+    // No message uses the file yet, so only its uploader can read it.
+    port.reject(attachment_get("attachment-other", &attachment_id), "denied");
     assert_eq!(
-        port.send(attachment_get("attachment-other", &attachment_id))["attachment"]["id"],
+        port.send(attachment_get("attachment-uploader", &attachment_id))["attachment"]["id"],
         attachment_id
     );
 
@@ -160,6 +163,10 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
     assert_eq!(replay["message"], sent["message"]);
     port.reject(post("attachment-uploader", "different payload"), "conflict");
     port.reject(missing, "conflict");
+    assert_eq!(
+        port.send(attachment_get("attachment-other", scoped_id))["attachment"],
+        first_scoped["attachment"]
+    );
     let page = port.send(history_page("attachment-other", None));
     assert_eq!(page["messages"], json!([sent["message"]]));
 
@@ -177,7 +184,7 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         port.send(replace_channels("attachment-owner", 0, channels)),
         json!({"ok":true,"revision":1})
     );
-    port.reject(attachment_get("attachment-other", &attachment_id), "denied");
+    port.reject(attachment_get("attachment-other", scoped_id), "denied");
     let mut wrong_channel = with_attachment.clone();
     wrong_channel["channel"] = json!("files");
     port.reject(wrong_channel, "invalid");
@@ -192,10 +199,20 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         ))["ok"],
         true
     );
-    port.reject(
-        attachment_get("attachment-victim", &attachment_id),
-        "unauthorized",
+    // Reading goes on, but nothing new can be stored.
+    assert_eq!(
+        port.send(attachment_get("attachment-victim", scoped_id))["ok"],
+        true
     );
+    let late = attachment_upload(
+        "attachment-victim",
+        "general",
+        &test_nonce(),
+        "late.txt",
+        "text/plain",
+        "aGk=",
+    );
+    port.reject(late, "denied");
 
     assert_eq!(
         port.send(json!({"op":"leave","session":hash("attachment-uploader")}))["ok"],

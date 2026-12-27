@@ -9,6 +9,11 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
     const { domain, slug } = parseAddress(address);
     const discovery = await getJson(domain, "/.well-known/communities");
     const { origin, communityId: id } = parseDiscovery(discovery, slug);
+    // Every entry in this validated document shares its operator origin.
+    const communities = record(discovery) && discovery.communities;
+    const aliases = record(communities)
+        ? Object.keys(communities).filter(key => communities[key] === id)
+        : [];
     const metadata = await getJson(new URL(origin).hostname, `/v1/communities/${id}`);
     const name = parseMetadata(metadata, id);
     const branding = parseBranding(metadata);
@@ -53,6 +58,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         memberMessageActions = { version: 1 };
     }
+    // A version this client does not know means the older directory, which the
+    // host still has. Failing instead would sign every member out. Departed
+    // authors come only with history pages, so both are needed.
+    let memberDirectory: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.memberDirectory) && metadata.memberDirectory.version === 1 &&
+        Object.keys(metadata.memberDirectory).length === 1 && historyPagination) {
+        memberDirectory = { version: 1 };
+    }
     let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
     if (record(metadata) && "attachmentLimits" in metadata) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
@@ -66,12 +79,20 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         forumPagination = { version: 1 };
     }
+    // An unknown version hides the invite screens. The rest still works.
+    let invites: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.invites) && metadata.invites.version === 1 &&
+        Object.keys(metadata.invites).length === 1 && membership) {
+        invites = { version: 1 };
+    }
     return {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
+        ...aliases.length > 1 && { aliases: aliases.map(key => domain + "/" + key) },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
-        ...voiceChat && { voiceChat },
+        ...invites && { invites },
+        ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };
 }

@@ -30,4 +30,5 @@ export const attachmentApi = desktop?.attachmentUpload ? desktop : undefined;
 export const membership = desktop?.observe ? desktop : undefined;
 export type { MembershipObservation, MembershipStatus } from "./desktopMembership";
 export type { OwnershipConsent, OwnershipState, OwnershipTransfer } from "./membershipOwnership";
-export type { KickResult, TimeoutEntry, TimeoutResult, TimeoutState } from "./membershipModeration";
+export type { Invite, InviteCreated, InviteList, InviteRevoked } from "./membershipInvites";
+export type { TimeoutEntry, TimeoutState } from "./membershipModeration";

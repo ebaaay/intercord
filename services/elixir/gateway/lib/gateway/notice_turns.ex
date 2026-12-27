@@ -4,15 +4,29 @@ defmodule Intercord.Gateway.NoticeTurns do
 
   One message can concern every connected client, and each needs its own check by
   the one storage worker that also serves all requests. So sockets wait here for
-  a turn. Only one checks at a time, and after each check comes a pause, whatever
-  the number of clients. A slow worker therefore gets fewer checks, not a queue.
+  a turn. This process makes one check at a time for them, and after each check
+  comes a pause, whatever the number of clients. A slow worker therefore gets
+  fewer checks, not a queue.
 
-  Turns go in order of asking. A socket that has just named a channel goes ahead
-  of the others, but at most every second time, so nobody can hold up the notices
-  by changing channels.
+  A socket never holds a turn itself. It may have much else to do, or a client
+  that no longer reads, and all others would wait for it.
+
+  Turns go in rounds. In one round each channel gets at most one turn, and so
+  does each member. So a busy channel costs another one about one check in each
+  round, however many people watch it, and so does one member, however many
+  sockets and channels they have. What is left over waits for the next round.
+
+  A member's first waiting socket belongs to the present round, the second to the
+  one after it, and so on. The lowest round goes first, then the order of asking.
+  Whatever is lowest can always go at the start of a round, so nobody starves.
+
+  A socket that has just named a channel goes ahead of the others, but at most
+  every second time, in rounds of its own.
   """
 
   use GenServer
+
+  alias Intercord.Gateway.MemberStore
 
   # A check takes the worker about 8 ms and the read that follows a notice about
   # as much. With this pause both together leave it more than half of its time.
@@ -20,49 +34,95 @@ defmodule Intercord.Gateway.NoticeTurns do
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  @doc "Ask for one turn. It arrives as the message `:notice_turn`."
-  def ask(kind) when kind in [:answer, :notice], do: GenServer.cast(__MODULE__, {:ask, kind, self()})
+  @doc """
+  Have the calling socket's channel checked once for `who`, the sign-in and its
+  member. The answer is the message `{:notice_checked, channel, result, began}`
+  with the result of the worker's command and the monotonic time at which the
+  check began. Ask again only after it.
+  """
+  def ask(kind, who, channel) when kind in [:answer, :notice],
+    do: GenServer.cast(__MODULE__, {:ask, self(), kind, who, channel})
 
-  @doc "End the turn. One that was not used costs no pause."
-  def done(used?), do: GenServer.cast(__MODULE__, {:done, self(), used?})
+  @doc """
+  Check this channel instead, if the check has not begun. With `nil` the turn is
+  not used, and the answer is `{:notice_checked, nil, :unused, began}`.
+  """
+  def change(channel), do: GenServer.cast(__MODULE__, {:change, self(), channel})
 
+  # `asked` has the sockets that wait. `rounds` has, for each kind, the number of
+  # the present round and the channels and members that had their turn in it.
   @impl true
-  def init(_), do: {:ok, %{answer: :queue.new(), notice: :queue.new(), last: :notice, turn: nil, pause: nil}}
-
-  @impl true
-  def handle_cast({:ask, kind, pid}, state), do: {:noreply, state |> Map.update!(kind, &:queue.in(pid, &1)) |> next()}
-
-  def handle_cast({:done, pid, used?}, %{turn: {pid, ref}} = state) do
-    Process.demonitor(ref, [:flush])
-    pause = if used?, do: Process.send_after(self(), :paused, @pause_ms)
-    {:noreply, next(%{state | turn: nil, pause: pause})}
+  def init(_) do
+    rounds = %{answer: {0, MapSet.new()}, notice: {0, MapSet.new()}}
+    {:ok, %{asked: %{}, rounds: rounds, number: 0, last: :notice, check: nil, resting: false}}
   end
 
-  def handle_cast({:done, _, _}, state), do: {:noreply, state}
+  @impl true
+  def handle_cast({:ask, pid, kind, who, channel}, state),
+    do: {:noreply, state |> join(pid, kind, who, channel) |> next()}
+
+  def handle_cast({:change, pid, channel}, state) do
+    case Map.pop(state.asked, pid) do
+      {nil, _} -> {:noreply, state}
+      {%{who: who}, asked} -> {:noreply, join(%{state | asked: asked}, pid, :answer, who, channel)}
+    end
+  end
 
   @impl true
-  def handle_info(:paused, state), do: {:noreply, next(%{state | pause: nil})}
+  def handle_info({ref, result}, %{check: {%{ref: ref}, pid, channel, began}} = state) do
+    Process.demonitor(ref, [:flush])
+    send(pid, {:notice_checked, channel, result, began})
+    Process.send_after(self(), :rested, @pause_ms)
+    {:noreply, %{state | check: nil, resting: true}}
+  end
 
-  # The socket closed, before its turn or during it.
-  def handle_info({:DOWN, ref, :process, _, _}, %{turn: {_, ref}} = state),
-    do: {:noreply, next(%{state | turn: nil})}
-
+  def handle_info(:rested, state), do: {:noreply, next(%{state | resting: false})}
   def handle_info(_, state), do: {:noreply, state}
 
-  defp next(%{turn: nil, pause: nil} = state) do
-    order = if state.last == :answer, do: [:notice, :answer], else: [:answer, :notice]
+  # Nothing to check costs neither a turn nor a pause.
+  defp join(state, pid, _, _, nil) do
+    send(pid, {:notice_checked, nil, :unused, now()})
+    state
+  end
 
-    case Enum.find(order, &(not :queue.is_empty(state[&1]))) do
-      nil ->
-        state
+  defp join(%{number: number} = state, pid, kind, {_, member} = who, channel) do
+    {round, _} = state.rounds[kind]
+    mine = for {_, %{kind: ^kind, who: {_, ^member}, round: round}} <- state.asked, do: round + 1
+    turn = %{kind: kind, who: who, channel: channel, round: Enum.max([round | mine]), number: number}
+    %{state | asked: Map.put(state.asked, pid, turn), number: number + 1}
+  end
 
-      kind ->
-        {{:value, pid}, rest} = :queue.out(state[kind])
-        ref = Process.monitor(pid)
-        send(pid, :notice_turn)
-        %{state | kind => rest, last: kind, turn: {pid, ref}}
+  defp next(%{check: nil, resting: false, asked: asked} = state) when asked != %{} do
+    preferred = if state.last == :answer, do: :notice, else: :answer
+    kinds = for {_, turn} <- asked, uniq: true, do: turn.kind
+    kind = if preferred in kinds, do: preferred, else: hd(kinds)
+    waiting = for {_, %{kind: ^kind}} = entry <- asked, do: entry
+    {round, served} = state.rounds[kind]
+
+    case Enum.reject(waiting, fn {_, turn} -> Enum.any?(keys(turn), &(&1 in served)) end) do
+      [] ->
+        next(put_in(state.rounds[kind], {round + 1, MapSet.new()}))
+
+      free ->
+        {pid, turn} = Enum.min_by(free, fn {_, turn} -> {turn.round, turn.number} end)
+
+        if Process.alive?(pid),
+          do: check(state, pid, turn),
+          else: next(%{state | asked: Map.filter(asked, fn {pid, _} -> Process.alive?(pid) end)})
     end
   end
 
   defp next(state), do: state
+
+  defp check(state, pid, %{kind: kind, channel: channel, who: {sign_in, _}} = turn) do
+    command = %{op: "channel_read", session: sign_in, channel: channel}
+    {round, served} = state.rounds[kind]
+    check = {Task.async(fn -> MemberStore.request(command) end), pid, channel, now()}
+    rounds = %{state.rounds | kind => {round, MapSet.union(served, MapSet.new(keys(turn)))}}
+    %{state | asked: Map.delete(state.asked, pid), rounds: rounds, last: kind, check: check}
+  end
+
+  defp keys(%{channel: channel, who: {_, member}}), do: [{:channel, channel}, {:member, member}]
+
+  defp now, do: System.monotonic_time()
 end

@@ -7,7 +7,7 @@
 //! under way and its outcome is unknown.
 use std::{
     sync::{
-        atomic::{AtomicU8, Ordering::SeqCst},
+        atomic::{AtomicBool, AtomicU8, Ordering::SeqCst},
         Arc,
     },
     time::{Duration, Instant},
@@ -21,6 +21,8 @@ const ABANDONED: u8 = 2;
 pub(crate) struct Attempt {
     until: Instant,
     state: Arc<AtomicU8>,
+    /// Whether the server may have committed without telling us.
+    unclear: Arc<AtomicBool>,
 }
 
 impl Attempt {
@@ -28,6 +30,7 @@ impl Attempt {
         Self {
             until: Instant::now() + time,
             state: Arc::new(AtomicU8::new(RUNNING)),
+            unclear: Arc::default(),
         }
     }
 
@@ -48,6 +51,29 @@ impl Attempt {
                     .compare_exchange(RUNNING, COMMITTING, SeqCst, SeqCst),
                 Ok(_) | Err(COMMITTING)
             )
+    }
+
+    /// Whether an earlier run of this command may have committed. Its state goes
+    /// back to `RUNNING` only when the server certainly did not commit.
+    pub(crate) fn may_have_committed(&self) -> bool {
+        self.state.load(SeqCst) == COMMITTING
+    }
+
+    /// The answer to a commit was lost. A later run of the transaction may then
+    /// see its own change and refuse it.
+    pub(crate) fn commit_unclear(&self) {
+        self.unclear.store(true, SeqCst);
+    }
+
+    pub(crate) fn is_unclear(&self) -> bool {
+        self.unclear.load(SeqCst)
+    }
+
+    /// The transactions so far only read, so it does not matter what became of
+    /// their commits.
+    pub(crate) fn stored_nothing(&self) {
+        self.unclear.store(false, SeqCst);
+        self.commit_failed();
     }
 
     /// The server certainly did not commit, so the transaction may run again.

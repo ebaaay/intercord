@@ -107,10 +107,13 @@ defmodule Intercord.Gateway.Member.MessagesTest do
     }
 
     path = community() <> "/attachments"
-    assert post(auth(token), path, Jason.encode!(%{upload_body | "scoped" => false})).status == 422
+    refused = Task.async(fn -> post(auth(token), path, Jason.encode!(%{upload_body | "scoped" => false})) end)
+    answer(%{"op" => "auth", "session" => session}, active(author))
+    assert Task.await(refused).status == 422
     refute_received {:"$gen_call", _, _}
     pending = Task.async(fn -> post(auth(token), path, Jason.encode!(upload_body)) end)
-    upload_command = Map.merge(upload_body, %{"op" => "attachment_upload", "session" => session})
+    answer(%{"op" => "auth", "session" => session}, active(author))
+    upload_command = Map.merge(upload_body, %{"op" => "attachment_upload", "session" => sha(author)})
     upload_response = Map.merge(meta, %{
       "data" => "aGVsbG8=", "channelId" => "general",
       "createdAt" => "2026-01-02T03:04:05.000Z"

@@ -4,7 +4,7 @@ This is a proposed protocol for the Vencord plugin. The examples use reserved do
 
 ## Joining by name
 
-A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation.
+A member types games.example or games.example/retro. The plugin normalizes the DNS name and looks up https://games.example/.well-known/communities over ordinary HTTPS. The bare domain selects the default community. A path selects a lowercase ASCII slug. A host can run multiple communities on one installation. A single-community host may choose its slug at setup and explicitly retain old names for links made by older releases.
 
 Example discovery response
 
@@ -22,6 +22,10 @@ Example discovery response
 1. Fetch anonymously. Use a fixed path and HTTPS on port 443, a short timeout, a 16 KiB limit and no redirects. Reject malformed hosts, credentials, IP literals and unsupported versions. Normalize international names to ASCII and display the canonical domain. Restrict connections to public addresses, including after resolution changes. Enforce the address policy where the connection is actually made. A renderer-only URL check cannot guarantee this.
 2. Validate the origin as a bare HTTPS origin under the same network rules. Derive /v1 and wss://chat.host.example/v1/gateway from that origin. Fetch public community metadata at /v1/communities/{id} and verify the ID. Show the domain, operator origin and community name before consent. Discovery never grants membership.
 3. Key local data by account, canonical discovery domain and immutable community ID. Treat the slug as mutable. Bind login assertions to the approved origin and community ID. Never forward credentials on redirects. Use separate credentials for each host. Require fresh approval on origin changes. A changed ID means a different community. For stronger continuity across domain transfers, pin a community signing key on first join and require a signed rotation or explicit trust reset.
+
+Sidebar entries, bookmarks and invite links may retain an older slug. A host
+that changes its configured name can publish the old name as an explicit alias
+for the same community ID, so those addresses do not create a second identity.
 4. Cache discovery for up to five minutes. If lookup fails, keep the community in the sidebar as offline. Never silently switch to another directory entry.
 
 Only publish communities intended to be discoverable. For private groups, use an unlisted ID and an expiring invite secret in a link fragment. Redeem the secret through a POST body after consent. Keep it out of discovery, logs and referrers. Enforce use limits atomically. A leaked ID conveys no privileges.
@@ -118,7 +122,9 @@ percent-encoded.
   use. Without `with`, nothing mentions them.
 - `PUT /{emoji}/@me` and `DELETE /{emoji}/@me` add and remove the member's own
   reaction, without a body. The first use of an emoji on a message needs
-  `ADD_REACTIONS`. With 20 different emoji on the message, another is 409.
+  `ADD_REACTIONS`. Joining an existing emoji requires channel history access.
+  During a timeout, members can remove their own reactions and read who reacted.
+  With 20 different emoji on the message, another is 409.
 - `DELETE /{emoji}/{member}`, `DELETE /{emoji}` and `DELETE` on `/reactions`
   itself need `MANAGE_MESSAGES` and take `nonce`.
 - `GET /{emoji}` names up to 100 `members` who reacted. If `more` is true, pass the
@@ -137,20 +143,48 @@ the channel it shows with `{"op":"watch","channel":"general"}`. The host answers
 These notices have no content, author or message ID. The worker checks the
 session and the channel before each one, and again after every change of roles,
 channels or members. Notices that arrive close together are combined, up to two
-times a second. All sockets of a gateway share one queue for these checks, about
-30 a second, so that they never crowd out reads and posts. The price is delay on a busy
-host. Measured with everyone in one channel on a 4-core machine: with 240
-sockets the last client heard of a change after 8 to 10 seconds, with 1,000
-after 35 to 40, while reads and posts of others were answered as usual. Only the
-sockets that watch the changed channel take a turn. A client also reads its
+times a second.
+
+All sockets of a gateway share one queue for these checks, about 30 a second, so
+that they never crowd out reads and posts. The price is delay on a busy host.
+Measured with everyone in one channel on a 4-core machine: with 240 sockets the
+last client heard of a change after 8 to 10 seconds, with 1,000 after 35 to 40,
+while reads and posts of others were answered as usual. After a message only the
+sockets that watch its channel wait for a turn. After a change of roles, channels
+or members every socket that watches a channel does.
+
+Turns go in rounds. In one round each channel gets at most one turn, and so does
+each member, however many sockets and channels they have. What is left over waits
+for the next round, and nobody is passed over for good. A client that has just
+named a channel goes ahead, but at most every second time. Measured with 60 members
+in one channel and one member who watches 20 busy ones: the last of the 60 heard of
+a message after 3.8 seconds, and after 1.9 without that member.
+
+**What still shows between channels.** A notice waits for about one check, a
+thirtieth of a second, for each other channel in which someone waits at that
+moment, and for as many again while clients open channels. That includes channels
+that the member may not see. Someone who measures the delay of many notices can
+therefore learn that something happens elsewhere on the host, but not where, what,
+or how many people watch. Measured with one hidden busy channel and 40 watchers:
+usually 72 instead of 36 milliseconds, and 103 at most. Requests that share the
+storage worker show the same.
+
+A member can have 20 live sockets, all sign-ins together. One more is closed with
+1013. The client then reads by polling and tries again, each time later, up to
+every 30 seconds.
+
+A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
 After a notice or a reconnect the client asks with `since`, so nothing is lost,
-only late. When a member signs out, that session's sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
+only late. When a member signs out, or a replaced
+bearer is used again and that ends the sign-in, its sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
 answers for older clients, without replies, edits or deleted messages.
 
+Uploads need `ATTACH_FILES`, and only the uploader can read a file before a message uses it.
+
 Private attachments use the same host session and channel permission checks as
-messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
-content-addressed `att-` identifier, and returned only through an authenticated
+messages. Uploads are bounded to 8 MiB, stored with scoped metadata and an
+`att-` identifier of their own, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
 The authenticated member API exposes forum threads through
@@ -184,5 +218,14 @@ names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
 `Retry-After` has the same wait in whole seconds, rounded up. Nothing is stored,
 and the same nonce may be sent again after the wait. Hosts from before this send
 only `error`.
+
+An upload answers the same 429, with `burst` and two seconds, while its member
+already has two uploads in progress or the community has four. The gateway
+decides this before it reads the file, because each upload takes several times
+its size in memory. A client may stop sending when it gets the answer. A
+slow line has 45 seconds to deliver a file, and each 512 KiB of it have to
+arrive within 15 seconds. An upload that takes longer than 90 seconds in all is
+cut off. A web server in front that passes on only complete files lets
+slower lines take their time.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

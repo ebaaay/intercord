@@ -130,6 +130,9 @@ request!(
 impl MemberCommand for ChannelRead {
     type Input = String;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, String), Failure> {
         if !valid_id(&self.channel) {
@@ -150,6 +153,10 @@ impl MemberCommand for ChannelRead {
 impl MemberCommand for MessagePage {
     type Input = Self;
     type Policy = TextChannel;
+    /// Like `history`: the page is shown once, and the next one asks again.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
@@ -176,6 +183,11 @@ impl MemberCommand for MessagePage {
 impl MemberCommand for MessageEdit {
     type Input = Self;
     type Policy = TextChannel;
+    /// A kick, timeout or role change whose commit is still open holds the
+    /// counter that this write moves too. So one of them runs again and sees the
+    /// other, whichever comes first.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
@@ -199,6 +211,11 @@ impl MemberCommand for MessageEdit {
 impl MemberCommand for MessageDelete {
     type Input = Self;
     type Policy = TextChannel;
+    /// As for an edit.
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    /// Their own messages only, as in Discord. `manages` is false then.
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || !valid_id(&self.nonce) {
@@ -311,7 +328,9 @@ impl Store<'_> {
         self.mark_deleted_parents(session, channel, &mut messages)?;
         let latest = self.latest_change(session, channel)?;
         let mut changes = match since {
-            Some(since) => self.changes_since(session, channel, since, latest)?,
+            Some(since) => {
+                self.changes_since(session, channel, since, latest, viewer.reactions.is_some())?
+            }
             None => Changes::default(),
         };
         if let Some(member) = viewer.reactions {
@@ -465,7 +484,7 @@ impl Store<'_> {
             "_id.channel":channel, "_id.author":author, "seq":seq,
             // For a database that lacks the index over these fields.
             "_id":{
-                "$gte":self.message_nonce(channel, author, ""),
+                "$gte":self.message_nonce(channel, author, Bson::MinKey),
                 "$lt":self.message_nonce(channel, author, Bson::MaxKey)
             }
         });

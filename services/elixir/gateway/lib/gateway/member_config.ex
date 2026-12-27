@@ -3,12 +3,25 @@ defmodule Intercord.Gateway.MemberConfig do
 
   alias Intercord.Gateway.MembershipAdmission
 
-  @derive {Inspect, only: [:origin, :community, :issuer]}
-  defstruct [:origin, :community, :issuer, :public, :key, :executable]
+  @derive {Inspect, only: [:origin, :community, :slug, :old_slugs, :issuer]}
+  defstruct [
+    :origin,
+    :community,
+    :slug,
+    :old_slugs,
+    :issuer,
+    :public,
+    :key,
+    :executable,
+    :media_socket
+  ]
+
+  @legacy_slug "retro"
 
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
     INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
-    INTERCORD_ATTACHMENT_OBJECT_DIR)
+    INTERCORD_COMMUNITY_SLUG INTERCORD_COMMUNITY_OLD_SLUGS
+    INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET)
 
   # An incomplete member deployment must not quietly start the public demo.
   def load!(env \\ &System.get_env/1) do
@@ -28,8 +41,25 @@ defmodule Intercord.Gateway.MemberConfig do
   defp profile!(env) do
     origin = env.("INTERCORD_ORIGIN")
     community = env.("INTERCORD_COMMUNITY_ID")
+    # Host setup writes the neutral default. A missing value is an old host,
+    # whose saved /retro addresses must continue to work after an upgrade.
+    slug = env.("INTERCORD_COMMUNITY_SLUG") || @legacy_slug
+    old_slugs = env.("INTERCORD_COMMUNITY_OLD_SLUGS") || ""
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
+    media_socket = env.("INTERCORD_MEDIA_SOCKET")
+
+    unless slug?(slug),
+      do:
+        raise(
+          "INTERCORD_COMMUNITY_SLUG must contain 1 to 64 lowercase ASCII letters, numbers or hyphens"
+        )
+
+    unless old_slugs?(old_slugs, slug),
+      do:
+        raise(
+          "INTERCORD_COMMUNITY_OLD_SLUGS must contain at most 5 distinct lowercase ASCII slugs"
+        )
 
     with true <- community_id?(community),
          true <- MembershipAdmission.valid_scope?({origin, community}),
@@ -39,16 +69,20 @@ defmodule Intercord.Gateway.MemberConfig do
          nil <- env.("INTERCORD_RETRO_ROLES_PATH"),
          true <- absolute?(executable) and File.regular?(executable),
          true <- absolute?(env.("INTERCORD_MONGO_URI_FILE")),
+         true <- media_socket == nil or socket_path?(media_socket),
          {:ok, <<public::binary-size(32)>>} <- key(env.("INTERCORD_ID_PUBLIC_KEY_FILE")),
          {:ok, <<key::binary-size(32)>>} <- private_key(env.("INTERCORD_MEMBER_KEY_FILE")),
          true <- key != public and key != <<0::256>> and public != <<0::256>> do
       %__MODULE__{
         origin: origin,
         community: community,
+        slug: slug,
+        old_slugs: parse_old_slugs(old_slugs),
         issuer: issuer,
         public: public,
         key: key,
-        executable: executable
+        executable: executable,
+        media_socket: media_socket
       }
     else
       _ -> invalid!()
@@ -62,6 +96,25 @@ defmodule Intercord.Gateway.MemberConfig do
     do: Regex.match?(~r/\A[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/, id)
 
   def community_id?(_), do: false
+
+  @doc "Whether a configured discovery slug is a bounded lowercase ASCII name."
+  def slug?(slug) when is_binary(slug),
+    do: Regex.match?(~r/\A[a-z0-9-]{1,64}\z/, slug)
+
+  def slug?(_), do: false
+
+  def old_slugs?(value, slug) when is_binary(value) and is_binary(slug) do
+    slugs = String.split(value, ",", trim: false)
+
+    value == "" or
+      (length(slugs) in 1..5 and Enum.all?(slugs, &slug?/1) and
+         length(Enum.uniq(slugs)) == length(slugs) and slug not in slugs)
+  end
+
+  def old_slugs?(_, _), do: false
+
+  defp parse_old_slugs(""), do: []
+  defp parse_old_slugs(value), do: String.split(value, ",", trim: false)
 
   # Require an owner-only, read-only regular file. Never follow a symbolic
   # link to an unrelated readable file or accept an exposed admission key.
@@ -78,6 +131,10 @@ defmodule Intercord.Gateway.MemberConfig do
       File.open(path, [:read, :binary], &IO.binread(&1, 33))
     end
   end
+
+  # Linux allows 107 bytes. The service may start later than the gateway, so the
+  # socket does not have to exist yet.
+  defp socket_path?(path), do: absolute?(path) and byte_size(path) in 2..107
 
   defp absolute?(path), do: is_binary(path) and Path.type(path) == :absolute
   defp invalid!, do: raise("invalid or incomplete membership configuration")

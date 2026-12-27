@@ -1,7 +1,7 @@
 defmodule Intercord.Gateway.Application do
   use Application
 
-  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, Retro}
+  alias Intercord.Gateway.{Endpoint, LabStore, LiveFeed, MemberConfig, MemberStore, NoticeTurns, Retro, WebSocketFile}
 
   @impl true
   def start(_type, _args) do
@@ -20,15 +20,31 @@ defmodule Intercord.Gateway.Application do
           [
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
+            {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
             LiveFeed,
-            Endpoint
+            Endpoint,
+            # Last, so that its end takes nothing else down.
+            {Intercord.Gateway.Thumbnails,
+             address: config.media_socket && {:local, config.media_socket}, port: 0}
           ]
       end
 
     # A store restart can straddle a durable write and its notification.
     # Start fresh stream epochs and disconnect existing sockets in that case.
-    Supervisor.start_link(children, strategy: :rest_for_one, name: Intercord.Gateway.Supervisor)
+    endpoint = Application.fetch_env!(:gateway, Endpoint)
+    :ok = WebSocketFile.check!(endpoint)
+
+    # If the endpoint fails later, its old socket is in the way. Then the whole
+    # gateway ends, and its supervisor starts it with an empty folder.
+    with {:ok, pid} <-
+           Supervisor.start_link(children,
+             strategy: :rest_for_one,
+             name: Intercord.Gateway.Supervisor
+           ) do
+      :ok = WebSocketFile.open!(endpoint)
+      {:ok, pid}
+    end
   end
 
   defp demo_children do

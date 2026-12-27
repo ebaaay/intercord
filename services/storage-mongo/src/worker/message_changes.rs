@@ -9,7 +9,7 @@
 use super::{
     attachment,
     chat::{exact_key, rate_limit, Message, MessageId, RateLimit, BURST_MS, BURST_WRITES},
-    corrupt, ClientSession, DateTime, Document, MongoResult, Store,
+    corrupt, ClientSession, DateTime, Document, Error, MongoResult, Store, StoreError,
 };
 use mongodb::bson::{doc, oid::ObjectId, Bson};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
@@ -73,6 +73,14 @@ impl<'de> Deserialize<'de> for Marker {
             .filter(|marker| marker.to_string() == raw)
             .ok_or_else(|| D::Error::custom("invalid change marker"))
     }
+}
+
+/// `ObjectId::new()` holds the time and a count of all IDs that this process
+/// made, so two of them would say something about other channels.
+fn random_mark() -> MongoResult<ObjectId> {
+    let mut bytes = [0; 12];
+    getrandom::fill(&mut bytes).map_err(|_| Error::custom(StoreError::Unavailable))?;
+    Ok(ObjectId::from_bytes(bytes))
 }
 
 #[derive(Clone, Copy)]
@@ -226,7 +234,7 @@ impl Store<'_> {
             .collection::<Document>(CHANGES)
             .insert_one(
                 doc! {"_id":self.change_key(channel, change), "seq":seq, "kind":kind,
-                "mark":ObjectId::new(), "createdAt":now},
+                "mark":random_mark()?, "createdAt":now},
             )
             .session(session)
             .run()?;
@@ -240,11 +248,17 @@ impl Store<'_> {
         channel: &str,
         since: Marker,
         latest: Marker,
+        reactions: bool,
     ) -> MongoResult<Changes> {
         if since == latest {
             return Ok(Changes::default());
         }
-        if latest.change - since.change > MAX_CHANGES {
+        let max_changes = if reactions {
+            MAX_CHANGES
+        } else {
+            MAX_CHANGED as i64
+        };
+        if latest.change - since.change > max_changes {
             return Ok(Changes::reset());
         }
         // The change that the client knows is not in this log, or is another
@@ -525,7 +539,9 @@ impl Store<'_> {
             else {
                 continue;
             };
-            let mut erased = doc! {"data":"", "filename":"", "contentType":"", "nonce":""};
+            // `revoked` closes the file to everyone, so it needs no state.
+            let mut erased =
+                doc! {"data":"", "filename":"", "contentType":"", "nonce":"", "state":""};
             if !row.contains_key("storage") {
                 erased.extend(
                     doc! {"author":"", "channel":"", "size":"", "sha256":"", "createdAt":""},

@@ -33,10 +33,11 @@ pub const WORKER_RIGHTS: &[&str] = &[
 
 /// Everything a community stores. The second community must have a row in each,
 /// or an unchanged snapshot would say nothing about that collection.
-const COLLECTIONS: [&str; 24] = [
+const COLLECTIONS: [&str; 26] = [
     "attachment_nonces",
     "attachments",
     "audit",
+    "bans",
     "channel_tombstones",
     "chat_counters",
     "community_settings",
@@ -58,6 +59,7 @@ const COLLECTIONS: [&str; 24] = [
     "proofs",
     "reaction_limits",
     "role_config",
+    "upgrades",
 ];
 
 type Rows = BTreeMap<String, Vec<RawDocumentBuf>>;
@@ -233,6 +235,10 @@ fn read(seed: &str, channel: &str) -> Value {
     json!({"op":"history","session":hash(seed),"channel":channel})
 }
 
+fn ban(seed: &str, target: &str) -> Value {
+    json!({"op":"ban","session":hash(seed),"target":target,"request_id":"request"})
+}
+
 fn owned(op: &str, seed: &str) -> Value {
     json!({"op":op,"session":hash(seed)})
 }
@@ -249,6 +255,22 @@ fn transfer(seed: &str, target: &str, revision: i64) -> Value {
 fn invited(mut join: Value, code: &str) -> Value {
     join["invite"] = json!(hash(code));
     join
+}
+
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
+
+/// The first save of a community that starts with this name.
+fn settings(seed: &str, from: &str, name: &str, request: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":0,
+        "from":{"name":from,"description":DESCRIPTION,"direct":true},
+        "name":name,"description":null,"direct":false,"request_id":request})
+}
+
+/// Back to what every worker of this community expects at its start.
+fn restored(seed: &str, from: &str, name: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":1,
+        "from":{"name":from,"description":null,"direct":false},
+        "name":name,"description":DESCRIPTION,"direct":true,"request_id":"request-2"})
 }
 
 /// The same channel IDs for both communities.
@@ -305,6 +327,8 @@ fn not_owner(
         apply_timeout(seed, target, 1, 60, "not-owner"),
         kick(seed, target, 1, "not-owner"),
         owned("timeouts", seed),
+        owned("editable_settings", seed),
+        settings(seed, "Retro Games", "Not owner", "not-owner"),
     ] {
         let op = request["op"].clone();
         assert_eq!(
@@ -328,6 +352,7 @@ fn foreign_session(port: &mut Port, seed: &str) {
         owned("channels", seed),
         owned("ownership", seed),
         owned("roles", seed),
+        owned("editable_settings", seed),
         owned("leave", seed),
         forum_list(seed, "help"),
     ] {
@@ -549,7 +574,7 @@ fn communities_sharing_a_database_stay_separate() {
     borrowed["attachments"] = json!([only_one]);
     two.reject(borrowed, "invalid");
     two.reject(attachment_get("ann-2", &only_one), "denied");
-    assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
+    one.reject(attachment_get("bob-1", &only_one), "denied");
 
     // Dan is timed out in the second community only. Bob and Cara agree to own
     // it, but Ann keeps it for now.
@@ -557,14 +582,25 @@ fn communities_sharing_a_database_stay_separate() {
         two.send(apply_timeout("ann-2", &dan, 1, 3600, "request"))["ok"],
         true
     );
-    two.reject(read("dan-2", "general"), "unauthorized");
+    two.reject(say("dan-2", "general", &test_nonce(), "no"), "denied");
     assert_eq!(one.send(read("dan-1", "general"))["ok"], true);
+    // Gus is banned there, and stays a member here.
+    let gus = format!("m_{}", "g".repeat(43));
+    for (port, seed) in [(&mut one, "gus-1"), (&mut two, "gus-2")] {
+        assert_eq!(port.send(proof(&gus, seed, Some(0)))["revision"], 1);
+    }
+    assert_eq!(two.send(ban("ann-2", &gus))["ok"], true);
+    two.reject(proof(&gus, "gus-4", Some(2)), "banned");
+    assert_eq!(one.send(read("gus-1", "general"))["ok"], true);
+    assert_eq!(one.send(proof(&gus, "gus-3", None))["active"], true);
+    assert_eq!(one.send(owned("bans", "ann-1"))["bans"], json!([]));
     for seed in ["bob-2", "cara-2"] {
         assert_eq!(two.send(consent(seed, 0))["ok"], true);
     }
 
     // Bob changes messages of the same channel, number and nonce in both.
-    let edited = change("message_edit", "bob-2", "news", "msg-2", "edit");
+    let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
+    let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
     assert_eq!(two.send(edited)["ok"], true);
     for reply in [
         two.send(react("ann-2", "news", "msg-1", true)),
@@ -626,9 +662,9 @@ fn communities_sharing_a_database_stay_separate() {
     );
 
     for (op, message, nonce) in [
-        ("message_edit", "msg-2", "edit"),
-        ("message_delete", "msg-2", "delete"),
-        ("message_delete", "msg-10", "last"),
+        ("message_edit", "msg-2", &edit),
+        ("message_delete", "msg-2", &delete),
+        ("message_delete", "msg-10", &last),
     ] {
         let reply = one.send(change(op, "bob-1", "news", message, nonce));
         assert_eq!(
@@ -673,11 +709,15 @@ fn communities_sharing_a_database_stay_separate() {
     let mut with_file = say("ann-1", "general", &n4, "one e");
     with_file["attachments"] = json!([only_one]);
     posted(&mut one, with_file, "msg-5");
+    assert_eq!(one.send(attachment_get("bob-1", &only_one))["ok"], true);
     for request in [
         forum_reply("ann-1", &thread, &r3, "one last"),
         forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
+        settings("bob-1", "Retro Games", "First", "request"),
+        restored("bob-1", "First", "Retro Games"),
+        ban("bob-1", &gus),
     ] {
         let reply = one.send(request);
         assert_eq!(reply["ok"], true, "{reply}");
@@ -717,7 +757,8 @@ fn communities_sharing_a_database_stay_separate() {
         (&kicked["active"], &kicked["revision"]),
         (&json!(false), &json!(2))
     );
-    two.reject(proof(&dan, "dan-4", None), "denied");
+    assert_eq!(two.send(proof(&dan, "dan-4", None))["active"], true);
+    two.reject(say("dan-4", "general", &test_nonce(), "no"), "denied");
     for seed in ["ann-3", "bob-3", "cara-3"] {
         foreign_session(&mut two, seed);
     }
@@ -741,7 +782,7 @@ fn communities_sharing_a_database_stay_separate() {
     let first = snapshot(&fixture, &db, COMMUNITY);
     posted(&mut two, say("ann-4", "slow", &s3, "owner"), "msg-2");
     posted(&mut two, say("cara-4", "general", &c1, "two c"), "msg-3");
-    let deleted = change("message_delete", "ann-4", "general", "msg-3", "delete");
+    let deleted = change("message_delete", "ann-4", "general", "msg-3", &delete);
     assert_eq!(two.send(deleted)["ok"], true);
     assert_eq!(
         two.send(role_replace("ann-4", 2, json!([]), json!([]))),
@@ -756,6 +797,8 @@ fn communities_sharing_a_database_stay_separate() {
     for request in [
         apply_timeout("ann-4", &eve, 1, 60, "eve"),
         kick("ann-4", &eve, 1, "request"),
+        settings("ann-4", "Second", "Second again", "request"),
+        restored("ann-4", "Second again", "Second"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");

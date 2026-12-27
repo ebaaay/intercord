@@ -30,9 +30,9 @@ export function materials() {
     return { config, keys: { signingSeed, memberKey: randomBytes(32), sessionKey: randomBytes(32), cert, key }, ca, publicKey };
 }
 
-export async function local({ ca, port, servername = host }, path, headers = {}, body = "", signal) {
+export async function local({ ca, port, socketPath, servername = host }, path, headers = {}, body = "", signal) {
     const req = request({
-        host: "127.0.0.1", servername, port, ca, path, method: body ? "POST" : "GET",
+        host: "127.0.0.1", servername, port, socketPath, ca, path, method: body ? "POST" : "GET",
         headers: { host: servername, ...headers, "content-length": Buffer.byteLength(body) },
         signal: signal ?? AbortSignal.timeout(5000), agent: false
     });
@@ -60,6 +60,24 @@ export function browser(client) {
         return { ...res, location: res.headers.location, nonce: res.body.match(/name="nonce" value="([\w-]{43})"/)?.[1] };
     }
     return { page, jar };
+}
+
+// Start a sign-in in the app and return its one-time code.
+export async function pairingCode(client, target = scope) {
+    const body = JSON.stringify({ origin: target.origin, community_id: target.community_id, challenge: challenge(random()), intent: "join" });
+    const result = await local(client, "/v1/native/attempts", { "content-type": "application/json" }, body);
+    assert.equal(result.status, 200);
+    return JSON.parse(result.body).pairing_handle;
+}
+
+// Open the page, enter the code and return the page before Discord. Opening it
+// takes nothing: the service sets no cookie before it has seen a live code.
+export async function enterCode(b, code) {
+    const blank = await b.page("/pair");
+    assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !blank.headers["set-cookie"]);
+    const chosen = await b.page("/pair", { handle: code });
+    assert.ok(chosen.status === 303 && chosen.location === "/pair");
+    return b.page("/pair");
 }
 
 // A browser supplies a test account only to the simulated authorization server.

@@ -23,10 +23,15 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
         )
       end)
 
+    # The file is stored for the sign-in, because its bearer may be replaced
+    # while the file arrives.
+    member = "m_" <> random()
+    answer(%{"op" => "auth", "session" => session}, active(member))
+
     answer(
       %{
         "op" => "attachment_upload",
-        "session" => session,
+        "session" => sha(member),
         "channel" => "general",
         "nonce" => "large-upload",
         "filename" => "large.bin",
@@ -104,8 +109,9 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
       })
 
     requests = [
-      {fn -> get(auth(random()), community() <> "/attachments/" <> id) end, %{}, 404},
-      {fn -> post(auth(random()), community() <> "/attachments", upload) end, %{replay: false}, 503}
+      {fn -> get(auth(random()), community() <> "/attachments/" <> id) end, [], %{}, 404},
+      {fn -> post(auth(random()), community() <> "/attachments", upload) end, [active("m_" <> random())],
+       %{replay: false}, 503}
     ]
 
     malformed = [
@@ -123,9 +129,15 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
       %{valid | "data" => nil}
     ]
 
-    for {request, extra, refused} <- requests,
+    for {request, before, extra, refused} <- requests,
         {attachment, status} <- [{valid, 200} | Enum.map(malformed, &{&1, refused})] do
       task = Task.async(request)
+
+      for reply <- before do
+        {from, %{"op" => "auth"}} = command()
+        respond(from, reply)
+      end
+
       {from, _} = command()
       respond(from, Map.put(extra, :attachment, attachment))
       conn = Task.await(task)

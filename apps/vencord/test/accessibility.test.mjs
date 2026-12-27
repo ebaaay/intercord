@@ -17,6 +17,7 @@ function transcript(messages, overrides = {}) {
     const { Transcript } = ui.load("Transcript.tsx", "Transcript", {
         ScrollerAuto: "scroller", LocaleStore: { locale: "en" }, AccessibilityStore: {}, useStateFromStores: () => 16,
         findComponentByCodeLazy: () => "divider", DiscordMessage: "message", observeReadTail: () => {},
+        getUserSettingLazy: () => ({ useSetting: () => true }),
         useRowNavigator(options) {
             navigators[options.id] = options;
             return { setFocus: id => { options.entry = id; }, containerProps: { tabIndex: 0, onKeyDown: options.id, ref: {} } };

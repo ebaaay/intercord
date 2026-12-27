@@ -12,6 +12,8 @@ export const methods = ["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "get"];
 // [feature, method, path, body]
 export const requests = [
     ["chat", "GET", base + "/channels"],
+    ["chat", "GET", base + "/directory"],
+    ["chat", "GET", base + "/directory?known=" + "aB3_".repeat(264)],
     ["chat", "GET", messages],
     ["chat", "GET", messages + "?limit=50"],
     ["chat", "GET", messages + "?limit=50&attachments=1"],
@@ -42,10 +44,28 @@ export const requests = [
     ["voice", "DELETE", base + "/voice/lease", lease],
     ["channels", "GET", base + "/roles"],
     ["channels", "PUT", base + "/channels", { revision: 1, channels: [] }],
+    ["invites", "GET", base + "/invites"],
+    ["invites", "POST", base + "/invites", { max_age: 3600, max_uses: 1, request_id: "r" }],
+    ["invites", "POST", base + "/invites/revoke", { id: "inv-" + "a".repeat(32), request_id: "r" }],
     ["moderation", "GET", base + "/moderation/timeouts"],
     ["moderation", "POST", base + "/moderation/timeouts",
         { target: member, target_generation: 1, duration_seconds: 60, request_id: "r" }],
+    ["moderation", "POST", base + "/moderation/timeout-removals", { target: member, target_generation: 1, reason: "x", request_id: "r" }],
     ["moderation", "POST", base + "/moderation/kicks", { target: member, target_generation: 1, request_id: "r" }],
+    ["moderation", "GET", base + "/bans"],
+    ["moderation", "GET", base + "/bans?after=" + member],
+    ["moderation", "POST", base + "/bans", { target: member, reason: "x", request_id: "r" }],
+    ["moderation", "POST", base + "/bans/removals", { target: member, request_id: "r" }],
+    ["channelEditor", "GET", base + "/channel-settings/help"],
+    ["channelEditor", "POST", base + "/channel-settings", { name: "Help", type: "text", parent: null, request_id: "r" }],
+    ["channelEditor", "PATCH", base + "/channel-settings/help", { changes: {}, request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-settings/help/move", { from: {}, to: {}, request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-settings/help/delete", { name: "Help", request_id: "r" }],
+    ["channelEditor", "GET", base + "/channel-permissions/help"],
+    ["channelEditor", "PATCH", base + "/channel-permissions/help", { changes: [], request_id: "r" }],
+    ["channelEditor", "POST", base + "/channel-permissions/help/sync", { from: [], request_id: "r" }],
+    ["settings", "GET", base + "/settings"],
+    ["settings", "PUT", base + "/settings", { revision: 1, from: {}, name: "Retro", description: null, direct: true, request_id: "r" }],
     ["ownership", "GET", base + "/ownership"],
     ["ownership", "POST", base + "/ownership/consent", { revision: 1 }],
     ["ownership", "POST", base + "/ownership/transfer", { target: member, target_generation: 1, revision: 1 }]
@@ -109,7 +129,7 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "replyTo"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "replyTo" || name === "reason"];
         yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
             loose || name === "attachments" && path === messages];
     }

@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.Member.Attachments do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberStore}
+  alias Intercord.Gateway.{MemberGateway, MemberStore, UploadSlots}
   alias Intercord.Gateway.Member.Fields
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [attachment_body: 1, bearer: 1]
@@ -24,9 +24,18 @@ defmodule Intercord.Gateway.Member.Attachments do
   end
 
   def dispatch(conn, _, "POST", {:community, "/attachments"}) do
+    # All of this comes before the body, which can be large and slow. The bearer
+    # counts as it was when the request arrived. The client may replace it
+    # meanwhile, and a replaced one would end the sign-in. So the upload names the
+    # sign-in, and the worker checks that it, the member and the rights still
+    # hold. `MemberGateway` releases the slot.
     with {:ok, session} <- bearer(conn),
+         :ok <- UploadSlots.take(session),
+         {:ok, %{"active" => true, "member" => member, "sign_in" => sign_in}}
+         when is_binary(sign_in) <- MemberStore.request(%{op: "auth", session: session}),
+         :ok <- UploadSlots.admit(member),
          {:ok, fields} <- attachment_body(conn),
-         {:ok, command} <- attachment_upload_command(fields, session),
+         {:ok, command} <- attachment_upload_command(fields, sign_in),
          {:ok, response} <- MemberStore.request(command),
          true <- valid_attachment_response?(response) do
       {:ok, Map.drop(response, ["ok", "replay"])}

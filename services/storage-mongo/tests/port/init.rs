@@ -2,7 +2,8 @@
 //! refuses, and what is left when it is stopped or runs twice.
 use super::fixture::OnTerminal;
 use super::{
-    check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
+    advice, check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port,
+    COMMUNITY, ORIGIN,
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
@@ -19,22 +20,27 @@ use std::{
 };
 
 const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
-const SEEDED: [&str; 4] = [
+const SEEDED: [&str; 5] = [
     "chat_counters",
     "community_settings",
     "policies",
     "role_config",
+    "upgrades",
 ];
 
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 24] = [
+const EXPECTED: [(&str, &[&str]); 26] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
         "audit",
         &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
+    ),
+    (
+        "bans",
+        &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
     ("channel_tombstones", &[]),
     ("chat_counters", &[]),
@@ -71,6 +77,7 @@ const EXPECTED: [(&str, &[&str]); 24] = [
     ("proofs", &["expires_1 expiry"]),
     ("reaction_limits", &[]),
     ("role_config", &[]),
+    ("upgrades", &[]),
 ];
 
 /// The names of a collection's own indexes, with the options that matter.
@@ -109,7 +116,7 @@ const REFUSALS: &[(&str, &str)] = &[
          [--description <text>]\n       intercord-mongo --owner-invite\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
-         --join invite  nobody else can join until a later version can create invites",
+         --join invite  people need an invite, which the owner can create through the host",
     ),
     (
         "",
@@ -223,7 +230,7 @@ fn seeded(db: &Database) -> Vec<&'static str> {
         .map(|collection| collection.name)
         .filter(|name| {
             let rows = db.collection::<Document>(name);
-            rows.find_one(doc! {"_id":super::key()})
+            rows.find_one(doc! {"_id.origin":ORIGIN,"_id.community":COMMUNITY})
                 .run()
                 .checked()
                 .is_some()
@@ -350,7 +357,7 @@ fn creates_what_the_worker_needs() {
     assert!(output.status.success());
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(
-        shown.contains("nobody else can join after the owner"),
+        shown.contains("people need an invite to join after the owner"),
         "{shown}"
     );
     let mut port = Port::start(&fixture);
@@ -364,9 +371,10 @@ fn the_worker_requires_all_but_a_few_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection, the first edit or
-        // deletion the two about messages and the first reaction its own two.
+        // The first join creates the ownership collection, the first ban its own,
+        // and the first edit or deletion the two about messages.
         let later = [
+            "bans",
             "message_changes",
             "message_limits",
             "message_reactions",
@@ -376,7 +384,7 @@ fn the_worker_requires_all_but_a_few_entries() {
         fixture.rename(name, "elsewhere");
         check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);
-        // Without those on messages and their receipts, queries are only slower.
+        // Without those on messages, their receipts and bans, queries are only slower.
         for index in indexes {
             let index = index.split(' ').next().unwrap();
             let rows = db.collection::<Document>(name);
@@ -388,7 +396,32 @@ fn the_worker_requires_all_but_a_few_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, ["messages", "nonces"].contains(&name));
+            if ["messages", "nonces", "bans"].contains(&name) {
+                let advice = advice(&fixture);
+                assert_eq!(advice.lines().count(), 1, "{advice}");
+                // The printed command makes the index that was missing.
+                let keys = model.keys.iter();
+                let keys = keys.map(|(field, order)| format!("\"{field}\": {order}"));
+                let keys = keys.collect::<Vec<_>>().join(", ");
+                let command = format!("db.{name}.createIndex({{ {keys} }}");
+                let (_, options) = advice.split_once(&command).expect(&advice);
+                let wanted = model.options.as_ref().unwrap();
+                let partial = wanted.partial_filter_expression.as_ref();
+                let partial = partial.map(|filter| {
+                    let (field, rule) = filter.iter().next().unwrap();
+                    let (rule, value) = rule.as_document().unwrap().iter().next().unwrap();
+                    format!("partialFilterExpression: {{ \"{field}\": {{ {rule}: {value} }} }}")
+                });
+                let options_wanted = match (wanted.unique, partial) {
+                    (Some(true), Some(partial)) => format!(", {{ unique: true, {partial} }})\n"),
+                    (None, Some(partial)) => format!(", {{ {partial} }})\n"),
+                    (None, None) => ")\n".to_owned(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(options, options_wanted, "{advice}");
+            } else {
+                check(&fixture, false);
+            }
             rows.create_index(model).run().checked();
         }
     }
@@ -480,7 +513,10 @@ fn refuses_collections_the_worker_cannot_use() {
     let before = contents(&db)["messages"].clone();
     assert!(fixture.init(COMMUNITY, "A").status.success());
     assert_eq!(contents(&db)["messages"], before);
-    check(&fixture, true);
+    // The operator is told how to add the four that `messages` lacks.
+    let advice = advice(&fixture);
+    let commands = advice.matches("db.messages.createIndex(").count();
+    assert_eq!((commands, advice.lines().count()), (4, 4), "{advice}");
 }
 
 /// Hold the matching commands at the server after letting `skip` pass.
@@ -560,7 +596,7 @@ fn interrupted_at_every_step() {
             found = seeded(&db);
         }
         assert!(found.is_empty() || found == SEEDED, "{found:?}");
-        if found.is_empty() && stopped && steps < 25 {
+        if found.is_empty() && stopped && steps < 26 {
             check(&fixture, false);
         }
 

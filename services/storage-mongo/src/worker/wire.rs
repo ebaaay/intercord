@@ -8,7 +8,7 @@ use std::{
     cell::RefCell,
     fmt,
     io::{self, Read, Write},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const MAX_FRAME: usize = 12 * 1024 * 1024;
@@ -148,6 +148,8 @@ pub(super) fn serve(
         if input.read(&mut header[..1])? == 0 {
             return Ok(());
         }
+        // The caller's time runs while a long frame is read and parsed.
+        let arrived = Instant::now();
         input.read_exact(&mut header[1..])?;
         let len = u32::from_be_bytes(header) as usize;
         if !(1..=MAX_FRAME).contains(&len) {
@@ -158,7 +160,9 @@ pub(super) fn serve(
         let result = timed(&body)
             .and_then(|(within, command)| Some((within, operation(command)?, command)))
             .ok_or(Failure::Invalid)
-            .and_then(|(within, op, command)| dispatch(within, &op, command))
+            .and_then(|(within, op, command)| {
+                dispatch(within.saturating_sub(arrived.elapsed()), &op, command)
+            })
             .unwrap_or_else(Failure::reply);
         let bytes = serde_json::to_vec(&result)?;
         if bytes.len() > MAX_FRAME {
@@ -500,6 +504,29 @@ mod tests {
         assert!(input.is_empty());
         for bad in [vec![0, 0], vec![0, 0, 0, 1], vec![0, 0, 64, 1]] {
             assert!(serve(bad.as_slice(), vec![], |_, _, _| unreachable!()).is_err());
+        }
+    }
+
+    #[test]
+    fn reading_a_command_takes_from_its_time() {
+        struct Slow<'a>(&'a [u8]);
+        impl Read for Slow<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(20));
+                self.0.read(buffer)
+            }
+        }
+        for (within, left) in [(5_000, 4_000..4_961), (30, 0..1)] {
+            let body = format!(r#"{{"within_ms":{within},"command":{{"op":"ping"}}}}"#);
+            let mut bytes = (body.len() as u32).to_be_bytes().to_vec();
+            bytes.extend(body.as_bytes());
+            let mut found = None;
+            serve(Slow(&bytes), vec![], |within, _, _| {
+                found = Some(within.as_millis());
+                Ok(json!({"ok":true}))
+            })
+            .unwrap();
+            assert!(left.contains(&found.unwrap()), "{found:?} of {within}");
         }
     }
 

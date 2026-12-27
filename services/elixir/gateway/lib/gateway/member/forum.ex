@@ -1,9 +1,14 @@
 defmodule Intercord.Gateway.Member.Forum do
-  @moduledoc "Forum threads: listing, reading, posting, replying and moderator state."
+  @moduledoc """
+  Forum threads: listing, reading, posting, replying and moderator state.
+
+  A write sends no live notice. Every connected client would get it, and its
+  timing would show activity in forums and private threads they cannot see.
+  """
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{LiveFeed, MemberGateway, MemberProof, MemberStore}
+  alias Intercord.Gateway.{MemberGateway, MemberProof, MemberStore}
   alias Intercord.Gateway.Member.{Fields, ForumCursor}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1, valid_content?: 1, strictly_increasing?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
@@ -39,7 +44,7 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, config, "POST", {:community, path}) do
+  def dispatch(conn, _, "POST", {:community, path}) do
     case forum_post_route(path) do
       {:post, channel} ->
         with {:ok, session} <- bearer(conn),
@@ -49,7 +54,6 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, command} <- forum_post_command(fields, session, channel),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_post_response?(response, command, author) do
-          LiveFeed.publish_catalog(config.origin, config.community)
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
@@ -64,7 +68,6 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, command} <- forum_reply_command(fields, session, thread),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_reply_response?(response, command, author) do
-          LiveFeed.publish_catalog(config.origin, config.community)
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error
@@ -76,7 +79,7 @@ defmodule Intercord.Gateway.Member.Forum do
     end
   end
 
-  def dispatch(conn, config, "PATCH", {:community, path}) do
+  def dispatch(conn, _, "PATCH", {:community, path}) do
     case forum_thread_id(path) do
       thread when is_binary(thread) ->
         with {:ok, session} <- bearer(conn),
@@ -84,7 +87,6 @@ defmodule Intercord.Gateway.Member.Forum do
              {:ok, command} <- forum_update_command(fields, session, thread),
              {:ok, response} <- MemberStore.request(command),
              true <- valid_forum_update_response?(response, command) do
-          LiveFeed.publish_catalog(config.origin, config.community)
           {:ok, Map.drop(response, ["ok", "replay"])}
         else
           {:error, _} = error -> error

@@ -5,12 +5,12 @@
 use super::{chat_commands::LIVE_MESSAGES, corrupt, rows, FEATURES};
 use crate::Store;
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, from_document, Bson, Document},
     error::{Error, Result as MongoResult},
     options::IndexOptions,
     IndexModel,
 };
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{sync::atomic::Ordering::Relaxed, time::Duration};
 
 pub struct Collection {
     pub name: &'static str,
@@ -124,27 +124,77 @@ impl Index {
             }
     }
 
+    /// Whether an existing index is over the same keys, so that this one takes
+    /// its place. Documents are equal in any order of their keys. The order
+    /// matters here except for a unique index, where a second one over the same
+    /// fields could refuse other rows.
+    fn replaces(&self, found: &IndexModel) -> bool {
+        let keys = self.key_document();
+        found.keys == keys
+            && (matches!(self.kind, Kind::UniqueString(_)) || found.keys.iter().eq(&keys))
+    }
+
+    /// What to tell an operator whose database lacks this index, which the worker
+    /// can do without. MongoDB refuses to create an index beside one that has the
+    /// same name and other options, so those must go first.
+    fn advice(&self, collection: &str, found: &[IndexModel]) -> Option<String> {
+        const COST: &str = "Everything works without it, but some commands read many more rows, \
+             also those of other communities.";
+        let create = self.shell_command(collection);
+        match self.state(found) {
+            IndexState::Accepted => None,
+            IndexState::Missing => Some(format!(
+                "An index is missing. {COST} Create it in the MongoDB shell: {create}"
+            )),
+            IndexState::Wrong => {
+                let drops: String = found
+                    .iter()
+                    .filter(|entry| self.replaces(entry) && !self.accepts(entry))
+                    .filter_map(|entry| entry.options.as_ref()?.name.as_ref())
+                    .map(|name| format!("db.{collection}.dropIndex({}); ", Bson::from(name)))
+                    .collect();
+                Some(format!(
+                    "An index has the right fields, but options that make it useless here. {COST} \
+                     Replace it in the MongoDB shell: {drops}{create}"
+                ))
+            }
+        }
+    }
+
+    /// The command that creates it in the MongoDB shell.
+    fn shell_command(&self, collection: &str) -> String {
+        let keys = self
+            .keys
+            .iter()
+            .map(|(field, order)| format!("\"{field}\": {order}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let options = match self.kind {
+            Kind::Plain => String::new(),
+            Kind::Expiry => ", { expireAfterSeconds: 0 }".into(),
+            Kind::UniqueString(field) => format!(
+                ", {{ unique: true, partialFilterExpression: {{ \"{field}\": {{ $type: \"string\" }} }} }}"
+            ),
+            Kind::Present(field) => format!(
+                ", {{ partialFilterExpression: {{ \"{field}\": {{ $exists: true }} }} }}"
+            ),
+        };
+        format!("db.{collection}.createIndex({{ {keys} }}{options})")
+    }
+
     fn state(&self, found: &[IndexModel]) -> IndexState {
         let accepted = found.iter().filter(|entry| self.accepts(entry)).count();
-        // Documents are equal in any order of their keys.
-        let similar = found
-            .iter()
-            .filter(|entry| entry.keys == self.key_document());
+        let similar = found.iter().filter(|entry| self.replaces(entry)).count();
         match self.kind {
             // A second unique index over the same fields could refuse other
             // rows, so there must be exactly one and it must be the right one.
-            Kind::UniqueString(_) => match (accepted, similar.count()) {
+            Kind::UniqueString(_) => match (accepted, similar) {
                 (1, 1) => IndexState::Accepted,
                 (_, 0) => IndexState::Missing,
                 _ => IndexState::Wrong,
             },
             _ if accepted > 0 => IndexState::Accepted,
-            _ if similar
-                .into_iter()
-                .any(|entry| entry.keys.iter().eq(&self.key_document())) =>
-            {
-                IndexState::Wrong
-            }
+            _ if similar > 0 => IndexState::Wrong,
             _ => IndexState::Missing,
         }
     }
@@ -225,11 +275,17 @@ impl Store<'_> {
             .ok_or_else(corrupt)?;
         rows::settings(self.scope, &settings).map_err(Error::custom)?;
         self.counter(&mut session)?;
+        self.check_upgraded(&mut session)?;
         // Each ping looks again, so a new index is used without a restart.
         let live = self.index_state("messages", &LIVE_MESSAGES)?;
-        self.live_index
-            .store(live == IndexState::Accepted, Ordering::Relaxed);
+        self.live_index.store(live == IndexState::Accepted, Relaxed);
         Ok(policy.allow_direct)
+    }
+
+    /// Whether every stored setting can be shown. A worker runs without this,
+    /// so that the owner can repair them. `--check` tells the operator.
+    pub(super) fn settings_are_sound(&self) -> bool {
+        self.settings().is_ok_and(|settings| settings.sound)
     }
 
     pub(super) fn check_primary(&self) -> MongoResult<()> {
@@ -251,6 +307,22 @@ impl Store<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// What to do about the missing or wrong indexes without which the worker
+    /// runs, but reads far more rows than it needs. For `--check`.
+    pub(super) fn slow_without(&self) -> MongoResult<Vec<String>> {
+        let names = self.db.list_collection_names().run()?;
+        let mut advice = Vec::new();
+        for collection in collections() {
+            if !names.iter().any(|name| name == collection.name) {
+                continue;
+            }
+            for index in collection.indexes.iter().filter(|index| !index.required) {
+                advice.extend(index.advice(collection.name, &self.indexes(collection.name)?));
+            }
+        }
+        Ok(advice)
     }
 
     /// The proof ledger alone, before each sign-in spends a proof.
@@ -276,13 +348,26 @@ impl Store<'_> {
     }
 
     pub(super) fn index_state(&self, collection: &str, index: &Index) -> MongoResult<IndexState> {
-        let found = self
+        Ok(index.state(&self.indexes(collection)?))
+    }
+
+    /// The indexes that queries can use.
+    fn indexes(&self, collection: &str) -> MongoResult<Vec<IndexModel>> {
+        // Plain `listIndexes` names an index as soon as its build starts, and
+        // queries cannot use it before the end. Asked for the builds, the
+        // server lists those without `key` at the top level.
+        let entries = self
             .db
-            .collection::<Document>(collection)
-            .list_indexes()
-            .run()?
-            .collect::<MongoResult<Vec<_>>>()?;
-        Ok(index.state(&found))
+            .run_cursor_command(doc! {"listIndexes": collection, "includeBuildUUIDs": true})
+            .run()?;
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            if entry.contains_key("key") {
+                found.push(from_document(entry).map_err(|_| corrupt())?);
+            }
+        }
+        Ok(found)
     }
 }
 
@@ -333,6 +418,43 @@ mod tests {
                 assert!(!index.accepts(&swapped), "{}", collection.name);
             }
         }
+    }
+
+    #[test]
+    fn the_shell_command_names_the_keys_and_options() {
+        assert_eq!(
+            index("proofs").shell_command("proofs"),
+            r#"db.proofs.createIndex({ "expires": 1 }, { expireAfterSeconds: 0 })"#
+        );
+        assert_eq!(
+            index("members").shell_command("members"),
+            r#"db.members.createIndex({ "_id.origin": 1, "_id.community": 1, "discord_id": 1 }, { unique: true, partialFilterExpression: { "discord_id": { $type: "string" } } })"#
+        );
+    }
+
+    #[test]
+    fn the_advice_drops_only_an_index_that_is_in_the_way() {
+        let audit = index("audit");
+        let create = audit.shell_command("audit");
+        let named = |mut model: IndexModel, name: &str, unique: bool| {
+            let options = IndexOptions::builder().name(name.to_owned());
+            model.options = Some(options.unique(unique).build());
+            model
+        };
+        let good = named(audit.model(), "good", false);
+        let wrong = named(audit.model(), "wrong", true);
+        let other = named(swapped(audit), "other", true);
+        let advice = |found: &[IndexModel]| audit.advice("audit", found);
+
+        assert_eq!(advice(&[good, wrong.clone()]), None);
+        for found in [&[][..], std::slice::from_ref(&other)] {
+            let text = advice(found).unwrap();
+            assert!(text.starts_with("An index is missing.") && text.ends_with(&create));
+            assert!(!text.contains("dropIndex"), "{text}");
+        }
+        let text = advice(&[other, wrong]).unwrap();
+        let drop = r#"shell: db.audit.dropIndex("wrong"); "#;
+        assert!(text.ends_with(&format!("{drop}{create}")), "{text}");
     }
 
     #[test]

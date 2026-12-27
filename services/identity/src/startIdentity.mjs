@@ -1,9 +1,9 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:https";
 import { isIP } from "node:net";
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix } from "node:path";
 
 import { createDiscordIdentity } from "./discordIdentity.mjs";
 import { destinationLimit } from "./intercordIssuer.mjs";
@@ -35,18 +35,23 @@ const destinationKeys = ["origin", "domain", "communityId", "name"];
 // never both. The issuer rejects duplicates, names and community IDs.
 function checkPins(config, keys) {
     const listed = Object.hasOwn(config ?? {}, "destinations");
-    const required = ["mode", "issuer", "clientId", "port", "tlsSha256", "publicKeySha256",
+    const address = Object.hasOwn(config ?? {}, "socket") ? "socket" : "port";
+    const required = ["mode", "issuer", "clientId", address, "tlsSha256", "publicKeySha256",
         ...(listed ? ["destinations"] : destinationKeys)];
     const configKeys = Object.hasOwn(config ?? {}, "proofFormat") ? [...required, "proofFormat"] : required;
     const wrong = misfit(config, configKeys);
     if (wrong) reject(wrong);
     if (misfit(keys, ["signingSeed", "memberKey", "sessionKey", "cert", "key"])) reject();
-    const { issuer, clientId, port, mode } = config;
+    const { issuer, clientId, port, socket, mode } = config;
     const site = value => typeof value === "string" && value.startsWith("https://") && domain(value.slice(8));
     if (mode !== "provider") reject("mode");
     if (!site(issuer)) reject("issuer");
     if (typeof clientId !== "string" || !/^[1-9]\d{0,19}$/.test(clientId) || BigInt(clientId) >= 1n << 64n) reject("clientId");
-    if (!Number.isInteger(port) || (port !== 0 && port < 1024) || port > 65535) reject("port");
+    if (address === "socket") {
+        // Linux allows 107 bytes for the path of a socket.
+        if (typeof socket !== "string" || !/^(?:\/[\w.-]+){2,}$/.test(socket) || socket.length > 107 ||
+            posix.normalize(socket) !== socket) reject("socket");
+    } else if (!Number.isInteger(port) || (port !== 0 && port < 1024) || port > 65535) reject("port");
     if (config.proofFormat !== undefined && !["icp1", "icp2"].includes(config.proofFormat)) reject("proofFormat");
     if (listed && (!Array.isArray(config.destinations) || !config.destinations.length ||
         config.destinations.length > destinationLimit)) reject("destinations");
@@ -114,11 +119,11 @@ export async function startIdentity(config, keys) {
     }
     try {
         const { expires, destinations } = checkPins(config, keys);
-        const { issuer, clientId, port, proofFormat } = config;
+        const { issuer, clientId, port, socket, proofFormat } = config;
         const { signingSeed, memberKey, sessionKey, cert, key } = keys;
         app = createDiscordIdentity({
             issuer, destinations, clientId, signingSeed, memberKey, sessionKey,
-            proofFormat: proofFormat ?? "icp2", clock: createClock(expires, fail)
+            proofFormat: proofFormat ?? "icp2", unixSocket: Boolean(socket), clock: createClock(expires, fail)
         });
         if (digest(app.publicKey) !== config.publicKeySha256) reject("publicKeySha256");
         server = createServer({
@@ -145,8 +150,13 @@ export async function startIdentity(config, keys) {
             await app.settled;
             done.resolve(failed ? "unavailable" : "closed");
         });
-        server.listen({ host: "127.0.0.1", port, exclusive: true });
+        // Any user of the machine can take a free port and receive what was meant
+        // for this service. Nobody else can create a socket in its own folder.
+        if (socket && statSync(posix.dirname(socket)).mode & 0o022) reject("socket");
+        server.listen(socket ? { path: socket } : { host: "127.0.0.1", port, exclusive: true });
         await once(server, "listening");
+        // For the web server, whose user is in this one's group.
+        if (socket) chmodSync(socket, 0o660);
         return Object.freeze({ port: server.address().port, close, closed: done.promise, revocations: app.revocations });
     } catch (error) {
         close();
@@ -214,7 +224,7 @@ function load(directory) {
             // The parser's own message quotes the file.
         }
         if (raw === undefined || JSON.stringify(config) + "\n" !== raw) reject("format");
-        if (!config?.port) reject("port");
+        if (!config?.port && !config?.socket) reject("port");
         return {
             config, keys: {
                 signingSeed: read("signing-key", 32), memberKey: read("member-key", 32),

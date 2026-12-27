@@ -10,12 +10,13 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | --- | --- |
 | Name, colour, position and hoist of every role, and who has it | Every member, as in Discord |
 | Permission bits of roles | Only a member who may manage roles. Today that is the owner |
+| Whether a role is an administrator role | Members who may time out, kick or ban. Nobody can time out an administrator |
 | The owner's member ID | Every member |
 | Member key (`m_…`) and Discord user ID | Every member |
 | `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
 | Channels and forum settings | Members who may see the channel |
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
-| `revision` of roles and channels | Only the owner, because it also counts hidden changes |
+| `revision` of roles and channels | Only a member who may manage roles. Today that is the owner, because it also counts hidden changes |
 
 The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
 
@@ -39,11 +40,11 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageRoles": false, "manageChannels": false, "moderate": false, "kick": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false, "ban": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
-      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true}
+      {"id": "general", "name": "general", "type": "text", "categoryId": "games", "topic": null, "slowmode": 0, "canSend": true, "canAttach": true}
     ]
   },
   "latest": {"general": "msg-7"},
@@ -55,13 +56,30 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 - `buckets` has the groups that differ, up to 512 KiB. If some are still missing, the client asks again with the digests it now holds. A group that became empty is not sent.
 - The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
 
+The head also has `"timedOutUntil": 1800000000000`, in Unix milliseconds, while this member is timed out. Everything in `can` and every right in `channels` is `false` then. Nobody else sees it here. A gateway from before this field refuses the directory of a timed-out member, so update the gateway together with the worker.
+
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
+
+`editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
+
+## Adding to version 1
+
+Hosts and clients update at different times. A host may add to version 1 what an older client can ignore:
+
+- A field in the answer, `head`, `can`, a role, a channel, a forum, a tag or a member. A client reads only the fields it knows and passes on none of the others.
+- A kind of channel. A client leaves out kinds that it does not know.
+
+A field listed above keeps its name, type and limits, and stays present. A client refuses an answer without it. A right that was added to `can` later counts as not given where it is missing.
+
+Anything else needs version 2: a changed meaning, a removed field, another way to divide the sections, or something that a client must understand to stay correct. A client that does not know the version uses the older route.
+
+The gateway checks every field that the worker sends and refuses unknown ones, so that nothing reaches a member without a check. Update the worker and gateway together.
 
 ## Limits
 
 The directory holds up to 5,000 active members, 250 roles and 200 channels, and one answer is at most 5 MiB. Joining is still limited to 256 members per community, because the lists for ownership transfer and timeouts are not paged yet.
 
-After each change of roles, channels or members, connected clients get an event without content on the live socket and ask again. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
+After each change of roles, channels or members, connected clients get an event without content on the live socket. Each waits a random one to two seconds and asks again, so that a large community does not ask all at once. The client accepts a gzip answer to this request only. Its size limit counts the unpacked bytes. The worker keeps the member list in memory between requests. It reads the counters that every join and departure moves inside each transaction, and reads the list again when one has moved, or after a minute.
 
 Two things can show up late or indirectly:
 

@@ -46,17 +46,20 @@ function publicRequest(origin: string, request: MemberRequest) {
     const { path, method, credential, limit = 16 * 1024 } = request;
     const { hostname } = new URL(httpsOrigin(origin));
     const body = JSON.stringify(request.body);
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+    const signal = AbortSignal.any([request.signal, request.upload?.signal ?? AbortSignal.timeout(TIMEOUT_MS)]);
     signal.throwIfAborted();
     const options: https.RequestOptions = {
         path, method, hostname, port: 443, lookup: publicLookup, agent: false, rejectUnauthorized: true, signal,
         headers: {
             Accept: "application/json",
+            // A large directory shrinks to less than half. Answers that could hold a
+            // secret are never packed, because their size would tell about it.
+            ...method === "GET" && /\/directory(?:\?|$)/.test(path) && { "Accept-Encoding": "gzip" },
             ...credential && { Authorization: `Bearer ${credential}` },
             ...body && { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
         }
     };
-    return requestJson(options, signal, limit, body, credential, true);
+    return requestJson(options, signal, limit, body, credential, true, request.upload?.moved);
 }
 
 function pinned(value: unknown) {

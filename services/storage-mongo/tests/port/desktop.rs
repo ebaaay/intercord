@@ -1,6 +1,10 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Fixture, ORIGIN};
+use super::{key, persisted, Checked, Fixture, ORIGIN};
+use mongodb::{
+    bson::{doc, DateTime, Document},
+    sync::Database,
+};
 use std::{
     env,
     io::{Read, Write},
@@ -158,7 +162,21 @@ pub(super) fn gateway(host: &Fixture) -> (Service, u16) {
     gateway_at(host, ORIGIN, "https://id.intercord.test")
 }
 
+/// As `gateway`, with another limit for the size of a file.
+pub(super) fn gateway_with(host: &Fixture, max_file_bytes: &str) -> (Service, u16) {
+    start_gateway(host, ORIGIN, "https://id.intercord.test", max_file_bytes)
+}
+
 fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
+    start_gateway(host, origin, issuer, "1048576")
+}
+
+fn start_gateway(
+    host: &Fixture,
+    origin: &str,
+    issuer: &str,
+    max_file_bytes: &str,
+) -> (Service, u16) {
     let mut cmd = runner("gateway");
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
@@ -167,7 +185,7 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
             env!("CARGO_BIN_EXE_intercord-mongo"),
         )
         .env("INTERCORD_ID_ISSUER", issuer)
-        .env("INTERCORD_ATTACHMENT_MAX_BYTES", "1048576")
+        .env("INTERCORD_ATTACHMENT_MAX_BYTES", max_file_bytes)
         .env("INTERCORD_ATTACHMENT_MAX_FILES", "2")
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));
@@ -183,11 +201,54 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
 }
 
 fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, issuer: &str) {
+    phase_with(host, desktop, name, (origin, issuer), |_| {});
+}
+
+fn phase_with(
+    host: &Fixture,
+    desktop: &mut Service,
+    name: &str,
+    (origin, issuer): (&str, &str),
+    during: impl FnOnce(&mut Service),
+) {
     let (gateway, port) = gateway_at(host, origin, issuer);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
+    during(desktop);
     desktop.expect(&format!("{name}\n"), 150);
     gateway.finish();
+}
+
+/// What the owner changed in the second phase, saved with their name. The counts
+/// that follow are about joins and messages, so take these rows away.
+fn renamed(db: &Database) {
+    let settings = db
+        .collection::<Document>("community_settings")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(settings.get_str("name"), Ok("Arcade \u{1f3ae}"));
+    assert_eq!(settings.get_i64("revision"), Ok(1));
+    let audit = db.collection::<Document>("audit");
+    let row = audit
+        .find_one_and_delete(doc! {"event":"settings_changed"})
+        .run()
+        .checked()
+        .unwrap();
+    let owner = db
+        .collection::<Document>("ownership")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_str("actor"), owner.get_str("member"));
+    // One channel, created, renamed, hidden, shown to one member and deleted. Each
+    // step has a row with the member and one for the new revision.
+    let changes = doc! {"event":{"$in":["channel_changed","roles"]}};
+    let actor = doc! {"event":"channel_changed","actor":owner.get_str("member").unwrap()};
+    assert_eq!(audit.count_documents(actor).run().checked(), 5);
+    assert_eq!(audit.delete_many(changes).run().checked().deleted_count, 10);
 }
 
 #[test]
@@ -206,7 +267,106 @@ fn two_members() {
     host.start();
     persisted(&host.database(), 2); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
+    renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
+    // Alice times Bob out, kicks and bans him. He comes back after each.
+    phase(&host, &mut desktop, "moderated");
+    let db = host.database();
+    let audit = db.collection::<Document>("audit");
+    for (event, reason) in [
+        ("timeout_applied", Some("Spam")),
+        ("timeout_removed", None),
+        ("member_kicked", Some("Off topic")),
+        ("member_banned", Some("Sold fake keys")),
+        ("member_unbanned", None),
+    ] {
+        let rows = audit
+            .find(doc! {"event": event})
+            .run()
+            .checked()
+            .map(Checked::checked)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "{event}");
+        assert_eq!(rows[0].get_str("reason").ok(), reason, "{event}");
+    }
+    desktop.finish();
+}
+
+/// Two members reply, edit and delete in the client's own channel view, through
+/// a lost connection, a role change and a kick. Then everything restarts.
+#[test]
+#[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
+fn message_actions() {
+    let mut host = Fixture::create();
+    let mut cmd = Command::new("node");
+    cmd.env_clear()
+        .current_dir(&host.dir)
+        .arg(Path::new(TESTS).join("desktop.mjs"))
+        .arg("messages");
+    let mut desktop = Service::start(cmd, &host.dir);
+    desktop.expect("issuer\n", 20);
+    let place = (ORIGIN, "https://id.intercord.test");
+    phase_with(&host, &mut desktop, "before", place, |desktop| {
+        desktop.expect("joined\n", 60);
+        let db = host.database();
+        let owner = db
+            .collection::<Document>("ownership")
+            .find_one(doc! {"_id":key()})
+            .run()
+            .checked()
+            .unwrap();
+        let author = owner.get_str("member").unwrap();
+        let start = DateTime::now().timestamp_millis() - 3_600_000;
+        let rows = (1_i64..=70).map(|seq| {
+            let mut id = key();
+            id.insert("channel", "general");
+            id.insert("seq", seq);
+            doc! {"_id":id, "author":author, "content":format!("seeded {seq}"),
+            "createdAt":DateTime::from_millis(start + seq)}
+        });
+        db.collection::<Document>("messages")
+            .insert_many(rows)
+            .run()
+            .checked();
+        desktop.send("seeded");
+    });
+
+    // Nothing of a deleted message is left in the database but its number.
+    // Bob removed one of Alice's messages, and Alice the one that Bob wrote.
+    let check = |host: &Fixture, audited: usize| {
+        let db = host.database();
+        let mut deleted = 0;
+        for name in db.list_collection_names().run().checked() {
+            for row in db
+                .collection::<Document>(&name)
+                .find(doc! {})
+                .run()
+                .checked()
+            {
+                let row = row.checked();
+                deleted += usize::from(row.contains_key("deletedAt"));
+                let text = row.to_string();
+                for gone in [
+                    "better question",
+                    "remove me",
+                    "last words",
+                    "seeded 5\"",
+                    "answer",
+                ] {
+                    assert!(!text.contains(gone), "{name} still has a deleted text");
+                }
+            }
+        }
+        assert_eq!(deleted, 4);
+        let audit = db.collection::<Document>("audit");
+        let events = audit.count_documents(doc! {"event":"message_deleted"});
+        assert_eq!(events.run().checked(), audited as u64);
+    };
+    check(&host, 2);
+    host.stop();
+    host.start();
+    check(&host, 2);
+    phase(&host, &mut desktop, "after");
     desktop.finish();
 }

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::atomic::Ordering,
+    sync::atomic::Ordering::Relaxed,
 };
 use time::OffsetDateTime;
 
@@ -219,6 +219,9 @@ pub(super) fn exact_key(row: &Document, key: Document) -> MongoResult<()> {
 }
 
 impl Store<'_> {
+    /// The scope as separate fields. Use this only together with the other fields
+    /// of an index that starts with these two. Alone, no index serves it and it
+    /// reads every community: use `rows::of_community` for all rows of this one.
     pub(super) fn scope_filter(&self) -> Document {
         doc! {"_id.origin":self.scope.origin, "_id.community":self.scope.community_id}
     }
@@ -226,7 +229,7 @@ impl Store<'_> {
     pub(super) fn member_count(&self, session: &mut ClientSession) -> MongoResult<u64> {
         self.db
             .collection::<Document>("members")
-            .count_documents(self.scope_filter())
+            .count_documents(rows::of_community(self.scope))
             .limit(MAX_MEMBERS + 1)
             .session(session)
             .run()
@@ -266,7 +269,7 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>("members")
-            .find(self.scope_filter())
+            .find(rows::of_community(self.scope))
             .limit(MAX_MEMBERS as i64 + 1)
             .session(&mut *session)
             .run()?;
@@ -368,7 +371,7 @@ impl Store<'_> {
     /// deleted one has no author. The partial index can serve only a query on
     /// the parts of the key, and the index on `_id` only one on whole keys.
     fn live_messages(&self, channel: &str, before: Option<i64>) -> (Document, Document) {
-        if !self.live_index.load(Ordering::Relaxed) {
+        if !self.live_index.load(Relaxed) {
             let mut filter = self.message_bounds(channel);
             if let Some(before) = before {
                 let first = self.message_key(channel, 1);
@@ -623,7 +626,7 @@ impl Store<'_> {
         ))
     }
 
-    fn nth_newest(
+    pub(super) fn nth_newest(
         &self,
         session: &mut ClientSession,
         collection: &str,
@@ -726,6 +729,7 @@ impl Store<'_> {
             return Ok(Err(Failure::Invalid));
         }
         let now = DateTime::now();
+        // The fields of the index that serves the write limits.
         let mut written = self.scope_filter();
         written.insert("_id.channel", channel);
         written.insert("author", author);
@@ -765,6 +769,7 @@ impl Store<'_> {
             .insert_one(row)
             .session(&mut *session)
             .run()?;
+        self.mark_attached(session, attachments)?;
         self.db
             .collection::<Document>("nonces")
             .insert_one(doc! {"_id":key,"seq":seq,"hash":hash,"messageId":seq.to_string(),"bucket":bucket(now)})

@@ -3,10 +3,12 @@ import {
     parseAttachmentUpload, validAttachmentDigest, validAttachmentId, verifyAttachmentDigest
 } from "./attachment";
 import { resolveCommunity } from "./discover";
+import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { parseAddress } from "./protocol";
+import { RateLimitedResponse, UntimedLimitResponse } from "./rateLimit";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
-import { color, identifier, label, record, snowflake } from "./validation";
+import { color, identifier, label, nameColor, record, snowflake } from "./validation";
 import {
     forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
@@ -20,7 +22,10 @@ export interface Role {
     position: number;
     color: string | null;
     hoist: boolean;
-    permissions: string;
+    // A member receives these only if they may manage roles.
+    permissions?: string;
+    // Known to members who may act on others. Nobody can time these out.
+    administrator?: boolean;
 }
 
 export interface PermissionOverwrite {
@@ -40,6 +45,7 @@ export interface Channel {
     type: "category" | "text" | "announcement" | "forum" | "voice";
     canSend?: boolean;
     canPost?: boolean;
+    canAttach?: boolean;
     canModerate?: boolean;
     canConnect?: boolean;
     canSpeak?: boolean;
@@ -59,14 +65,21 @@ export interface Member {
     roleIds?: string[];
     roles?: Role[];
     roleId?: string;
+    // Only for members who may act on this exact membership.
+    generation?: number;
 }
 
-interface Directory {
+export interface Directory {
     channels: Channel[];
     members: Member[];
     catalogRevision?: number;
     roles?: Role[];
     ownerId?: string;
+    // Set for signed-in members. Includes categories without channels.
+    categories?: Category[];
+    can?: DirectoryRights;
+    // Set while this member is timed out. The host's own time in milliseconds.
+    timedOutUntil?: number;
 }
 
 export interface Message {
@@ -158,6 +171,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         throw new Error("Missing roles");
     }
     if ("canPost" in doc && typeof doc.canPost !== "boolean") throw new Error("Invalid channel");
+    if ("canAttach" in doc && typeof doc.canAttach !== "boolean") throw new Error("Invalid channel");
     if ("canModerate" in doc && typeof doc.canModerate !== "boolean") throw new Error("Invalid channel");
     if ("canConnect" in doc && typeof doc.canConnect !== "boolean") throw new Error("Invalid channel");
     if ("canSpeak" in doc && typeof doc.canSpeak !== "boolean") throw new Error("Invalid channel");
@@ -181,6 +195,7 @@ function parseChannel(doc: unknown, members: Set<string>, roles?: Map<string, Ro
         topic: label(doc.topic, 1024, true), type: doc.type,
         ...typeof doc.canSend === "boolean" && { canSend: doc.canSend },
         ...typeof doc.canPost === "boolean" && { canPost: doc.canPost },
+        ...typeof doc.canAttach === "boolean" && { canAttach: doc.canAttach },
         ...typeof doc.canModerate === "boolean" && { canModerate: doc.canModerate },
         ...typeof doc.canConnect === "boolean" && { canConnect: doc.canConnect },
         ...typeof doc.canSpeak === "boolean" && { canSpeak: doc.canSpeak },
@@ -214,7 +229,7 @@ function parseMember(doc: unknown, index?: Map<string, Role>): Member {
     return {
         ...identity, roles, roleIds: roles.map(role => role.id),
         roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
-        color: roles.find(role => role.color)?.color ?? "#C0C5CE"
+        color: nameColor(roles) ?? "#C0C5CE"
     };
 }
 
@@ -267,6 +282,11 @@ export function canPost(channel: Channel) {
     const open = channel.type === "text" ? channel.canSend !== false : channel.type === "announcement" && channel.canSend === true;
     return open && canRead(channel) && (channel.guestPermissions === undefined ||
         (BigInt(channel.guestPermissions) & POST_PERMISSIONS) === POST_PERMISSIONS);
+}
+
+// Older hosts have no separate permission for files and send no flag.
+export function canAttach(channel: Channel) {
+    return channel.canSend === true && channel.canAttach !== false && canPost(channel);
 }
 
 // Forum parent channels never accept direct messages. Posting is governed by
@@ -457,8 +477,9 @@ export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments
 
 function historyRows(doc: Record<string, unknown>, before: bigint | undefined, parse: (item: unknown) => Message,
     updated: Message[]): HistoryPage {
+    // The authors of changed messages outside the page count as well.
     if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
-        doc.messages.length > 50 || doc.authors.length > 50) throw new Error("Invalid member history page");
+        doc.messages.length > 50 || doc.authors.length > 50 + updated.length) throw new Error("Invalid member history page");
     if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxSequence)) {
         throw new Error("Invalid member history cursor");
     }
@@ -559,10 +580,22 @@ export type Write =
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
-export class ForbiddenResponse extends Error {}
-export class UnauthorizedResponse extends Error {}
+export type Removal = "kicked" | "banned";
+// Only a host that knows who asks says why, so only after a verified sign-in.
+class RefusedResponse extends Error {
+    removal?: Removal;
+    constructor(message?: string, removal?: Removal) {
+        super(message);
+        this.removal = removal;
+    }
+}
+export class ForbiddenResponse extends RefusedResponse {}
+export class UnauthorizedResponse extends RefusedResponse {}
 export class InvalidResponse extends Error {}
+export class NotFoundResponse extends Error {}
 export class TooLargeResponse extends Error {}
+// The host has as many as it can hold. Waiting does not help.
+export class FullResponse extends UntimedLimitResponse {}
 export class BadRequestResponse extends Error {}
 export class NonceConflict extends Error {}
 // No answer, or one that says to try later. It decides nothing.
@@ -618,8 +651,13 @@ function messageTargets() {
 // Bind channel access to the verified directory, never to URLs supplied by IPC.
 // Message bodies stay out of the cache. Each operation gets a fresh deadline.
 export function createChat(connect: (address: string) => Connection) {
-    const cache = new Map<string, { data: Community; expires: number; targets: ReturnType<typeof messageTargets>; }>();
+    const cache = new Map<string, {
+        data: Community; expires: number; targets: ReturnType<typeof messageTargets>; directory?: DirectoryState;
+    }>();
     const directoryReads = new Map<string, DirectoryOrder>();
+    // The pages of a member directory that arrived before a read ran out of time.
+    // The next read goes on from them, so a large one also loads on a slow line.
+    const unfinished = new Map<string, { info: CommunityInfo; state: DirectoryState; }>();
     let nextRevision = 0;
 
     function open(address: string) {
@@ -702,19 +740,28 @@ export function createChat(connect: (address: string) => Connection) {
             const { member } = connection;
             if (!member && info.membership) throw new Error("Membership required");
             const host = new URL(info.origin).hostname;
-            const directory = info.guildSnapshot
+            const current = cache.get(key);
+            const partial = unfinished.get(key);
+            const held = partial && !identityChanged(partial.info, info) ? partial.state
+                : current && !identityChanged(current.data, info) ? current.directory : undefined;
+            const read = member && info.memberDirectory ? await readMemberDirectory(held, query =>
+                connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
+                if (state) unfinished.set(key, { info, state });
+                else unfinished.delete(key);
+            }) : undefined;
+            const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
                 : await connection.request(host, `/v1/communities/${info.id}/channels`, 1024 * 1024);
-            const data = { ...info, ...parseChannels(directory) };
+            const data = { ...info, ...read ? read.directory : parseChannels(directory) };
             if (data.catalogRevision !== undefined && order.catalogRevision !== undefined &&
                 data.catalogRevision < order.catalogRevision) throw new Error("Stale channel directory");
             if (data.catalogRevision !== undefined) order.catalogRevision = data.catalogRevision;
-            if (member && (!data.members.some(item => item.id === member.memberId) ||
+            if (member && (!data.members.some(item => item.id === member.memberId) || !read && (
                 data.members.some(item => item.discordId || !/^m_[A-Za-z0-9_-]{43}$/.test(item.id) ||
                     item.name !== "Member " + item.id.slice(2, 10) || item.role !== "Members") ||
                 data.channels.length > 0 && !data.channels.some(channel => channel.type !== "category") ||
-                data.channels.some(channel => channel.discordId) || data.roles)) {
+                data.channels.some(channel => channel.discordId) || data.roles))) {
                 if (revision >= order.applied) member.invalidate();
                 throw new Error("Invalid member directory");
             }
@@ -727,7 +774,7 @@ export function createChat(connect: (address: string) => Connection) {
             const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
             cache.delete(key);
             if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
-            cache.set(key, { data, expires: Date.now() + CACHE_MS, targets });
+            cache.set(key, { data, expires: Date.now() + CACHE_MS, targets, directory: read?.state });
             order.applied = revision;
             return data;
         });
@@ -838,6 +885,9 @@ export function createChat(connect: (address: string) => Connection) {
                 // Members may correct and remove messages where they may no longer post.
                 const allowed = memberActions && write.method !== "POST" ? canRead(channel) : canPost(channel);
                 if (connection.canSend !== true || !allowed) throw new Error("Read-only channel");
+                if ("body" in write && record(write.body) && "attachments" in write.body && !canAttach(channel)) {
+                    throw new Error("Attachments are not permitted");
+                }
                 const suffix = write.method === "POST" ? "" : "/" + write.messageId;
                 return connection.request(host, (wire ? api : memberActions ? scoped : legacy) + suffix, 16 * 1024, write);
             },
@@ -880,6 +930,8 @@ export function createChat(connect: (address: string) => Connection) {
                 if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                     return "revoked" as const;
                 }
+                // The view waits as long as this says.
+                if (error instanceof RateLimitedResponse) throw error;
                 const detail = error instanceof Error ? error.message : String(error);
                 throw new Error(errorLabel + ": " + detail, { cause: error });
             }
@@ -976,7 +1028,7 @@ export function createChat(connect: (address: string) => Connection) {
         return {
             async upload(channelId: string, input: unknown) {
                 const channel = directory.channels.find(entry => entry.id === channelId);
-                if (!connection.canSend || !channel || channel.canSend !== true || !canPost(channel)) {
+                if (!connection.canSend || !channel || !canAttach(channel)) {
                     throw new Error("Attachment upload is not permitted");
                 }
                 const body = { channel: channelId, ...parseAttachmentUpload(input), ...scoped && { scoped: true as const } };

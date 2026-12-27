@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/
 import { api as Native, attachmentApi, live, messageLive } from "./api";
 import type { Message } from "./chat";
 import { readAttachmentFile, uploadName } from "./attachment";
-import { uploadDraftAttachments, type Draft } from "./draft";
+import { refusedByHost, uploadDraftAttachments, type Draft } from "./draft";
 import { applyHistoryChanges, createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, mergeHistoryPages, refreshHistory } from "./historySync";
 import { unlessLimited } from "./rateLimit";
 import type { Room } from "./room";
@@ -308,15 +308,14 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (attachments?.length) {
                     const api = attachmentApi;
                     if (!api || !session || !attachmentReceipts) throw new Error("Member visit required");
-                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
+                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }, check) => {
                         const data = await readAttachmentFile(file);
-                        if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
+                        check();
+                        const uploaded = unlessLimited(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit);
+                        }, session.visit), true);
                         return uploaded.id;
                     });
-                    if (!viewOpen.current) throw new Error("Channel view is closed");
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
                         reply?.id, undefined, session.visit, files));
                 } else {
@@ -339,21 +338,25 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
             session?.check();
             // The host refused this post, so the directory's permissions are out of
             // date. Read them now instead of offering Retry until the next poll.
-            // Only the message of an error survives desktop IPC.
-            if (session && error instanceof Error && /\bUnexpected HTTP status 403\b/.test(error.message)) refreshDirectory.current();
+            if (session && refusedByHost(error)) refreshDirectory.current();
             throw error;
         });
     }
     // The same action tried again after a lost answer keeps its nonce, so the
-    // host can tell that it is the same one.
+    // host can tell that it is the same one. An edit of a newer version is another.
     const attempts = useRef(new Map<string, string>());
-    async function attempt<T>(action: unknown[], run: (nonce: string) => Promise<T>) {
+    async function attempt<T>(action: [kind: string, message: string, ...what: unknown[]], run: (nonce: string) => Promise<T>) {
         const key = JSON.stringify(action);
         const nonce = attempts.current.get(key) ?? crypto.randomUUID();
         attempts.current.set(key, nonce);
         try {
             const result = await run(nonce);
-            attempts.current.delete(key);
+            // The message has moved on. An older unanswered edit that is made again
+            // is a new one, and with its old nonce the host would not apply it.
+            for (const other of attempts.current.keys()) {
+                const [kind, message] = JSON.parse(other);
+                if (kind === action[0] && message === action[1]) attempts.current.delete(other);
+            }
             return result;
         } catch (error) {
             session?.check();
@@ -362,7 +365,7 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
     }
     function edit(message: Message, content: string) {
         return sync.write(
-            () => session ? attempt(["edit", message.id, content], nonce =>
+            () => session ? attempt(["edit", message.id, content, message.editedAt], nonce =>
                 Native.edit(address, origin, id, channel.id, message.id, content, undefined, session.visit, nonce))
                 : Native.edit(address, origin, id, channel.id, message.id, content, message.discordId),
             saved => setMessages(old => old?.map(m => m.id === saved.id ? { ...saved, discordId: m.discordId } : m)),

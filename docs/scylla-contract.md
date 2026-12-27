@@ -77,7 +77,10 @@ these places:
 - Change the message before its row in the log becomes visible. Otherwise a
   client reads the old text, moves past the number and misses the change. A
   reader must also stop at the first missing number, because a higher one can
-  become visible earlier.
+  become visible earlier. A writer that dies after it took a number leaves a gap
+  at which every reader would wait for ever. So the repair worker must fill such a
+  number, with the change if its message was changed and with an empty entry
+  otherwise, once the writer can no longer act.
 - `msg-7` does not say in which day's partition the message is. Edits, deletions
   and replies need a lookup from the number to the partition, or IDs that
   contain the time.
@@ -134,6 +137,16 @@ transaction. The adapter needs a replacement, such as a conditional update on
 one row per partition, so that two concurrent writes cannot both pass. An exact
 retry must still return its receipt without counting.
 
+## Settings and channel changes
+
+Each change of the community's settings or of one channel writes one audit row,
+keyed by scope, event and request ID. It is also the receipt: an exact retry by
+the same membership returns it, and anything else under that ID conflicts. Look
+it up by its full key. The limit of ten changes in ten seconds counts the rows of
+one actor and event, so it needs a table like the one for forum writes. MongoDB
+saves the change, the receipt and the shared write fence in one transaction. An
+adapter must not confirm a change whose receipt may be missing.
+
 ## Durable events
 
 Every committed message, channel, role, membership and moderation change gets
@@ -149,6 +162,21 @@ to the active membership generation. Store permission masks as decimal strings
 or unsigned-compatible text and overrides as separate allow and deny values.
 Channel hierarchy uses a parent ID plus an explicit ordered channel list. A
 category name never acts as an identity.
+
+## Bans
+
+A ban is one row per scope and member, with the Discord ID that their sign-in
+proved. A sign-in must find it by either, so the adapter needs a second table
+or an equivalent lookup by scope and Discord ID, and both must change together.
+A missing or unreadable answer refuses the sign-in. It never means "not banned".
+
+MongoDB stores the ban, the end of the membership, the receipt and a counter
+that every join compares in one transaction, so a join that did not see the ban
+cannot commit after it. ScyllaDB has no such transaction. The adapter needs a
+replacement that keeps this promise: once a ban has been answered, no join or
+sign-in that relied on the time before it may be accepted. The same holds for
+the moderator. A ban or its removal must fail if they lost the right before it
+was stored.
 
 ## Migration gate
 
