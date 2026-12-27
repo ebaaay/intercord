@@ -195,7 +195,8 @@ fn a_ban_ends_the_membership_and_refuses_every_way_back() {
         .run()
         .checked()
         .unwrap();
-    assert_eq!(receipt.len(), 8);
+    assert_eq!(receipt.len(), 9);
+    assert!(receipt.get_datetime("createdAt").is_ok());
     assert_eq!(receipt.get_str("reason"), Ok("Spam"));
     assert_eq!(receipt.get_i64("revision"), Ok(2));
 
@@ -705,4 +706,153 @@ fn a_ban_finds_an_unban_whose_commit_is_still_open() {
     }
     assert_eq!(count(&fixture.database(), "bans", doc! {}), 2);
     check(&fixture, true);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_discord_account_that_never_was_here_can_be_banned() {
+    let fixture = Fixture::create();
+    let names = ["owner", "banner", "admin", "here", "gone"];
+    let mut port = start(&fixture, &names);
+    let db = fixture.database();
+    assign(&mut port, &[("banner", "banner"), ("admin", "admin")]);
+    let leave = json!({"op":"leave","session":hash("gone")});
+    assert_eq!(port.send(leave)["ok"], true);
+    let account = |name: &str| format!("d_{}", canonical(&member(name)));
+
+    // The right and the rank count, also when a member is named by Discord ID.
+    port.reject(ban("here", &account("stranger"), "1"), "denied");
+    for protected in ["owner", "banner", "admin"] {
+        port.reject(ban("banner", &account(protected), protected), "denied");
+    }
+    for bad in ["d_", "d_0", "d_01", "d_18446744073709551616", "x_1", "1"] {
+        port.reject(ban("banner", bad, "bad"), "invalid");
+        port.reject(unban("banner", bad, "bad"), "invalid");
+    }
+    port.reject(kick("owner", &account("here"), 1, "kick"), "invalid");
+    assert_eq!(count(&db, "bans", doc! {}), 0);
+
+    let stranger = account("stranger");
+    let request = because(ban("banner", &stranger, "stranger"), "Raid");
+    assert_eq!(port.send(request.clone()), done(&stranger, false));
+    assert_eq!(port.send(request), done(&stranger, true));
+    port.reject(ban("banner", &stranger, "again"), "conflict");
+    let join = proof(&member("stranger"), "stranger", Some(0));
+    port.reject(join, "banned");
+    assert_eq!(
+        port.send(proof(&member("other"), "other", Some(0)))["revision"],
+        1
+    );
+
+    // A known person is banned as the member they are or were.
+    for name in ["here", "gone"] {
+        let reply = port.send(ban("banner", &account(name), name));
+        assert_eq!(reply, done(&account(name), false));
+        port.reject(ban("banner", &member(name), &test_nonce()), "conflict");
+        port.reject(proof(&member(name), &test_nonce(), Some(2)), "banned");
+    }
+    port.reject(history("here"), "unauthorized");
+    let listed = port.send(bans("banner"));
+    let keys: Vec<_> = listed["bans"].as_array().unwrap().iter().collect();
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|ban| ban["member"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [stranger.as_str(), &member("gone"), &member("here")]);
+    assert_eq!(listed["bans"][0]["discordId"], stranger[2..]);
+    let mut rest = bans("banner");
+    rest["after"] = json!(stranger);
+    assert_eq!(port.send(rest)["bans"].as_array().unwrap().len(), 2);
+    check(&fixture, true);
+
+    for name in ["stranger", "here", "gone"] {
+        let lift = unban("banner", &account(name), name);
+        assert_eq!(port.send(lift.clone()), done(&account(name), false));
+        assert_eq!(port.send(lift), done(&account(name), true));
+        port.reject(unban("banner", &account(name), &test_nonce()), "conflict");
+    }
+    assert_eq!(count(&db, "bans", doc! {}), 0);
+    let join = proof(&member("stranger"), "stranger-2", Some(0));
+    assert_eq!(port.send(join)["revision"], 1);
+    check(&fixture, true);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn check_passes_again_once_a_lost_ban_was_made_and_lifted_again() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "target"]);
+    let db = fixture.database();
+    let target = member("target");
+    let lose = || {
+        let rows = db.collection::<Document>("bans");
+        let lost = rows.delete_many(doc! {}).run().checked();
+        assert_eq!(lost.deleted_count, 1);
+        check(&fixture, false);
+    };
+    assert_eq!(port.send(ban("owner", &target, "1")), done(&target, false));
+    lose();
+    assert_eq!(port.send(ban("owner", &target, "2")), done(&target, false));
+    check(&fixture, true);
+    assert_eq!(
+        port.send(unban("owner", &target, "3")),
+        done(&target, false)
+    );
+    check(&fixture, true);
+    // The next loss still shows.
+    assert_eq!(port.send(ban("owner", &target, "4")), done(&target, false));
+    lose();
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_ban_learns_a_discord_id_that_is_being_stored() {
+    let mut fixture = Fixture::create();
+    fixture.stop();
+    fixture.start_with(&["--setParameter", "enableTestCommands=1"]);
+    let mut left = start(&fixture, &["owner"]);
+    let mut right = Port::start(&fixture);
+    let admin = server_admin(&fixture);
+    assert_eq!(
+        right.send(proof(&member("owner"), "owner-2", None))["active"],
+        true
+    );
+    // They joined with an old proof and left. Now they sign in with a new one.
+    let target = member("target");
+    let old = without_discord_id(proof(&target, "old", Some(0)));
+    assert_eq!(left.send(old)["revision"], 1);
+    let leave = json!({"op":"leave","session":hash("old")});
+    assert_eq!(left.send(leave)["ok"], true);
+    let (first, second, met) = while_committing(
+        &admin,
+        (&mut left, proof(&target, "new", None)),
+        (&mut right, ban("owner-2", &target, "ban")),
+    );
+    assert_eq!(first["active"], false, "{first}");
+    assert_eq!((second, met), (done(&target, false), true));
+    let listed = right.send(bans("owner-2"));
+    assert_eq!(listed["bans"][0]["discordId"], canonical(&target));
+    let renamed = proof_with_discord(&member("renamed"), "renamed", Some(0), &canonical(&target));
+    right.reject(renamed, "banned");
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn asking_for_nothing_leaves_the_shared_counter_alone() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "banned", "free"]);
+    let db = fixture.database();
+    let [banned, free] = ["banned", "free"].map(member);
+    assert_eq!(port.send(ban("owner", &banned, "1")), done(&banned, false));
+    let counters = || {
+        let counters = db.collection::<Document>("chat_counters");
+        counters.find_one(doc! {}).run().checked().unwrap()
+    };
+    let before = counters();
+    port.reject(ban("owner", &banned, "2"), "conflict");
+    port.reject(unban("owner", &free, "3"), "conflict");
+    let end = json!({"op":"remove_timeout","session":hash("owner"),"target":free,
+        "target_generation":1,"request_id":"4"});
+    port.reject(end, "conflict");
+    assert_eq!(counters(), before);
 }

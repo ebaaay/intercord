@@ -361,10 +361,11 @@ async function bansPage(pages, extra = {}) {
     const ui = createRuntime(), opened = [];
     const { BansPage } = ui.load("BansPage.tsx", "", { openModeration: (...args) => opened.push(args) });
     const place = source(session);
-    ui.render(BansPage, { session, source: place, server: directory, guard: { report() {}, release() {}, held: 0, ended: false, ...extra }, onSaved() {} });
+    const props = { session, source: place, server: directory, guard: { report() {}, release() {}, held: 0, ended: false, ...extra }, onSaved() {} };
+    ui.render(BansPage, props);
     await ui.settle();
     return {
-        ui, calls, place, opened, rows: () => ui.all(({ type }) => type === "li").map(node => ui.text(node)),
+        Page: BansPage, props, ui, calls, place, opened, rows: () => ui.all(({ type }) => type === "li").map(node => ui.text(node)),
         count: () => ui.text(ui.all(({ props }) => props.id === "ic-bans-count")[0]),
         search: async text => { ui.find("Search bans").props.onChange(text); await ui.settle(); }
     };
@@ -420,6 +421,47 @@ test("a ban that is removed while later pages load stays away", async () => {
     await screen.ui.settle();
     assert.equal(screen.count(), "100 bans");
     assert.deepEqual(screen.calls.map(([, after]) => after), [undefined, first[99].member]);
+});
+
+test("someone who never was here is banned by Discord user ID, and a member as a member", async () => {
+    let page = { bans: [], more: false };
+    const screen = await bansPage(() => page);
+    const field = () => screen.ui.find("Ban by Discord user ID"), button = () => screen.ui.button("Ban…");
+    const type = async text => { field().props.onChange(text); await screen.ui.settle(); };
+    for (const bad of ["", "0", "12a", "18446744073709551616"]) {
+        await type(bad);
+        assert.equal(button().props.disabled, true, bad);
+        assert.equal(field().props["aria-invalid"], !!bad);
+    }
+    await type(" 42 ");
+    assert.equal(button().props.disabled, false);
+    button().props.onClick();
+    const [from, who, kind, { onDone }] = screen.opened[0];
+    assert.deepEqual([from === screen.place, { ...who }, kind], [true, { id: "d_42", name: "Discord account 42", discordId: "42" }, "ban"]);
+    // The list is read again, because only the host knows the new row.
+    page = { bans: [{ ...ban(0), member: "d_42", discordId: "42" }], more: false };
+    onDone();
+    await screen.ui.settle();
+    assert.equal(field().props.value, "");
+    assert.match(screen.rows()[0], /^Discord account 42Was not a member/);
+    assert.match(screen.ui.text(), /Discord account 42 was banned/);
+    assert.deepEqual(screen.calls.map(([, after]) => after), [undefined, undefined]);
+
+    // The rules for members apply, so that the window can explain a refusal.
+    screen.ui.render(screen.Page, { ...screen.props, server: { ...directory, members: directory.members.map(person => person.id === bob ? { ...person, discordId: "43" } : person) } });
+    await type("43");
+    button().props.onClick();
+    assert.equal(screen.opened[1][1].id, bob);
+});
+
+test("a ban of someone who is not here says so, and needs a rank", async () => {
+    const stranger = { id: "d_42", name: "Discord account 42", discordId: "42" };
+    const screen = await dialog("ban", { moderate: { state: "done" } }, directory, stranger);
+    assert.match(screen.ui.text(), /Discord account 42 is not a member now. They cannot join, not even with an invite/);
+    await screen.press("Ban");
+    assert.deepEqual({ ...screen.calls[0][1] }, { kind: "ban", target: "d_42" });
+    const plain = await dialog("ban", {}, { ...directory, members: [person(me), person(bob)] }, stranger);
+    assert.match(plain.alert(), /equal to yours or above/);
 });
 
 test("after signing out, no ban can be removed", async () => {

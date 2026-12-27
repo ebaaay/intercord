@@ -61,10 +61,12 @@ impl ActionRequest<'_> {
     pub(super) fn valid(&self) -> bool {
         pairwise(self.actor)
             && (1..=MAX_GENERATION).contains(&self.actor_generation)
-            && pairwise(self.target)
-            && self
-                .target_generation
-                .is_none_or(|generation| (1..=MAX_GENERATION).contains(&generation))
+            && match self.target_generation {
+                Some(generation) => {
+                    pairwise(self.target) && (1..=MAX_GENERATION).contains(&generation)
+                }
+                None => rows::valid_ban_key(self.target),
+            }
             && self.reason.is_none_or(valid_reason)
             && valid_request_id(self.request_id)
     }
@@ -94,9 +96,17 @@ impl ActionRequest<'_> {
             target_generation,
             revision,
             reason: self.reason.map(str::to_owned),
+            at: None,
             request_id: self.request_id.to_owned(),
         }
     }
+}
+
+/// The answer that there is nothing to end or that it exists already, after
+/// writing the shared counter. An error aborts the transaction. So the command
+/// still waits for an open commit, but asking again and again changes nothing.
+pub(super) fn nothing_to_do() -> Error {
+    Error::custom(StoreError::Conflict)
 }
 
 fn valid_request_id(value: &str) -> bool {
@@ -463,7 +473,7 @@ impl Store<'_> {
             Membership::Active { generation, .. } if generation == target_generation
         ) || !self.timeout_is_running(session, member, membership)?
         {
-            return Ok(ActionOutcome::Conflict);
+            return Err(nothing_to_do());
         }
         let key = rows::timeout_key(self.scope, request.target);
         let row = self

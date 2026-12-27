@@ -8,9 +8,9 @@ use super::{
     access::{Access, ActOnMember, Moderator, Policy},
     corrupt,
     dispatch::{member, After, Context, Feature, MemberCommand},
-    moderation::{ActionOutcome, ActionRequest},
+    moderation::{nothing_to_do, ActionOutcome, ActionRequest},
     moderation_commands::reason,
-    pairwise, rows,
+    rows,
     schema::{Collection, Index, Kind},
     valid_id,
     wire::{request, Digest},
@@ -28,7 +28,7 @@ use mongodb::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 const PAGE: usize = 100;
 
@@ -142,8 +142,28 @@ impl Store<'_> {
         let Some(discord_id) = discord_id else {
             return Ok(());
         };
-        let found = self
-            .db
+        match self.ban_of_account(session, discord_id)? {
+            None => Ok(()),
+            Some(_) => Err(Error::custom(StoreError::Banned)),
+        }
+    }
+
+    /// The key that a request means. A Discord ID stands for the member who has
+    /// it, because rank protects a member however the request names them.
+    pub(super) fn ban_key(&self, session: &mut ClientSession, target: &str) -> MongoResult<String> {
+        let member = match rows::banned_account(target) {
+            Some(id) => self.member_with(session, id)?,
+            None => None,
+        };
+        Ok(member.unwrap_or_else(|| target.to_owned()))
+    }
+
+    fn ban_of_account(
+        &self,
+        session: &mut ClientSession,
+        discord_id: &str,
+    ) -> MongoResult<Option<rows::Ban>> {
+        self.db
             .collection::<Document>("bans")
             .find_one(doc! {
                 "_id.origin": self.scope.origin,
@@ -153,14 +173,9 @@ impl Store<'_> {
                 "discord_id": { "$eq": discord_id, "$type": "string" },
             })
             .session(session)
-            .run()?;
-        match found {
-            None => Ok(()),
-            Some(row) => {
-                rows::ban(self.scope, &row).map_err(Error::custom)?;
-                Err(Error::custom(StoreError::Banned))
-            }
-        }
+            .run()?
+            .map(|row| rows::ban(self.scope, &row).map_err(Error::custom))
+            .transpose()
     }
 
     /// The current generation of a member, or the last one of a former member.
@@ -192,8 +207,8 @@ impl Store<'_> {
             .transpose()
     }
 
-    /// Ban one member, or someone who was one. An active member departs in the
-    /// same transaction.
+    /// Ban one member, someone who was one, or a Discord account that never was
+    /// here. An active member departs in the same transaction.
     fn ban_in_transaction(
         &self,
         session: &mut ClientSession,
@@ -214,33 +229,48 @@ impl Store<'_> {
             scope: self.scope,
             id: request.target,
         };
-        let Some(row) = self.read(session, "members", rows::member_key(member))? else {
+        let account = rows::banned_account(request.target);
+        let row = self.read(session, "members", rows::member_key(member))?;
+        if row.is_none() && account.is_none() {
             return Ok(ActionOutcome::Denied);
-        };
+        }
         // Before looking for a ban: an unban whose commit is still open has not
         // removed it yet, and would leave nobody banned after "already banned".
         self.departure_fence(session)?;
-        if self.ban(session, request.target)?.is_some() {
-            return Ok(ActionOutcome::Conflict);
+        let discord_id = match &row {
+            Some(row) => rows::discord_id(row).map_err(Error::custom)?,
+            None => account.map(str::to_owned),
+        };
+        let mut banned = self.ban(session, request.target)?.is_some();
+        if let Some(id) = &discord_id {
+            banned |= self.ban_of_account(session, id)?.is_some();
         }
-        let (generation, revision) =
-            match rows::membership(member, Some(&row)).map_err(Error::custom)? {
-                Membership::Active { generation, .. } => (
-                    generation,
-                    self.depart_after_fence(session, member, generation, "banned")?,
-                ),
-                Membership::Inactive { generation, .. } => {
-                    // They ended with the membership, unless an older worker
-                    // handled that.
-                    self.end_invites_of(session, request.target)?;
-                    (generation, generation)
-                }
-            };
+        if banned {
+            return Err(nothing_to_do());
+        }
+        let membership = row
+            .as_ref()
+            .map(|row| rows::membership(member, Some(row)).map_err(Error::custom))
+            .transpose()?;
+        let (generation, revision) = match membership {
+            Some(Membership::Active { generation, .. }) => (
+                generation,
+                self.depart_after_fence(session, member, generation, "banned")?,
+            ),
+            Some(Membership::Inactive { generation, .. }) => {
+                // They ended with the membership, unless an older worker
+                // handled that.
+                self.end_invites_of(session, request.target)?;
+                (generation, generation)
+            }
+            None => (0, 0),
+        };
+        let now = DateTime::now();
         let ban = rows::Ban {
             member: request.target.to_owned(),
-            discord_id: rows::discord_id(&row).map_err(Error::custom)?,
+            discord_id,
             actor: request.actor.to_owned(),
-            created_at: DateTime::now().timestamp_millis(),
+            created_at: now.timestamp_millis(),
             reason: request.reason.map(str::to_owned),
         };
         // Every new admission compares and moves this counter, so one that did
@@ -260,7 +290,9 @@ impl Store<'_> {
             .insert_one(rows::ban_row(self.scope, &ban))
             .session(&mut *session)
             .run()?;
-        self.commit_action(session, &request.receipt(event, generation, revision))
+        let mut receipt = request.receipt(event, generation, revision);
+        receipt.at = Some(now);
+        self.commit_action(session, &receipt)
     }
 
     /// Lift a ban. It gives nothing back: the person has to join again.
@@ -280,20 +312,18 @@ impl Store<'_> {
         // may be losing the permission at this moment, and for a ban whose commit
         // is still open: it is not there yet, and would come after the answer.
         self.departure_fence(session)?;
-        if self.ban(session, request.target)?.is_none() {
-            return Ok(ActionOutcome::Conflict);
-        }
+        let Some(ban) = self.ban(session, request.target)? else {
+            return Err(nothing_to_do());
+        };
         let member = Member {
             scope: self.scope,
-            id: request.target,
+            id: &ban.member,
         };
-        let row = self
-            .read(session, "members", rows::member_key(member))?
-            .ok_or_else(corrupt)?;
-        let Membership::Inactive { generation, .. } =
-            rows::membership(member, Some(&row)).map_err(Error::custom)?
-        else {
-            return Err(corrupt());
+        let row = self.read(session, "members", rows::member_key(member))?;
+        let generation = match rows::membership(member, row.as_ref()).map_err(Error::custom)? {
+            _ if row.is_none() && rows::banned_account(&ban.member).is_some() => 0,
+            Membership::Inactive { generation, .. } if row.is_some() => generation,
+            _ => return Err(corrupt()),
         };
         let removed = self
             .db
@@ -304,7 +334,11 @@ impl Store<'_> {
         if removed.deleted_count != 1 {
             return Err(Error::custom(StoreError::Unavailable));
         }
-        self.commit_action(session, &request.receipt(event, generation, generation))
+        let mut receipt = request.receipt(event, generation, generation);
+        // The clocks of two workers can differ, but a removal follows its ban.
+        let now = DateTime::now().timestamp_millis();
+        receipt.at = Some(DateTime::from_millis(now.max(ban.created_at + 1)));
+        self.commit_action(session, &receipt)
     }
 
     /// Every ban after this member key.
@@ -315,17 +349,18 @@ impl Store<'_> {
                 id,
             })
         };
-        // Every key starts with `m_`, and "`" follows "_".
-        doc! { "_id": { "$gt": bound(after.unwrap_or("m_")), "$lt": bound("m`") } }
+        // Every key starts with `d_` or `m_`, and "`" follows "_".
+        doc! { "_id": { "$gt": bound(after.unwrap_or("d_")), "$lt": bound("m`") } }
     }
 
     /// Whether everyone whom the audit log calls banned still has their ban. The
     /// worker cannot tell a lost row from a lifted ban, so `--check` asks this.
     pub(super) fn bans_are_kept(&self) -> MongoResult<bool> {
         let mut session = self.client.start_session().snapshot(true).run()?;
-        // Bans and removals of one person take turns, so the last one was a ban
-        // if there is one more of them. Receipts hold no time to sort by.
-        let mut open = BTreeMap::<String, i64>::new();
+        // Whether the last event of each person was a ban. Receipts from before
+        // they held a time count as the oldest. Among those, bans and removals
+        // took turns, so there is one more ban if the last one was a ban.
+        let mut open = BTreeMap::<String, (i64, i64)>::new();
         for (event, step) in [
             (rows::ActionEvent::Banned, 1),
             (rows::ActionEvent::Unbanned, -1),
@@ -346,7 +381,13 @@ impl Store<'_> {
                     .map_err(|_| corrupt())?;
                 let receipt = rows::action_receipt(self.scope, event, request, &row)
                     .map_err(Error::custom)?;
-                *open.entry(receipt.target).or_default() += step;
+                let at = receipt.at.map_or(0, DateTime::timestamp_millis);
+                let last = open.entry(receipt.target).or_insert((at, 0));
+                match at.cmp(&last.0) {
+                    Ordering::Greater => *last = (at, step),
+                    Ordering::Equal => last.1 += step,
+                    Ordering::Less => {}
+                }
             }
         }
         let mut cursor = self
@@ -358,7 +399,7 @@ impl Store<'_> {
         while let Some(row) = cursor.next(&mut session) {
             open.remove(&rows::ban(self.scope, &row?).map_err(Error::custom)?.member);
         }
-        Ok(open.values().all(|bans| *bans <= 0))
+        Ok(open.values().all(|(_, bans)| *bans <= 0))
     }
 
     /// One page of bans in the order of their member keys.
@@ -410,7 +451,7 @@ impl MemberCommand for Ban {
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if !pairwise(&self.target) || !valid_id(&self.request_id) {
+        if !rows::valid_ban_key(&self.target) || !valid_id(&self.request_id) {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))
@@ -428,7 +469,7 @@ impl MemberCommand for Ban {
         let request = ActionRequest {
             actor: &ctx.actor.member,
             actor_generation: ctx.actor.revision,
-            target: &input.target,
+            target: &moderator.target,
             target_generation: None,
             reason: input.reason.as_deref(),
             request_id: &input.request_id,
@@ -440,7 +481,7 @@ impl MemberCommand for Ban {
         // which can never be active again, so an exact retry may end it too. A
         // person who came back after an unban has a newer one.
         if let ActionOutcome::Committed { revision, .. } = outcome {
-            ctx.after = After::EndGeneration(input.target.clone(), revision - 1);
+            ctx.after = After::EndGeneration(moderator.target.clone(), revision - 1);
         }
         Ok(answer(&input.target, outcome))
     }
@@ -455,7 +496,7 @@ impl MemberCommand for Unban {
     const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if !pairwise(&self.target) || !valid_id(&self.request_id) {
+        if !rows::valid_ban_key(&self.target) || !valid_id(&self.request_id) {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))
@@ -466,10 +507,11 @@ impl MemberCommand for Unban {
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let target = ctx.store.ban_key(ctx.session, &input.target)?;
         let request = ActionRequest {
             actor: &ctx.actor.member,
             actor_generation: ctx.actor.revision,
-            target: &input.target,
+            target: &target,
             target_generation: None,
             reason: input.reason.as_deref(),
             request_id: &input.request_id,
@@ -484,7 +526,11 @@ impl MemberCommand for Bans {
     type Policy = ManageBans;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if self.after.as_deref().is_some_and(|after| !pairwise(after)) {
+        if self
+            .after
+            .as_deref()
+            .is_some_and(|after| !rows::valid_ban_key(after))
+        {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))

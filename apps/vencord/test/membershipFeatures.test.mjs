@@ -365,6 +365,30 @@ test("each kind of action has its own route and sends exactly its fields", async
     }
 });
 
+test("only a ban and its removal name someone who never was here", async () => {
+    const { requests, call } = await signedIn(({ body }) => ({ member_id: body.target, retry: false }));
+    for (const kind of ["ban", "unban"]) {
+        assert.deepEqual(await call("moderate", { kind, target: "d_42" }, "r"), { state: "done" });
+        for (const target of ["d_", "d_0", "d_042", "d_18446744073709551616", "42", "x_42"]) {
+            assert.deepEqual(await call("moderate", { kind, target }, "r"), { state: "invalid" }, target);
+        }
+    }
+    for (const kind of ["kick", "endTimeout", "timeout"]) {
+        assert.deepEqual(await call("moderate", { kind, target: "d_42", generation: 1, seconds: 60 }, "r"), { state: "invalid" });
+    }
+    assert.deepEqual(requests.map(([, path, body]) => [path, body.target]), [[base + "/bans", "d_42"], [base + "/bans/removals", "d_42"]]);
+
+    const row = { member: "d_42", discordId: "42", by: alice, at: 1, reason: null };
+    const list = await signedIn(() => ({ bans: [row, { ...row, member: member(1), discordId: null }], more: false }));
+    assert.equal((await list.call("bans")).bans.length, 2);
+    await list.call("bans", "d_41");
+    assert.equal(list.requests.at(-1)[1], base + "/bans?after=d_41");
+    for (const discordId of [null, "43"]) {
+        const bad = await signedIn(() => ({ bans: [{ ...row, discordId }], more: false }));
+        await assert.rejects(bad.call("bans"), /Invalid ban list/);
+    }
+});
+
 test("a removed timeout may have any revision, and a kick only the next generation", async () => {
     const answer = revision => signedIn(() => ({ member_id: bob, target_generation: 7, revision, retry: false }));
     for (const [kind, revision, state] of [

@@ -71,6 +71,44 @@ defmodule Intercord.Gateway.Member.BansTest do
     refute_received {:"$gen_call", _, _}
   end
 
+  test "someone who never was here is named by Discord user ID", %{token: token, by: by} do
+    account = "d_175928847299117063"
+
+    for {path, op} <- [{"/bans", "ban"}, {"/bans/removals", "unban"}] do
+      body = %{target: account, request_id: "req-1"}
+      task = send_json(token, path, body)
+      expected = %{"op" => op, "session" => sha(token), "target" => account, "request_id" => "req-1"}
+      answer(expected, %{member: account, retry: false})
+      assert Task.await(task) |> json_response(200) == %{"member_id" => account, "retry" => false}
+
+      for bad <- ["d_", "d_0", "d_01", "d_1x", "d_18446744073709551616", "175928847299117063"] do
+        assert Task.await(send_json(token, path, %{body | target: bad})).status == 422
+      end
+    end
+
+    ban = %{member: account, discordId: "175928847299117063", by: by, at: 1, reason: nil}
+    member = %{ban | member: "m_" <> random(), discordId: nil}
+    ask = %{"op" => "bans", "session" => sha(token)}
+
+    # The ID in the key and the one beside it are the same.
+    for {bans, status} <- [
+          {[ban, member], 200},
+          {[%{ban | discordId: nil}], 503},
+          {[%{ban | discordId: "42"}], 503},
+          {[%{ban | by: account}], 503}
+        ] do
+      task = read(token, "")
+      answer(ask, %{bans: bans, more: false})
+      assert Task.await(task).status == status
+    end
+
+    task = read(token, "?after=" <> account)
+    answer(Map.put(ask, "after", account), %{bans: [member], more: false})
+    assert Task.await(task).status == 200
+    assert Task.await(read(token, "?after=d_0")).status == 400
+    refute_received {:"$gen_call", _, _}
+  end
+
   test "the list is one checked page at a time", %{token: token, target: target, by: by} do
     ban = %{
       member: target,
@@ -96,6 +134,13 @@ defmodule Intercord.Gateway.Member.BansTest do
     task = read(token, "?after=" <> first)
     answer(Map.put(ask, "after", first), %{bans: [ban], more: false})
     assert Task.await(task).status == 200
+
+    # A page that does not go on after the last one would never end.
+    for again <- [target, "m_" <> String.duplicate("z", 43)] do
+      task = read(token, "?after=" <> again)
+      answer(Map.put(ask, "after", again), %{bans: [ban], more: false})
+      assert Task.await(task).status == 503
+    end
 
     for bad <- [
           %{bans: [ban], more: true},

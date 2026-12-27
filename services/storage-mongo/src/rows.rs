@@ -13,7 +13,7 @@ use intercord_storage::ownership::{Consent, Owner};
 use intercord_storage::roles::{
     Assignment, Channel, Config, ForumConfig, ForumTag, Overwrite, Role,
 };
-use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, Document};
+use mongodb::bson::{doc, spec::BinarySubtype, Binary, Bson, DateTime, Document};
 
 pub(super) struct CommunitySettings {
     pub name: String,
@@ -91,7 +91,20 @@ pub(super) struct ActionReceipt {
     /// generation afterwards: the next one if the action ended a membership.
     pub revision: i64,
     pub reason: Option<String>,
+    /// When a ban or its removal was made, for the order between the two. Missing
+    /// for the other actions, and for bans made before this was stored.
+    pub at: Option<DateTime>,
     pub request_id: String,
+}
+
+/// The Discord ID in the key of a ban for someone who never was a member here:
+/// `d_` and the ID. Everyone else is banned under their member key.
+pub(super) fn banned_account(key: &str) -> Option<&str> {
+    key.strip_prefix("d_").filter(|id| valid_discord_id(id))
+}
+
+pub(super) fn valid_ban_key(key: &str) -> bool {
+    valid_pairwise_member(key) || banned_account(key).is_some()
 }
 
 fn valid_pairwise_member(value: &str) -> bool {
@@ -620,7 +633,13 @@ pub(super) fn action_receipt(
     row: &Document,
 ) -> Result<ActionReceipt, StoreError> {
     let expected = action_receipt_key(scope, event, request_id);
-    let reason = receipt_reason(row, 7)?;
+    let bans = matches!(event, ActionEvent::Banned | ActionEvent::Unbanned);
+    let at = match row.get("createdAt") {
+        None => None,
+        Some(Bson::DateTime(at)) if bans => Some(*at),
+        Some(_) => return Err(Corrupt),
+    };
+    let reason = receipt_reason(row, 7 + usize::from(at.is_some()))?;
     if !valid_request_id(request_id)
         || !row
             .get_document("_id")
@@ -645,11 +664,16 @@ pub(super) fn action_receipt(
         }
         ActionEvent::Unbanned => revision == target_generation,
     };
+    // Only a ban can be about someone who has no membership to count.
+    let valid_target = if bans && banned_account(target).is_some() {
+        target_generation == 0 && revision == 0
+    } else {
+        valid_pairwise_member(target) && (1..=MAX_MEMBER_VALUE).contains(&target_generation)
+    };
     if !valid_pairwise_member(actor)
-        || !valid_pairwise_member(target)
+        || !valid_target
         || actor == target
         || !(1..=MAX_MEMBER_VALUE).contains(&actor_generation)
-        || !(1..=MAX_MEMBER_VALUE).contains(&target_generation)
         || !valid_revision
     {
         return Err(Corrupt);
@@ -662,12 +686,13 @@ pub(super) fn action_receipt(
         target_generation,
         revision,
         reason,
+        at,
         request_id: request_id.to_owned(),
     })
 }
 
 pub(super) fn action_receipt_row(scope: Scope, receipt: &ActionReceipt) -> Document {
-    let row = doc! {
+    let mut row = doc! {
         "_id": action_receipt_key(scope, receipt.event, &receipt.request_id),
         "event": receipt.event.name(),
         "actor": &receipt.actor,
@@ -676,11 +701,15 @@ pub(super) fn action_receipt_row(scope: Scope, receipt: &ActionReceipt) -> Docum
         "targetGeneration": receipt.target_generation,
         "revision": receipt.revision
     };
+    if let Some(at) = receipt.at {
+        row.insert("createdAt", at);
+    }
     with_reason(row, receipt.reason.as_ref())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Ban {
+    /// A member key, or the key from `banned_account`.
     pub member: String,
     /// Missing only for someone who never signed in with a proof that has it.
     pub discord_id: Option<String>,
@@ -705,7 +734,8 @@ pub(super) fn ban(scope: Scope, row: &Document) -> Result<Ban, StoreError> {
     let optional = usize::from(discord_id.is_some()) + usize::from(reason.is_some());
     if row.len() != 3 + optional
         || !key.iter().eq(expected.iter())
-        || !valid_pairwise_member(member)
+        || !valid_ban_key(member)
+        || banned_account(member).is_some_and(|id| discord_id.as_deref() != Some(id))
         || !valid_pairwise_member(actor)
         || actor == member
         || !(1..=MAX_MEMBER_VALUE).contains(&created_at)

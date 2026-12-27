@@ -29,6 +29,19 @@ const paths = {
     ban: "/bans", unban: "/bans/removals"
 } as const;
 
+// Someone who never was a member here has no member ID. Their ban is named after
+// the Discord user ID instead.
+export const accountKey = (discordId: string) => "d_" + discordId;
+
+function validBanKey(value: unknown): value is string {
+    if (validMember(value)) return true;
+    try {
+        return typeof value === "string" && value === accountKey(snowflake(value.slice(2)));
+    } catch {
+        return false;
+    }
+}
+
 // Exactly these fields, and a reason if there is one.
 function named(...names: string[]) {
     return (body: unknown) => record(body) && names.every(name => Object.hasOwn(body, name)) &&
@@ -41,7 +54,7 @@ function bansPage(): RequestRule {
         allows(communityId, path, body) {
             const bans = "/v1/communities/" + communityId + paths.ban;
             return body === undefined && (path === bans ||
-                path.startsWith(bans + "?after=") && validMember(path.slice(bans.length + "?after=".length)));
+                path.startsWith(bans + "?after=") && validBanKey(path.slice(bans.length + "?after=".length)));
         }
     };
 }
@@ -92,21 +105,20 @@ function banPage(doc: unknown, after = ""): BanPage {
         doc.bans.length > PAGE || doc.more && doc.bans.length !== PAGE) throw new Error("Invalid ban list");
     let last = after;
     const bans = doc.bans.map((item): Ban => {
-        if (!record(item) || Object.keys(item).length !== 5 || !validMember(item.member) || !validMember(item.by) ||
+        if (!record(item) || Object.keys(item).length !== 5 || !validBanKey(item.member) || !validMember(item.by) ||
             item.member <= last || !validUntil(item.at) ||
             item.reason !== null && (typeof item.reason !== "string" || ["long", "characters"].includes(reasonProblem(item.reason) ?? ""))) throw new Error("Invalid ban list");
         last = item.member;
-        return {
-            member: item.member, by: item.by, at: item.at, reason: item.reason,
-            discordId: item.discordId === null ? null : snowflake(item.discordId)
-        };
+        const discordId = item.discordId === null ? null : snowflake(item.discordId);
+        if (!validMember(item.member) && item.member !== accountKey(discordId ?? "")) throw new Error("Invalid ban list");
+        return { member: item.member, by: item.by, at: item.at, reason: item.reason, discordId };
     });
     return { bans, more: doc.more };
 }
 
 function validAction(action: unknown, me: string): action is ModerationAction {
     if (!record(action) || typeof action.kind !== "string" || !Object.hasOwn(paths, action.kind) ||
-        !validMember(action.target) || action.target === me ||
+        !(action.kind === "ban" || action.kind === "unban" ? validBanKey : validMember)(action.target) || action.target === me ||
         action.reason !== undefined && (typeof action.reason !== "string" || reasonProblem(action.reason))) return false;
     if (action.kind === "ban" || action.kind === "unban") return true;
     return validGeneration(action.generation) && (action.kind !== "timeout" ||
@@ -185,7 +197,7 @@ export function createModeration({ base, status, stop, currentMember, send }: Fe
         moderate,
         timeouts: (memberId: string) => read(memberId, paths.timeout, 256 * 1024, timeoutState),
         async bans(memberId: string, after?: unknown) {
-            if (after !== undefined && !validMember(after)) throw new Error("Invalid ban list request");
+            if (after !== undefined && !validBanKey(after)) throw new Error("Invalid ban list request");
             return read(memberId, paths.ban + (after === undefined ? "" : "?after=" + after), 256 * 1024, doc => banPage(doc, after));
         }
     };

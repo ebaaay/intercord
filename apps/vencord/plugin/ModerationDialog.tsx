@@ -53,6 +53,9 @@ const texts: Record<DialogKind, { title: string; button: string; done: string; e
     }
 };
 
+// Someone who has left, or never was here.
+const banOfAbsent = "is not a member now. They cannot join, not even with an invite, until someone removes the ban. Messages of theirs stay.";
+
 const refusals: Record<Refusal, string> = {
     ended: "Your session here has ended. Sign in again first.",
     right: "You no longer have the permission for this.",
@@ -134,6 +137,7 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     }, [source]);
 
     const text = texts[kind];
+    const absent = kind === "ban" && !server.members.some(member => member.id === target.id);
     const problem = reason ? reasonProblem(reason) : undefined;
     // The member list can change before the answer to our own request is here,
     // and after an unclear answer because of it. Neither is a reason to stop.
@@ -194,7 +198,7 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
             }
         ]}>
         <div className="ic-moderation" ref={form}>
-            <Paragraph><bdi>{target.name}</bdi> {text.effect}</Paragraph>
+            <Paragraph><bdi>{target.name}</bdi> {absent ? banOfAbsent : text.effect}</Paragraph>
             {meant && <Paragraph>{meant}</Paragraph>}
             {kind === "timeout" && <fieldset disabled={locked}>
                 <legend>Duration</legend>

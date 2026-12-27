@@ -111,3 +111,14 @@
 .ic-bans > li > button {
     flex-shrink: 0;
 }
+
+.ic-bans-account {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.ic-bans-account > :first-child {
+    flex: 1;
+    min-width: 0;
+}

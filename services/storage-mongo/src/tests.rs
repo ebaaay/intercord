@@ -687,6 +687,56 @@ fn timeout_receipts_round_trip_and_reject_malformed_state() {
 }
 
 #[test]
+fn only_a_ban_names_a_discord_account() {
+    let scope = ALICE.scope;
+    let receipt = |event, target: &str, generation| rows::ActionReceipt {
+        event,
+        actor: "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        actor_generation: 1,
+        target: target.into(),
+        target_generation: generation,
+        revision: generation,
+        reason: None,
+        at: Some(DateTime::from_millis(1_800_000_000_000)),
+        request_id: "req-1".into(),
+    };
+    let read = |receipt: &rows::ActionReceipt| {
+        let row = rows::action_receipt_row(scope, receipt);
+        rows::action_receipt(scope, receipt.event, "req-1", &row)
+    };
+    use rows::ActionEvent::{Banned, Kicked, Unbanned};
+    for event in [Banned, Unbanned] {
+        let good = receipt(event, "d_42", 0);
+        assert_eq!(read(&good).unwrap(), good);
+        for (target, generation) in [("d_42", 1), ("d_0", 0), ("d_", 0), ("42", 0)] {
+            assert!(read(&receipt(event, target, generation)).is_err());
+        }
+    }
+    let mut kicked = receipt(Kicked, "d_42", 0);
+    kicked.at = None;
+    assert!(read(&kicked).is_err());
+    // Only bans and their removals hold a time.
+    let mut kicked = receipt(Kicked, "m_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 1);
+    kicked.revision = 2;
+    assert!(read(&kicked).is_err());
+    kicked.at = None;
+    assert!(read(&kicked).is_ok());
+
+    let ban = |member: &str, discord_id: Option<&str>| rows::Ban {
+        member: member.into(),
+        discord_id: discord_id.map(str::to_owned),
+        actor: "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+        created_at: 1,
+        reason: None,
+    };
+    let kept = |ban: &rows::Ban| rows::ban(scope, &rows::ban_row(scope, ban));
+    assert!(kept(&ban("d_42", Some("42"))).is_ok());
+    for other in [None, Some("43")] {
+        assert!(kept(&ban("d_42", other)).is_err());
+    }
+}
+
+#[test]
 fn kick_receipts_round_trip_and_reject_malformed_state() {
     let scope = ALICE.scope;
     let actor = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -700,6 +750,7 @@ fn kick_receipts_round_trip_and_reject_malformed_state() {
         target_generation: 4,
         revision: 5,
         reason: None,
+        at: None,
         request_id: "req-1".into(),
     };
     let row = rows::action_receipt_row(scope, &receipt);

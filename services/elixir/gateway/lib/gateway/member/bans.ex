@@ -1,5 +1,11 @@
 defmodule Intercord.Gateway.Member.Bans do
-  @moduledoc "Banning, lifting bans and the list of bans."
+  @moduledoc """
+  Banning, lifting bans and the list of bans.
+
+  A ban has the key of the member. Someone who never was a member here has
+  none, and is named as `d_` and the Discord user ID instead. The worker finds
+  the member if there is one, so that rank still protects them.
+  """
 
   @behaviour Intercord.Gateway.MemberGateway
 
@@ -66,7 +72,7 @@ defmodule Intercord.Gateway.Member.Bans do
 
   defp command(op, %{"target" => target, "request_id" => request_id} = fields, session)
        when map_size(fields) == 2 do
-    if member?(target) and Fields.valid_id?(request_id),
+    if key?(target) and Fields.valid_id?(request_id),
       do: {:ok, %{op: op, session: session, target: target, request_id: request_id}},
       else: {:error, 422}
   end
@@ -75,8 +81,8 @@ defmodule Intercord.Gateway.Member.Bans do
 
   defp page(""), do: {:ok, %{}}
 
-  defp page("after=" <> member),
-    do: if(member?(member), do: {:ok, %{after: member}}, else: {:error, 400})
+  defp page("after=" <> key),
+    do: if(key?(key), do: {:ok, %{after: key}}, else: {:error, 400})
 
   defp page(_), do: {:error, 400}
 
@@ -101,8 +107,9 @@ defmodule Intercord.Gateway.Member.Bans do
          } = ban
        )
        when map_size(ban) == 5 and is_integer(at) and at > 0 do
-    member?(member) and member?(by) and member != by and
-      (is_nil(discord_id) or discord_id?(discord_id)) and
+    member?(by) and member != by and
+      (member == account(discord_id) or
+         (member?(member) and (is_nil(discord_id) or discord_id?(discord_id)))) and
       (is_nil(reason) or Fields.valid_reason?(reason))
   end
 
@@ -112,6 +119,11 @@ defmodule Intercord.Gateway.Member.Bans do
     do:
       is_binary(value) and Regex.match?(~r/\A[1-9][0-9]{0,19}\z/, value) and
         String.to_integer(value) <= 18_446_744_073_709_551_615
+
+  defp account(discord_id), do: if(discord_id?(discord_id), do: "d_" <> discord_id)
+
+  defp key?("d_" <> discord_id), do: discord_id?(discord_id)
+  defp key?(value), do: member?(value)
 
   defp member?(value), do: is_binary(value) and Regex.match?(~r/\Am_[A-Za-z0-9_-]{43}\z/, value)
 end

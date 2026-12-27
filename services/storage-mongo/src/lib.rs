@@ -358,6 +358,19 @@ impl<'a> Store<'a> {
         Ok(owners)
     }
 
+    /// The member with this Discord ID, also one who has left.
+    pub(crate) fn member_with(
+        &self,
+        session: &mut ClientSession,
+        discord_id: &str,
+    ) -> MongoResult<Option<String>> {
+        let mut owners = self.discord_owners(session, discord_id)?;
+        if owners.len() > 1 {
+            return Err(Error::custom(StoreError::Corrupt));
+        }
+        Ok(owners.pop())
+    }
+
     /// Bind a legacy row or verify an existing one-to-one canonical mapping.
     /// The caller must already be inside a transaction with `state` read from
     /// the same snapshot. Modern exact retries perform no write; only a legacy
@@ -410,6 +423,16 @@ impl<'a> Store<'a> {
                         .run()
                         .map_err(|error| member_write(error, true))?;
                     changed(result)?;
+                    // A ban writes this row too. Otherwise one that is stored at
+                    // this moment could miss the ID.
+                    self.db
+                        .collection::<Document>("chat_counters")
+                        .update_one(
+                            doc! { "_id": rows::key(self.scope) },
+                            doc! { "$inc": { "departures": 1_i64 } },
+                        )
+                        .session(&mut *session)
+                        .run()?;
                 }
                 state.discord_id = Some(discord_id.to_owned());
                 Ok(())
