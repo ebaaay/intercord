@@ -31,7 +31,7 @@ def uring():
 
 # Runs in place of the program, inside the same sandbox, and tries what it must not do.
 PROBE = URING + r"""
-import json, os, select, socket, sys, time
+import json, os, resource, select, socket, sys, time
 report = {"uid": os.getuid(), "connected": [], "done": []}
 waiting = {}
 for target in json.loads(sys.argv[1]):
@@ -61,6 +61,9 @@ attempt("write to /tmp", lambda: write("/tmp/unfurl-probe"))
 attempt("unix socket", lambda: socket.socket(socket.AF_UNIX))
 attempt("bind", lambda: socket.socket().bind(("0.0.0.0", 8443)))
 attempt("io_uring", uring)
+with open("/proc/self/coredump_filter") as file:
+    report["dump"] = file.read()
+report["dump size"] = resource.getrlimit(resource.RLIMIT_CORE)
 print(json.dumps(report), flush=True)
 """
 
@@ -153,6 +156,9 @@ def check_sandbox():
     # The public address proves that the others were blocked, not that nothing works.
     assert report["connected"] == [["1.1.1.1", 443]]
     assert report["done"] == []
+    # With this limit the kernel makes no dump of a crash.
+    assert report["dump size"] == [1, 1]
+    assert int(report["dump"], 16) == 0
 
 
 def main():

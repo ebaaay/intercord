@@ -1,0 +1,38 @@
+{
+  "about": "Reasons for a kick, timeout or its removal. The worker and the gateway must agree on each. `repeat` builds `text` that many times.",
+  "accepted": [
+    { "text": "x" },
+    { "text": " spam in #general " },
+    { "text": "é", "repeat": 512 },
+    { "text": "😀", "repeat": 512 },
+    { "text": "👩‍👩‍👧" },
+    { "text": "a\u200bb" },
+    { "text": "\u00a0a" },
+    { "text": "سبب" }
+  ],
+  "refused": [
+    { "text": "" },
+    { "text": "   " },
+    { "text": "é", "repeat": 513 },
+    { "text": "😀", "repeat": 513 },
+    { "text": "a\nb" },
+    { "text": "a\tb" },
+    { "text": "a\u0000b" },
+    { "text": "a\u007fb" },
+    { "text": "a\u0085b" },
+    { "text": "a\u061cb" },
+    { "text": "a\u200eb" },
+    { "text": "a\u200fb" },
+    { "text": "a\u2028b" },
+    { "text": "a\u2029b" },
+    { "text": "a\u202ab" },
+    { "text": "a\u202eb" },
+    { "text": "a\u2066b" },
+    { "text": "a\u2069b" },
+    { "text": "\u00a0\u1680\u2000\u200a\u202f\u205f\u3000" },
+    { "text": "\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180b\u180f" },
+    { "text": "\u200b\u200c\u200d\u2060\u2065\u206a\u206f" },
+    { "text": "\u2800\u3164\ufe00\ufe0f\ufeff\uffa0" },
+    { "text": "\udb40\udc41\udb40\udc7f" }
+  ]
+}

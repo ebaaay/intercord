@@ -18,7 +18,7 @@ export function workspace() {
     const body = {};
     const document = {
         ...target(listeners), body, defaultView: target(held),
-        querySelector: selector => selector.includes(`[role="${state.role}"]`)
+        querySelector: selector => selector.includes(`[role="${state.role}"]`) || !!state.modal && selector.includes("[aria-modal")
     };
     const field = {}, channel = {};
     const sidebar = { contains: node => node === sidebar || node === channel };

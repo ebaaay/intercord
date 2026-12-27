@@ -1,14 +1,16 @@
 //! The text and announcement channel commands. `chat.rs` holds the queries and writes.
 use super::{
     access::{Access, Policy},
-    attachment, chat, corrupt,
+    attachment,
+    chat::{self, MessageId},
+    corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     schema::{collection, indexed, Index, Kind},
     valid_id,
-    wire::{request, Digest},
+    wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{self, Action, Config};
+use intercord_storage::roles::{self, Config};
 use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
@@ -21,14 +23,20 @@ pub(super) struct Post {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<String>,
+    #[serde(default, rename = "replyTo", deserialize_with = "optional_non_null")]
+    pub reply_to: Option<MessageId>,
+    /// Answer a repeated post with the message as it is now. Older gateways
+    /// expect the text they sent, without new fields.
+    #[serde(default)]
+    pub current: bool,
 }
 
 request!(
     Post,
     "post",
-    optional: ["attachments"],
+    optional: ["attachments", "replyTo", "current"],
     example: { "session": "b".repeat(64), "channel": "general", "nonce": "n1", "content": "Hello",
-        "attachments": [] }
+        "attachments": [], "replyTo": "msg-1", "current": true }
 );
 
 #[derive(Deserialize)]
@@ -70,6 +78,19 @@ pub(super) fn history_before<'de, D: Deserializer<'de>>(input: D) -> Result<Opti
     }
 }
 
+/// The messages of one channel that still exist, newest first. Without it,
+/// each page walks over the messages that were deleted at the end.
+pub(super) const LIVE_MESSAGES: Index = Index {
+    keys: &[
+        ("_id.origin", 1),
+        ("_id.community", 1),
+        ("_id.channel", 1),
+        ("_id.seq", -1),
+    ],
+    kind: Kind::Present("author"),
+    required: false,
+};
+
 pub(super) const FEATURE: Feature = Feature {
     commands: &[
         member::<History>(),
@@ -78,7 +99,7 @@ pub(super) const FEATURE: Feature = Feature {
     ],
     collections: &[
         collection("chat_counters"),
-        // Queries are correct without these two indexes, only slower.
+        // Queries are correct without these indexes, only slower.
         indexed(
             "messages",
             &[
@@ -104,9 +125,35 @@ pub(super) const FEATURE: Feature = Feature {
                     kind: Kind::Plain,
                     required: false,
                 },
+                LIVE_MESSAGES,
+                // Whether another message still shows a file.
+                Index {
+                    keys: &[
+                        ("_id.origin", 1),
+                        ("_id.community", 1),
+                        ("_id.channel", 1),
+                        ("attachments.id", 1),
+                    ],
+                    kind: Kind::Present("attachments"),
+                    required: false,
+                },
             ],
         ),
-        collection("nonces"),
+        indexed(
+            "nonces",
+            // The receipts of a message, which a deletion strips.
+            &[Index {
+                keys: &[
+                    ("_id.origin", 1),
+                    ("_id.community", 1),
+                    ("_id.channel", 1),
+                    ("_id.author", 1),
+                    ("seq", 1),
+                ],
+                kind: Kind::Plain,
+                required: false,
+            }],
+        ),
     ],
 };
 
@@ -114,12 +161,24 @@ pub(super) const FEATURE: Feature = Feature {
 pub(super) struct TextChannel {
     channel: String,
     write: bool,
+    /// Whether the message carries files.
+    files: bool,
 }
 
 pub(super) struct TextGrant {
-    config: Config,
-    owner: String,
+    pub(super) config: Config,
+    pub(super) owner: String,
     slowmode_seconds: u32,
+}
+
+impl TextChannel {
+    pub(super) fn read(channel: &str) -> Self {
+        Self {
+            channel: channel.to_owned(),
+            write: false,
+            files: false,
+        }
+    }
 }
 
 impl Policy for TextChannel {
@@ -127,7 +186,7 @@ impl Policy for TextChannel {
     type Granted = TextGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let owner = ctx.store.ownership_state(ctx.session)?.owner;
         let Some(entry) = config
             .channels
@@ -137,16 +196,12 @@ impl Policy for TextChannel {
             return Ok(Err(Failure::Denied));
         };
         let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let allowed = if self.write {
-            roles::can_post(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
-        } else {
-            let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
-            !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
-                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
-                    .map_err(|_| corrupt())?
-                    & required
-                    == required
+        let rule = match (self.write, self.files) {
+            (false, _) => roles::can_read,
+            (true, false) => roles::can_post,
+            (true, true) => roles::can_attach,
         };
+        let allowed = rule(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?;
         if !allowed {
             return Ok(Err(Failure::Denied));
         }
@@ -162,6 +217,8 @@ impl Policy for TextChannel {
 impl MemberCommand for Post {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
@@ -178,6 +235,7 @@ impl MemberCommand for Post {
         TextChannel {
             channel: input.channel.clone(),
             write: true,
+            files: !input.attachments.is_empty(),
         }
     }
 
@@ -191,6 +249,8 @@ impl MemberCommand for Post {
                 nonce: &input.nonce,
                 content: &input.content,
                 attachments: &input.attachments,
+                reply_to: input.reply_to,
+                current: input.current,
                 max_files: ctx.attachment_limits.max_files_per_message,
                 slowmode_seconds: granted.slowmode_seconds,
                 bypass_slowmode: roles::skips_slowmode(
@@ -208,6 +268,9 @@ impl MemberCommand for Post {
 impl MemberCommand for History {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -217,10 +280,7 @@ impl MemberCommand for History {
     }
 
     fn policy(input: &Self) -> TextChannel {
-        TextChannel {
-            channel: input.channel.clone(),
-            write: false,
-        }
+        TextChannel::read(&input.channel)
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {
@@ -231,6 +291,9 @@ impl MemberCommand for History {
 impl MemberCommand for HistoryPage {
     type Input = Self;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
@@ -240,10 +303,7 @@ impl MemberCommand for HistoryPage {
     }
 
     fn policy(input: &Self) -> TextChannel {
-        TextChannel {
-            channel: input.channel.clone(),
-            write: false,
-        }
+        TextChannel::read(&input.channel)
     }
 
     fn run(input: &Self, ctx: &mut Context<'_>, _: TextGrant) -> MongoResult<Reply> {

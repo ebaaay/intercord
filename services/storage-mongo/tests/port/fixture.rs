@@ -258,11 +258,26 @@ impl Fixture {
             );
             thread::sleep(Duration::from_millis(50));
         }
+        // After a restart the server elects itself again. A worker that starts
+        // before that refuses to run.
+        if !self.setup.is_empty() {
+            wait_primary(&client(&self.setup).database("admin"));
+        }
     }
 
     fn initialize(&mut self) {
         let socket = self.socket().to_str().unwrap().replace('/', "%2F");
         let admin = client(&format!("mongodb://{socket}/?directConnection=true")).database("admin");
+        // The socket exists before a busy machine lets the server answer.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while admin.run_command(doc! {"hello":1}).run().is_err() {
+            assert!(
+                self.server.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "mongod exited"
+            );
+            assert!(Instant::now() < deadline, "mongod does not answer");
+            thread::sleep(Duration::from_millis(100));
+        }
         admin.run_command(doc!{"replSetInitiate":{"_id":"intercord","members":[{"_id":0,"host":format!("localhost:{}",self.port)}]}}).run().checked();
         wait_primary(&admin);
         // The localhost exception only allows the initial administrator
@@ -358,33 +373,91 @@ impl Fixture {
     /// Configure the server's `failCommand` fail point. The worker never sees
     /// this account.
     pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        self.fail_point("failCommand", mode, data);
+    }
+
+    pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")
+            .run_command(doc! {"configureFailPoint": name, "mode": mode.into(), "data": data})
+            .run()
+            .checked();
+    }
+
+    /// Hold the next command of this name for a while, and run `meanwhile` once
+    /// `first` has reached it. Returns the result of `first`.
+    pub fn during<T: Send>(
+        &self,
+        command: &str,
+        first: impl FnOnce() -> T + Send,
+        meanwhile: impl FnOnce(),
+    ) -> T {
+        let admin = client(&self.faults).database("admin");
+        let set = admin
             .run_command(doc! {
-                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
+                "configureFailPoint": "failCommand", "mode": {"times": 1},
+                "data": {"failCommands": [command], "blockConnection": true, "blockTimeMS": 3_000}
             })
             .run()
             .checked();
+        let entered = match set.get("count") {
+            Some(Bson::Int64(count)) => *count,
+            Some(Bson::Int32(count)) => i64::from(*count),
+            _ => 0,
+        };
+        thread::scope(|scope| {
+            let running = scope.spawn(first);
+            admin
+                .run_command(doc! {"waitForFailPoint": "failCommand",
+                "timesEntered": entered + 1, "maxTimeMS": 20_000})
+                .run()
+                .checked();
+            meanwhile();
+            running.join().unwrap()
+        })
     }
 
     pub fn admin(&self) -> Database {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
     }
 
-    /// The reads of one collection that `work` causes, as MongoDB's profiler
-    /// records them.
-    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+    /// Everything that `work` makes the server do, as MongoDB's profiler
+    /// records it.
+    pub fn profiled(&self, work: impl FnOnce()) -> Vec<Document> {
         let db =
             client(&fs::read_to_string(self.dir.join("watcher")).unwrap()).database("intercord");
+        let entries = db.collection::<Document>("system.profile");
+        entries.drop().run().checked();
         db.run_command(doc! {"profile": 2}).run().checked();
         work();
         db.run_command(doc! {"profile": 0}).run().checked();
-        db.collection::<Document>("system.profile")
-            .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+        entries
+            .find(doc! {"ns": {"$ne": "intercord.system.profile"}})
             .run()
             .checked()
             .map(|entry| entry.checked())
             .collect()
+    }
+
+    /// The updates that the last `profiled_reads` or `profiled` recorded.
+    pub fn profiled_updates(&self, collection: &str) -> Vec<Document> {
+        client(&fs::read_to_string(self.dir.join("watcher")).unwrap())
+            .database("intercord")
+            .collection::<Document>("system.profile")
+            .find(doc! {"op": "update", "ns": format!("intercord.{collection}")})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
+    }
+
+    /// The reads of one collection that `work` causes.
+    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+        let ns = format!("intercord.{collection}");
+        let mut entries = self.profiled(work);
+        entries
+            .retain(|entry| entry.get_str("op") == Ok("query") && entry.get_str("ns") == Ok(&ns));
+        entries
     }
 
     /// Rename a collection, which keeps its rows and indexes.

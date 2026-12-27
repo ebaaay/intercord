@@ -1,14 +1,19 @@
 import { Button } from "@components/Button";
-import { useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
+import type { ScrollerBaseRef } from "@vencord/discord-types";
+import { ScrollerAuto, useEffect, useLayoutEffect, useRef, useState } from "@webpack/common";
 
 import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import { LoadOlder } from "./LoadOlder";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
+import { TimeoutNotice } from "./TimeoutNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
+import { chat } from "./discordParts";
 import { RowList, useListItem } from "./listNavigator";
 import { focusHeading } from "./rowFocus";
 
@@ -30,18 +35,11 @@ export interface ReplyDraft {
     attempt?: { key: string; nonce: string; };
 }
 
-// The view does not scroll itself. Discord's chat area around it does.
-function scrollerOf(element: HTMLElement) {
-    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-        if (/^(?:auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)) return parent;
-    }
-}
-
 export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadReload, limited, waitSeconds, setLimited, draft, update }: {
     limited: ActiveLimit | undefined; waitSeconds: number; setLimited: (limit: ActiveLimit | undefined) => void;
     draft: ReplyDraft; update: (change: (draft: ReplyDraft) => ReplyDraft) => void;
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
-    threadReload: React.MutableRefObject<(failedOnly?: boolean) => void>;
+    threadReload: React.MutableRefObject<(idle?: boolean) => void>;
 }) {
     const { address, server: { origin, id, members, canSend }, channel, session, revoked } = room;
     const [loaded, setLoaded] = useState<{ threadId: string; detail: LoadedThread; }>();
@@ -54,9 +52,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const firstReply = useRef<HTMLLIElement>(null);
     const anchor = useRef<{ row: HTMLElement; top: number; first?: string; } | undefined>(undefined);
     const view = useRef<{ open: boolean; }>({ open: true });
-    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const reload = useRef<(idle?: boolean) => void>(() => {});
     // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
     const [paged, setPaged] = useState(false);
+    const [restarted, setRestarted] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
     const page = useRef<HTMLElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
@@ -77,37 +76,45 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const canModerate = !!ForumApi && canSend === true && channel.canModerate === true && !!session;
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
+    // Until when the host wants no more reads. Any answer from it ends that.
+    const restUntil = useRef(0);
     useEffect(() => {
         let latest = 0, stopped = false, failed = false;
-        async function load(restart = false) {
+        async function load(restart = false, quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++latest;
             failed = false;
-            setOfflineThreadId(undefined);
+            if (!quiet) setOfflineThreadId(undefined);
             try {
-                const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
+                const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit));
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 if (result === "expired") throw new Error("Unexpected forum thread response");
+                restUntil.current = 0;
                 setLoaded(old => ({
                     threadId: thread.id, detail: refreshThread(!restart && old?.threadId === thread.id ? old.detail : undefined, result)
                 }));
+                if (restart) setRestarted(true);
                 setOfflineThreadId(undefined);
                 onUpdated(result.thread);
             } catch (err) {
                 if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+                if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
                 failed = true;
                 setOfflineThreadId(thread.id);
             }
         }
-        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
+        reload.current = idle => {
+            if (idle && performance.now() < restUntil.current) return;
+            if (!idle || failed || !document.hidden) void load(false, idle);
+        };
         restart.current = () => load(true);
         void load();
         return () => { stopped = true; reload.current = () => {}; restart.current = async () => {}; };
     }, [address, origin, id, channel.id, thread.id, session, revoked]);
     useEffect(() => {
-        threadReload.current = failedOnly => reload.current(failedOnly);
+        threadReload.current = idle => reload.current(idle);
         return () => { threadReload.current = () => {}; };
     }, [threadReload]);
     useEffect(() => {
@@ -116,22 +123,39 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         return () => { current.open = false; };
     }, [address, origin, id, channel.id, thread.id, session]);
     // Older replies go in above the first one. Move the scroller by as much as
-    // that row moved, so the reader keeps their place.
+    // that row moved, so the reader keeps their place. New ones only scroll for
+    // someone who was at the end or has just replied.
+    const scroller = useRef<ScrollerBaseRef>(null);
+    const atEnd = useRef(false);
+    const newest = detail?.replies.at(-1)?.id;
+    const seenNewest = useRef(newest);
+    const replied = useRef<string | undefined>(undefined);
+    function measureEnd() {
+        atEnd.current = (scroller.current?.getDistanceFromBottom() ?? Infinity) < 48;
+    }
     useLayoutEffect(() => {
         const saved = anchor.current;
         anchor.current = undefined;
+        const added = !!seenNewest.current && newest !== seenNewest.current;
+        seenNewest.current = newest;
         // A page that was not used leaves an anchor for replies that never came.
-        if (!saved?.row.isConnected || detail?.replies[0]?.id !== saved.first) return;
-        const scroller = scrollerOf(saved.row);
-        if (scroller) scroller.scrollTop += saved.row.getBoundingClientRect().top - saved.top;
+        if (saved?.row.isConnected && detail?.replies[0]?.id === saved.first) {
+            const to = (scroller.current?.getDistanceFromTop() ?? 0) + saved.row.getBoundingClientRect().top - saved.top;
+            scroller.current?.scrollTo({ to, animate: false });
+        } else if (added && atEnd.current || replied.current && detail?.replies.some(({ id }) => id === replied.current)) {
+            replied.current = undefined;
+            scroller.current?.scrollToBottom({ animate: false });
+        }
+        measureEnd();
     }, [detail?.replies]);
     async function loadOlder() {
         if (!ForumApi || !session || cursor === undefined || olderState === "loading") return;
         const { current } = view;
         setPaged(true);
+        setRestarted(false);
         setOlder({ cursor, state: "loading" });
         try {
-            const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
+            const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor));
             if (!current.open) return;
             if (result === "revoked") return revoked();
             // This place in the thread is lost, so go on from the newest page.
@@ -141,6 +165,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 return;
             }
             if (!isThreadPage(result)) throw new Error("Forum pages unavailable");
+            restUntil.current = 0;
             const row = firstReply.current;
             anchor.current = row ? { row, top: row.getBoundingClientRect().top, first: result.messages[0]?.id } : undefined;
             setLoaded(old => {
@@ -151,6 +176,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         } catch (err) {
             if (!current.open) return;
             if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
             session.check();
             setOlder({ cursor, state: "failed" });
         }
@@ -174,6 +200,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 session.disconnect();
                 throw new Error("Unexpected sender");
             }
+            replied.current = result.message.id;
             // The answer can come after going back and writing something else.
             update(current => current.attempt?.nonce !== nonce ? current : { text: current.text === text ? "" : current.text });
             reload.current();
@@ -214,11 +241,15 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const row = (message: ForumMessage, first = false) => <ThreadMessage key={message.id} message={message}
         rowRef={first ? firstReply : undefined} author={forumMemberName(members, message.authorId)} />;
     const tagName = (id: string) => tags.find(tag => tag.id === id)?.name ?? id;
-    return <main className="ic-forum" ref={page} aria-label={shown.title + " (thread)"}>
-        <div className="ic-forum-toolbar">
+    // Discord's box around this view does not scroll. The replies need their own
+    // scroller, and the way back and the reply box stay in sight beside it.
+    return <main className={chat.chatContent} ref={page} aria-label={shown.title + " (thread)"}>
+        <div className="ic-forum-toolbar ic-forum-header">
             <Button size="small" variant="secondary" onClick={onBack}>Back to threads</Button>
             <h2 className="ic-ellipsis" ref={heading}>{shown.title}</h2>
         </div>
+        <ScrollerAuto className="ic-forum-scroller" ref={scroller} onScroll={measureEnd}>
+        <div className="ic-forum">
         <div className="ic-forum-meta">
             {shown.tags.map(tag => <span className="ic-forum-tag" key={tag}>{tagName(tag)}</span>)}
             {shown.visibility === "private" && <span className="ic-forum-flag">Private</span>}
@@ -237,17 +268,12 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 {shown.archived ? "Unarchive" : "Archive"}
             </Button>
         </div>}
-        {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
-        {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
         {detail ? <RowList id="intercord-thread" label={"Messages in " + shown.title} className="ic-forum-messages"
             onNavigateNextAtEnd={focusReply}>
             {row(detail.starter)}
             {(cursor !== undefined || paged) && <li key="older" className="ic-status">
-                <Button size="small" variant="secondary" aria-disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
-                    {olderState === "failed" ? "Retry loading older replies" : "Load older replies"}
-                </Button>
-                <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies."
-                    : cursor === undefined ? "Beginning of thread" : ""}</span>
+                <LoadOlder rows="replies" list="thread" load={() => void loadOlder()}
+                    state={olderState ?? (cursor === undefined ? "end" : restarted ? "restarted" : "idle")} />
             </li>}
             {detail.replies.map((message, index) => row(message, index === 0))}
             {detail.truncated && <li key="truncated" className="ic-status">
@@ -255,16 +281,23 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             </li>}
         </RowList> : !!session && !!ForumApi && !offline && !errorMessage &&
             <div className="ic-loading" role="status">Loading thread…</div>}
+        </div>
+        </ScrollerAuto>
+        <div className="ic-forum-footer">
+        {offline && <div className="ic-status" role="alert">Can’t refresh this thread. <Button size="small" onClick={() => reload.current()}>Retry</Button></div>}
+        {errorMessage && <div className="ic-status" role="alert">{errorMessage}</div>}
         {canReply ? <form className="ic-forum-composer" onSubmit={sendReply}>
             <textarea aria-label="Reply to thread" value={reply} rows={2} maxLength={2000}
                 onChange={event => {
                     const { value } = event.target;
                     update(current => ({ ...current, text: value }));
                 }} disabled={busy} />
+            <InviteWarning text={reply} />
             <RateLimitNotice limit={limited} seconds={waitSeconds} />
             <Button size="small" disabled={busy || waitSeconds > 0 || !reply.trim()} type="submit">Reply</Button>
         </form> : session && <div className="ic-status">
-            {shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
+            {room.server.timedOutUntil !== undefined ? <TimeoutNotice until={room.server.timedOutUntil} /> : shown.locked ? "This thread is locked." : shown.archived ? "This thread is archived." : "You don’t have permission to reply."}
         </div>}
+        </div>
     </main>;
 }

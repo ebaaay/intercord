@@ -1,5 +1,6 @@
 defmodule Intercord.Gateway.MemberStoreTest do
   use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
 
   alias Intercord.Gateway.MemberStore
 
@@ -9,6 +10,21 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # Wait for the first failed connection.
     assert %{port: nil} = :sys.get_state(pid)
     pid
+  end
+
+  # An attempt is over when its port is closed again.
+  defp wait_for(pid, told, tries \\ 250) do
+    case :sys.get_state(pid) do
+      %{port: nil, told: ^told} ->
+        :ok
+
+      _ when tries > 0 ->
+        Process.sleep(20)
+        wait_for(pid, told, tries - 1)
+
+      state ->
+        flunk("the worker did not end: #{inspect(state)}")
+    end
   end
 
   test "a command that never reached the worker is not an unknown outcome" do
@@ -25,6 +41,48 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # A command that waited past its deadline is dropped, not sent late.
     past = System.monotonic_time(:millisecond) - 1
     assert GenServer.call(pid, {past, "{}", 1_024}) == :not_sent
+  end
+
+  @tag :tmp_dir
+  @tag skip: match?({:win32, _}, :os.type()) && "needs a shell script as the worker"
+  test "a worker that needs an upgrade is reported once and tried again later", %{tmp_dir: dir} do
+    worker = Path.join(dir, "worker")
+
+    ended = fn code ->
+      File.write!(worker, "#!/bin/sh\nsleep 0.1\nexit #{code}\n")
+      File.chmod!(worker, 0o700)
+    end
+
+    ended.(3)
+    config = %{origin: "https://intercord.test", community: "c", executable: worker}
+
+    first =
+      capture_log(fn ->
+        pid = start_supervised!({MemberStore, config})
+        wait_for(pid, 3)
+      end)
+
+    assert first =~ "run `intercord-mongo --upgrade`"
+    assert MemberStore.request(%{op: "kick"}) == {:error, :not_sent}
+
+    pid = Process.whereis(MemberStore)
+
+    again = fn code ->
+      fn ->
+        send(pid, :connect)
+        assert %{port: port} = :sys.get_state(pid)
+        assert port != nil
+        wait_for(pid, code)
+      end
+    end
+
+    # The same problem is not repeated, another one is.
+    refute capture_log(again.(3)) =~ "intercord-mongo"
+    ended.(4)
+    assert capture_log(again.(4)) =~ "A newer version has upgraded this community"
+    # An ordinary failure is no reason to tell the operator to upgrade.
+    ended.(1)
+    refute capture_log(again.(4)) =~ "community"
   end
 
   test "a command that was sent without a usable answer has an unknown outcome" do
@@ -119,16 +177,27 @@ defmodule Intercord.Gateway.MemberStoreTest do
   test "the worker learns how much time is left, queue included" do
     pid = store()
     fake(pid, true)
-    first = Task.async(fn -> MemberStore.request(%{op: "slow"}) end)
-    Process.sleep(50)
-    assert {:ok, %{"received" => received}} = MemberStore.request(%{op: "echo", word: "ä"})
+    go = Path.join(System.tmp_dir!(), "fake-worker-go-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm(go) end)
+    now = fn -> System.monotonic_time(:millisecond) end
+
+    # The first command is answered once this file exists.
+    first = Task.async(fn -> MemberStore.request(%{op: "hold", until: go}) end)
+    assert eventually(fn -> :sys.get_state(pid).current end)
+    asked = now.()
+    second = Task.async(fn -> MemberStore.request(%{op: "echo", word: "ä"}) end)
+    assert eventually(fn -> :queue.len(:sys.get_state(pid).waiting) == 1 end)
+    Process.sleep(300)
+    File.write!(go, "")
     assert {:ok, _} = Task.await(first)
+    assert {:ok, %{"received" => received}} = Task.await(second)
+    passed = now.() - asked
 
     assert %{"within_ms" => within, "command" => %{"op" => "echo", "word" => "ä"}} =
              Jason.decode!(received)
 
-    # `slow` takes 400 ms.
-    assert within in 3_000..4_800
+    # It has waited for at least 300 ms, and for no longer than all of this took.
+    assert within in (5_000 - passed)..4_700
   end
 
   test "a worker that misses its deadline is given up and cannot answer later" do
@@ -148,11 +217,11 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # A closed port may still flush for a moment.
     assert eventually(fn -> Port.info(port) == nil end)
 
-    # The timer itself: 300 ms plus the time allowed for the pipe.
+    # The timer itself: 300 ms plus the time allowed for a busy machine.
     fake(pid, true)
     started = System.monotonic_time(:millisecond)
     assert GenServer.call(pid, {started + 300, frame, 1_024}) == nil
-    assert (System.monotonic_time(:millisecond) - started) in 500..1_500
+    assert (System.monotonic_time(:millisecond) - started) in 2_000..3_500
     assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end
 
@@ -162,6 +231,56 @@ defmodule Intercord.Gateway.MemberStoreTest do
         Process.sleep(10)
         eventually(fun, tries - 1)
       end
+  end
+
+  # Windows cannot start a script as a worker.
+  @unix_only if match?({:win32, _}, :os.type()), do: "needs a Unix shell", else: false
+
+  # The store starts this file and sends it a ping, as in production.
+  defp executable(mode) do
+    node = System.find_executable("node") || flunk("node is required")
+    script = Path.join(__DIR__, "support/fake_worker.mjs")
+    dir = Path.join(System.tmp_dir!(), "fake-worker-#{System.pid()}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    path = Path.join(dir, "worker")
+    File.write!(path, ~s(#!/bin/sh\nexec "#{node}" "#{script}" #{mode}\n))
+    File.chmod!(path, 0o700)
+    path
+  end
+
+  defp started(mode) do
+    config = %{origin: "https://intercord.test", community: "c", executable: executable(mode)}
+    start_supervised!({MemberStore, config})
+  end
+
+  defp echoed do
+    answer = eventually(fn -> with({:error, _} <- MemberStore.request(%{op: "echo"}), do: nil) end, 500)
+    assert {:ok, %{"received" => received}} = answer
+    Jason.decode!(received)
+  end
+
+  @tag skip: @unix_only
+  test "the ping decides whether this worker gets deadlines, also after a new start" do
+    started("deadlines")
+    assert %{"within_ms" => within, "command" => %{"op" => "echo"}} = echoed()
+    assert within in 1..5_000
+
+    # The next worker is an older one. The connection comes back by itself.
+    executable("older")
+    assert MemberStore.request(%{op: "exit"}) == {:error, 503}
+    assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
+    assert echoed() == %{"op" => "echo"}
+  end
+
+  @tag skip: @unix_only
+  test "a worker for another community is never used" do
+    pid = started("other")
+    assert eventually(fn -> :sys.get_state(pid).port end)
+    # Its answer ends the connection, long before the time for a ping is over.
+    assert eventually(fn -> :sys.get_state(pid).port == nil end, 300)
+    assert MemberStore.request(%{op: "echo"}) == {:error, :not_sent}
   end
 
   test "an older worker gets the bare command" do

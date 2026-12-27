@@ -70,7 +70,7 @@ A member has at most one voice seat in a community, in one channel. `takeover` i
 
 The gateway first admits the new seat, then closes the old one at the SFU and tells its client `replaced`, and only then sends `ready`. If admission fails, the old seat stays. The old seat does not count towards `full`. In the same room, the others get one `set` with the new state and no `left`. If the new seat never sends an offer, they get `left` when it ends.
 
-For now a seat cannot outlive the member session that opened it. When the member session is renewed, the call ends as `session` and the client joins again with the new bearer. Slice 6.7 will bind leases to a stable sign-in ID so that a call survives renewal.
+A seat cannot outlive the sign-in that opened it. [Renewing the member session](host-membership-increment.md#session-renewal) replaces the bearer but not the sign-in, so the gateway's leases follow and the call goes on.
 
 ### Every message
 
@@ -134,7 +134,7 @@ A `left` for a member the client does not know changes nothing. `speaking` leave
 | `closed` reason | Cause | What the client does |
 | --- | --- | --- |
 | `leave` | The client left | Nothing |
-| `session` | The member session ended or was renewed, or a renewal got 401 | Join again if it already has a new session. Otherwise ask the member to sign in |
+| `session` | The member session ended, or a lease renewal got 401 | Join again if it already has a new session. Otherwise ask the member to sign in |
 | `denied` | Admission or renewal found no permission | Wait for the member |
 | `expired` | The lease ran out | Retry with a growing delay |
 | `authority` | A kick, timeout, or change of roles, channels or owner, or someone leaving the community, also when it happens during a `join` (409) | Retry once |
@@ -218,7 +218,7 @@ The decoders do not read the SDP. The SFU must still check that it has only thes
 
 Voice channels are now accepted by the durable role aggregate and projected with separate `canConnect` and `canSpeak` capabilities. The client presents that admission state and keeps the room read-only until the authenticated gateway and SFU transport are available.
 
-Both admission and renewal send the worker one `voice_admit` command. It checks the exact active membership generation, timeout, channel kind, visibility and permission bits in one transaction and answers with that generation. The gateway never combines two worker replies. Each lease is bound to the bearer session, community, member generation, channel and requested seat. It expires after one minute, or with the member session if that is sooner. A renewal that finds another member or generation ends the lease.
+Both admission and renewal send the worker one `voice_admit` command. It checks the exact active membership generation, timeout, channel kind, visibility and permission bits in one transaction and answers with that generation. The gateway never combines two worker replies. Each lease is bound to the sign-in, through all its bearers, and to the community, member generation, channel and requested seat. It expires after one minute, or with the member session if that is sooner. A renewal that finds another member or generation ends the lease.
 
 The gateway uses a lease to sign a short-lived Ed25519 room grant addressed to `intercord-sfu`. The grant expires with its lease and contains no member bearer, session digest, lease token or host admission secret.
 
@@ -233,7 +233,7 @@ A grant is `icvg2.<payload>.<signature>`. The payload is unpadded base64url of o
 | `version`, `audience` | `2` and `intercord-sfu` |
 | `origin`, `community`, `channel_id`, `seat` | The one room and the `listen` or `publish` seat |
 | `member`, `generation` | The host-local member ID and the exact membership generation the worker authorized |
-| `session` | A keyed digest that is the same for every seat of one member session. It is derived from the host admission key, so it reveals neither the bearer nor its digest, and the gateway accepts it nowhere |
+| `session` | A keyed digest that is the same for every seat of one sign-in, also after its bearer was replaced. It is derived from the host admission key, so it reveals neither the bearer nor its digest, and the gateway accepts it nowhere |
 | `seat_id` | A random 128-bit ID for the lease. It stays the same when the lease is renewed |
 | `issued_at`, `expires_at` | Unix milliseconds, at most one minute apart |
 
@@ -244,7 +244,7 @@ The SFU must check more than the signature.
 - The SFU closes the transport at `expires_at` unless a later grant for the same seat has extended it.
 - It accepts no grant until it holds a live cancellation subscription, described below.
 
-An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A seat never outlives the 15-minute member session that admitted it, so an SFU that remembers used IDs for 15 minutes cannot be made to open one twice.
+An SFU opens at most one transport per `seat_id`. A later grant with the same ID can only extend that transport. A reconnect needs a fresh admission, which has a new ID. A grant lasts a minute at most and none is issued for a seat that has ended, so an SFU that remembers an ID for 15 minutes after its seat ended cannot be made to open one twice.
 
 The gateway derives the signing seed from the host admission key with a separate HMAC domain for each origin and community, so the admission key itself never signs a grant. An SFU pins the matching `Intercord.Gateway.VoiceGrant.public_key/1` value. Replacing the admission key also replaces this key.
 
@@ -270,7 +270,7 @@ A kick, timeout, role, channel, ownership or leave request ends every voice leas
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 
-- **Slow:** the request waits up to five seconds, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
+- **Slow:** the request waits up to five seconds for the lease process, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
 - **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
 An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
@@ -280,7 +280,7 @@ These parts are still open:
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
 - A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
 - A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
-- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
+- A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 60 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery

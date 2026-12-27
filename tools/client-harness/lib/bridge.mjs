@@ -17,8 +17,9 @@ export async function loadTransport(plugin) {
   }
 }
 
-// via names the client in the operator's records, for scenarios with more than one.
-export function createBridge({createChat, ForbiddenResponse, liveBridge}, operators, via = "desktop") {
+// via names the client in the operator's records, for scenarios with more than one. extend adds or replaces
+// methods, for parts that the operator here does not have.
+export function createBridge({createChat, ForbiddenResponse, liveBridge}, operators, {via = "desktop", extend = () => ({})} = {}) {
   const byHost = new Map(operators.map(operator => [operator.host, operator]));
   const calls = [];
   const watches = new Map();
@@ -70,7 +71,7 @@ export function createBridge({createChat, ForbiddenResponse, liveBridge}, operat
       const {path} = chat.liveTarget(address, origin, id, channel);
       const operator = operatorFor(new URL(origin).hostname);
       const live = liveBridge((query, handlers) => {
-        const socket = operator.socket(path + query);
+        const socket = operator.socket(path + query, {via});
         socket.onmessage = event => handlers.message(event.data);
         socket.onclose = event => handlers.close(event.code);
         socket.onerror = () => handlers.close();
@@ -86,6 +87,8 @@ export function createBridge({createChat, ForbiddenResponse, liveBridge}, operat
       watches.delete(key);
     }
   };
+
+  Object.assign(methods, extend({...methods}));
 
   return {
     calls, faults, names: Object.keys(methods),

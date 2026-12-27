@@ -6,15 +6,21 @@ import { Button } from "@components/Button";
 import ErrorBoundary from "@components/ErrorBoundary";
 import { Flex } from "@components/Flex";
 import { Paragraph } from "@components/Paragraph";
+import { SettingsTab } from "@components/settings/tabs/BaseTab";
+import { CogWheel } from "@components/Icons";
+import SettingsPlugin from "@plugins/_core/settings";
 import definePlugin, { OptionType } from "@utils/types";
 import type { RenderModalProps } from "@vencord/discord-types";
 import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, Tooltip, useCallback, useLayoutEffect, UserStore, useState, useStateFromStores } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
-import { parseAddress } from "./protocol";
+import { rememberInvite, splitInvite } from "./inviteCodes";
+import { openCreateInvite, openInviteManager } from "./Invites";
+import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
+import { canonicalAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
-import { groupMap, interleave, type Pin } from "./rail";
+import { groupMap, interleave, MAX_SHORTCUT, type Pin, renamePins } from "./rail";
 import { copyWithToast, getIntlMessageFromHash } from "@utils/discord";
 import type { MouseEvent } from "react";
 import { captureCategory } from "./Category";
@@ -26,9 +32,12 @@ import { bindMemberList, memberListPatch } from "./MemberList";
 import { bindSidebar, sidebarPatch } from "./GuildSidebar";
 import { bindChannelView, channelExperimentPatch } from "./ChannelView";
 import { bindGuildMenu, openGuildMenu } from "./GuildMenu";
+import { returnToRow } from "./rowFocus";
 import type { useReadState } from "./readState";
+import { Accounts } from "./Accounts";
+import { mayLeave, settingsFor } from "./SettingsScreen";
 import { bindList } from "./GuildChannels";
-import { DiscordSlot, Workspace } from "./Workspace";
+import { DiscordSlot, memberVisits, Workspace } from "./Workspace";
 import { accountBookmarks, bookmarkFromAddress, markCommunityLeft, setAccountBookmarks, upsertCommunity, type AccountBookmarks } from "./accountDirectory";
 
 const settings = definePluginSettings({
@@ -41,6 +50,7 @@ function ManagePins() {
     const { pins } = settings.use(["pins"]);
     return (
         <Flex flexDirection="column" gap={8}>
+            <Accounts />
             <Paragraph>Open a server from your sidebar to browse its channels. Right-click to edit or remove it. Opening a server contacts its host.</Paragraph>
             {pins.map(pin => (
                 <Button key={pin.address} variant="secondary" onClick={() => edit(pin)}>
@@ -50,6 +60,12 @@ function ManagePins() {
             <Button onClick={() => edit()}>Add a server</Button>
         </Flex>
     );
+}
+
+// Intercord's own page in Discord's user settings.
+const settingsKey = "intercord";
+function SettingsPage() {
+    return <SettingsTab><ManagePins /></SettingsTab>;
 }
 
 function edit(pin?: Pin) {
@@ -89,26 +105,19 @@ function Lookup({ address }: { address: string; }) {
     );
 }
 
-function canonicalAddress(input: string) {
-    try {
-        const { domain, slug } = parseAddress(input.trim());
-        return slug ? `${domain}/${slug}` : domain;
-    } catch {
-        return "";
-    }
-}
-
 function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [name, setName] = useState(pin?.name ?? "");
     const [input, setInput] = useState(pin?.address ?? "");
     const [position, setPosition] = useState(String(pin?.after ?? 1));
     const [, refreshValidation] = useState(0);
-    const address = canonicalAddress(input);
+    const pasted = splitInvite(input);
+    const address = canonicalAddress(pasted.address);
     const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
-    const error = duplicate ? "This server is already in your sidebar."
-        : input.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
+    const error = pasted.code === null ? "The invite is incomplete. Copy all of it again."
+        : duplicate ? "This server is already in your sidebar." + (pasted.code ? " Open it and paste the invite there." : "")
+        : pasted.address.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
         : !/^\d{1,4}$/.test(position) ? "Choose a whole number from 0 to 9999."
-        : name.trim().length > 48 ? "Use at most 48 characters."
+        : name.trim().length > MAX_SHORTCUT ? `Use at most ${MAX_SHORTCUT} characters.`
         : undefined;
 
     function save() {
@@ -119,7 +128,9 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             refreshValidation(revision => revision + 1);
             return;
         }
+        if (pasted.code) rememberInvite(address, pasted.code);
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
+        if (pin && pin.address !== address) forgetCommunity(pin.address);
         modal.onClose();
     }
 
@@ -137,8 +148,13 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                     <TextInput aria-label="Server name" value={name} onChange={setName} placeholder="Retro Games" />
                 </section>
                 <section>
-                    <Paragraph weight="medium">Address</Paragraph>
+                    <Paragraph weight="medium">Address or invite</Paragraph>
                     <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="games.example/retro" />
+                    <div role="status">
+                        {address && (pasted.code || address.includes("xn--")) && <Paragraph>{pasted.code ? "Invite for " : "Address: "}<bdi>{address}</bdi></Paragraph>}
+                        {address.includes("xn--") && <Paragraph>This name has letters that can look like others. Check that you trust where it came from.</Paragraph>}
+                        {pasted.code && <Paragraph>The invite is used when you join, and is not saved.</Paragraph>}
+                    </div>
                 </section>
                 <Lookup key={address} address={address} />
                 <section>
@@ -157,9 +173,12 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 
 function unpin(pin: Pin) {
     settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+    forgetCommunity(pin.address);
 }
 
 function invite(pin: Pin) {
+    const actions = memberVisits.get(pin.address)?.invites;
+    if (actions) return openCreateInvite(pin, actions);
     openModal(props => <Modal {...props} title={getIntlMessageFromHash("Sd8Ixw")} subtitle={pin.name}
         actions={[{ text: "Copy address", onClick: () => {
             copyWithToast(pin.address);
@@ -173,13 +192,21 @@ function invite(pin: Pin) {
 const reads = new Map<string, ReturnType<typeof useReadState>>();
 
 function serverMenu(event: MouseEvent, pin: Pin) {
+    const visit = memberVisits.get(pin.address);
+    const actions = visit?.invites;
+    // The menu takes the focus, and is gone when a dialog from it closes.
+    const before = document.activeElement as HTMLElement | null;
     openGuildMenu(event, {
         pin, read: reads.get(pin.address),
         invite: () => invite(pin),
+        settings: settingsFor(pin.address),
+        invites: actions && (() => openInviteManager(pin, actions)),
         edit: () => edit(pin),
+        add: () => edit(),
         move: after => {
             settings.store.pins = settings.plain.pins.map(p => p.address === pin.address ? { ...p, after } : p);
         },
+        leave: visit && mayLeave(pin.address) ? () => visit.leave(() => returnToRow(before)) : undefined,
         unpin: () => openModal(props => <Modal {...props} title={pin.name}
             actions={[
                 { text: "Cancel", variant: "secondary", onClick: props.onClose },
@@ -221,9 +248,13 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
     const [address, select] = useState("");
     const close = useCallback(() => select(""), []);
     const active = pins.find(pin => pin.address === address);
+    // Runs at every sign-in and when an open community changes its name.
     const rememberJoined = useCallback((host: { origin: string; id: string; name: string; }) => {
         const bookmark = bookmarkFromAddress(pinForAddress(pins, address), host.origin, host.id, host.name, "joined", new Date().toISOString());
         const current = accountBookmarks(settings.plain.joinedCommunities, accountId);
+        const before = current.find(row => row.origin === host.origin && row.communityId === host.id)?.name;
+        const renamed = before !== undefined && renamePins(settings.plain.pins ?? [], address, before, host.name);
+        if (renamed) settings.store.pins = renamed;
         settings.store.joinedCommunities = setAccountBookmarks(settings.plain.joinedCommunities, accountId, upsertCommunity(current, bookmark));
     }, [pins, address, accountId]);
     const rememberLeft = useCallback((host: { origin: string; id: string; name: string; }) => {
@@ -234,6 +265,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
             markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
     }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
+    useLayoutEffect(() => keepOnlyAccount(accountId || undefined), [accountId]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
@@ -304,6 +336,14 @@ export default definePlugin({
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],
+    start() {
+        SettingsPlugin.customEntries.push({ key: settingsKey, title: "Intercord", Component: SettingsPage, Icon: CogWheel });
+    },
+    flux: { LOGOUT: () => keepOnlyAccount() },
+    stop() {
+        SettingsPlugin.customEntries = SettingsPlugin.customEntries.filter(({ key }) => key !== settingsKey);
+        keepOnlyAccount();
+    },
     bindNativeMessage,
     bindReplyBar,
     bindMessageMenu,

@@ -1,0 +1,113 @@
+.ic-moderation {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    color: var(--text-default);
+    overflow-wrap: anywhere;
+}
+
+.ic-moderation fieldset {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.ic-moderation legend,
+.ic-moderation section > label {
+    margin-bottom: 8px;
+    font-weight: 600;
+    color: var(--text-strong);
+}
+
+.ic-moderation section {
+    display: flex;
+    flex-direction: column;
+}
+
+.ic-moderation section > div:last-child {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--text-muted);
+}
+
+.ic-moderation section > div.ic-settings-problem {
+    color: var(--text-feedback-critical, #fa777c);
+}
+
+.ic-moderation-durations {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-moderation-durations input {
+    position: absolute;
+    opacity: 0;
+}
+
+.ic-moderation-durations span {
+    display: block;
+    padding: 8px 12px;
+    border: 1px solid var(--border-subtle, #ffffff1f);
+    border-radius: var(--radius-sm, 8px);
+    cursor: pointer;
+}
+
+.ic-moderation-durations :checked + span {
+    border-color: var(--brand-500, #5865f2);
+    background: var(--brand-500, #5865f2);
+    color: #fff;
+}
+
+.ic-moderation-durations :focus-visible + span {
+    outline: 2px solid var(--focus-primary, #7acaff);
+    outline-offset: 2px;
+}
+
+.ic-moderation-durations :disabled + span {
+    cursor: default;
+    opacity: .6;
+}
+
+/* The chosen duration must not depend on colour alone. */
+@media (forced-colors: active) {
+    .ic-moderation-durations :checked + span {
+        outline: 2px solid Highlight;
+    }
+}
+
+.ic-bans {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.ic-bans > li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--background-surface-higher, #34363c);
+}
+
+.ic-bans > li > div {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ic-bans strong {
+    color: var(--text-strong);
+}
+
+.ic-bans > li > button {
+    flex-shrink: 0;
+}
