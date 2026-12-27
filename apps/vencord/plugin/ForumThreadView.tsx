@@ -6,7 +6,9 @@ import { forum as ForumApi } from "./api";
 import { type ForumMessage, type ForumTag, type ForumThread } from "./forum";
 import { isThreadPage, prependReplies, refreshThread, type LoadedThread } from "./forumThreadPages";
 import { ForbiddenResponse, UnauthorizedResponse } from "./chat";
+import { LoadOlder } from "./LoadOlder";
 import { RateLimitedResponse, unlessLimited, type ActiveLimit } from "./rateLimit";
+import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice } from "./RateLimitNotice";
 import type { Room } from "./room";
 import { forumMemberName } from "./forumList";
@@ -36,7 +38,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     limited: ActiveLimit | undefined; waitSeconds: number; setLimited: (limit: ActiveLimit | undefined) => void;
     draft: ReplyDraft; update: (change: (draft: ReplyDraft) => ReplyDraft) => void;
     room: Room; thread: ForumThread; tags: ForumTag[]; onBack: () => void; onUpdated: (thread: ForumThread) => void;
-    threadReload: React.MutableRefObject<(failedOnly?: boolean) => void>;
+    threadReload: React.MutableRefObject<(idle?: boolean) => void>;
 }) {
     const { address, server: { origin, id, members, canSend }, channel, session, revoked } = room;
     const [loaded, setLoaded] = useState<{ threadId: string; detail: LoadedThread; }>();
@@ -49,9 +51,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const firstReply = useRef<HTMLLIElement>(null);
     const anchor = useRef<{ row: HTMLElement; top: number; first?: string; } | undefined>(undefined);
     const view = useRef<{ open: boolean; }>({ open: true });
-    const reload = useRef<(failedOnly?: boolean) => void>(() => {});
+    const reload = useRef<(idle?: boolean) => void>(() => {});
     // Keep the button once it was used, as in Transcript.tsx, so it does not vanish under the focus.
     const [paged, setPaged] = useState(false);
+    const [restarted, setRestarted] = useState(false);
     const restart = useRef<() => Promise<void>>(async () => {});
     const page = useRef<HTMLElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
@@ -72,37 +75,45 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
     const canModerate = !!ForumApi && canSend === true && channel.canModerate === true && !!session;
     const canReply = !!session && !!ForumApi && canSend === true && channel.canPost === true &&
         !thread.locked && !thread.archived;
+    // Until when the host wants no more reads. Any answer from it ends that.
+    const restUntil = useRef(0);
     useEffect(() => {
         let latest = 0, stopped = false, failed = false;
-        async function load(restart = false) {
+        async function load(restart = false, quiet = false) {
             if (!ForumApi || !session) return;
             const generation = ++latest;
             failed = false;
-            setOfflineThreadId(undefined);
+            if (!quiet) setOfflineThreadId(undefined);
             try {
-                const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit);
+                const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit));
                 if (stopped || generation !== latest) return;
                 if (result === "revoked") return revoked();
                 if (result === "expired") throw new Error("Unexpected forum thread response");
+                restUntil.current = 0;
                 setLoaded(old => ({
                     threadId: thread.id, detail: refreshThread(!restart && old?.threadId === thread.id ? old.detail : undefined, result)
                 }));
+                if (restart) setRestarted(true);
                 setOfflineThreadId(undefined);
                 onUpdated(result.thread);
             } catch (err) {
                 if (stopped || generation !== latest) return;
                 if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+                if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
                 failed = true;
                 setOfflineThreadId(thread.id);
             }
         }
-        reload.current = failedOnly => { if (!failedOnly || failed) void load(); };
+        reload.current = idle => {
+            if (idle && performance.now() < restUntil.current) return;
+            if (!idle || failed || !document.hidden) void load(false, idle);
+        };
         restart.current = () => load(true);
         void load();
         return () => { stopped = true; reload.current = () => {}; restart.current = async () => {}; };
     }, [address, origin, id, channel.id, thread.id, session, revoked]);
     useEffect(() => {
-        threadReload.current = failedOnly => reload.current(failedOnly);
+        threadReload.current = idle => reload.current(idle);
         return () => { threadReload.current = () => {}; };
     }, [threadReload]);
     useEffect(() => {
@@ -140,9 +151,10 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         if (!ForumApi || !session || cursor === undefined || olderState === "loading") return;
         const { current } = view;
         setPaged(true);
+        setRestarted(false);
         setOlder({ cursor, state: "loading" });
         try {
-            const result = await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor);
+            const result = unlessLimited(await ForumApi.forumThread(address, origin, id, channel.id, thread.id, session.visit, cursor));
             if (!current.open) return;
             if (result === "revoked") return revoked();
             // This place in the thread is lost, so go on from the newest page.
@@ -152,6 +164,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                 return;
             }
             if (!isThreadPage(result)) throw new Error("Forum pages unavailable");
+            restUntil.current = 0;
             const row = firstReply.current;
             anchor.current = row ? { row, top: row.getBoundingClientRect().top, first: result.messages[0]?.id } : undefined;
             setLoaded(old => {
@@ -162,6 +175,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
         } catch (err) {
             if (!current.open) return;
             if (err instanceof ForbiddenResponse || err instanceof UnauthorizedResponse) return revoked();
+            if (err instanceof RateLimitedResponse) restUntil.current = err.limited.until;
             session.check();
             setOlder({ cursor, state: "failed" });
         }
@@ -257,11 +271,8 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
             onNavigateNextAtEnd={focusReply}>
             {row(detail.starter)}
             {(cursor !== undefined || paged) && <li key="older" className="ic-status">
-                <Button size="small" variant="secondary" aria-disabled={olderState === "loading" || cursor === undefined} onClick={() => void loadOlder()}>
-                    {olderState === "failed" ? "Retry loading older replies" : "Load older replies"}
-                </Button>
-                <span role="status">{olderState === "loading" ? "Loading…" : olderState === "failed" ? "Couldn’t load older replies."
-                    : cursor === undefined ? "Beginning of thread" : ""}</span>
+                <LoadOlder rows="replies" list="thread" load={() => void loadOlder()}
+                    state={olderState ?? (cursor === undefined ? "end" : restarted ? "restarted" : "idle")} />
             </li>}
             {detail.replies.map((message, index) => row(message, index === 0))}
             {detail.truncated && <li key="truncated" className="ic-status">
@@ -280,6 +291,7 @@ export function ForumThreadView({ room, thread, tags, onBack, onUpdated, threadR
                     const { value } = event.target;
                     update(current => ({ ...current, text: value }));
                 }} disabled={busy} />
+            <InviteWarning text={reply} />
             <RateLimitNotice limit={limited} seconds={waitSeconds} />
             <Button size="small" disabled={busy || waitSeconds > 0 || !reply.trim()} type="submit">Reply</Button>
         </form> : session && <div className="ic-status">

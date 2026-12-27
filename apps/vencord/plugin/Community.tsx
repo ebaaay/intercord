@@ -100,7 +100,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const refreshDirectory = useRef<() => void>(() => {});
     const spread = useMemo(createSpread, []);
     useEffect(() => spread.stop, []);
-    const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
+    const forumRefresh = useRef<(idle?: boolean) => void>(() => {});
     const messageRefresh = useRef<() => void>(() => {});
     const [liveKey, setLiveKey] = useState<string>();
     const resumeDirectory = useRef<Directory | undefined>(undefined);
@@ -159,7 +159,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                             messageRefresh.current();
                         });
                     }
-                    // Idle notices only retry a failed read. Others keep their pages.
+                    // An idle notice comes after about 20 quiet seconds.
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }

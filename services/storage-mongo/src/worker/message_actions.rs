@@ -110,6 +110,8 @@ request!(
 impl MemberCommand for ChannelRead {
     type Input = String;
     type Policy = TextChannel;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, String), Failure> {
         if !valid_id(&self.channel) {
@@ -132,6 +134,7 @@ impl MemberCommand for MessagePage {
     type Policy = TextChannel;
     /// Like `history`: the page is shown once, and the next one asks again.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || self.before.is_some_and(|before| before <= 0) {
@@ -159,6 +162,7 @@ impl MemberCommand for MessageEdit {
     /// counter that this write moves too. So one of them runs again and sees the
     /// other, whichever comes first.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel)
@@ -184,6 +188,7 @@ impl MemberCommand for MessageDelete {
     type Policy = TextChannel;
     /// As for an edit.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || !valid_id(&self.nonce) {

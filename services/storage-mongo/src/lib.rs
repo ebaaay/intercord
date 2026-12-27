@@ -49,6 +49,8 @@ pub enum Admission {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreError {
     Denied,
+    /// The person is banned. Only a verified sign-in learns this.
+    Banned,
     Conflict,
     Invalid,
     Corrupt,
@@ -145,7 +147,7 @@ fn changed(result: UpdateResult) -> MongoResult<()> {
 }
 
 // Driver errors can contain command and key material. Keep labels intact until
-// the driver has handled retries, then expose only the outcome category.
+// `run_transaction` has handled retries, then expose only the outcome category.
 fn classify(error: Error) -> StoreError {
     if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) {
         StoreError::CommitUnknown
@@ -285,6 +287,7 @@ impl<'a> Store<'a> {
         discord_id: Option<&str>,
     ) -> Result<State, StoreError> {
         self.transaction(member, |session, mut state| {
+            self.refuse_banned(session, member, discord_id)?;
             if let Some(discord_id) = discord_id {
                 self.bind_discord(session, member, discord_id, &mut state)?;
             }
@@ -500,7 +503,7 @@ impl<'a> Store<'a> {
 
     /// Whether a timeout is running for this member, also while they are exempt
     /// from it as an administrator. Ownership does not move to such a member.
-    fn timeout_is_running(
+    pub(crate) fn timeout_is_running(
         &self,
         session: &mut ClientSession,
         member: Member<'_>,
@@ -774,6 +777,8 @@ impl<'a> Store<'a> {
         before_commit: impl Fn(&mut ClientSession, bool) -> MongoResult<()>,
     ) -> Result<Admission, StoreError> {
         self.transaction(request.member, |session, mut state| {
+            // Before the join policy and any invite, which it does not spend.
+            self.refuse_banned(session, request.member, discord_id)?;
             if let Some(discord_id) = discord_id {
                 self.bind_discord(session, request.member, discord_id, &mut state)?;
             }

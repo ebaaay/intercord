@@ -266,7 +266,6 @@ defmodule Intercord.Gateway.Member.ModerationTest do
       respond(from, response)
       assert Task.await(task).status == 503
     end
-
   end
 
   test "moderation kicks forward exact commands and publish catalog invalidation" do
@@ -382,5 +381,112 @@ defmodule Intercord.Gateway.Member.ModerationTest do
     end
 
     refute_receive {:live, _}
+  end
+
+  @routes [
+    {"/moderation/timeouts", "apply_timeout", %{duration_seconds: 60}},
+    {"/moderation/timeout-removals", "remove_timeout", %{}},
+    {"/moderation/kicks", "kick", %{}}
+  ]
+
+  test "a timeout removal forwards the exact command and checks the answer" do
+    token = random()
+    target = "m_" <> random()
+    path = community() <> "/moderation/timeout-removals"
+    base = %{target: target, target_generation: 3, request_id: "req-1"}
+    reply = %{member: target, generation: 3, revision: 2, retry: false}
+
+    task = Task.async(fn -> post(auth(token), path, Jason.encode!(base)) end)
+    {from, command} = command()
+
+    assert command == %{
+             "op" => "remove_timeout",
+             "session" => sha(token),
+             "target" => target,
+             "target_generation" => 3,
+             "request_id" => "req-1"
+           }
+
+    respond(from, reply)
+
+    assert Task.await(task) |> json_response(200) == %{
+             "member_id" => target,
+             "target_generation" => 3,
+             "revision" => 2,
+             "retry" => false
+           }
+
+    for {error, status} <- [{"denied", 403}, {"conflict", 409}, {"unauthorized", 401}] do
+      task = Task.async(fn -> post(auth(token), path, Jason.encode!(base)) end)
+      {from, _} = command()
+      respond(from, %{ok: false, error: error})
+      assert Task.await(task).status == status
+    end
+
+    for bad <- [
+          %{reply | member: "m_" <> random()},
+          %{reply | generation: 2},
+          %{reply | revision: 0},
+          %{reply | retry: 1},
+          Map.delete(reply, :retry),
+          Map.put(reply, :until, 1)
+        ] do
+      task = Task.async(fn -> post(auth(token), path, Jason.encode!(base)) end)
+      {from, _} = command()
+      respond(from, bad)
+      assert Task.await(task).status == 503
+    end
+
+    assert post(request(), path, Jason.encode!(base)).status == 401
+
+    for bad <- [
+          Map.delete(base, :request_id),
+          Map.put(base, :duration_seconds, 60),
+          %{base | target: "guest"},
+          %{base | target_generation: 0},
+          %{base | request_id: "bad/id"}
+        ] do
+      assert post(auth(token), path, Jason.encode!(bad)).status == 422
+    end
+
+    refute_received {:"$gen_call", _, _}
+  end
+
+  test "a reason is optional and follows the rule it shares with the worker" do
+    cases =
+      Path.expand("../../../../storage/fixtures/moderation-reasons.json", __DIR__)
+      |> File.read!()
+      |> Jason.decode!()
+
+    text = fn entry -> String.duplicate(entry["text"], entry["repeat"] || 1) end
+    assert length(cases["accepted"]) >= 8 and length(cases["refused"]) >= 23
+    token = random()
+
+    for {path, op, more} <- @routes do
+      base = Map.merge(%{target: "m_" <> random(), target_generation: 1, request_id: "r"}, more)
+
+      # Each in its own process: the answers would fill this one's mailbox, and
+      # the gateway takes that for a store that is too busy.
+      send = fn reason ->
+        Task.async(fn ->
+          post(auth(token), community() <> path, Jason.encode!(Map.put(base, :reason, reason)))
+        end)
+      end
+
+      for entry <- cases["accepted"] do
+        reason = text.(entry)
+        task = send.(reason)
+        {from, command} = command()
+        assert %{"op" => ^op, "reason" => ^reason} = command
+        respond(from, %{ok: false, error: "denied"})
+        assert Task.await(task).status == 403
+      end
+
+      for reason <- Enum.map(cases["refused"], text) ++ [nil, 1, true, ["x"]] do
+        assert Task.await(send.(reason)).status == 422, "#{path} accepted #{inspect(reason)}"
+      end
+    end
+
+    refute_received {:"$gen_call", _, _}
   end
 end

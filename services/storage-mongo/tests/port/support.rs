@@ -2,13 +2,15 @@
 use super::fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
 use mongodb::{
     bson::{doc, DateTime, Document},
-    sync::Database,
+    sync::{Client, Database},
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    fs,
     io::{Read, Write},
     process::{Child, Command, Stdio},
+    time::{Duration, Instant},
 };
 
 pub struct Port(pub Child);
@@ -124,6 +126,23 @@ impl Drop for Port {
             .unwrap();
         assert!(errors.is_empty(), "unexpected stderr from storage child");
     }
+}
+
+/// Send a command that has this much time, and measure how long it took.
+pub fn within(port: &mut Port, ms: u64, command: Value) -> (Value, Duration) {
+    let started = Instant::now();
+    let reply = port.send_bytes(format!(r#"{{"within_ms":{ms},"command":{command}}}"#).as_bytes());
+    (reply, started.elapsed())
+}
+
+/// Give up on a command whose commit then takes effect after all.
+pub fn undecided(fixture: &Fixture, port: &mut Port, command: Value) {
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {"failCommands": ["commitTransaction"], "blockConnection": true, "blockTimeMS": 1_500},
+    );
+    let (reply, _) = within(port, 300, command);
+    assert_eq!(reply["error"], "unknown", "{reply}");
 }
 
 pub fn hash(seed: &str) -> String {
@@ -464,4 +483,66 @@ pub fn role_replace(session: &str, revision: i64, assignments: Value, overwrites
             {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
         "assignments":assignments,
         "channels":[{"id":"general","overwrites":overwrites}]})
+}
+
+/// The worker's own account may not pause commits or read server counters.
+/// Sign in with the fixture's replica set key instead.
+pub fn server_admin(fixture: &Fixture) -> Database {
+    let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
+    let key = fs::read_to_string(fixture.dir.join("key")).unwrap();
+    let (_, host) = uri.split_once('@').unwrap();
+    let (socket, _) = host.split_once('/').unwrap();
+    Client::with_uri_str(format!(
+        "mongodb://__system:{key}@{socket}/admin?authSource=local&directConnection=true"
+    ))
+    .checked()
+    .database("admin")
+}
+
+fn aborted_transactions(admin: &Database) -> i64 {
+    let status = admin.run_command(doc! {"serverStatus": 1}).run().checked();
+    let transactions = status.get_document("transactions").unwrap();
+    transactions.get_i64("totalAborted").unwrap()
+}
+
+/// Hold the next commit open, let `first` reach it, then send `second`. Returns
+/// both replies and whether the second met the open transaction. The server
+/// must run with `enableTestCommands`.
+pub fn while_committing(
+    admin: &Database,
+    (left, first): (&mut Port, Value),
+    (right, second): (&mut Port, Value),
+) -> (Value, Value, bool) {
+    let pause = admin
+        .run_command(doc! {
+            "configureFailPoint": "failCommand", "mode": {"times": 1},
+            "data": {"failCommands": ["commitTransaction"],
+                "blockConnection": true, "blockTimeMS": 3_000}
+        })
+        .run()
+        .checked();
+    let entered = pause.get("count").map_or(0, |n| {
+        n.as_i64()
+            .or_else(|| n.as_i32().map(i64::from))
+            .expect("failpoint count")
+    });
+    std::thread::scope(|scope| {
+        let holding = scope.spawn(|| left.send(first));
+        // Every write of the first command is done and its commit is waiting.
+        admin
+            .run_command(doc! {"waitForFailPoint": "failCommand",
+            "timesEntered": entered + 1, "maxTimeMS": 20_000})
+            .run()
+            .checked();
+        let before = aborted_transactions(admin);
+        let running = scope.spawn(|| right.send(second));
+        // Nothing else runs on this server, so an aborted transaction is the
+        // second command meeting the open one.
+        let mut met = false;
+        while !met && !running.is_finished() && !holding.is_finished() {
+            met = aborted_transactions(admin) > before;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (holding.join().unwrap(), running.join().unwrap(), met)
+    })
 }
