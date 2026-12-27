@@ -115,6 +115,25 @@ pub struct Config {
     pub channels: Vec<Channel>,
 }
 
+impl Config {
+    /// The same roles and channels, with only what a timed-out member keeps in
+    /// Discord: `VIEW_CHANNEL` and `READ_MESSAGE_HISTORY`. Use it to decide what
+    /// that member may do, never to store it. The owner and administrators are
+    /// exempt from timeouts, so nobody whom it is for loses sight of a channel.
+    pub fn for_a_timed_out_member(mut self) -> Self {
+        let kept = VIEW_CHANNEL | READ_MESSAGE_HISTORY;
+        for role in &mut self.roles {
+            role.permissions &= kept;
+        }
+        for channel in &mut self.channels {
+            for overwrite in &mut channel.overwrites {
+                overwrite.allow &= kept;
+            }
+        }
+        self
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     History,

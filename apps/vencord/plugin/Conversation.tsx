@@ -73,8 +73,9 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
         update(current => changeDraft(current, current.text, message));
     } : undefined;
     // Members may correct and remove their messages where they may no longer post.
+    // Someone who is timed out may only remove them, as in Discord.
     const actions = room.session ? server.memberMessageActions && {
-        edit, remove, reply, self: room.session.memberId, removeOthers: canManage
+        edit: server.timedOutUntil === undefined ? edit : undefined, remove, reply, self: room.session.memberId, removeOthers: canManage
     } : reply && { edit, remove, reply };
     const [query, setFilter] = useState<MessageQuery>("");
     // A member action selects an identity. Only typing starts a free-text search.

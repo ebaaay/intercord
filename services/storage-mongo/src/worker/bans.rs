@@ -7,14 +7,14 @@
 use super::{
     access::{Access, ActOnMember, Moderator, Policy},
     corrupt,
-    dispatch::{member, After, Context, Feature, MemberCommand},
+    dispatch::{member, Context, Feature, MemberCommand},
     moderation::{ActionOutcome, ActionRequest},
     moderation_commands::reason,
     pairwise, rows,
     schema::{Collection, Index, Kind},
     valid_id,
     wire::{request, Digest},
-    Failure, Reply,
+    Failure, Removal, Reply,
 };
 use crate::{changed, Store, StoreError};
 use intercord_storage::{
@@ -161,6 +161,24 @@ impl Store<'_> {
                 Err(Error::custom(StoreError::Banned))
             }
         }
+    }
+
+    /// Why the membership of this generation ended, if a moderator ended it. A
+    /// ban counts only while it holds.
+    pub(super) fn removal(
+        &self,
+        session: &mut ClientSession,
+        member: Member<'_>,
+        generation: i64,
+    ) -> MongoResult<Option<Removal>> {
+        if self.ban(session, member.id)?.is_some() {
+            return Ok(Some(Removal::Banned));
+        }
+        // Every departure writes this row, under the generation that it made.
+        let id = doc! {"member": rows::member_key(member), "generation": generation + 1};
+        let row = self.read(session, "audit", id)?;
+        let kicked = row.is_some_and(|row| row.get_str("event") == Ok("kicked"));
+        Ok(kicked.then_some(Removal::Kicked))
     }
 
     /// The current generation of a member, or the last one of a former member.
@@ -436,12 +454,6 @@ impl MemberCommand for Ban {
         let outcome = ctx
             .store
             .ban_in_transaction(ctx.session, &request, moderator.decision)?;
-        // A ban of an active member ends the generation before this revision,
-        // which can never be active again, so an exact retry may end it too. A
-        // person who came back after an unban has a newer one.
-        if let ActionOutcome::Committed { revision, .. } = outcome {
-            ctx.after = After::EndGeneration(input.target.clone(), revision - 1);
-        }
         Ok(answer(&input.target, outcome))
     }
 }

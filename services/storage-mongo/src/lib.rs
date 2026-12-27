@@ -192,7 +192,11 @@ fn run_transaction<T>(
                         }
                     }
                     Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
-                        if !uncertain {
+                        // The transaction runs again. Only now can it find what
+                        // an unclear commit has saved, and refuse its own change.
+                        if uncertain {
+                            deadline.commit_unclear();
+                        } else {
                             deadline.commit_failed();
                         }
                         break error;
@@ -244,7 +248,7 @@ impl<'a> Store<'a> {
     /// deadline would end in "unknown", as if something might be stored.
     pub(crate) fn stored_nothing(&self) {
         if let Some(attempt) = &self.attempt {
-            attempt.commit_failed();
+            attempt.stored_nothing();
         }
     }
 
@@ -305,12 +309,8 @@ impl<'a> Store<'a> {
             }
             Ok(match state.membership {
                 Membership::Inactive { generation, .. } => State::Inactive(generation),
-                Membership::Active { generation, .. } => {
-                    if active_timeout(&state.timeout, DateTime::now().timestamp_millis()) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    State::Active(generation)
-                }
+                // Also during a timeout, which only limits what they may do.
+                Membership::Active { generation, .. } => State::Active(generation),
             })
         })
     }
@@ -815,12 +815,7 @@ impl<'a> Store<'a> {
             let now = DateTime::now().timestamp_millis();
             match plan(state.policy, request, state.membership, invite, now) {
                 None => Err(Error::custom(StoreError::Denied)),
-                Some(Plan::Retry { generation, .. }) => {
-                    if active_timeout(&state.timeout, now) {
-                        return Err(Error::custom(StoreError::Denied));
-                    }
-                    Ok(Admission::Retry(generation))
-                }
+                Some(Plan::Retry { generation, .. }) => Ok(Admission::Retry(generation)),
                 Some(Plan::Commit {
                     receipt,
                     generation,

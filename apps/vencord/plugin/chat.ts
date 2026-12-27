@@ -78,6 +78,8 @@ export interface Directory {
     // Set for signed-in members. Includes categories without channels.
     categories?: Category[];
     can?: DirectoryRights;
+    // Set while this member is timed out. The host's own time in milliseconds.
+    timedOutUntil?: number;
 }
 
 export interface Message {
@@ -578,8 +580,17 @@ export type Write =
         { channel: string; nonce: string; filename: string; contentType: string; data: string; scoped?: true; } };
 
 // Keep the transport signal distinct from response JSON and network error text.
-export class ForbiddenResponse extends Error {}
-export class UnauthorizedResponse extends Error {}
+export type Removal = "kicked" | "banned";
+// Only a host that knows who asks says why, so only after a verified sign-in.
+class RefusedResponse extends Error {
+    removal?: Removal;
+    constructor(message?: string, removal?: Removal) {
+        super(message);
+        this.removal = removal;
+    }
+}
+export class ForbiddenResponse extends RefusedResponse {}
+export class UnauthorizedResponse extends RefusedResponse {}
 export class InvalidResponse extends Error {}
 export class NotFoundResponse extends Error {}
 export class TooLargeResponse extends Error {}

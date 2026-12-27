@@ -196,7 +196,7 @@ fn voice_admission_checks_one_snapshot() {
         other.send(apply_timeout("va-moderator", &listener, 1, 600, "va-t"))["ok"],
         true
     );
-    port.reject(admit("va-listener", "voice", "listen"), "unauthorized");
+    port.reject(admit("va-listener", "voice", "listen"), "denied");
 
     // A kick ends generation 1. A rejoin does not revive its old session, and
     // the new session is admitted under the new generation.
@@ -204,11 +204,17 @@ fn voice_admission_checks_one_snapshot() {
         other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
         2
     );
-    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    port.reject(
+        admit("va-speaker", "voice", "listen"),
+        "unauthorized: kicked",
+    );
     assert_eq!(
         other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
         3
     );
-    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    port.reject(
+        admit("va-speaker", "voice", "listen"),
+        "unauthorized: kicked",
+    );
     allowed(&mut other, "va-rejoined", &speaker, 3, "listen");
 }

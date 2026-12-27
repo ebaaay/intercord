@@ -17,6 +17,7 @@ import { limitRules } from "./rateLimit";
 import { InviteWarning } from "./InviteWarning";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
+import { TimeoutNotice } from "./TimeoutNotice";
 import { UploadStatus } from "./UploadStatus";
 
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
@@ -240,7 +241,8 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                             <SendIcon color="currentColor" aria-hidden />
                         </Button>}
                     </Tooltip>
-                </> : <span>{!server.canSend ? "This community is read-only."
+                </> : server.timedOutUntil !== undefined ? <TimeoutNotice until={server.timedOutUntil} />
+                    : <span>{!server.canSend ? "This community is read-only."
                     : channel.type === "announcement" ? "You don’t have permission to post announcements here."
                         : "You don’t have permission to send messages in this channel."}</span>}
             </div>

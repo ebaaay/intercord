@@ -196,7 +196,7 @@ impl Policy for ForumChannel {
     type Granted = ForumGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<ForumGrant, Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let access = forum::Access {
             config: &config,
@@ -232,7 +232,7 @@ impl Policy for ForumPostAccess {
         &self,
         ctx: &mut Context<'_>,
     ) -> MongoResult<Result<(ForumGrant, forum::ThreadRow), Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
+        let config = ctx.roles()?;
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let access = forum::Access {
             config: &config,
@@ -333,6 +333,7 @@ impl MemberCommand for ForumList {
     type Policy = ForumChannel;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, ListInput), Failure> {
         let Some(sort) = forum::Sort::parse(self.sort.as_deref()) else {
@@ -394,6 +395,7 @@ impl MemberCommand for ForumThread {
     type Policy = ForumPostAccess;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread) {
@@ -424,6 +426,7 @@ impl MemberCommand for ForumThreadPage {
     type Policy = ForumPostAccess;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !forum::valid_thread_id(&self.thread) {

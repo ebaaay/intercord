@@ -199,10 +199,20 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         ))["ok"],
         true
     );
-    port.reject(
-        attachment_get("attachment-victim", scoped_id),
-        "unauthorized",
+    // Reading goes on, but nothing new can be stored.
+    assert_eq!(
+        port.send(attachment_get("attachment-victim", scoped_id))["ok"],
+        true
     );
+    let late = attachment_upload(
+        "attachment-victim",
+        "general",
+        &test_nonce(),
+        "late.txt",
+        "text/plain",
+        "aGk=",
+    );
+    port.reject(late, "denied");
 
     assert_eq!(
         port.send(json!({"op":"leave","session":hash("attachment-uploader")}))["ok"],

@@ -61,7 +61,7 @@ interface Props {
     restoreFocus?: () => void;
     limitTabs?: () => void;
     actions?: {
-        edit: (message: Message, content: string) => Promise<void>;
+        edit?: (message: Message, content: string) => Promise<void>;
         remove: (message: Message) => Promise<void>;
         reply?: (message: Message) => void;
         // Whose messages these controls edit and remove. The lab has one guest.
@@ -84,7 +84,7 @@ async function copy(text: string) {
 }
 
 function InlineEdit({ message, save, close }: {
-    message: Message; save: NonNullable<Props["actions"]>["edit"]; close: () => void;
+    message: Message; save: NonNullable<NonNullable<Props["actions"]>["edit"]>; close: () => void;
 }) {
     const mounted = useRef(false);
     useLayoutEffect(() => {
@@ -260,13 +260,14 @@ function authorTarget(target: EventTarget) {
 export function DiscordMessage(props: Props) {
     const { message, member, actions, find } = props;
     const own = actions && message.authorId === (actions.self ?? "guest");
+    const edit = own ? actions.edit : undefined;
     const removable = own || actions?.removeOthers;
     const [editRequested, setEditRequested] = useState(false);
-    const editing = editRequested && !!own;
+    const editing = editRequested && !!edit;
     // A readable row can outlive posting rights. Don't restart its editor on a later grant.
     useLayoutEffect(() => {
-        if (editRequested && !own) setEditRequested(false);
-    }, [editRequested, own]);
+        if (editRequested && !edit) setEditRequested(false);
+    }, [editRequested, !edit]);
     const root = useRef<HTMLDivElement>(null);
     const author = useRef<HTMLElement | null>(null);
     const [showAuthor, setShowAuthor] = useState<"member" | "parent">();
@@ -300,7 +301,7 @@ export function DiscordMessage(props: Props) {
         });
     }
     const handlers: MenuActions = {
-        edit: own ? () => setEditRequested(true) : undefined,
+        edit: edit ? () => setEditRequested(true) : undefined,
         remove: removable ? remove : undefined,
         reply: actions?.reply && (() => actions.reply?.(message)),
         copy: () => copy(message.content),
@@ -349,7 +350,7 @@ export function DiscordMessage(props: Props) {
                 <strong>{props.member?.name}</strong> {props.message.content}
             </div>}>
                 <NativeMessage {...props} buttons={editing ? null : <MessageActions handlers={handlers} menu={menu} limitTabs={props.limitTabs} />}
-                    editor={editing ? <InlineEdit message={message} save={actions.edit}
+                    editor={editing ? <InlineEdit message={message} save={edit}
                         close={() => {
                             setEditRequested(false);
                             root.current?.querySelector<HTMLElement>('[role="article"]')?.focus({ preventScroll: true });
