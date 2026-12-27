@@ -1,0 +1,10 @@
+import { C, call, delay, heard, L, log, mine, open, owner, tokens, turns, nonce } from "./setup.mjs";
+const made = await call("POST", C + "/forums/help/threads", owner, { nonce: nonce(), title: "Hello", tags: [], content: "Start", visibility: "public" }); const id = made.body.thread?.id;
+log("forum_thread", { status: made.status, id });
+const big = await L.pool(Array.from({ length: 240 }, (_, i) => tokens[i % 100]), 8, t => open(t, "general")); await delay(9500);
+log("forum_quiet_240_watchers_elsewhere", { heard: await heard(mine, "other", owner), q: await turns() }); await delay(700);
+const r = await call("POST", `${C}/threads/${id}/messages`, tokens[1], { nonce: nonce(), content: "one reply" }); await delay(60);
+log("forum_after_one_reply", { status: r.status, q: await turns(), heard: await heard(mine, "other", owner) }); await delay(10000);
+let go = true, n = 0; const codes = {}; const busy = (async () => { while (go) { const r = await call("POST", `${C}/threads/${id}/messages`, tokens[n++ % 20], { nonce: nonce(), content: "reply" }); codes[r.status] = (codes[r.status] ?? 0) + 1; await delay(1000); } })();
+await delay(9000); const got = []; for (let i = 0; i < 2; i++) got.push(...await heard(mine, "other", owner)); log("forum_one_reply_a_second", { codes, heard: got, q: await turns() }); go = false; await busy;
+await L.stopGateway(); process.exit(0);
