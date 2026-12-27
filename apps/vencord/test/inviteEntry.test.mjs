@@ -7,7 +7,7 @@ const { rememberInvite, waitingInvite } = modules["./inviteCodes"];
 const code = "c".repeat(42) + "A", pin = { name: "Retro", address: "games.example/retro", after: 0 };
 
 // The real plugin entry, with the settings, the dialogs and the rail captured.
-function plugin(pins = []) {
+function plugin(pins = [], discover = () => ({ name: "Retro", domain: "games.example", origin: "https://games.example" })) {
     const ui = createRuntime(), looked = [], opened = [], menus = [];
     const store = { pins };
     const definition = { store, plain: store, use: () => store }, account = { id: "101" };
@@ -15,7 +15,7 @@ function plugin(pins = []) {
     const element = (type, props, ...children) => ({ type, key: props?.key, props: { ...props, children } });
     const exports = ui.load("index.tsx", "Editor, Rail, serverMenu, invite, unpin", {
         __esModule: true, default: Object.assign(value => value, { customEntries: [] }), definePluginSettings: () => definition, OptionType: {}, configured: true,
-        api: { discover: async address => { looked.push(address); return { name: "Retro", domain: "games.example", origin: "https://games.example" }; } },
+        api: { discover: async address => { looked.push(address); return discover(address); } },
         Modal: props => [props.title, props.notice?.message, ...(props.actions ?? []).map(({ text, onClick, disabled }) => element("button", { key: text, onClick, disabled }, text)), props.children],
         Flex: ({ children }) => children, openModal: render => opened.push(render), getIntlMessageFromHash: () => "Invite to Server", copyWithToast() {},
         useStateFromStores: (_stores, read) => read(), useCallback: run => run, UserStore: { getCurrentUser: () => account },
@@ -47,6 +47,58 @@ test("a pasted invite shows where it leads, and only the address is looked up", 
         assert.match(ui.text(), text);
         assert.match(ui.text(), /can look like others/);
     }
+});
+
+test("sidebar checks verified aliases and lets distinct or unverified addresses share a domain", async () => {
+    for (const [slug, aliases] of [["arcade", [pin.address, "games.example/arcade"]], ["other", undefined], ["offline", undefined]]) {
+        const { ui, Editor, store, looked } = plugin([pin], () => {
+            if (slug === "offline") throw new Error("Lookup failed");
+            return { name: "Arcade", domain: "games.example", origin: "https://games.example", aliases };
+        });
+        const address = "games.example/" + slug;
+        ui.render(Editor, { modal: { onClose() {} } });
+        ui.find("Server name").props.onChange("Arcade");
+        ui.find("Address").props.onChange(address);
+        await ui.settle();
+        assert.deepEqual(looked, []);
+        ui.button("Look up server").props.onClick();
+        await ui.settle();
+        assert.deepEqual(looked, [address]);
+        if (slug === "offline") assert.match(ui.text(), /Could not verify/);
+        const add = ui.button("Add to sidebar");
+        assert.equal(add.props.disabled, !!aliases);
+        if (aliases) assert.match(ui.text(), /already in your sidebar/);
+        else add.props.onClick();
+        assert.deepEqual(Array.from(store.pins, p => p.address), aliases ? [pin.address] : [pin.address, address]);
+    }
+});
+
+test("sidebar lookup flags the default community as a duplicate in both address forms", async t => {
+    const domain = "games.example", origin = "https://" + domain;
+    const { resolveCommunity } = createRuntime({ globals: { URL } }).load("discover.ts");
+    for (const [saved, address] of [[pin.address, domain], [domain, pin.address]]) await t.test(address, async () => {
+        const requests = [];
+        const { ui, Editor, store, looked } = plugin([{ ...pin, address: saved }], selected =>
+            resolveCommunity(selected, async (host, path) => {
+                requests.push([host, path]);
+                if (path === "/.well-known/communities") return { version: 1, origin, default: "retro", communities: { retro: "games" } };
+                assert.equal(path, "/v1/communities/games");
+                return { id: "games", name: "Retro" };
+            }));
+        ui.render(Editor, { modal: { onClose() {} } });
+        ui.find("Server name").props.onChange("Retro");
+        ui.find("Address").props.onChange(address);
+        await ui.settle();
+        ui.button("Look up server").props.onClick();
+        await ui.settle();
+        assert.deepEqual(looked, [address]);
+        assert.deepEqual(requests, [[domain, "/.well-known/communities"], [domain, "/v1/communities/games"]]);
+        assert.match(ui.text(), /already in your sidebar/);
+        const add = ui.button("Add to sidebar");
+        assert.equal(add.props.disabled, true);
+        add.props.onClick();
+        assert.deepEqual(Array.from(store.pins, p => p.address), [saved]);
+    });
 });
 
 test("the server menu creates and lists invites only for a signed-in visit", () => {

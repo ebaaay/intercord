@@ -88,7 +88,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     const required = { current: false }, left = [];
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
+        close = openVisit(client, { accountId, address: room.address ?? address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -448,6 +448,7 @@ test("an invite for another community is not sent to this one", async t => {
     const code = Buffer.alloc(32, 9).toString("base64url");
     const lab = hostFixture(t, { invite: code });
     lab.metadata.membership.direct = false;
+    lab.discovery.communities.other = "unrelated";
     const [domain] = address.split("/");
     const ui = desktop("101");
     await settle(ui);
@@ -475,6 +476,83 @@ test("an invite for another community is not sent to this one", async t => {
     assert.equal(ui.screen.session?.memberId, alice);
     assert.equal(sent(), 1);
     ui.close();
+});
+
+test("whole invites treat the bare domain as the discovered default in both directions", async t => {
+    const [domain] = address.split("/");
+    for (const [joining, target, defaultSlug, matches] of [
+        [address, domain, "other", false], [domain, domain + "/other", "retro", false],
+        [address, domain, "retro", true], [domain, address, "retro", true]
+    ]) {
+        await t.test(`${target} at ${joining} (${matches ? "default" : "distinct"})`, async t => {
+            const code = Buffer.alloc(32, 9).toString("base64url");
+            const lab = hostFixture(t, { invite: code });
+            lab.metadata.membership.direct = false;
+            if (!matches) {
+                lab.discovery.communities.other = "unrelated";
+                lab.discovery.default = defaultSlug;
+            }
+            const ui = desktop("101", { address: joining });
+            t.after(() => ui.close());
+            await settle(ui);
+            ui.action("Sign in")();
+            await settle(ui);
+            const before = lab.requests.length;
+            ui.action("Join with invite", target + "#" + code)();
+            await settle(ui);
+            if (matches) {
+                assert.equal(ui.screen.session?.memberId, alice);
+                assert.equal(lab.requests.filter(request => request.body?.invite === code).length, 1);
+            } else {
+                assert.equal(lab.requests.length, before);
+                assert.match(ui.screen.problem, /It was not sent/);
+            }
+        });
+    }
+});
+
+test("a discovered alias accepts the invite and an unlisted name sends nothing", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    lab.discovery.communities.arcade = id;
+    lab.discovery.default = "arcade";
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    const before = lab.requests.length;
+    ui.action("Join with invite", "intercord.test/unknown#" + code)();
+    await settle(ui);
+    assert.match(ui.screen.problem, /unknown.*It was not sent/);
+    assert.equal(lab.requests.length, before);
+    ui.action("Join with invite", "intercord.test/arcade#" + code)();
+    await settle(ui);
+    assert.equal(ui.screen.session?.memberId, alice);
+    assert.equal(lab.requests.filter(request => request.body?.invite === code).length, 1);
+    ui.close();
+});
+
+test("an invite through a discovered alias stays private if it can no longer be verified", async t => {
+    for (const change of ["alias moves", "lookup fails", "default moves"]) await t.test(change, async t => {
+        const code = Buffer.alloc(32, 9).toString("base64url");
+        const lab = hostFixture(t, { invite: code });
+        lab.discovery.communities.arcade = change === "default moves" ? "unrelated" : id;
+        lab.metadata.membership.direct = false;
+        const ui = desktop("101");
+        await settle(ui);
+        ui.action("Sign in")();
+        await settle(ui);
+        if (change === "lookup fails") lab.discovery.version = 2;
+        else if (change === "default moves") lab.discovery.default = "arcade";
+        else lab.discovery.communities.arcade = "unrelated";
+        const target = change === "default moves" ? "intercord.test" : "intercord.test/arcade";
+        ui.action("Join with invite", target + "#" + code)();
+        await settle(ui);
+        assert.equal(ui.screen.state, "prompt");
+        assert.equal(lab.requests.some(request => request.body?.invite === code), false);
+        ui.close();
+    });
 });
 
 test("a pasted code is gone after joining without it, and with another Discord account", async t => {

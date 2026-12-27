@@ -74,14 +74,16 @@ function edit(pin?: Pin) {
 
 type Preview = Awaited<ReturnType<typeof api.discover>>;
 
-function Lookup({ address }: { address: string; }) {
+function Lookup({ address, onLookup }: { address: string; onLookup?: (request: Promise<Preview>) => void; }) {
     const [result, setResult] = useState<Preview | "pending" | "failed" | null>(null);
     if (!configured) return <Paragraph>Configure a trusted web host or use the desktop plugin.</Paragraph>;
 
     const lookup = async () => {
         setResult("pending");
         try {
-            setResult(await api.discover(address));
+            const request = api.discover(address);
+            onLookup?.(request);
+            setResult(await request);
         } catch {
             setResult("failed");
         }
@@ -110,9 +112,12 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const [input, setInput] = useState(pin?.address ?? "");
     const [position, setPosition] = useState(String(pin?.after ?? 1));
     const [, refreshValidation] = useState(0);
+    const [lookup, setLookup] = useState<{ address: string; request: Promise<Preview>; aliases?: string[]; }>();
     const pasted = splitInvite(input);
     const address = canonicalAddress(pasted.address);
-    const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
+    const aliases = lookup?.address === address ? lookup.aliases : undefined;
+    const matches = (p: Pin) => p.address !== pin?.address && (p.address === address || aliases?.includes(p.address));
+    const duplicate = settings.store.pins.some(matches);
     const error = pasted.code === null ? "The invite is incomplete. Copy all of it again."
         : duplicate ? "This server is already in your sidebar." + (pasted.code ? " Open it and paste the invite there." : "")
         : pasted.address.trim() && !address ? "Use a domain with an optional lowercase community slug, like community.example/my-community."
@@ -124,7 +129,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
         const next = { name: name.trim(), address, after: Number(position) };
         // Vencord wraps stored entries in proxies that Electron cannot clone over IPC.
         const pins = settings.plain.pins ?? [];
-        if (pins.some(p => p.address === address && p.address !== pin?.address)) {
+        if (pins.some(matches)) {
             refreshValidation(revision => revision + 1);
             return;
         }
@@ -132,6 +137,12 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
         if (pin && pin.address !== address) forgetCommunity(pin.address);
         modal.onClose();
+    }
+
+    function onLookup(request: Promise<Preview>) {
+        setLookup({ address, request });
+        void request.then(({ aliases }) => setLookup(current =>
+            current?.request === request ? { ...current, aliases } : current), () => {});
     }
 
     return (
@@ -149,14 +160,17 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
                 </section>
                 <section>
                     <Paragraph weight="medium">Address or invite</Paragraph>
-                    <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="community.example" />
+                    <TextInput aria-label="Address" value={input} onChange={value => {
+                        setLookup(undefined);
+                        setInput(value);
+                    }} placeholder="community.example" />
                     <div role="status">
                         {address && (pasted.code || address.includes("xn--")) && <Paragraph>{pasted.code ? "Invite for " : "Address: "}<bdi>{address}</bdi></Paragraph>}
                         {address.includes("xn--") && <Paragraph>This name has letters that can look like others. Check that you trust where it came from.</Paragraph>}
                         {pasted.code && <Paragraph>The invite is used when you join, and is not saved.</Paragraph>}
                     </div>
                 </section>
-                <Lookup key={address} address={address} />
+                <Lookup key={address} address={address} onLookup={onLookup} />
                 <section>
                     <Paragraph weight="medium">Discord servers or folders above this server</Paragraph>
                     <TextInput aria-label="Discord entries above this server" value={position} onChange={setPosition} />

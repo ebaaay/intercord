@@ -24,7 +24,7 @@ import { createUploads } from "./uploads";
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
 // `invites` is set if members can make and manage invites here.
-type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; };
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; aliases?: string[]; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -204,12 +204,13 @@ function session(route: Driver, owner: Owner, target: Destination) {
         });
     }
 
-    async function exchange(memberId: string, action: "resume" | "join", body: object | undefined, valid?: () => boolean,
+    async function exchange(memberId: string, action: "resume" | "join", body: object | undefined,
+        valid?: (current: Awaited<ReturnType<Chat["discover"]>>) => boolean,
         expectedFormat?: WireFormat, expectedDiscordId?: string) {
         // Recheck after external browser consent and again at the Join click.
         const current = await driver.anonymous.discover(address);
         signal.throwIfAborted();
-        if (valid && !valid()) return stop("expired");
+        if (valid && !valid(current)) return stop("expired");
         if (current.domain !== domain || current.origin !== origin || current.id !== id ||
             current.name !== name || current.membership?.direct !== direct ||
             !driver.trusts(origin, current.signIn?.issuer)) throw new Error("Destination changed");
@@ -273,14 +274,17 @@ function session(route: Driver, owner: Owner, target: Destination) {
         } else stop("failed", refused ?? "community");
     }
 
-    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
+    function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string, alias?: string): MembershipStatus {
         if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
         if (action === "join" && (direct ? invite !== undefined : !validInviteCode(invite))) return { state: "failed" };
         if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
         const selected = offer;
         offer = undefined;
         state = { state: "pending" };
-        const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, selected.valid) :
+        const work = selected ? exchange(selected.memberId, "join", invite ? { ...selected.body, invite } : selected.body, current => {
+            if (alias !== undefined && !current.aliases?.includes(alias)) throw new SignInFailure("invite");
+            return selected.valid();
+        }) :
             driver.identify(target, signal, { sender, accountId }).then(({ memberId, proof, format, discordId }) => {
                 signal.throwIfAborted();
                 // From here on the community decides, not the sign-in service.
@@ -476,7 +480,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn, invites } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites, aliases } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -495,7 +499,8 @@ export function createDesktopMembership(driver: Driver) {
                 close();
                 return { state: "untrusted", ...location };
             }
-            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer }, ...invites && { invites: true as const } };
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer },
+                ...invites && { invites: true as const }, ...aliases && { aliases } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
@@ -512,8 +517,8 @@ export function createDesktopMembership(driver: Driver) {
 
     return {
         observe,
-        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string, invite?: string): MembershipStatus {
-            return find(sender, visit)?.session?.start(action, origin, id, invite) ?? { state: "failed" };
+        action(sender: Sender, visit: string, action: "resume" | "join", origin: string, id: string, invite?: string, alias?: string): MembershipStatus {
+            return find(sender, visit)?.session?.start(action, origin, id, invite, alias) ?? { state: "failed" };
         },
         status(sender: Sender, visit: string): MembershipStatus {
             return find(sender, visit)?.session?.status() ?? { state: "disconnected" };
