@@ -29,7 +29,7 @@ const texts: Record<DialogKind, { title: string; button: string; done: string; e
     timeout: {
         title: "Time out", button: "Time out", done: "was timed out",
         effect: "will be signed out and can neither read nor write here until the timeout ends. They stay a member and keep their roles.",
-        conflict: "left or joined again in the meantime. Close this and check the member list."
+        conflict: "left or joined again in the meantime."
     },
     endTimeout: {
         title: "Remove timeout from", button: "Remove timeout", done: "is no longer timed out",
@@ -39,7 +39,7 @@ const texts: Record<DialogKind, { title: string; button: string; done: string; e
     kick: {
         title: "Kick", button: "Kick", done: "was kicked",
         effect: "will be signed out, leave this community and lose all roles. They can join again, with a new invite if the community asks for one. Invites that they made stop working. Their messages stay.",
-        conflict: "left or joined again in the meantime. Close this and check the member list."
+        conflict: "left or joined again in the meantime."
     },
     ban: {
         title: "Ban", button: "Ban", done: "was banned",
@@ -51,6 +51,13 @@ const texts: Record<DialogKind, { title: string; button: string; done: string; e
         effect: "can join again, as a new member without roles. A timeout that is still running will apply again.",
         conflict: "is not banned any more."
     }
+};
+
+// Where the result shows after an answer that did not settle it.
+const listed = "Someone who may ban members can see the result in the list of bans.";
+const running = "Someone who may time out members can right-click them to see whether a timeout is running.";
+const places: Record<DialogKind, string> = {
+    timeout: running, endTimeout: running, kick: "The member list shows whether they are still here.", ban: listed, unban: listed
 };
 
 const refusals: Record<Refusal, string> = {
@@ -114,10 +121,20 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     const closed = useRef(false);
     const form = useRef<HTMLDivElement>(null);
     // Discord puts the focus on the last button, so that a stray Enter would
-    // already kick or ban. Start in the first field instead.
+    // already kick or ban. Start in the first field instead. Until that has had
+    // the focus, the button does nothing. A field that never gets it, for example
+    // in a window behind another one, must not block the button for good.
+    const ready = useRef(false);
     useEffect(() => {
-        const frame = requestAnimationFrame(() => form.current?.querySelector("input")?.focus());
-        return () => cancelAnimationFrame(frame);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const frame = requestAnimationFrame(() => {
+            form.current?.querySelector("input")?.focus();
+            timer = setTimeout(() => { ready.current = true; }, 500);
+        });
+        return () => {
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+        };
     }, []);
     useEffect(() => {
         closed.current = false;
@@ -149,7 +166,7 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
     }
 
     async function send() {
-        if (busy || refusal || changed || problem) return;
+        if (!ready.current || busy || refusal || changed || problem) return;
         const action = unclear?.action ?? compose();
         if (!action) return setFailure("The community has not said which membership this is about. Close this and try again.");
         const attempt = unclear ?? { action, id: crypto.randomUUID() };
@@ -163,20 +180,27 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
             showToast({ text: `${target.name} ${text.done}.`, variant: "success" });
             onDone?.();
         }
-        if (closed.current) return;
-        if (state === "done") return modal.onClose();
-        setBusy(false);
-        // A refusal to hurry says nothing about an earlier unclear attempt.
-        setUnclear(state === "indeterminate" || state === "limited" && unclear ? attempt : undefined);
-        setFailure({
-            indeterminate: "The community did not confirm this. It may have happened. Try again to find out. Nothing is done twice.",
+        if (state === "done") return closed.current ? undefined : modal.onClose();
+        // Only a conflict says something about an earlier unclear attempt. The
+        // host refuses the others before it looks for what it has saved.
+        const open = state === "indeterminate" || !!unclear && state !== "conflict";
+        const relisted = kind === "timeout" || kind === "kick";
+        const said = {
+            indeterminate: "The community did not confirm this. It may have happened. " +
+                (closed.current ? places[kind] : "Try again to find out. Nothing is done twice."),
             limited: `The community is getting too many requests, so ${unclear ? "it is still not clear whether this happened" : "nothing was done"}. ` +
                 `Try again in ${"seconds" in result ? result.seconds : 1} seconds.`,
             denied: "The community refused this. Your roles or theirs may have changed.",
-            conflict: `${target.name} ${text.conflict}`,
+            conflict: `${target.name} ${text.conflict}` + (relisted ? closed.current ? " Check the member list." : " Close this and check the member list." : ""),
             unauthorized: refusals.ended,
             invalid: "The community did not accept this request."
-        }[state]);
+        }[state] + (unclear && open && state !== "indeterminate" && state !== "limited"
+            ? ` It is still not clear whether the first try worked. ${places[kind]}` : "");
+        // Nobody sees the window any more, and silence would look like success.
+        if (closed.current) return showToast({ text: `${text.title} ${target.name}: ${said}`, variant: "critical" });
+        setBusy(false);
+        setUnclear(open ? attempt : undefined);
+        setFailure(said);
     }
 
     const notice = refusal ? refusals[refusal] : changed ? rejoined : failure;
@@ -193,7 +217,7 @@ export function ModerationDialog({ modal, source, target, kind, onDone }: Props)
                 variant: kind === "endTimeout" || kind === "unban" ? "primary" : "critical-primary"
             }
         ]}>
-        <div className="ic-moderation" ref={form}>
+        <div className="ic-moderation" ref={form} onFocus={() => { ready.current = true; }}>
             <Paragraph><bdi>{target.name}</bdi> {text.effect}</Paragraph>
             {meant && <Paragraph>{meant}</Paragraph>}
             {kind === "timeout" && <fieldset disabled={locked}>

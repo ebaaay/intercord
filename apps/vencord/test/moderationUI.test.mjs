@@ -41,24 +41,33 @@ function source(session, server = directory) {
     };
 }
 
-async function dialog(kind, answers, server, who = target) {
-    const { calls, session } = visit(answers), place = source(session, server), focused = [], frames = [];
+async function dialog(kind, answers, server, who = target, drawn = true) {
+    const { calls, session } = visit(answers), place = source(session, server), focused = [], frames = [], timers = [];
+    let reachable = true;
     const ui = createRuntime({
         // The form can find the fields that were drawn in it.
         commit(tree, all) {
             for (const form of all(({ props }) => props.ref)) form.props.ref.current = {
-                querySelector: type => all(node => node.type === type, form.children).map(({ props }) => ({ focus: () => focused.push(props) }))[0]
+                querySelector: type => all(node => node.type === type, form.children).map(({ props }) => ({
+                    focus() {
+                        if (!reachable) return;
+                        focused.push(props);
+                        form.props.onFocus?.();
+                    }
+                }))[0]
             };
         },
-        globals: { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: number => { frames[number - 1] = () => {}; } }
+        globals: { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: number => { frames[number - 1] = () => {}; }, setTimeout: run => timers.push(run) }
     });
     const closed = [], toasts = [], done = [];
     const { ModerationDialog } = ui.load("ModerationDialog.tsx", "", { ...host, showToast: toast => toasts.push(toast.text), openModal: assert.fail });
     ui.render(ModerationDialog, { modal: { onClose: () => closed.push(true) }, source: place, target: who, kind, onDone: () => done.push(true) });
     await ui.settle();
+    const draw = () => { for (const run of frames.splice(0)) run(); };
+    if (drawn) draw();
     return {
-        ui, calls, place, closed, toasts, done, focused,
-        draw: () => { for (const run of frames.splice(0)) run(); },
+        ui, calls, place, closed, toasts, done, focused, draw,
+        wait: () => { for (const run of timers.splice(0)) run(); }, unreachable: () => { reachable = false; },
         press: async label => { ui.button(label).props.onClick(); await ui.settle(); },
         reason: async text => { ui.find("Reason (optional)").props.onChange(text); await ui.settle(); },
         alert: () => ui.text(ui.all(({ props }) => props.role === "alert")[0] ?? "")
@@ -83,7 +92,7 @@ test("a timeout offers Discord's durations and sends the chosen one with the exa
 });
 
 test("the focus starts in the first field, not on the button that kicks or bans", async () => {
-    const timeout = await dialog("timeout"), ban = await dialog("ban");
+    const [timeout, ban] = await Promise.all(["timeout", "ban"].map(kind => dialog(kind, {}, directory, target, false)));
     for (const screen of [timeout, ban]) {
         assert.equal(screen.focused.length, 0);
         screen.draw();
@@ -94,6 +103,73 @@ test("the focus starts in the first field, not on the button that kicks or bans"
     }
     assert.deepEqual([timeout.focused[0].type, timeout.focused[0].checked], ["radio", true]);
     assert.equal(ban.focused[0]["aria-label"], "Reason (optional)");
+});
+
+test("a second Enter before the field has the focus does nothing", async () => {
+    for (const [kind, button] of [["timeout", "Time out"], ["kick", "Kick"], ["ban", "Ban"], ["endTimeout", "Remove timeout"], ["unban", "Remove ban"]]) {
+        const screen = await dialog(kind, { moderate: { state: "done" } }, directory, target, false);
+        await screen.press(button);
+        assert.equal(screen.calls.length, 0, kind);
+        // It still has the focus, and Cancel works all the time.
+        assert.equal(screen.ui.button(button).props.disabled, false);
+        screen.draw();
+        await screen.press(button);
+        assert.equal(screen.calls.length, 1, kind);
+    }
+    const cancel = await dialog("ban", {}, directory, target, false);
+    await cancel.press("Cancel");
+    assert.equal(cancel.closed.length, 1);
+});
+
+test("a field that never gets the focus does not block the button for good", async () => {
+    const screen = await dialog("ban", { moderate: { state: "done" } }, directory, target, false);
+    screen.unreachable();
+    screen.draw();
+    await screen.press("Ban");
+    assert.equal(screen.calls.length, 0);
+    screen.wait();
+    await screen.press("Ban");
+    assert.equal(screen.calls.length, 1);
+});
+
+test("a refusal after an unclear answer does not settle what happened", async () => {
+    for (const [kind, button, where] of [
+        ["ban", "Ban", /list of bans/], ["unban", "Remove ban", /list of bans/], ["kick", "Kick", /member list shows/], ["timeout", "Time out", /whether a timeout is running/]
+    ]) for (const [state, says] of [["denied", /refused this/], ["unauthorized", /session here has ended/], ["invalid", /did not accept/]]) {
+        const answers = [{ state: "indeterminate" }, { state }, { state: "done" }];
+        const screen = await dialog(kind, { moderate: () => answers.shift() });
+        await screen.press(button);
+        await screen.press("Try again");
+        for (const text of [says, /still not clear whether the first try worked/, where]) assert.match(screen.alert(), text);
+        // The same request can still bring the answer.
+        await screen.press("Try again");
+        for (const call of screen.calls) assert.deepEqual(call, screen.calls[0]);
+        assert.deepEqual([screen.calls.length, screen.closed.length], [3, 1]);
+    }
+    // The host looks for the first request before it finds a conflict.
+    const answers = [{ state: "indeterminate" }, { state: "conflict" }];
+    const settled = await dialog("ban", { moderate: () => answers.shift() });
+    await settled.press("Ban");
+    await settled.press("Try again");
+    assert.match(settled.alert(), /is already banned\.$/);
+    assert.ok(settled.ui.button("Ban"));
+});
+
+test("a window that was closed while sending still says what went wrong", async () => {
+    for (const [state, says] of [
+        ["indeterminate", /^Kick Member BBBBBBBB: .*may have happened. The member list shows/], ["denied", /refused this/], ["unauthorized", /session here has ended/],
+        ["invalid", /did not accept/], ["conflict", /in the meantime. Check the member list/], ["limited", /nothing was done/]
+    ]) {
+        const waiting = Promise.withResolvers();
+        const screen = await dialog("kick", { moderate: () => waiting.promise });
+        await screen.press("Kick");
+        screen.ui.render("div", {});
+        waiting.resolve({ state, seconds: 7 });
+        await screen.ui.settle();
+        assert.equal(screen.toasts.length, 1, state);
+        assert.match(screen.toasts[0], says);
+        assert.doesNotMatch(screen.toasts[0], /Close this|Try again to find out/);
+    }
 });
 
 test("a kick and a ban say what happens, and leave out a reason that was not given", async () => {
