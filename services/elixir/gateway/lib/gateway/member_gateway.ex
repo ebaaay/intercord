@@ -372,6 +372,7 @@ defmodule Intercord.Gateway.MemberGateway do
         # 401 can come from a bearer that was forgotten long ago, and may not end
         # the call of whoever holds the sign-in now.
         {:error, :reused} ->
+          LiveFeed.end_session(config.origin, config.community, session)
           with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
 
         {:error, 401} = error ->
