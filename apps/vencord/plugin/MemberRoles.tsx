@@ -6,6 +6,7 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ContextMenuApi, Dialog, Menu, useMemo } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
+import { ColoredName } from "./ColoredName";
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
 import { canChangeOwnership, ownershipItem } from "./Ownership";
@@ -40,8 +41,8 @@ export function MemberRoles({ ids, member, avatar, find, from }: Props) {
         onContextMenuCapture={event => openMemberMenu(event, member, find, ids, from)}>
         <div className="ic-member-heading">
             {avatar}
-            <Heading tag="h3" className="ic-ellipsis" style={{ color: member.color }}>
-                <bdi>{member.name}</bdi>
+            <Heading tag="h3" className="ic-ellipsis">
+                <bdi><ColoredName member={member} /></bdi>
             </Heading>
         </div>
         {roles.length > 0 && <ErrorBoundary fallback={() => <div>{roles.map(role => role.name).join(", ")}</div>}>

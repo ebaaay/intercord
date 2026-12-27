@@ -241,10 +241,11 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         function row(section, index) {
             const item = view.renderRow({ section, row: index, rowIndex: index });
             const popout = item.type(item);
-            const { name } = popout.children[0]({}, { isShown: false });
+            // Discord's own component draws the color.
+            const [{ member }] = popout.children[0]({}, { isShown: false }).name.children;
             const slot = popout.renderPopout({ closePopout() {} });
             const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
-            return { name: name.children[0], color: name.style.color, pills };
+            return { name: member.name, color: member.color, pills };
         }
         const kit = row(1, 0);
         assert.deepEqual([kit.name, kit.color, row(1, 1).name], ["Player 2", color, "Player 10"]);

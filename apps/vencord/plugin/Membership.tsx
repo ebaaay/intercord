@@ -465,7 +465,10 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         admissionFocus = beginFocus?.({ accountId, address, visit, origin: host.origin, id: host.id });
         const screen = joining
             ? prompt("Joining community", "Closing now won't undo a completed join. Sign in again to check.")
-            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there.", undefined, true);
+            : prompt("Signing in", "Continue in your browser. The page asks for the code from the desktop prompt either before or after you sign in there. You have two minutes. " +
+                "If no page opened, or it opened with the wrong Discord account, type " +
+                (host.issuer ? host.issuer + "/pair" : "the address from the desktop prompt") +
+                " into the browser where the right account is signed in, and paste the code there.", undefined, true);
         function result(status: MembershipStatus) {
             if (current !== screen || status.state === "pending") return;
             if (status.state === "expired") return expired();

@@ -132,11 +132,11 @@ export async function startOperator(host) {
     guild: async () => read("/api/v10/guilds/" + (await read("/v1/communities/" + await community())).guildSnapshot.id),
     // Newest first, with both the wire IDs and the operator's own.
     history: id => read(`/api/v10/channels/${id}/messages?limit=50`),
-    // Operators load permissions at startup. The store, token and address stay the same.
-    async restart(permissionOverwrites) {
+    // Operators load roles and permissions at startup. The store, token and address stay the same.
+    async restart(permissionOverwrites, {roles} = {}) {
       await halt();
       env.INTERCORD_RETRO_ROLES_PATH = join(directory, "roles.json");
-      await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({permissionOverwrites}));
+      await writeFile(env.INTERCORD_RETRO_ROLES_PATH, JSON.stringify({permissionOverwrites, roles}));
       await boot();
     },
     // A second client of the same operator, with its own nonce for every post.

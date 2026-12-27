@@ -9,6 +9,7 @@ import type { MouseEvent, ReactNode } from "react";
 import { attachmentApi } from "./api";
 import { canAttach, canPost, type Member } from "./chat";
 import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
+import { authorColor } from "./nameColor";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft, type Unsent } from "./draft";
@@ -128,6 +129,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     }, [replying, draft, update]);
 
     const author = reply && people.find(m => m.id === reply.authorId);
+    const color = authorColor(author);
     function jump(event?: MouseEvent) {
         // Follow a keyboard jump unless focus moved while clearing a search.
         const trigger = event?.detail === 0 ? event.currentTarget : null;
@@ -171,7 +173,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         }
     }}>
         {canSend && reply && <ErrorBoundary fallback={fallback}>
-            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={author?.color} jump={jump} cancel={cancelReply} /> : fallback()}
+            {ReplyBar ? <ReplyBar name={author?.name ?? "Unknown"} color={color.colorString} roleName={color.colorRoleName} jump={jump} cancel={cancelReply} /> : fallback()}
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">

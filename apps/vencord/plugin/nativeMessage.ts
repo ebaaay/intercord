@@ -12,6 +12,7 @@ interface RowProps {
         reply?: ReactNode;
         editor?: ReactNode;
         describedBy?: string;
+        author: { nick: string; colorString?: string; colorRoleName?: string; };
     };
 }
 
@@ -39,6 +40,11 @@ export const nativeMessagePatches: Omit<Patch, "plugin">[] = [{
         {
             match: /(onFocus:\i,onBlur:\i,)(onContextMenu:\i,onKeyDown:\i,onClick:\i)(?=,compact:\i,contentOnly:)/,
             replace: '$1...icLocal?{"aria-describedby":icLocal.describedBy}:{$2}'
+        },
+        {
+            // Discord reads the author's name color from its guild stores. Only the chat row has this ternary.
+            match: /(childrenHeader:\i\?void 0:\i\(\{messageProps:\i,setPopout:\i,messagePopouts:\i,replyReference:\i,author:)(?=\i,repliedMessage:)/,
+            replace: "$1icLocal?icLocal.author:"
         },
         {
             // The local list item also holds the date and attachments, so the native one becomes a plain box.
