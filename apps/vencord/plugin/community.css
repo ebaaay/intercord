@@ -344,6 +344,31 @@
     overflow-wrap: anywhere;
 }
 
+/* Discord clips what does not fit in the chat area. */
+.ic-forum-scroller {
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.ic-forum-header {
+    flex-shrink: 0;
+    padding: 12px 16px;
+    border-block-end: 1px solid var(--border-subtle);
+    color: var(--text-default);
+}
+
+.ic-community .ic-forum-header h2 {
+    flex: 1;
+    min-width: 0;
+}
+
+.ic-forum-footer {
+    flex-shrink: 0;
+    padding: 0 16px 16px;
+    color: var(--text-default);
+    overflow-wrap: anywhere;
+}
+
 .ic-forum-guidelines {
     margin: 0;
     padding: 12px;

@@ -85,6 +85,16 @@ test("a pasted code does not outlive a change of Discord account", () => {
     assert.equal(waitingInvite(pin.address), undefined);
 });
 
+test("a pasted code ends with a logout and when the plugin stops", () => {
+    for (const end of [plugin => plugin.default.flux.LOGOUT(), plugin => plugin.default.stop()]) {
+        const entry = plugin([pin]);
+        entry.ui.render(entry.Rail, { entries: [] });
+        rememberInvite(pin.address, code);
+        end(entry);
+        assert.equal(waitingInvite(pin.address), undefined);
+    }
+});
+
 test("a visit is known to the menus only while it is open", async () => {
     const ui = createRuntime();
     const { OpenVisit, memberVisits } = ui.load("Workspace.tsx", "OpenVisit");

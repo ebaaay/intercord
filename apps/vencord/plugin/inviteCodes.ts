@@ -38,7 +38,7 @@ export function forgetInvite(address: string) {
 // A code belongs to the Discord account that was in use when it was pasted.
 let owner: string | undefined;
 
-export function keepInvitesOf(accountId: string) {
+export function keepInvitesOf(accountId?: string) {
     if (owner !== undefined && owner !== accountId) waiting.clear();
     owner = accountId;
 }

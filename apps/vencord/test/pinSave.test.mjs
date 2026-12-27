@@ -28,7 +28,7 @@ test("pin Save checks current settings and recovers after the conflicting pin is
         }
     };
     const render = runInNewContext(editor, {
-        settings, canonicalAddress, splitInvite, forgetInvite: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
+        settings, canonicalAddress, splitInvite, forgetCommunity: address => forgotten.push(address), rememberInvite: (...args) => remembered.push(args),
         useState(initial) {
             const slot = position++;
             state[slot] ??= initial;
@@ -58,6 +58,8 @@ test("pin Save checks current settings and recovers after the conflicting pin is
     assert.equal(recovered.error, undefined);
     recovered.save();
     assert.equal(writes, 1);
+    // The old address is no longer in the sidebar, so its session is over.
+    assert.deepEqual(forgotten, [a.address]);
     assert.equal(closes, 1);
     assert.deepEqual(JSON.parse(JSON.stringify(pins)), [b, { ...a, name: "Updated A", address: c.address }]);
 

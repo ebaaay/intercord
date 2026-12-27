@@ -21,7 +21,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const calls = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
-        status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
+        status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
         consentOwnership: () => { throw new Error("No ownership consent"); },
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
@@ -198,9 +198,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     };
 }
 
-function desktop(account, room) {
-    const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
+function desktop(account, room, event = { sender: new EventEmitter() }) {
+    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -507,6 +506,42 @@ test("a pasted code is gone after joining without it, and with another Discord a
     assert.equal(waitingInvite(address), undefined);
 });
 
+test("a pasted code neither uses nor outlives a session that was kept", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    const event = { sender: new EventEmitter() };
+    const first = desktop("101", undefined, event);
+    await settle(first);
+    first.action("Sign in")();
+    await settle(first);
+    first.action("Join with invite", code)();
+    await settle(first);
+    assert.equal(first.screen.state, "active");
+    const sent = () => lab.requests.filter(request => JSON.stringify(request).includes(code)).length;
+    assert.equal(sent(), 1);
+    // The view closes, and the session stays for the next visit.
+    first.close();
+    rememberInvite(address, code);
+    rememberInvite("other.example", code);
+    const again = desktop("101", undefined, event);
+    await settle(again);
+    assert.equal(again.screen.state, "active", "no sign-in and no join prompt");
+    assert.equal(waitingInvite(address), undefined);
+    assert.equal(waitingInvite("other.example"), code, "that community has its own");
+
+    rememberInvite(address, code);
+    again.screen.session.leave();
+    again.action("Confirm leave")();
+    for (let i = 0; i < 20; i++) await setImmediate();
+    assert.equal(again.screen.title, "Left community");
+    assert.equal(waitingInvite(address), undefined);
+    assert.equal(sent(), 1);
+    again.close();
+    forgetInvite("other.example");
+});
+
 test("closed admission, failed discovery and expired sessions do not enter public or member chat", async () => {
     const closed = fixture({ observe: () => ({ ...destination, direct: false }) });
     const failed = fixture({ observe: () => ({ state: "failed" }) });
@@ -553,6 +588,33 @@ test("a public sign-in names the service and says who learns what, in either pai
         assert.match(ui.screen.detail, /before or after you sign in there/);
         ui.close();
     }
+});
+
+test("leaving the view keeps a working session, and coming back opens the community at once", async () => {
+    const states = [];
+    const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });
+    await setImmediate();
+    assert.equal(ui.screen.state, "active");
+    assert.equal(ui.screen.session.memberId, alice);
+    states.push(...ui.calls.map(([name]) => name));
+    ui.close();
+    assert.deepEqual([...states, ...ui.calls.slice(states.length).map(([name]) => name)], ["observe", "hide"]);
+
+    // A session that failed is ended, not kept.
+    const failed = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });
+    await setImmediate();
+    failed.screen.session.disconnect();
+    assert.equal(failed.screen.title, "Disconnected on this device");
+    failed.close();
+    assert.deepEqual(failed.calls.map(([name]) => name), ["observe", "close"]);
+
+    // Nor is a sign-in that has not finished.
+    const early = fixture({ signIn: () => ({ state: "pending" }) });
+    await setImmediate();
+    early.action("Sign in to join")();
+    await setImmediate();
+    early.close();
+    assert.equal(early.calls.at(-1)[0], "close");
 });
 
 test("a failed sign-in says what happened and what to do next", async () => {

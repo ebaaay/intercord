@@ -12,8 +12,9 @@ import { Modal, openModal, SelectedChannelStore, SelectedGuildStore, TextInput, 
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
-import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite } from "./inviteCodes";
+import { rememberInvite, splitInvite } from "./inviteCodes";
 import { openCreateInvite, openInviteManager } from "./Invites";
+import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
 import { canonicalAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
 import { groupMap, interleave, type Pin } from "./rail";
@@ -114,9 +115,9 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             refreshValidation(revision => revision + 1);
             return;
         }
-        if (pin && pin.address !== address) forgetInvite(pin.address);
         if (pasted.code) rememberInvite(address, pasted.code);
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
+        if (pin && pin.address !== address) forgetCommunity(pin.address);
         modal.onClose();
     }
 
@@ -158,8 +159,8 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 }
 
 function unpin(pin: Pin) {
-    forgetInvite(pin.address);
     settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+    forgetCommunity(pin.address);
 }
 
 function invite(pin: Pin) {
@@ -242,7 +243,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
             markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
     }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
-    useLayoutEffect(() => { if (accountId) keepInvitesOf(accountId); }, [accountId]);
+    useLayoutEffect(() => keepOnlyAccount(accountId || undefined), [accountId]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} pin={pin}
@@ -313,6 +314,8 @@ export default definePlugin({
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],
+    flux: { LOGOUT: () => keepOnlyAccount() },
+    stop: () => keepOnlyAccount(),
     bindNativeMessage,
     bindReplyBar,
     bindMessageMenu,
