@@ -4,11 +4,11 @@ defmodule Intercord.Gateway.MemberConfig do
   alias Intercord.Gateway.MembershipAdmission
 
   @derive {Inspect, only: [:origin, :community, :issuer]}
-  defstruct [:origin, :community, :issuer, :public, :key, :executable]
+  defstruct [:origin, :community, :issuer, :public, :key, :executable, :media_socket]
 
   @specific ~w(INTERCORD_COMMUNITY_ID INTERCORD_MEMBER_STORE INTERCORD_ID_ISSUER
     INTERCORD_MEMBER_KEY_FILE INTERCORD_ID_PUBLIC_KEY_FILE INTERCORD_MONGO_URI_FILE
-    INTERCORD_ATTACHMENT_OBJECT_DIR)
+    INTERCORD_ATTACHMENT_OBJECT_DIR INTERCORD_MEDIA_SOCKET)
 
   # An incomplete member deployment must not quietly start the public demo.
   def load!(env \\ &System.get_env/1) do
@@ -30,6 +30,7 @@ defmodule Intercord.Gateway.MemberConfig do
     community = env.("INTERCORD_COMMUNITY_ID")
     issuer = env.("INTERCORD_ID_ISSUER")
     executable = env.("INTERCORD_MEMBER_STORE")
+    media_socket = env.("INTERCORD_MEDIA_SOCKET")
 
     with true <- community_id?(community),
          true <- MembershipAdmission.valid_scope?({origin, community}),
@@ -39,6 +40,7 @@ defmodule Intercord.Gateway.MemberConfig do
          nil <- env.("INTERCORD_RETRO_ROLES_PATH"),
          true <- absolute?(executable) and File.regular?(executable),
          true <- absolute?(env.("INTERCORD_MONGO_URI_FILE")),
+         true <- media_socket == nil or socket_path?(media_socket),
          {:ok, <<public::binary-size(32)>>} <- key(env.("INTERCORD_ID_PUBLIC_KEY_FILE")),
          {:ok, <<key::binary-size(32)>>} <- private_key(env.("INTERCORD_MEMBER_KEY_FILE")),
          true <- key != public and key != <<0::256>> and public != <<0::256>> do
@@ -48,7 +50,8 @@ defmodule Intercord.Gateway.MemberConfig do
         issuer: issuer,
         public: public,
         key: key,
-        executable: executable
+        executable: executable,
+        media_socket: media_socket
       }
     else
       _ -> invalid!()
@@ -78,6 +81,10 @@ defmodule Intercord.Gateway.MemberConfig do
       File.open(path, [:read, :binary], &IO.binread(&1, 33))
     end
   end
+
+  # Linux allows 107 bytes. The service may start later than the gateway, so the
+  # socket does not have to exist yet.
+  defp socket_path?(path), do: absolute?(path) and byte_size(path) in 2..107
 
   defp absolute?(path), do: is_binary(path) and Path.type(path) == :absolute
   defp invalid!, do: raise("invalid or incomplete membership configuration")
