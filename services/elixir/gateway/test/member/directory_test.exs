@@ -111,6 +111,29 @@ defmodule Intercord.Gateway.Member.DirectoryTest do
            }
   end
 
+  test "announcement channels carry each member's own right to post" do
+    token = random()
+
+    channel = fn id, type, position, can_send ->
+      %{"id" => id, "name" => id, "type" => type, "parentId" => nil, "position" => position,
+        "topic" => nil, "slowmode" => 0, "canSend" => can_send}
+    end
+
+    for can_send <- [true, false] do
+      task = Task.async(fn -> get(auth(token), community() <> "/channels") end)
+      {from, _} = command()
+
+      respond(from, %{
+        revision: 4,
+        members: [],
+        channels: [channel.("general", "text", 0, true), channel.("news", "announcement", 1, can_send)]
+      })
+
+      channels = (Task.await(task) |> json_response(200))["channels"]
+      assert %{"type" => "announcement", "canSend" => ^can_send} = Enum.find(channels, &(&1["id"] == "news"))
+    end
+  end
+
   test "voice channel directory preserves separate connect and speak capabilities" do
     token = random()
     general = %{
