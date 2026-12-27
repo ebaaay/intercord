@@ -28,6 +28,13 @@ pub fn check(host: &Fixture, expected: bool) {
     assert!(output.stderr.is_empty() && output.stdout.is_empty());
 }
 
+/// What `--check` recommends for a database that passes.
+pub fn advice(host: &Fixture) -> String {
+    let output = command(host).arg("--check").output().unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+    String::from_utf8(output.stderr).unwrap()
+}
+
 impl Port {
     pub fn start(host: &Fixture) -> Self {
         Self::start_configured(command(host), 8_388_608, 4)

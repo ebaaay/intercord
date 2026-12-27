@@ -6,12 +6,29 @@ import {account, answerApi, channel, guild, isGateway, serveGateway} from "./dis
 import {appDocument, buildNumber, classify} from "./network.mjs";
 import {openTrap} from "./trap.mjs";
 
+// While its page is being left, Discord can show its loading screen. Playwright no longer answers for the
+// page then, so this picture asks the network itself, in about 1 of 20 runs. It is a file that the
+// harness serves at any other time. Nothing else is let through, and this only while leaving.
+export function expectedWhileLeaving(text) {
+  return text === "Direct request GET https://discord.com/assets/209a4acf5023c4c3.png";
+}
+
 // Not the communities' own names, so a view cannot pass by showing the name of its pin.
 export const names = ["First pin", "Second pin"];
 const starts = {channel: `/channels/${guild.id}/${channel.id}`, friends: "/channels/@me", login: "/login"};
 
 // Each launch gets a new temporary profile. Every name and address leads to the trap, except one operator's.
 // WebRTC ignores that rule for addresses, so its own policy forbids direct UDP.
+// Chromium obeys only the last --disable-features, so this repeats Playwright's own list (1.66.1) and adds one:
+// with WebRtcHideLocalIpsWithMdns, a page that only asks which codecs WebRTC has makes Chromium listen on
+// UDP 5353 on every address, and Windows Firewall asks the user about it. WebRTC itself is refused below.
+const disabledFeatures = [
+  "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "HttpsUpgrades", "HttpsFirstBalancedModeAutoEnable",
+  "LensOverlay", "MediaRouter", "PaintHolding", "SuppressFullscreenFromUnfocusedView", "ThirdPartyStoragePartitioning",
+  "AvoidCorsURLLoaderRestartOnRedirect", "TcpPortRandomizationWin", "OptimizationHints", "NetworkTimeServiceQuerying", "AimEnabled",
+  "PreconnectToSearch", "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion", "WebRtcHideLocalIpsWithMdns"
+];
+
 // Discord's live code runs in here, so the browser starts with Chromium's sandbox or not at all.
 export async function launch({trap, operator} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
@@ -22,15 +39,20 @@ export async function launch({trap, operator} = {}) {
     browser = await chromium.launch({headless: true, chromiumSandbox: true, timeout: 60_000, args: [
       // Lets the check below read the command line.
       "--enable-automation",
-      `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap : "~NOTFOUND"}`,
-      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+      `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap.port : "~NOTFOUND"}`,
+      // Accepts the trap's own certificate, by its key, for every name. See trap.mjs.
+      ...trap ? ["--ignore-certificate-errors-spki-list=" + trap.fingerprint] : [],
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--disable-features=" + disabledFeatures.join(",")
     ]});
   } catch (error) {
     throw new Error(launchFailure(error.message), {cause: error});
   }
   try {
     const devtools = await browser.newBrowserCDPSession();
-    requireSandbox((await devtools.send("Browser.getBrowserCommandLine")).arguments);
+    const {arguments: args} = await devtools.send("Browser.getBrowserCommandLine");
+    requireSandbox(args);
+    requireQuiet(args);
     await devtools.detach();
   } catch (error) {
     await browser.close();
@@ -43,6 +65,13 @@ export function launchFailure(message) {
   return /no usable sandbox|sandbox_host|setuid sandbox|namespace/i.test(message) ?
     "Chromium cannot start its sandbox on this machine, and the harness never runs Discord's code without it. See \"Sandbox\" in tools/client-harness/README.md.\n" + message :
     "Chromium did not start. Run npm run setup.\n" + message;
+}
+
+// Playwright's own list must stay in the last one, or an update would silently switch features back on.
+export function requireQuiet(args) {
+  const lists = args.filter(arg => arg.startsWith("--disable-features=")).map(arg => arg.slice(arg.indexOf("=") + 1).split(","));
+  const missing = [...new Set(["WebRtcHideLocalIpsWithMdns", ...lists.flat()])].filter(name => !lists.at(-1)?.includes(name));
+  if (missing.length) throw new Error("Chromium's last --disable-features lacks " + missing.join(", ") + ". Update the list in lib/session.mjs.");
 }
 
 export function requireSandbox(args) {
@@ -78,8 +107,11 @@ export async function openDiscord({assets, build, start = "channel", operators =
   const web = webPort !== undefined;
   const violations = new Set();
   const violation = text => violations.add(text);
-  const trap = await openTrap(violation);
-  const browser = await launch({trap: trap.port, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
+  let leaving = false;
+  const trap = await openTrap(text => {
+    if (!leaving || !expectedWhileLeaving(text)) violation(text);
+  });
+  const browser = await launch({trap, operator: web ? {host: operators[0].host, port: webPort} : undefined}).catch(async error => {
     await trap.close();
     throw error;
   });
@@ -102,8 +134,10 @@ export async function openDiscord({assets, build, start = "channel", operators =
     while (Date.now() - started < 5000 || (Date.now() - last < 1000 && Date.now() - started < 10_000)) {
       await new Promise(resolve => setTimeout(resolve, 100));
     }
+    leaving = true;
     await session.page?.goto("about:blank", {timeout: 10_000}).catch(() => {});
     await new Promise(resolve => setTimeout(resolve, 300));
+    await trap.settled();
     await session.close();
   };
   onSession?.(session);

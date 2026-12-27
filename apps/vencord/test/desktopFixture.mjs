@@ -46,7 +46,7 @@ const first = { state: "ready", domain, origin, id, name, direct: true };
 
 function fixture(t, options = {}) {
     const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
-    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), consents = new Map();
+    const attempts = new Map(), proofs = new Map(), offers = new Map(), sessions = new Map(), renewals = new Map(), consents = new Map();
     const timeouts = new Map(), timeoutReceipts = new Map(), kickReceipts = new Map(), moderators = new Set(options.moderators ?? []), admins = new Set(options.admins ?? []);
     const forumEnabled = options.forum === true || typeof options.forum === "object" && options.forum !== null;
     const forumThreads = new Map(), forumNonces = new Map();
@@ -161,8 +161,22 @@ function fixture(t, options = {}) {
             memberGenerations.set(member, (memberGenerations.get(member) ?? 0) + 1);
             return grant(member);
         }
+        // The host learns only the digest of the next bearer. Its first use replaces the old one.
+        const digest = authorization && createHash("sha256").update(authorization.slice(7)).digest("hex");
+        const renewed = renewals.get(digest);
+        if (renewed) {
+            renewals.delete(digest);
+            sessions.set(authorization, sessions.get(renewed));
+            sessions.delete(renewed);
+        }
         const member = sessions.get(authorization);
         if (!member) return error(401);
+        if (path === base + "/membership/session/renew") {
+            assert.equal(method, "POST");
+            assert.deepEqual(Object.keys(body), ["next"]);
+            renewals.set(body.next, authorization);
+            return [200, { metadata: { origin, community_id: id, member_id: member, remaining_ms: 60000, ...options.grant } }];
+        }
         if (path === base + "/membership/session") {
             if (options.revokeFailure) return error(503);
             assert.equal(method, "DELETE");
@@ -453,8 +467,10 @@ function fixture(t, options = {}) {
     }
 
     t.mock.method(https, "request", (request, respond) => {
-        const stream = new EventEmitter();
-        stream.end = raw => {
+        const stream = new EventEmitter(), pieces = [];
+        request.signal?.addEventListener("abort", () => { if (stream.listenerCount("error")) stream.emit("error", new Error("aborted")); });
+        stream.write = (piece, done) => { pieces.push(piece); setImmediate(done); };
+        stream.end = (raw = pieces.length ? Buffer.concat(pieces).toString() : undefined) => {
             const { hostname, servername, port, ca, headers, path, method } = request;
             const body = raw ? JSON.parse(raw) : undefined;
             requests.push({ path, method, body, auth: headers.Authorization });

@@ -483,9 +483,26 @@
 .ic-attachment-controls,
 .ic-attachment-list li {
     align-items: center;
+    color: var(--text-default);
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+}
+
+.ic-upload {
+    align-items: center;
+    color: var(--text-default);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ic-upload progress {
+    accent-color: var(--brand-500);
+}
+
+.ic-upload bdi {
+    overflow-wrap: anywhere;
 }
 
 .ic-attachment-list {
