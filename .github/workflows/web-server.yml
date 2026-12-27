@@ -59,7 +59,7 @@ jobs:
           mix=$(dirname "$(dirname "$(readlink -f "$(command -v mix)")")")
           erl=$(dirname "$(dirname "$(command -v erl)")")
           CONTAINER_FOLDERS=$node:$mix:$erl:$HOME/.mix CONTAINER_PATH=$node/bin:$mix/bin:$erl/bin \
-            INTERCORD_WEB_CONTAINER=1 \
-            deploy/lib/test/container.sh deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
+            deploy/lib/test/container.sh env INTERCORD_WEB_CONTAINER=1 \
+              deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
       - name: Verify public checks ran
         run: grep -Fx container "$GITHUB_WORKSPACE/.web-public-ran"

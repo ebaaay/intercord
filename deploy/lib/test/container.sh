@@ -56,7 +56,6 @@ done
 
 in_container() {
     sudo lxc-attach -n intercord --clear-env -v RUNNER_ENVIRONMENT=github-hosted -v SUDO_USER=runner -v HOME=/root \
-        -v "INTERCORD_WEB_CONTAINER=${INTERCORD_WEB_CONTAINER:-}" \
         -v "PATH=${CONTAINER_PATH:+$CONTAINER_PATH:}/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" -- "$@"
 }
 sudo lxc-start -n intercord
