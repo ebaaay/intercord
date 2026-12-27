@@ -366,14 +366,19 @@ const checks = {
             try {
                 await sleep(1500);
                 const from = Date.now();
+                const before = await Promise.all([transport("a"), transport("b")]);
                 await sleep(6000);
+                // Client a uses UDP, so its receiver counts what is missing. TCP repeats lost packets for b.
+                const [lost, received] = await transport("a").then(now => [now.lost - before[0].lost, now.received - before[0].received]);
+                const share = 100 * lost / (lost + received);
+                if (share < loss * 0.3) fail(`only ${share.toFixed(1)} % of the packets to a were lost at ${loss} %, so this shows nothing`);
                 const heard = {};
                 for (const [name, tone] of [["a", TONE.b], ["b", TONE.a]]) {
                     const tracks = await browsers[name].run(`return window.voiceProbe.samples(${from})`);
                     heard[name] = Math.max(0, ...tracks.map(samples => samples.length < 60 ? 0
                         : samples.filter(sample => sample.db > AUDIBLE && close(sample.hz, tone)).length / samples.length));
                 }
-                results.push(`${loss} %: a ${Math.round(heard.a * 100)} %, b ${Math.round(heard.b * 100)} %`);
+                results.push(`${loss} % (a missed ${share.toFixed(1)} %): a ${Math.round(heard.a * 100)} %, b ${Math.round(heard.b * 100)} %`);
                 if (Math.min(heard.a, heard.b) < least) fail(`too little of the tone is left at ${results.at(-1)}, at least ${least * 100} % wanted`);
             } finally {
                 for (const undo of repair) undo();
@@ -477,7 +482,8 @@ const replaceControl = async (control, body) => {
     await browsers.a.run(`window.realControl = window.voiceClient.${control}; window.voiceClient.${control} = ${body}`);
     return () => browsers.a.run(`window.voiceClient.${control} = window.realControl; void window.realControl(false)`);
 };
-const restoreMute = () => browsers.a.run("window.voiceClient.setMuted = window.realMute");
+// The client remembers its mute for the next call, so the repair must also unmute.
+const restoreMute = () => browsers.a.run("window.voiceClient.setMuted = window.realMute; await window.voiceClient.setMuted(false)");
 const replaceRemoval = remove => {
     const real = signaling.remove;
     const removeSeat = name => real.call(signaling, name);
@@ -645,7 +651,7 @@ const proofs = () => [
         await browsers.a.run("window.realStop = MediaStreamTrack.prototype.stop; MediaStreamTrack.prototype.stop = () => {}");
         return () => browsers.a.run(`MediaStreamTrack.prototype.stop = window.realStop;
             for (const { connection } of window.voiceProbe.peers) for (const { track } of connection.getSenders()) track?.stop();`);
-    }, /microphone closing after leaving/],
+    }, /has 2 open microphones in a call, not 1|microphone closing after leaving/],
     ["media_returns_after_an_sfu_restart", "the SFU stays down", staysDown(sfu), /could not rejoin/],
     ["media_returns_after_a_coturn_restart", "coturn stays down", staysDown(turn), /could not rejoin/],
     ["media_returns_after_a_gateway_restart", "the gateway stays down", staysDown(signaling), /could not rejoin/]

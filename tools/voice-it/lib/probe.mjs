@@ -109,12 +109,13 @@ export function installProbe() {
     };
     state.transport = async () => {
         const peer = current();
-        const result = { peers: peers.length, state: peer?.connection.connectionState ?? "none", received: 0, sent: 0, lastPacketAt: 0 };
+        const result = { peers: peers.length, state: peer?.connection.connectionState ?? "none", received: 0, lost: 0, sent: 0, lastPacketAt: 0 };
         if (!peer) return result;
         const stats = await peer.connection.getStats();
         for (const entry of stats.values()) {
             if (entry.type === "inbound-rtp") {
                 result.received += entry.packetsReceived;
+                result.lost += entry.packetsLost;
                 result.lastPacketAt = Math.max(result.lastPacketAt, entry.lastPacketReceivedTimestamp ?? 0);
             }
             if (entry.type === "outbound-rtp") result.sent += entry.packetsSent;
