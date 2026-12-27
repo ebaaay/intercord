@@ -162,6 +162,21 @@ test("permission revocation stops reconnecting and reports loss of access", t =>
     assert.equal(connections.length, 1);
 });
 
+test("a host that has no room for another socket is asked again, each time later, without a sign-out", t => {
+    const { connections, notifications, tick } = fixture(t);
+    for (let i = 0; i < 7; i++) {
+        connections[i].disconnect(1013);
+        tick(Math.min(1000 * 2 ** i, 30_000) - 1);
+        assert.equal(connections.length, i + 1);
+        tick(1);
+        assert.equal(connections.length, i + 2);
+    }
+    assert.ok(notifications.every(notice => notice === false));
+    // Once there is room, the socket works as usual.
+    connections[7].frame("ready", 1);
+    assert.deepEqual(notifications.slice(-2), [true, "refresh"]);
+});
+
 test("connection and ping failures enter the same retry loop", t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let attempts = 0;

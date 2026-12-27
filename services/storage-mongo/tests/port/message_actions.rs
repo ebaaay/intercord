@@ -1307,12 +1307,11 @@ fn deleted_messages_do_not_slow_down_the_others() {
     messages.create_index(index).run().checked();
     assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
 
-    let before = reads.len();
     let reads = fixture.profiled_reads("messages", || {
         assert_eq!(requests().map(|request| port.send(request)), with);
     });
-    assert!(reads.len() >= before + 5);
-    for read in &reads[before..] {
+    assert!(reads.len() >= 5);
+    for read in &reads {
         let examined = ["keysExamined", "docsExamined"].map(|name| {
             let count = read.get(name).unwrap();
             count.as_i64().or(count.as_i32().map(i64::from)).unwrap()
@@ -1346,11 +1345,11 @@ fn deleted_messages_do_not_slow_down_the_others() {
         row
     });
     messages.insert_many(rows).run().checked();
-    let before = fixture.profiled_reads("messages", || {}).len();
     let reads = fixture.profiled_reads("messages", || {
         assert_eq!(port.send(delete("ann", "other", "msg-5", "d2"))["ok"], true);
     });
-    for read in &reads[before..] {
+    assert!(!reads.is_empty());
+    for read in &reads {
         let examined = read.get("docsExamined").unwrap();
         let examined = examined.as_i64().or(examined.as_i32().map(i64::from));
         assert!(examined.unwrap() <= 5, "{read}");
@@ -1382,14 +1381,13 @@ fn an_index_counts_only_once_it_is_built() {
     messages.drop_index(live).run().checked();
     let plan = |port: &mut Port| {
         assert_eq!(port.send(json!({"op":"ping"}))["ok"], true);
-        let before = fixture.profiled_reads("messages", || {}).len();
         let reads = fixture.profiled_reads("messages", || {
             assert_eq!(
                 ids(&port.send(page("bob", "general"))["messages"]),
                 ["msg-1"]
             );
         });
-        let read = &reads[before];
+        let read = &reads[0];
         let sorted = read.contains_key("hasSortStage");
         (read.get_str("planSummary").unwrap().to_owned(), sorted)
     };

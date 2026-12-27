@@ -445,6 +445,65 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     GenServer.stop(turns)
   end
 
+  # Answers `count` checks. Whoever is in `again` asks once more after its turn,
+  # as in channels where something happens all the time. Returns who was checked.
+  defp busy(turns, count, again) do
+    for _ <- 1..count do
+      assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+      %{"channel" => channel, "session" => member} = Jason.decode!(bytes)
+      if {channel, member} in again, do: asker(turns, :notice, channel, member)
+      respond(from, %{})
+      {channel, member}
+    end
+  end
+
+  test "one member who watches many busy channels gets one turn in a round" do
+    turns = turns()
+    greedy = for n <- 1..20, do: {"busy-#{n}", "greedy"}
+    for {channel, member} <- greedy, do: asker(turns, :notice, channel, member)
+    crowd = for n <- 1..30, do: {"general", "member-#{n}"}
+    for {channel, member} <- crowd, do: asker(turns, :notice, channel, member)
+    seen = busy(turns, 62, greedy)
+    assert crowd -- seen == []
+    # All of the greedy member's channels have had a turn as well.
+    assert length(Enum.uniq(seen -- crowd)) == 20
+    GenServer.stop(turns)
+  end
+
+  test "many watchers, many sockets and many channels together cost a quiet channel a few checks" do
+    turns = turns()
+    hidden = for n <- 1..40, do: {"hidden", "staff-#{n}"}
+    many = for n <- 1..10, do: {"busy-#{n}", "greedy"}
+    same = List.duplicate({"general", "greedy"}, 10)
+    for {channel, member} <- hidden ++ many ++ same, do: asker(turns, :notice, channel, member)
+    busy(turns, 10, hidden ++ many ++ same)
+
+    for _ <- 1..3 do
+      asker(turns, :notice, "quiet", "bob")
+      seen = busy(turns, 4, hidden ++ many ++ same)
+      assert {"quiet", "bob"} in seen, inspect(seen)
+    end
+
+    crowd = for n <- 1..10, do: {"general", "member-#{n}"}
+    for {channel, member} <- crowd, do: asker(turns, :notice, channel, member)
+    assert crowd -- busy(turns, 45, hidden ++ many ++ same) == []
+    # Nothing is kept for those who have gone.
+    state = :sys.get_state(turns)
+    assert map_size(state.asked) <= 60
+    assert Enum.all?(state.rounds, fn {_, {_, served}} -> MapSet.size(served) <= 80 end)
+    GenServer.stop(turns)
+  end
+
+  test "nobody starves, also when both the channel and the member are always busy" do
+    turns = turns()
+    # Bob's other channel is free in every round, and general is Alice's in each.
+    again = [{"general", "alice"}, {"news", "bob"}]
+    for {channel, member} <- again, do: asker(turns, :notice, channel, member)
+    asker(turns, :notice, "general", "bob")
+    assert {"general", "bob"} in busy(turns, 8, again)
+    GenServer.stop(turns)
+  end
+
   test "a new answer goes ahead of a round of notices only every second time" do
     turns = turns()
     asker(turns, :notice, "first")

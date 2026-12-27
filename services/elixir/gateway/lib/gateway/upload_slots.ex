@@ -24,7 +24,7 @@ defmodule Intercord.Gateway.UploadSlots do
   @per_member 2
   @total 4
   # The two waits for the worker, the body and the response fit in this.
-  @max_ms 60_000
+  @max_ms 90_000
   # Long enough for most uploads that are ahead.
   @wait_ms 2_000
   @busy {:error, {:rate_limited, @wait_ms, false}}
