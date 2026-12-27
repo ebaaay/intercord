@@ -23,7 +23,10 @@ defmodule Intercord.Gateway.Application do
             {Intercord.Gateway.UploadSlots, []},
             NoticeTurns,
             LiveFeed,
-            Endpoint
+            Endpoint,
+            # Last, so that its end takes nothing else down.
+            {Intercord.Gateway.Thumbnails,
+             address: config.media_socket && {:local, config.media_socket}, port: 0}
           ]
       end
 

@@ -32,7 +32,21 @@ defmodule Intercord.Gateway.LiveFeed do
 
   @doc "Close the sockets of a session that its member ended."
   def end_session(origin, community, session),
-    do: GenServer.cast(__MODULE__, {:session_ended, {origin, community}, session})
+    do: GenServer.cast(__MODULE__, {:tell, {origin, community}, {:session_ended, fingerprint(session)}})
+
+  @doc "The worker has replaced a session's bearer, so a sign-out can come with the new one."
+  def renew_session(origin, community, session, next),
+    do:
+      GenServer.cast(
+        __MODULE__,
+        {:tell, {origin, community}, {:session_renewed, fingerprint(session), fingerprint(next)}}
+      )
+
+  @doc """
+  Enough to recognize a session, and nothing that the worker would accept. No
+  socket keeps or gets the digest of a bearer.
+  """
+  def fingerprint(session), do: :crypto.hash(:sha256, "live socket" <> session)
 
   def subscribe(channel, cursor) do
     GenServer.call(__MODULE__, {:subscribe, channel, cursor})
@@ -98,7 +112,7 @@ defmodule Intercord.Gateway.LiveFeed do
     tell(state, scope, {:message, channel, Atom.to_string(kind)})
   end
 
-  def handle_cast({:session_ended, scope, session}, state), do: tell(state, scope, {:session_ended, session})
+  def handle_cast({:tell, scope, message}, state), do: tell(state, scope, message)
 
   defp tell(state, scope, message) do
     for {_, pid} <- stream(state, {:catalog, scope}).listeners, do: send(pid, message)

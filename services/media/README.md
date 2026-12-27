@@ -2,7 +2,7 @@
 
 `intercord-media` turns one image into a small one. It is a separate process because image files from strangers are a common way to attack a program. It has no network, database or secrets, and it never learns who sent the image.
 
-**Nothing calls it yet.** Storing thumbnails and showing them to members come in later changes.
+**It is off, and nothing uses it yet.** The gateway [can ask it for a thumbnail](../elixir/gateway/lib/gateway/thumbnails.ex). Storing thumbnails and showing them to members come in later changes.
 
 ## What it does
 
@@ -56,7 +56,7 @@ Both sizes are those of the upright image. The reasons are `invalid_request`, `u
 
   | Step | Deadline | If it fails |
   | --- | --- | --- |
-  | `ready` | 5 seconds after connecting | Wait 100 milliseconds and connect again, 10 attempts in all. Then report the unit as unavailable |
+  | `ready` | 5 seconds after connecting | Wait 100 milliseconds and connect again, for 20 seconds in all, because an abandoned request can hold the only place for 10. Then report the unit as unavailable |
   | Full result | 20 seconds after `ready` | Try this image once more, 5 minutes later. Then give up on it |
 
 - **Treat the result as hostile.** A broken decoder could be made to say anything. Refuse a JSON frame above 512 bytes and a thumbnail above 1,100,000 bytes. Accept only `image/jpeg` and `image/png`, check that the first bytes agree, and that both sides are between 1 and 512.
@@ -77,6 +77,8 @@ systemctl daemon-reload
 The socket belongs to the group `intercord`. The first line creates it, or does nothing if it exists. The user that runs the gateway must be in this group, and nobody else has to be. For the user `intercord` from the [host guide](../../deploy/README.md) it is the main group already. If you create that user after this step, add `-g intercord` to its `useradd` command. For any other user, run `usermod -aG intercord <user>` and restart the gateway.
 
 `systemctl enable --now intercord-media.socket` turns it on. Only root and the `intercord` group can use `/run/intercord-media.sock`. systemd starts one process for each request, one at a time, under a user of its own. To allow more, raise `MaxConnections` and plan 512 MiB for each.
+
+Then set `INTERCORD_MEDIA_SOCKET=/run/intercord-media.sock` for the gateway and restart it. Without this setting the gateway never connects. The gateway sends one image at a time, so a higher `MaxConnections` does not make it faster.
 
 The [unit](../../deploy/intercord-media@.service) shows the process nothing but itself, the system libraries, the name of the operating system and, read-only, `/sys`. That holds information about the hardware and the kernel, and it can include the names of other services on the host. `/var/lib/intercord-media` is the empty directory it sees as `/`. Without it the service does not start. It has no network, cannot open a socket or use io_uring, and cannot write data to any file.
 

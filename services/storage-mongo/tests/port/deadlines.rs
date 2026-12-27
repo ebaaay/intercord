@@ -256,7 +256,7 @@ fn signing_out_works_while_four_commands_are_stuck() {
     }
     let sign_out = json!({"op":"revoke","session":hash("member")});
     let (reply, took) = within(&mut port, 1_000, sign_out);
-    assert_eq!(reply, json!({"ok":true}));
+    assert_eq!(reply, json!({"ok":true,"ended":true}));
     assert!(took < Duration::from_millis(100), "took {took:?}");
     fixture.fail_commands("off", doc! {});
     thread::sleep(Duration::from_secs(3));
