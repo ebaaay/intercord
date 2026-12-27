@@ -19,6 +19,16 @@ const starts = {channel: `/channels/${guild.id}/${channel.id}`, friends: "/chann
 
 // Each launch gets a new temporary profile. Every name and address leads to the trap, except one operator's.
 // WebRTC ignores that rule for addresses, so its own policy forbids direct UDP.
+// Chromium obeys only the last --disable-features, so this repeats Playwright's own list (1.66.1) and adds one:
+// with WebRtcHideLocalIpsWithMdns, a page that only asks which codecs WebRTC has makes Chromium listen on
+// UDP 5353 on every address, and Windows Firewall asks the user about it. WebRTC itself is refused below.
+const disabledFeatures = [
+  "AvoidUnnecessaryBeforeUnloadCheckSync", "DestroyProfileOnBrowserClose", "HttpsUpgrades", "HttpsFirstBalancedModeAutoEnable",
+  "LensOverlay", "MediaRouter", "PaintHolding", "SuppressFullscreenFromUnfocusedView", "ThirdPartyStoragePartitioning",
+  "AvoidCorsURLLoaderRestartOnRedirect", "TcpPortRandomizationWin", "OptimizationHints", "NetworkTimeServiceQuerying", "AimEnabled",
+  "PreconnectToSearch", "msForceBrowserSignIn", "msEdgeUpdateLaunchServicesPreferredVersion", "WebRtcHideLocalIpsWithMdns"
+];
+
 // Discord's live code runs in here, so the browser starts with Chromium's sandbox or not at all.
 export async function launch({trap, operator} = {}) {
   // Playwright reads the browser directory when it loads, after config.mjs has set it.
@@ -32,14 +42,17 @@ export async function launch({trap, operator} = {}) {
       `--host-resolver-rules=${loopback}MAP * ${trap ? "127.0.0.1:" + trap.port : "~NOTFOUND"}`,
       // Accepts the trap's own certificate, by its key, for every name. See trap.mjs.
       ...trap ? ["--ignore-certificate-errors-spki-list=" + trap.fingerprint] : [],
-      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--disable-features=" + disabledFeatures.join(",")
     ]});
   } catch (error) {
     throw new Error(launchFailure(error.message), {cause: error});
   }
   try {
     const devtools = await browser.newBrowserCDPSession();
-    requireSandbox((await devtools.send("Browser.getBrowserCommandLine")).arguments);
+    const {arguments: args} = await devtools.send("Browser.getBrowserCommandLine");
+    requireSandbox(args);
+    requireQuiet(args);
     await devtools.detach();
   } catch (error) {
     await browser.close();
@@ -52,6 +65,13 @@ export function launchFailure(message) {
   return /no usable sandbox|sandbox_host|setuid sandbox|namespace/i.test(message) ?
     "Chromium cannot start its sandbox on this machine, and the harness never runs Discord's code without it. See \"Sandbox\" in tools/client-harness/README.md.\n" + message :
     "Chromium did not start. Run npm run setup.\n" + message;
+}
+
+// Playwright's own list must stay in the last one, or an update would silently switch features back on.
+export function requireQuiet(args) {
+  const lists = args.filter(arg => arg.startsWith("--disable-features=")).map(arg => arg.slice(arg.indexOf("=") + 1).split(","));
+  const missing = [...new Set(["WebRtcHideLocalIpsWithMdns", ...lists.flat()])].filter(name => !lists.at(-1)?.includes(name));
+  if (missing.length) throw new Error("Chromium's last --disable-features lacks " + missing.join(", ") + ". Update the list in lib/session.mjs.");
 }
 
 export function requireSandbox(args) {

@@ -19,7 +19,7 @@ import {lastRoutes, routes} from "../lib/guard.mjs";
 import {withLimit} from "../lib/limit.mjs";
 import {Assets, buildNumber, classify} from "../lib/network.mjs";
 import {loadScenarios, verdict} from "../lib/scenarios.mjs";
-import {expectedWhileLeaving, fromPlugin, launchFailure, requireSandbox} from "../lib/session.mjs";
+import {expectedWhileLeaving, fromPlugin, launchFailure, requireQuiet, requireSandbox} from "../lib/session.mjs";
 import {openTrap} from "../lib/trap.mjs";
 import {required} from "../scenarios/index.mjs";
 
@@ -184,6 +184,14 @@ test("a browser without its sandbox is refused", () => {
   assert.throws(() => requireSandbox([]), /cannot be checked/);
   assert.match(launchFailure("FATAL:zygote_host_impl_linux.cc No usable sandbox!"), /never runs Discord's code without it/);
   assert.match(launchFailure("Executable doesn't exist"), /npm run setup/);
+});
+
+test("a browser that could listen beyond this machine is refused", () => {
+  const off = "--disable-features=";
+  requireQuiet(["--headless", off + "A,B", off + "B,WebRtcHideLocalIpsWithMdns,A"]);
+  assert.throws(() => requireQuiet([off + "A"]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([]), /lacks WebRtcHideLocalIpsWithMdns/);
+  assert.throws(() => requireQuiet([off + "A,New", off + "A,WebRtcHideLocalIpsWithMdns"]), /lacks New/);
 });
 
 test("a gateway that is not ready says how far it got", () => {
