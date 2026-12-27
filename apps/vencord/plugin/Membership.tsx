@@ -8,12 +8,13 @@ import {
     type KickResult, type TimeoutResult, type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { dropDrafts } from "./draftStore";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
 import type { ReadsHost } from "./hostReads";
 
-type Destination = Extract<MembershipObservation, { state: "ready"; }>;
+type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
 type Bridge = NonNullable<typeof membership>;
 
@@ -163,14 +164,17 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         display(next);
     }
 
-    function close() {
+    // Leaving the view keeps a working session for the next visit. Anything
+    // else ends it.
+    function close(leaving = false) {
         void ending();
+        const keep = leaving && current?.state === "active";
         admissionFocus?.cancel();
         current = undefined;
         clearTimeout(timer);
         if (retired) return;
         retired = true;
-        bridge.close(visit).catch(() => {});
+        (keep ? bridge.hide(visit) : bridge.close(visit)).catch(() => {});
     }
 
     function prompt(title: string, detail: string, action?: Prompt["action"], cancel = false): View {
@@ -245,6 +249,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             return;
         }
 
+        const dropHere = () => dropDrafts(place => place.accountId === accountId && place.origin === host.origin && place.id === host.id);
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
         let confirmation: Prompt | undefined;
@@ -332,6 +337,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 void ending();
                 const waiting = prompt("Signing out", "Disconnecting this device.");
                 const confirmed = await bridge.signOut(visit).catch(() => false);
+                dropHere();
                 if (current !== waiting) return;
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
@@ -352,6 +358,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
+                            dropHere();
                             try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
@@ -484,6 +491,11 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             destination = host;
             return ended("Can't sign in here", "This community doesn't name the sign-in service that this version of Intercord uses. Update Intercord, or ask the community's operator. Nothing was sent to a sign-in service.");
         }
+        if (host?.state === "active") {
+            required.current = true;
+            destination = host;
+            return ready(host, { state: "active", memberId: host.memberId });
+        }
         if (host?.state !== "ready") {
             return ended("Couldn't verify this community", "Check the address or try again.");
         }
@@ -499,7 +511,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 "member ID and can read ordinary messages. " + joining,
             { label: host.direct ? "Sign in to join" : "Sign in", run: () => exchange(host) }, true);
     });
-    return close;
+    return () => close(true);
 }
 
 function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?: (node: HTMLElement | null) => void; }) {

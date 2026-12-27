@@ -12,6 +12,7 @@ import { Modal, openModal, React, SelectedChannelStore, SelectedGuildStore, Text
 import type { ReactNode } from "react";
 
 import { api, configured } from "./api";
+import { forgetCommunity, keepOnlyAccount } from "./memberLifetime";
 import { parseAddress } from "./protocol";
 import { useRailItem } from "./listNavigator";
 import { groupMap, interleave, type Pin } from "./rail";
@@ -121,6 +122,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             return;
         }
         settings.store.pins = pin ? pins.map(p => p.address === pin.address ? next : p) : [...pins, next];
+        if (pin && pin.address !== address) forgetCommunity(pin.address);
         modal.onClose();
     }
 
@@ -158,6 +160,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
 
 function unpin(pin: Pin) {
     settings.store.pins = settings.plain.pins.filter(p => p.address !== pin.address);
+    forgetCommunity(pin.address);
 }
 
 function invite(pin: Pin) {
@@ -238,6 +241,7 @@ function Rail({ entries }: { entries: ReactNode[]; }) {
             markCommunityLeft(current, host.origin, host.id, timestamp, fallback));
     }, [pins, address, accountId]);
     useLayoutEffect(close, [location, close]);
+    useLayoutEffect(() => keepOnlyAccount(accountId || undefined), [accountId]);
     useLayoutEffect(() => { if (!active) close(); }, [!!active, close]);
     return <>
         {interleave(entries, pins, pin => <Icon key={"intercord:" + pin.address} accountId={accountId} pin={pin}
@@ -308,6 +312,8 @@ export default definePlugin({
             replace: "$self.bindGuildMenu($1);$&"
         }
     }],
+    flux: { LOGOUT: () => keepOnlyAccount() },
+    stop: () => keepOnlyAccount(),
     bindNativeMessage,
     bindReplyBar,
     bindMessageMenu,

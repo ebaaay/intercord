@@ -12,12 +12,13 @@ defmodule Intercord.Gateway.ReadFeed do
   def child_spec(_), do: Registry.child_spec(keys: :duplicate, name: __MODULE__)
 
   @doc """
-  Send the calling socket `{:reads, session}` when another device of its member
-  changes something. The worker names the member, never the client.
+  Send the calling socket `{:reads, sign_in}` when a device of its member
+  changes something. The worker names the member, never the client. `sign_in`
+  is the ID that stays the same when a device renews its session.
   """
-  @spec subscribe(scope, session :: String.t()) :: :ok | {:error, :revoked | :temporary}
-  def subscribe(scope, session) do
-    case MemberStore.request(%{op: "auth", session: session}) do
+  @spec subscribe(scope, sign_in :: String.t()) :: :ok | {:error, :revoked | :temporary}
+  def subscribe(scope, sign_in) do
+    case MemberStore.request(%{op: "auth", session: sign_in}) do
       {:ok, %{"active" => true, "member" => member}} when is_binary(member) ->
         # A second request must not double every notice.
         if Registry.keys(__MODULE__, self()) == [],
@@ -33,11 +34,11 @@ defmodule Intercord.Gateway.ReadFeed do
     end
   end
 
-  @doc "`session` is the device that made the change. Its own socket ignores the notice."
-  @spec publish(scope, member :: String.t(), session :: String.t()) :: :ok
-  def publish(scope, member, session) do
+  @doc "`sign_in` is the device that made the change. Its own socket ignores the notice."
+  @spec publish(scope, member :: String.t(), sign_in :: String.t()) :: :ok
+  def publish(scope, member, sign_in) do
     Registry.dispatch(__MODULE__, {scope, member}, fn sockets ->
-      for {pid, _} <- sockets, do: send(pid, {:reads, session})
+      for {pid, _} <- sockets, do: send(pid, {:reads, sign_in})
     end)
   end
 end

@@ -34,8 +34,8 @@ interface Props {
     onClose: () => void;
     onMenu: (event: MouseEvent) => void;
     onInvite: () => void;
-    onJoined?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
-    onLeft?: (host: Extract<MembershipObservation, { state: "ready"; }>) => void;
+    onJoined?: (host: Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">) => void;
+    onLeft?: (host: Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">) => void;
 }
 
 export function Workspace({ reads, pin, accountId, onClose, onMenu, onInvite, onJoined, onLeft }: Props) {

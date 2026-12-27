@@ -173,7 +173,8 @@ test("only an ended session signs out over read state, and the last marks outliv
     void call("readState");
     void call("markRead", 0, [mark]);
     call("close");
-    assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", false]]);
+    // The marks are sent before the session is ended on the host.
+    assert.deepEqual(signals.map(([method, signal]) => [method, signal.aborted]), [["GET", true], ["POST", false], ["DELETE", false]]);
 });
 
 const voice = { channelId: "voice", seat: "publish" };
@@ -299,7 +300,7 @@ test("a feature request ends after five seconds or as soon as the visit closes",
     assert.equal(slow.state(), "active");
 
     let sent;
-    const closed = await signedIn((request, signal) => { sent = signal; return hang(request, signal); });
+    const closed = await signedIn((request, signal) => { sent ??= signal; return hang(request, signal); });
     const cancelled = assert.rejects(closed.call("voiceLeave", lease), /Voice lease release failed/);
     assert.equal(sent.aborted, false);
     closed.call("close");

@@ -427,6 +427,22 @@ test("the deadline ends a sign-in as too long, or as unreachable if the service 
     assert.deepEqual(await open.signIn(), { state: "failed", reason: "timeout" });
 });
 
+test("a kept session is not used for a community that moved, and the old host is told", async t => {
+    const w = await world(t, {
+        hostNames: domain => [domain, "moved" + domain], hosts: ({ host, domain }) => ({ ["moved" + domain]: host })
+    });
+    await w.signIn();
+    await w.join();
+    await w.native.hide(w.event, w.visit);
+    w.discovery.origin = "https://moved" + w.domain;
+    const next = await w.native.observe(w.event, randomUUID(), discordId, w.address);
+    assert.deepEqual([next.state, next.origin], ["ready", w.discovery.origin]);
+    for (let i = 0; i < 400 && w.sessions.size; i++) await delay(5);
+    assert.equal(w.sessions.size, 0, "the old host must be told");
+    const ended = w.host.requests.filter(r => r.method === "DELETE");
+    assert.deepEqual(ended.map(r => r.headers.host), [w.domain]);
+});
+
 test("one visit signs in once", async t => {
     const w = await world(t);
     await w.observe();
@@ -800,6 +816,7 @@ test("a restart keeps no session: the person must sign in again, without joining
     await assert.rejects(native.community(w.event, address, w.visit));
     assert.deepEqual(seen.opened, []);
     // Same computer, new process: the host still knows the member.
+    w.event.sender.emit("destroyed");
     assert.deepEqual(await w.signIn(), { state: "active", memberId: w.member });
     assert.equal(w.host.requests.filter(r => r.path.endsWith("/membership/join")).length, 1);
 });
@@ -827,4 +844,27 @@ test("a window that follows read state asks the host over the socket and hears o
         assert.deepEqual(received, reads ? ['{"op":"reads"}'] : []);
         w.native.unwatchDirectory(w.event, key);
     }
+});
+
+test("an answered question clears an earlier outage, so a later refusal is one", async t => {
+    let asked = 0;
+    const w = await world(t, { service: path => path.endsWith("/redeem")
+        ? [[503, {}], [200, { state: "pending" }], [403, { state: "denied" }]][asked++] : undefined });
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "refused" });
+    assert.equal(asked, 3);
+});
+
+test("the two minutes also cut off a question that is still open", async t => {
+    const timeout = AbortSignal.timeout, cut = Promise.withResolvers();
+    t.mock.method(AbortSignal, "timeout", ms => timeout.call(AbortSignal, ms === 120_000 ? 1000 : ms));
+    const w = await world(t, { service: (path, res) => {
+        if (!path.endsWith("/redeem")) return undefined;
+        res.on("close", cut.resolve);
+        return null;
+    } });
+    const started = performance.now();
+    assert.deepEqual(await w.signIn(), { state: "failed", reason: "timeout" });
+    await cut.promise;
+    // The question's own limit would take five seconds.
+    assert.ok(performance.now() - started < 4000);
 });

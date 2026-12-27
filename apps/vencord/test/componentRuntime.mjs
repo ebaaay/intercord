@@ -137,7 +137,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
                 ChannelView: ({ header, chat }) => [header, chat], useChannelRecord: () => ({}),
                 useReadState: () => ({ markRead: stub, beginDelete: () => stub }),
                 createSpread: () => ({ run: read => read(), stop() {} }),
-                GuildSidebar: empty, MemberList: empty,
+                GuildSidebar: empty, MemberList: empty, ScrollerAuto: children,
                 useRowNavigator: ({ id }) => ({ id, setFocus: stub, containerProps: { tabIndex: 0, onKeyDown: stub, ref: {} } }), useKeptFocus: stub,
                 RowList: ({ id, label, listRef, children: rows }) => createElement("ol", { id, "aria-label": label, ref: listRef }, ...rows),
                 RowNavigatorProvider: children, useListItem: id => ({ role: "listitem", tabIndex: -1, "data-list-item-id": id }),

@@ -33,10 +33,11 @@ defmodule Intercord.Gateway.Member.ReadState do
          {:ok, fields} <- body(conn),
          {:ok, command} <- command(fields, session),
          {:ok, reply} <- MemberStore.request(command),
-         {%{"member" => member, "changed" => changed}, state} when is_boolean(changed) <-
-           Map.split(reply, ["member", "changed"]),
+         {%{"member" => member, "sign_in" => sign_in, "changed" => changed}, state}
+         when is_binary(sign_in) and is_boolean(changed) <-
+           Map.split(reply, ["member", "sign_in", "changed"]),
          true <- MemberProof.member?(member) and map_size(state) == 2 and valid_state?(state) do
-      if changed, do: ReadFeed.publish({config.origin, config.community}, member, session)
+      if changed, do: ReadFeed.publish({config.origin, config.community}, member, sign_in)
       {:ok, state}
     else
       {:error, _} = error -> error
