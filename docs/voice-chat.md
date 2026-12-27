@@ -258,7 +258,8 @@ A signed grant cannot be recalled, so the SFU must be told which seats have ende
 | Logout or leaving the community | Every seat of the session, reason `session` |
 | Denied renewal | That seat, reason `denied` |
 | Lease or session expiry | That seat, reason `expired`, sent when it expires |
-| Kick, timeout, change of roles, channels or owner, or a member leaving the community | Every seat in the community, reason `authority` |
+| Kick, timeout, change of roles, channels or owner, or a member leaving the community | The seats that the worker no longer allows, reason `authority` |
+| Such a request without a clear answer from the worker | Every seat in the community, reason `authority` |
 
 Each event lists the ended seat IDs with their last expiry. No grant for a listed seat outlives that expiry, so the SFU refuses the ID until then even if the grant has not been presented yet. A community event also ends any seat the SFU holds that is not listed. The event is queued for the subscriber before the gateway answers the request that caused it.
 
@@ -266,21 +267,25 @@ The snapshot rule applies to every subscription, including the first: the SFU re
 
 If the lease process restarts, every seat has ended. The subscriber sees the process stop, closes all seats and subscribes again. An SFU that loses its link to the gateway cannot hear cancellations. It opens no new seat, and after 10 seconds it closes every seat that the gateway has not named in the `keep` list of a new connection. See the [SFU protocol](sfu-protocol.md#starting-a-connection).
 
-A kick, timeout, role, channel, ownership or leave request ends every voice lease in that community before clients are told to reload. The gateway does the same when the worker's answer to such a request is lost, because the change may have been committed. Other requests that tell clients to reload, such as a join, a forum post, a reply or a thread edit, take no rights away and end no seat. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
+A kick, timeout, role, channel, ownership or leave request ends exactly the seats that lost their right, before clients are told to reload. Once the change is committed, the gateway sends the worker its live seats in a `voice_review` command. The worker checks each member, generation, channel and seat by the same rules as an admission, for up to 64 seats in one snapshot. Everyone else's call goes on.
+
+- **A seat on its way:** the worker may have allowed an admission before the change. The gateway marks every waiting admission before it lists the live seats, and a marked one asks the worker again. After three such tries it fails with 409.
+- **No clear answer:** if the answer to the change or to the review is lost or makes no sense, every seat in the community ends. The change may have been committed, and nobody can say whom it concerns. So a failure can end too many seats but never leaves one that lost its right.
+
+Other requests that tell clients to reload, such as a join, a forum post, a reply or a thread edit, take no rights away and end no seat. A request that never reached the worker changes nothing and ends no seat. If the lease process does not confirm a revocation, the request that caused it fails with 503 instead of reporting success.
 
 This is why a slow or dead lease process cannot keep a seat open after rights were taken away:
 
 - **Slow:** the request waits up to five seconds, then fails with 503. The revocation stays queued, and the process handles it before any later admission, grant or renewal. Until then a seat can stay open, but nothing can extend it, so it ends with its last grant within 60 seconds.
 - **Dead:** leases and pending admissions exist only in the memory of that process. It starts again without any. The gateway then refuses every older lease, and an admission that was still waiting for the worker gets 409. The SFU must close every seat when it sees the process stop, as described above. An SFU that misses this still closes each seat when its last grant expires, within 60 seconds.
 
-An admission reserves its place before the worker is asked. A revocation that happens before the lease is recorded removes the reservation, and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
+An admission reserves its place before the worker is asked. If the session ends or every seat in the community ends before the lease is recorded, the reservation is gone and the request fails with 409. The place is given back as soon as the worker refuses. One session can wait for four admissions and the gateway for 256. Any more get 429.
 
 These parts are still open:
 
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
-- A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
-- A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
-- A worker that commits a change after the gateway's five-second limit does so after the seats were ended. A seat admitted in between is noticed only at its next renewal.
+- A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed.
+- A change whose answer was lost may still be committed after the seats were ended. The worker admits nobody until that commit is decided, but a worker that is restarted in that moment no longer knows about it. A seat admitted then is noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery
