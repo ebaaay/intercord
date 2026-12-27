@@ -149,7 +149,7 @@ async function world(t, options = {}) {
 test("an ordinary build with a pinned service signs in, joins, reads and signs out over checked public HTTPS", async t => {
     const w = await world(t);
     const { login, domain, issuer, origin, address } = w;
-    assert.deepEqual(await w.observe(), { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer });
+    assert.deepEqual(await w.observe(), { state: "ready", domain, origin, id, name: "Retro Games", direct: true, issuer, aliases: [address, domain] });
     assert.equal(w.service.requests.length, 0, "nothing reaches the sign-in service before the person starts");
     assert.deepEqual(await w.signIn(), { state: "inactive", memberId: w.member });
     assert.deepEqual(await w.join(), { state: "active", memberId: w.member });

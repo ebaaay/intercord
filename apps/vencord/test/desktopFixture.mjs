@@ -43,7 +43,7 @@ const alice = "m_" + key(1), bob = "m_" + key(2), carol = "m_" + key(3);
 const aliceVisit = "00000000-0000-4000-8000-000000000001";
 const bobVisit = "00000000-0000-4000-8000-000000000002";
 const carolVisit = "00000000-0000-4000-8000-000000000003";
-const first = { state: "ready", domain, origin, id, name, direct: true };
+const first = { state: "ready", domain, origin, id, name, direct: true, aliases: [address, domain] };
 
 function fixture(t, options = {}) {
     const requests = [], identities = options.identities ?? [alice, bob, alice, bob], messages = [], members = new Set();
