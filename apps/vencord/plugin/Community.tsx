@@ -16,6 +16,7 @@ import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDra
 import { guardHeldKeys } from "./messageKeys";
 import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { refreshWhenShown } from "./shownRefresh";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
@@ -99,6 +100,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
 
+    // Outlives each directory, so that a new one neither restarts the wait nor drops a check.
+    useEffect(() => refreshWhenShown(() => refreshDirectory.current()), []);
+
     // Permissions may change while the community is open. Refresh the directory
     // independently of history so a newly inaccessible channel can be removed.
     useEffect(() => {
@@ -123,11 +127,9 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         }, () => document.hidden, resumeDirectory, () => visible.current ?? source);
         refreshDirectory.current = check;
         const timer = setInterval(check, 60_000);
-        document.addEventListener("visibilitychange", check);
         return () => {
             stop();
             clearInterval(timer);
-            document.removeEventListener("visibilitychange", check);
         };
     }, [address, source, session]);
 
