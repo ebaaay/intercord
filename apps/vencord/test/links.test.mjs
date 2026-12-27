@@ -40,6 +40,7 @@ function row(content, parent) {
 test("web links reach Discord's parser, and no other address does", () => {
     const text = "See https://example.org/a?b=mailto:c, [text](http://example.org) and https://name@example.org/ too";
     assert.deepEqual(row(text).records, [text]);
+    assert.deepEqual(row("<https://name@example.org/>").records, ["<https://name@example.org/>"]);
     for (const other of ["discord://-/settings", "steam://run/1", "<mailto:ada@example.org>", "[call](tel:123)", "sms:123"])
         assert.deepEqual(linked(row("A " + other).records[0]), [], other);
 });
