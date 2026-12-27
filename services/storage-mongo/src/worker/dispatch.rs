@@ -49,8 +49,10 @@ pub struct Command {
     pub example: fn() -> Value,
     /// The fields that may be left out, such as `channels.forum`.
     pub optional: &'static [&'static str],
-    /// Refuse while an earlier commit has no known outcome.
+    /// Refuse while an earlier change of rights has no known outcome.
     settled: bool,
+    /// Its commit can take a right away from somebody.
+    takes_rights: bool,
     run: fn(&Worker<'_>, &Store<'_>, &[u8]) -> Reply,
     #[cfg(test)]
     pub(super) accepts: fn(&[u8]) -> bool,
@@ -81,10 +83,16 @@ pub(super) trait MemberCommand: Request {
     /// The request after `prepare`.
     type Input;
     type Policy: Policy;
-    /// Refuse the command while an earlier commit is still open. This must be
-    /// `true` if the answer outlives the check, such as a seat in a call: the
-    /// open commit may be a kick or timeout of this member.
+    /// Refuse the command while an earlier change of rights is still open. This
+    /// must be `true` if the answer outlives the check, such as a seat in a
+    /// call: the open commit may be a kick or timeout of this member.
     const NEEDS_SETTLED: bool;
+    /// Whether the command can take a right away from somebody. While the result
+    /// of such a one is unknown, nobody gets or renews a seat in a call. The
+    /// gateway ends all calls then, so it must also list the route as one that
+    /// ends voice. Only `false` needs a decision: a command that forgets this
+    /// blocks too much, never too little, and a test names it.
+    const MAY_TAKE_RIGHTS: bool = true;
 
     /// Check the shape of the request. This runs before anything else and has
     /// no access to the database.
@@ -142,6 +150,7 @@ pub(super) const fn member<C: MemberCommand>() -> Command {
         Ok(reply)
     });
     registered.settled = C::NEEDS_SETTLED;
+    registered.takes_rights = C::MAY_TAKE_RIGHTS;
     registered
 }
 
@@ -197,6 +206,7 @@ const fn command<C: Request>(
         example: C::example,
         optional: C::OPTIONAL,
         settled: false,
+        takes_rights: false,
         run,
         #[cfg(test)]
         accepts: |body| C::parse(body).is_some(),
@@ -420,7 +430,7 @@ pub(super) struct Runner {
 /// `transactionLifetimeLimitSeconds`. A lease for a call lasts as long.
 const OPEN_COMMIT: Duration = Duration::from_secs(60);
 
-/// Commits that may still take effect although nobody waits for them.
+/// Changes of rights that may still take effect although nobody waits for them.
 #[derive(Default)]
 struct Undecided {
     /// Commands that were answered with `Unknown` and have not ended yet.
@@ -481,12 +491,14 @@ impl Runner {
         let (sender, answer) = sync_channel(1);
         let (worker, shared) = (self.worker.clone(), attempt.clone());
         let undecided = self.undecided.clone();
+        // Any other command, such as a post, changes nobody's seat.
+        let takes_rights = command.takes_rights;
         let (op, body) = (op.to_owned(), body.to_owned());
         thread::spawn(move || {
             let _running = running;
             let reply = worker.dispatch(&shared, &op, &body);
             // Before the answer, so that the next command finds it.
-            if matches!(reply, Err(Failure::Unknown)) {
+            if takes_rights && matches!(reply, Err(Failure::Unknown)) {
                 undecided.lock().unwrap().never_learned(Instant::now());
             }
             // Nobody listens after the deadline.
@@ -496,7 +508,9 @@ impl Runner {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) if attempt.abandon() => Err(Failure::Unavailable),
             Err(RecvTimeoutError::Timeout) => {
-                self.undecided.lock().unwrap().running.push(ours);
+                if takes_rights {
+                    self.undecided.lock().unwrap().running.push(ours);
+                }
                 Err(Failure::Unknown)
             }
             // The command panicked. End the process, as a panic always has.
@@ -597,6 +611,29 @@ mod tests {
             .map(|command| command.op)
             .collect::<Vec<_>>();
         assert_eq!(settled, ["voice_admit"]);
+    }
+
+    /// Everything that can take a right away. The gateway ends all calls for
+    /// exactly these. A new command that cannot do that sets `MAY_TAKE_RIGHTS`
+    /// to `false`, so that its lost result does not end calls.
+    #[test]
+    fn only_these_commands_can_take_rights_away() {
+        let mut found = commands()
+            .filter(|command| command.takes_rights)
+            .map(|command| command.op)
+            .collect::<Vec<_>>();
+        found.sort_unstable();
+        assert_eq!(
+            found,
+            [
+                "apply_timeout",
+                "kick",
+                "leave",
+                "replace_channels",
+                "replace_roles",
+                "transfer_ownership"
+            ]
+        );
     }
 
     /// These need no permission. Adding one here is a decision: any member can

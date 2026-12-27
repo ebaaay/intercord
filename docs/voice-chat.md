@@ -280,7 +280,7 @@ These parts are still open:
 - No SFU exists, so nothing consumes the events yet. The gateway queues a cancellation but has no acknowledgement that the SFU closed the seat. The SFU connection must add that before a kick or timeout can report success under the rule above.
 - A community event is broader than needed. A kick or a role change ends the calls of members it does not affect. This must be narrowed to the affected members before real calls use it.
 - A session can hold any number of leases, and a room any number of seats. A cap per session and per room is still needed (15A and 15E).
-- A worker can commit a change after the gateway's five-second limit, when the seats were already ended. A worker that knows deadlines admits nobody while such a commit is open, or for 60 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
+- A worker can commit a change after the gateway's five-second limit, when the seats were already ended. While such a change is open, a worker that knows deadlines gives and renews no seat, or for 60 seconds if it never learns the result. A seat can still slip in through a second worker, after a worker restart, or if MongoDB is stuck for longer than that. It is then noticed only at its next renewal, within one minute.
 - A change made without this gateway, such as by a second gateway or directly in the database, is noticed at the next renewal, within one minute.
 
 ## Failure and recovery

@@ -293,6 +293,7 @@ impl MemberCommand for InviteCreate {
     // kick or departure also writes: the shared counter for a new invite, and
     // the invite itself for a repeat with a new code.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(MIN_AGE_SECONDS..=MAX_INVITE_MS / 1_000).contains(&self.max_age)
@@ -442,6 +443,7 @@ impl MemberCommand for Invites {
     type Policy = InviteAccess;
     // The list is only a view of this moment.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -473,6 +475,7 @@ impl MemberCommand for InviteRevoke {
     type Policy = InviteAccess;
     // It gives nobody a right, and it writes the shared counter.
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !rows::valid_invite_id(&self.invite) || !valid_id(&self.request_id) {

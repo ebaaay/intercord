@@ -61,15 +61,30 @@ fn kicked(fixture: &Fixture) -> bool {
     !row.get_bool("active").unwrap()
 }
 
-/// The next commit takes effect, but its answer says that the server is
-/// shutting down. The driver looks for the server again for some seconds, and
-/// `later` applies to the commits that it then repeats.
+/// Kick the member and lose the answer, as `lose_answer` describes.
 fn lost_commit(
     fixture: &Fixture,
     port: &mut Port,
     ms: u64,
     later: Document,
     mode: impl Into<Bson> + Send,
+) -> Value {
+    lose_answer(fixture, port, ms, later, mode, kick_member(), || {
+        kicked(fixture)
+    })
+}
+
+/// The next commit takes effect, but its answer says that the server is
+/// shutting down. The driver looks for the server again for some seconds, and
+/// `later` applies to the commits that it then repeats.
+fn lose_answer(
+    fixture: &Fixture,
+    port: &mut Port,
+    ms: u64,
+    later: Document,
+    mode: impl Into<Bson> + Send,
+    request: Value,
+    committed: impl Fn() -> bool + Sync,
 ) -> Value {
     fixture.fail_commands(
         doc! {"times": 1},
@@ -81,13 +96,13 @@ fn lost_commit(
     let reply = thread::scope(|scope| {
         scope.spawn(|| {
             let deadline = Instant::now() + Duration::from_secs(10);
-            while !kicked(fixture) {
+            while !committed() {
                 assert!(Instant::now() < deadline, "the first commit never came");
                 thread::sleep(Duration::from_millis(20));
             }
             fixture.fail_commands(mode, later);
         });
-        within(port, ms, kick_member()).0
+        within(port, ms, request).0
     });
     fixture.fail_commands("off", doc! {});
     reply
@@ -330,6 +345,65 @@ fn no_voice_seat_after_a_commit_without_a_known_result() {
     port.reject(seat("owner"), "unavailable");
     // Only a seat has to wait for it.
     assert_eq!(port.send(kick_member())["retry"], true);
+}
+
+/// A post takes no right away. A lease lasts at most a minute, so refusing the
+/// renewals for that long would end every call. A renewal asks the worker for
+/// the seat again.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_post_without_a_known_result_blocks_no_seat() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    open_voice(&mut port);
+    // Its commit is still open.
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["commitTransaction"], "blockConnection": true,
+            "blockTimeMS": 1_500
+        },
+    );
+    let slow = message(&test_nonce());
+    assert_eq!(within(&mut port, 300, slow).0, refused("unknown"));
+    assert_eq!(within(&mut port, 1_000, seat("member")).0["ok"], true);
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(messages(&fixture), 1);
+
+    // It has ended, and nobody learned the result.
+    let later = doc! {"failCommands": ["commitTransaction"], "errorCode": 13};
+    let lost = message(&test_nonce());
+    let mode = doc! {"times": 1_000};
+    let reply = lose_answer(&fixture, &mut port, 40_000, later, mode, lost, || {
+        messages(&fixture) == 2
+    });
+    assert_eq!(reply, refused("unknown"));
+    assert_eq!(port.send(seat("member"))["ok"], true);
+}
+
+/// `unavailable` says that nothing was changed, so nothing is open.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_kick_that_gave_up_before_its_commit_blocks_no_seat() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    open_voice(&mut port);
+    fixture.fail_commands(
+        doc! {"times": 1},
+        doc! {
+            "failCommands": ["find"], "namespace": "intercord.role_config",
+            "blockConnection": true, "blockTimeMS": 1_500
+        },
+    );
+    assert_eq!(
+        within(&mut port, 300, kick_member()).0,
+        refused("unavailable")
+    );
+    // Now, and after the abandoned command has ended.
+    assert_eq!(within(&mut port, 1_000, seat("member")).0["ok"], true);
+    thread::sleep(Duration::from_secs(3));
+    assert!(!kicked(&fixture));
+    assert_eq!(port.send(seat("member"))["ok"], true);
 }
 
 /// A seat outlives the check that granted it. While the commit of a kick is

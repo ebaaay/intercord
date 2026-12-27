@@ -218,6 +218,7 @@ impl MemberCommand for Roles {
     type Input = Self;
     type Policy = OwnerOnly;
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))

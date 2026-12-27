@@ -193,6 +193,7 @@ impl MemberCommand for Timeouts {
     type Input = Self;
     type Policy = Moderators;
     const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
