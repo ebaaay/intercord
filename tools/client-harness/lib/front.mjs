@@ -1,7 +1,7 @@
 // Plays the rest of the world for an app inside the fence: Discord by the rules of network.mjs and
-// discord.mjs, and each operator by passing requests on to its gateway. Every request is recorded as it
-// came, with all header lines and its body, and of a WebSocket every message, ping, pong and close reason. What cannot
-// be read as HTTP or WebSocket is a violation.
+// discord.mjs, and each operator by passing requests on to its gateway. Every request that gets an
+// answer is recorded as it came, with all header lines and its body, and of a WebSocket every message, ping, pong and
+// close reason. What it refuses, or cannot read as HTTP or WebSocket, is a violation.
 // Only files under https://discord.com/assets/ are really fetched, and the app chooses which. So a file name
 // is the one thing it can send to the internet.
 import {once} from "node:events";
