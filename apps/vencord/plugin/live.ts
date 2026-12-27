@@ -13,11 +13,21 @@ export interface LiveSocket {
     close(): void;
 }
 
+// By name, because a callback in the wrong place would still typecheck.
+export interface LiveEvents {
+    invalidate(): void;
+    status?(ready: boolean): void;
+    revoked?(): void;
+    messages?(notice: MessageNotice): void;
+}
+
 export type LiveConnect = (query: string, handlers: LiveHandlers) => LiveSocket;
 
 const WAIT_MS = 10_000;
 const PING_MS = 15_000;
 const MAX_RETRY_MS = 30_000;
+// A member may get a refused channel back without this client hearing of it.
+const WATCH_AGAIN_MS = 60_000;
 
 // The member socket also reports on the messages of one channel. Those frames
 // have no cursor: after a gap the client asks the host what changed.
@@ -52,8 +62,7 @@ function parse(text: string): (Cursor & { op: "ready" | "reset" | "event" | "pon
 
 // One subscription per channel. The socket only signals that the authoritative
 // history may have changed. No message content or credentials pass through it.
-export function createLive(connect: LiveConnect, invalidate: () => void, status?: (ready: boolean) => void, revoked?: () => void,
-    messages?: (notice: MessageNotice) => void) {
+export function createLive(connect: LiveConnect, { invalidate, status, revoked, messages }: LiveEvents) {
     let cursor: Cursor | undefined;
     let retry = 1000;
     let timer: ReturnType<typeof setTimeout>;
@@ -61,6 +70,8 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
     let socket: LiveSocket | undefined;
     let connected = false;
     let watched: string | undefined;
+    let refused = false;
+    let again: ReturnType<typeof setTimeout>;
 
     function ask(channel: string | null) {
         try {
@@ -70,14 +81,21 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
         }
     }
 
+    function settle() {
+        refused = false;
+        clearTimeout(again);
+    }
+
     function watch(channel?: string) {
         if (channel === watched) return;
+        settle();
         watched = channel;
         if (connected) ask(channel ?? null);
     }
 
     function stop() {
         stopped = true;
+        settle();
         clearTimeout(timer);
         socket?.close();
         socket = undefined;
@@ -95,6 +113,7 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
             if (closed || stopped) return;
             closed = true;
             connected = false;
+            settle();
             clearTimeout(timer);
             socket?.close();
             socket = undefined;
@@ -126,11 +145,16 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
             if (notice) {
                 // An answer about a channel that was left meanwhile means nothing.
                 if (notice.channel !== watched) return;
-                if (notice.op !== "unwatched") messages?.(notice.op === "message" ? "changed" : "watching");
-                else {
-                    watched = undefined;
-                    messages?.("refused");
+                if (notice.op !== "unwatched") {
+                    settle();
+                    messages?.(notice.op === "message" ? "changed" : "watching");
+                    return;
                 }
+                clearTimeout(again);
+                again = setTimeout(() => ask(notice.channel), WATCH_AGAIN_MS);
+                // Only the first refusal is news. The view closes a lost channel.
+                if (!refused) messages?.("refused");
+                refused = true;
                 return;
             }
             const frame = parse(text);
@@ -167,6 +191,8 @@ export function createLive(connect: LiveConnect, invalidate: () => void, status?
                     if (ready) {
                         cursor = next;
                         invalidate();
+                        // Rights may have changed, perhaps for the better.
+                        if (refused && watched !== undefined) ask(watched);
                     }
                     return;
                 }

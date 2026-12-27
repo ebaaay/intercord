@@ -56,21 +56,25 @@ export function liveBridge(connect: LiveConnect) {
         channel = name;
         session.watch(name);
     }
-    const session = createLive(connect, () => {
-        // The operator may have reloaded roles or channels during the outage.
-        notify(ready && reconnecting ? "resync" : "refresh");
-        if (ready) reconnecting = false;
-    }, active => {
-        ready = active;
-        if (!active) {
+    const session = createLive(connect, {
+        invalidate() {
+            // The operator may have reloaded roles or channels during the outage.
+            notify(ready && reconnecting ? "resync" : "refresh");
+            if (ready) reconnecting = false;
+        },
+        status(active) {
+            ready = active;
+            if (active) return;
             reconnecting = true;
             queueMicrotask(() => notify("refresh"));
+        },
+        revoked: () => notify("revoked"),
+        messages(notice) {
+            if (channel === undefined) return;
+            tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
+            // The channel may be gone or hidden. The directory knows.
+            if (notice === "refused") notify("refresh");
         }
-    }, () => notify("revoked"), notice => {
-        if (channel === undefined) return;
-        tell(notice === "watching" || notice === "changed" ? "refresh" : "offline");
-        // The channel may be gone or hidden. The directory knows.
-        if (notice === "refused") notify("refresh");
     });
     return {
         nextMessages,
