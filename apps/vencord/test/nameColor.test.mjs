@@ -15,6 +15,9 @@ test("a name has the color and the name of its role, and the hosts' gray means n
     assert.deepEqual(authorColor({ color: "#0A0A0A" }), { colorString: "#0a0a0a", colorRoleName: undefined });
     for (const color of ["#C0C5CE", "#c0c5ce", "", undefined]) assert.deepEqual(authorColor({ color }), {});
     assert.deepEqual(authorColor(undefined), {});
+    const silver = { id: "silver", name: "Silver", color: "#C0C5CE" };
+    assert.deepEqual(authorColor({ color: silver.color, roles: [silver] }), { colorString: "#c0c5ce", colorRoleName: "Silver" });
+    assert.deepEqual(authorColor({ color: silver.color, roles: [] }), {});
 });
 
 test("messages and quotes give Discord's own header the author's color", () => {

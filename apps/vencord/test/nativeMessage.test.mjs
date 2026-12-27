@@ -4,6 +4,7 @@ import { nativeMessagePatches } from "../plugin/nativeMessage.ts";
 
 test("the chat row's header gets the local author, and the preview and Discord's own rows keep theirs", () => {
     const patch = nativeMessagePatches[0].replacement.find(p => p.match.source.startsWith("(childrenHeader:"));
+    assert.ok(patch, "the local chat row needs an author override");
     const pattern = new RegExp(patch.match.source.replaceAll("\\i", "[$\\w]+"));
     const header = author => `render({messageProps:e,setPopout:m,messagePopouts:n,replyReference:i,author:${author},repliedMessage:v,roleIcon:r})`;
     const preview = "childrenHeader:" + header("w") + ",";

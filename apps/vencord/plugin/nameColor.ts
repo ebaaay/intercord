@@ -8,6 +8,8 @@ const uncolored = "#c0c5ce";
 // settings: the color in names, as a dot beside them or not at all, and saturation.
 export function authorColor(member: Pick<Member, "color" | "roles"> | undefined) {
     const color = member?.color?.toLowerCase();
-    if (!color || color === uncolored) return {};
-    return { colorString: color, colorRoleName: member!.roles?.find(role => role.color?.toLowerCase() === color)?.name };
+    if (!color) return {};
+    const role = member?.roles?.find(role => role.color?.toLowerCase() === color);
+    if (color === uncolored && !role) return {};
+    return { colorString: color, colorRoleName: role?.name };
 }
