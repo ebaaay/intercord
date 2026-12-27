@@ -390,6 +390,13 @@ fn two_people_keep_each_others_rules_or_hear_of_them() {
     let nobody = ("member", nobody.as_str());
     one.reject(edit("ann", &help, &[(nobody, NONE, (SEND, 0))]), "conflict");
     one.reject(sync("ann", &help, &expected[1..]), "conflict");
+    // As many rules as there are now, but another one or for somebody else.
+    for other in [rule(everyone, (0, VIEW)), rule(role("lead"), (0, CONNECT))] {
+        one.reject(
+            sync("ann", &help, &[other, expected[1].clone()]),
+            "conflict",
+        );
+    }
     // What is already so writes nothing.
     let same = one.send(edit("ann", &help, &[(guest, NONE, now)]));
     assert_eq!(

@@ -164,7 +164,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          %{
            "manageCommunity" => community,
            "manageRoles" => roles,
-           "manageChannels" => channels,
+           "manageChannels" => replace,
+           "editChannels" => channels,
            "managePermissions" => permissions,
            "moderate" => moderate,
            "kick" => kick,
@@ -172,8 +173,8 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
          } =
            can
        ),
-       do: map_size(can) == 7 and
-           Enum.all?([community, roles, channels, permissions, moderate, kick, ban], &is_boolean/1)
+       do: map_size(can) == 8 and
+           Enum.all?([community, roles, replace, channels, permissions, moderate, kick, ban], &is_boolean/1)
 
   defp valid_can?(_), do: false
 

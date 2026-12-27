@@ -20,7 +20,7 @@ const gone = "This is gone, or you can no longer change its permissions.";
 
 // What this kind of channel can use. A category passes everything on.
 export function permissionsFor(type: string) {
-    const other = type === "category" ? [] : type === "voice" ? textOnly : type === "announcement" ? voiceOnly : [...voiceOnly, 13n];
+    const other = type === "category" ? [] : type === "voice" ? textOnly : type === "forum" ? [...voiceOnly, 13n] : voiceOnly;
     return channelPermissions.filter(({ bit }) => !other.includes(bit));
 }
 

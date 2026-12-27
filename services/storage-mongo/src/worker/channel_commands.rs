@@ -17,7 +17,7 @@ use super::{
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use crate::{display::displayable, CompareMiss, Store};
+use crate::{attempt::Attempt, display::displayable, CompareMiss, Store, StoreError};
 use intercord_storage::{
     channels::{
         MAX_CHANNELS, MAX_FORUM_GUIDELINES_CHARS, MAX_FORUM_TAGS, MAX_FORUM_TAG_NAME_CHARS,
@@ -415,11 +415,17 @@ impl<'a> Request<'a> {
         let same = row.get_str("actor") == Ok(&ctx.actor.member)
             && row.get_i64("actorGeneration") == Ok(ctx.actor.revision)
             && row.get_str("intent") == Ok(&self.intent);
-        Ok(Some(if same {
-            Ok(unchanged(channel, true))
-        } else {
-            Err(Failure::Conflict)
-        }))
+        if !same {
+            return Ok(Some(Err(Failure::Conflict)));
+        }
+        // This very command may have saved it a moment ago, and only the answer
+        // was lost. "Nothing changed" would then be the only answer that the
+        // gateway gets, and it would end no call and tell nobody.
+        let attempt = ctx.store.attempt.as_ref();
+        if attempt.is_some_and(Attempt::may_have_committed) {
+            return Err(Error::custom(StoreError::CommitUnknown));
+        }
+        Ok(Some(Ok(unchanged(channel, true))))
     }
 
     /// Every change makes each connected client read again.

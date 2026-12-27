@@ -333,9 +333,13 @@ fn the_owner_can_repair_values_that_clients_refuse() {
             .run()
             .checked();
     };
+    set(doc! {"icon":"https://Intercord.test/icon.png"});
+    settings_complaint(&fixture);
+    set(doc! {"icon":null});
+    check(&fixture, true);
     set(doc! {"name":"Re\u{202e}tro","description":"two\nlines",
     "icon":"http://intercord.test/icon.png","revision":0_i32});
-    check(&fixture, false);
+    settings_complaint(&fixture);
 
     let mut port = renamed_worker(&fixture);
     assert_eq!(

@@ -281,7 +281,6 @@ test("an announcement channel names the right that posting needs", async () => {
     assert.match(page.ui.text(page.box("Send Messages")), /also needs Manage Messages/);
     assert.equal(page.chosen("Manage Messages"), "Default (not allowed)");
     const plain = await open();
-    assert.equal(plain.box("Manage Messages"), undefined);
     assert.doesNotMatch(plain.ui.text(plain.box("Send Messages")), /Manage Messages/);
 });
 
@@ -422,4 +421,19 @@ test("a voice channel and a category offer what they can use", async () => {
     assert.deepEqual(names(await open({ channel: { type: "voice" } })), ["View Channels", "Connect", "Speak"]);
     assert.deepEqual(names(await open({ channel: { type: "category", parent: null, synced: false } })),
         ["View Channels", "Send Messages", "Read Message History", "Manage Messages", "Bypass Slowmode", "Connect", "Speak"]);
+    // Forums have no messages that this permission lets somebody delete.
+    assert.deepEqual(names(await open({ channel: { type: "forum" } })),
+        ["View Channels", "Send Messages", "Read Message History", "Bypass Slowmode"]);
+});
+
+test("Manage Messages says everything it allows, wherever it counts", async () => {
+    for (const channel of [{ type: "text" }, { type: "announcement" }, { type: "category", parent: null, synced: false }]) {
+        const page = await open({ channel });
+        assert.match(page.ui.text(page.box("Manage Messages")), /Delete messages by other members.*announcement channels/);
+    }
+    // A rule that lets a role delete messages is not something unknown.
+    const page = await open({ rules: [rule("vip", [1n << 13n])] });
+    await page.press("VIP");
+    assert.equal(page.chosen("Manage Messages"), "Allow");
+    assert.doesNotMatch(page.text(), /does not use yet/);
 });

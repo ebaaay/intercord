@@ -12,6 +12,14 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
   defp send_json(token, method, path, body),
     do: Task.async(fn -> dispatch(auth(token), @endpoint, method, path, Jason.encode!(body)) end)
 
+  defp heard? do
+    receive do
+      {:live, %{kind: "update"}} -> true
+    after
+      0 -> false
+    end
+  end
+
   test "each change sends the exact command, and the answer comes back" do
     token = random()
     place = %{"parent" => nil, "after" => "general"}
@@ -169,15 +177,27 @@ defmodule Intercord.Gateway.Member.ChannelSettingsTest do
       respond(from, reply)
       assert Task.await(task).status == status
       :sys.get_state(LiveFeed)
+      assert heard?() == told, inspect(reply)
+    end
+  end
 
-      heard =
-        receive do
-          {:live, %{kind: "update"}} -> true
-        after
-          0 -> false
-        end
+  # Creating has no label that makes `MemberGateway` tell the others.
+  test "members reload after a new channel and after a lost answer about one" do
+    {:ok, _, _} = LiveFeed.subscribe_catalog("https://intercord.test", id(), nil)
 
-      assert heard == told, inspect(reply)
+    for {reply, status, told} <- [
+          {%{channel: "c-1", retry: false, changed: true, voice: []}, 200, true},
+          {%{channel: "c-1", retry: true, changed: false, voice: []}, 200, false},
+          {%{ok: false, error: "unknown"}, 503, true},
+          {%{ok: false, error: "conflict"}, 409, false}
+        ] do
+      body = %{"name" => "Desk", "type" => "text", "parent" => nil, "request_id" => "r"}
+      task = send_json(random(), "POST", path(""), body)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(task).status == status
+      :sys.get_state(LiveFeed)
+      assert heard?() == told, inspect(reply)
     end
   end
 
