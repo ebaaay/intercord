@@ -1,0 +1,89 @@
+[Unit]
+Description=Intercord database (MongoDB for one host)
+Documentation=https://github.com/ebaaay/intercord/blob/main/deploy/host/README.md
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# The same user as the gateway, because the worker accepts only a socket that
+# nobody else can open.
+User=intercord-host
+Group=intercord-host
+# SETTING. The port and the size of MongoDB's cache.
+EnvironmentFile=/etc/intercord-host/db.env
+Environment=GLIBC_TUNABLES=glibc.pthread.rseq=0
+# The worker connects only to the socket in here, never to the port. So another
+# user who takes the port gets nothing, and the database does not start.
+RuntimeDirectory=intercord-host
+RuntimeDirectoryMode=0700
+StateDirectory=intercord-host
+StateDirectoryMode=0700
+# As this user, not as root, because it owns the folder around it.
+ExecStartPre=/usr/bin/mkdir -p /var/lib/intercord-host/db
+# slowms: MongoDB writes every operation over 100 ms into its log, with messages
+# and Discord IDs. With one day it writes none.
+# enableLocalhostAuthBypass: otherwise anybody on this machine could make the
+# first user of an empty database.
+ExecStart=/opt/intercord-host/current/mongod --replSet intercord --auth \
+    --keyFile /etc/intercord-host/db-keyfile --dbpath /var/lib/intercord-host/db \
+    --bind_ip 127.0.0.1 --port ${INTERCORD_DB_PORT} \
+    --unixSocketPrefix /run/intercord-host --filePermissions 0700 \
+    --wiredTigerCacheSizeGB ${INTERCORD_DB_CACHE_GB} --slowms 86400000 \
+    --noscripting --setParameter enableLocalhostAuthBypass=0
+# Also when the kernel ends it for using too much memory.
+Restart=always
+RestartSec=5
+# A clean stop writes everything to disk first.
+TimeoutStopSec=120
+
+# SETTING. Goes with INTERCORD_DB_CACHE_GB=0.25 in db.env. Raise both together.
+MemoryMax=1G
+OOMPolicy=stop
+LimitNOFILE=64000
+# A crash must not write messages and keys to disk.
+# With exactly 1 the kernel makes no dump of a crash. With 0 it still hands one
+# to a program such as Ubuntu's apport. If one was made anyway, the filter
+# leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
+
+# "/" leaves out every folder that this unit can write to, so name them.
+NoExecPaths=/ /tmp /var/tmp /dev/shm /var/lib/intercord-host /run/intercord-host
+ExecPaths=/opt/intercord-host /usr/bin/mkdir /usr/lib -/usr/lib64
+# ExecPaths alone would make these writable again, in spite of ProtectSystem.
+# With ReadOnlyPaths instead, systemd 255 would forget ExecPaths.
+BindReadOnlyPaths=/opt/intercord-host /usr/bin/mkdir /usr/lib -/usr/lib64
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+ProtectClock=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectKernelLogs=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+PrivateDevices=true
+PrivateTmp=true
+PrivateIPC=true
+PrivateUsers=true
+RemoveIPC=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# Everything goes through the socket, so nobody may use the port, not even on
+# this machine. Otherwise any user could fill MongoDB's connections and memory.
+IPAddressDeny=any
+InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/intercord -/etc/intercord-id/keys
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# io_uring opens sockets without the calls that RestrictAddressFamilies checks.
+SystemCallFilter=~@privileged io_uring_setup io_uring_enter io_uring_register
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

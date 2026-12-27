@@ -1,0 +1,12 @@
+{
+    "issuer": "https://id.example",
+    "clientId": "111222333444555666",
+    "destinations": [
+        {
+            "origin": "https://community.example",
+            "domain": "community.example",
+            "communityId": "0194ad36-298f-7b7a-aee5-a860e50fef23",
+            "name": "Retro Games"
+        }
+    ]
+}

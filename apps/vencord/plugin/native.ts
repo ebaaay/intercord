@@ -3,6 +3,7 @@ import type https from "node:https";
 import { isIPv4 } from "node:net";
 import WebSocket from "ws";
 
+import { MAX_MESSAGE_ATTACHMENTS } from "./attachment";
 import { type Connection, createChat } from "./chat";
 import { createDesktopMembership, type Sender } from "./desktopMembership";
 import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
@@ -10,12 +11,15 @@ import { identityLab } from "./identityLab";
 import { lab } from "./lab";
 import { liveBridge } from "./liveBridge";
 import { createMemberRoute, noMemberRoute } from "./memberRoute";
+import type { ChannelAction } from "./membershipChannelEditor";
+import type { ModerationAction } from "./membershipModeration";
+import type { CommunitySettings, SettingsValues } from "./membershipSettings";
 import type { VoiceGrant, VoiceLease } from "./membershipVoice";
 import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
 import { reportLimit } from "./rateLimit";
 import { signInOrigin } from "./signInOrigin";
-import { record } from "./validation";
+import { identifier, record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 
 const LAB_HOST = "intercord.test";
@@ -105,6 +109,10 @@ export async function forget({ sender }: Event, address: string) {
     membership.forget(sender, address);
 }
 
+export async function signedIn({ sender }: Event) {
+    return membership.signedIn(sender);
+}
+
 export async function ownership({ sender }: Event, visit: string) {
     return membership.ownership(sender, visit);
 }
@@ -118,6 +126,26 @@ export async function replaceChannels({ sender }: Event, visit: string, expected
         throw new Error("Invalid channel replacement request");
     }
     return membership.replaceChannels(sender, visit, expectedRevision, edits as EditableChannel[]);
+}
+
+export async function readChannel({ sender }: Event, visit: string, id: string) {
+    return membership.readChannel(sender, visit, id);
+}
+
+export async function readChannelPermissions({ sender }: Event, visit: string, id: string) {
+    return membership.readChannelPermissions(sender, visit, id);
+}
+
+export async function changeChannel({ sender }: Event, visit: string, action: ChannelAction, requestId: string) {
+    return membership.changeChannel(sender, visit, action, requestId);
+}
+
+export async function readSettings({ sender }: Event, visit: string) {
+    return membership.readSettings(sender, visit);
+}
+
+export async function saveSettings({ sender }: Event, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+    return membership.saveSettings(sender, visit, before, values, requestId);
 }
 
 export async function transfer(event: Event, visit: string, target: string) {
@@ -139,27 +167,34 @@ export async function timeouts(event: Event, visit: string) {
     return membership.timeouts(event.sender, visit);
 }
 
-export async function applyTimeout(event: Event, visit: string, target: string, durationSeconds: number, requestId: string) {
-    if (arguments.length !== 5 || !record(event) || !record(event.sender) ||
-        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
-        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target) ||
-        typeof durationSeconds !== "number" || !Number.isSafeInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 2_419_200 ||
-        typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
-        throw new Error("Invalid member timeout request");
-    }
-    return membership.applyTimeout(event.sender, visit, target, durationSeconds, requestId);
+export async function moderate({ sender }: Event, visit: string, action: ModerationAction, requestId: string) {
+    return membership.moderate(sender, visit, action, requestId);
 }
 
-export async function kickMember(event: Event, visit: string, target: string, requestId: string) {
-    if (arguments.length !== 4 || !record(event) || !record(event.sender) ||
-        typeof event.sender.once !== "function" || typeof event.sender.removeListener !== "function" ||
-        typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit) ||
-        typeof target !== "string" || !/^m_[A-Za-z0-9_-]{43}$/.test(target) ||
-        typeof requestId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(requestId)) {
-        throw new Error("Invalid member kick request");
-    }
-    return membership.kickMember(event.sender, visit, target, requestId);
+function validVisit(event: Event, visit: string) {
+    return record(event) && record(event.sender) &&
+        typeof event.sender.once === "function" && typeof event.sender.removeListener === "function" &&
+        typeof visit === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit);
+}
+
+export async function invites(event: Event, visit: string) {
+    if (arguments.length !== 2 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.invites(event.sender, visit);
+}
+
+// The feature checks the values, before it uses the member's credential.
+export async function createInvite(event: Event, visit: string, maxAge: number, maxUses: number, requestId: string) {
+    if (arguments.length !== 5 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.createInvite(event.sender, visit, maxAge, maxUses, requestId);
+}
+
+export async function revokeInvite(event: Event, visit: string, id: string, requestId: string) {
+    if (arguments.length !== 4 || !validVisit(event, visit)) throw new Error("Invalid invite request");
+    return membership.revokeInvite(event.sender, visit, id, requestId);
+}
+
+export async function bans({ sender }: Event, visit: string, after?: string) {
+    return membership.bans(sender, visit, after);
 }
 
 export async function voiceAdmit(event: Event, visit: string, channelId: string, seat: "listen" | "publish") {
@@ -239,9 +274,10 @@ function subscribe(address: string, origin: string, id: string, channel: string)
     });
 }
 
-type Watch = ReturnType<typeof liveBridge> & { key: string; };
+type Bridge = ReturnType<typeof liveBridge>;
+type Watch = Pick<Bridge, "wait" | "stop"> & { key: string; };
 const watches = new WeakMap<Sender, Watch>();
-const directoryWatches = new WeakMap<Sender, Map<string, Watch>>();
+const directoryWatches = new WeakMap<Sender, Map<string, Watch & Bridge>>();
 
 export function watch({ sender }: { sender: Sender; }, key: string, address: string, origin: string, id: string, channel: string) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key)) throw new Error("Invalid subscription");
@@ -301,7 +337,7 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     let current = directoryWatches.get(sender);
     if (!current) directoryWatches.set(sender, current = new Map());
     current.get(key)?.stop();
-    current.set(key, { key, wait, stop });
+    current.set(key, { ...bridge, key, wait, stop });
     sender.once("destroyed", stop);
     return wait();
 }
@@ -314,6 +350,20 @@ export function unwatchDirectory({ sender }: { sender: Sender; }, key: string) {
     directoryWatches.get(sender)?.get(key)?.stop();
 }
 
+// Notices about the messages of the open channel, on the directory's live socket.
+export function watchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid message subscription");
+    return directoryWatches.get(sender)?.get(key)?.watchMessages(channel) ?? Promise.resolve("closed" as const);
+}
+
+export async function nextMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    return directoryWatches.get(sender)?.get(key)?.nextMessages(channel) ?? "closed" as const;
+}
+
+export function unwatchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    directoryWatches.get(sender)?.get(key)?.unwatchMessages(channel);
+}
+
 export async function discover(_event: unknown, address: string) {
     return chat.discover(address);
 }
@@ -322,13 +372,13 @@ export async function community(event: Event, address: string, visit?: string) {
     return client(event, visit, address).community(address);
 }
 
-export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, cursor?: string) {
-    return client(event, visit, address).history(address, origin, id, channelId, cursor);
+export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, cursor?: string, since?: string) {
+    return client(event, visit, address).history(address, origin, id, channelId, cursor, since);
 }
 
 export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
     replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
-    if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
+    if (visit !== undefined && replyDiscordId !== undefined) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
     return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
 }
@@ -337,14 +387,14 @@ export async function forumList(event: Event, address: string, origin: string, i
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum list request");
     }
-    return client(event, visit, address).forumList(address, origin, id, channelId, options);
+    return reportLimit(client(event, visit, address).forumList(address, origin, id, channelId, options));
 }
 
 export async function forumThread(event: Event, address: string, origin: string, id: string, channelId: string, threadId: string, visit?: string, cursor?: unknown) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid forum thread request");
     }
-    return client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor);
+    return reportLimit(client(event, visit, address).forumThread(address, origin, id, channelId, threadId, cursor));
 }
 
 export async function forumPost(event: Event, address: string, origin: string, id: string, channelId: string, input: unknown, visit?: string) {
@@ -375,6 +425,19 @@ export async function attachmentUpload(event: Event, address: string, origin: st
     return reportLimit(client(event, visit, address).attachmentUpload(address, origin, id, channelId, input));
 }
 
+function uploadNonces(value: unknown) {
+    if (!Array.isArray(value) || value.length > MAX_MESSAGE_ATTACHMENTS) throw new Error("Invalid attachment request");
+    return value.map(identifier);
+}
+
+export async function attachmentProgress({ sender }: Event, visit: string, nonces: string[]) {
+    return membership.uploads(sender, visit)?.progress(uploadNonces(nonces)) ?? null;
+}
+
+export async function stopAttachmentUploads({ sender }: Event, visit: string, nonces: string[]) {
+    membership.uploads(sender, visit)?.stop(uploadNonces(nonces));
+}
+
 export async function attachmentGet(event: Event, address: string, origin: string, id: string, attachment: string, visit?: string) {
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid attachment request");
@@ -382,12 +445,14 @@ export async function attachmentGet(event: Event, address: string, origin: strin
     return client(event, visit, address).attachmentGet(address, origin, id, attachment);
 }
 
-export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string) {
-    if (visit !== undefined) throw new Error("Unsupported member action");
-    return chat.edit(address, origin, id, channelId, messageId, content, messageDiscordId);
+// A member's host must know these actions. Without them chat.ts has no nonce to
+// send and refuses before any request.
+export async function edit(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string, nonce?: string) {
+    if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
+    return client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce);
 }
 
-export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string) {
-    if (visit !== undefined) throw new Error("Unsupported member action");
-    return chat.remove(address, origin, id, channelId, messageId, messageDiscordId);
+export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {
+    if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
+    return client(event, visit, address).remove(address, origin, id, channelId, messageId, messageDiscordId, nonce);
 }

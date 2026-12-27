@@ -71,7 +71,7 @@ export function createBridge({createChat, ForbiddenResponse, liveBridge}, operat
       const {path} = chat.liveTarget(address, origin, id, channel);
       const operator = operatorFor(new URL(origin).hostname);
       const live = liveBridge((query, handlers) => {
-        const socket = operator.socket(path + query);
+        const socket = operator.socket(path + query, {via});
         socket.onmessage = event => handlers.message(event.data);
         socket.onclose = event => handlers.close(event.code);
         socket.onerror = () => handlers.close();

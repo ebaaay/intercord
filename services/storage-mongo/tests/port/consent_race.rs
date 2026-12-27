@@ -1,6 +1,5 @@
 //! An ownership consent must not survive a timeout or departure it raced.
 use super::*;
-use mongodb::sync::Client;
 use std::time::{Duration, Instant};
 
 fn member(name: &str) -> String {
@@ -45,67 +44,6 @@ fn departures(db: &Database) -> i64 {
     row.get("departures").map_or(0, |n| n.as_i64().unwrap())
 }
 
-/// The worker's own account may not pause commits or read server counters.
-/// Sign in with the fixture's replica set key instead.
-fn server_admin(fixture: &Fixture) -> Database {
-    let uri = fs::read_to_string(fixture.dir.join("uri")).unwrap();
-    let key = fs::read_to_string(fixture.dir.join("key")).unwrap();
-    let (_, host) = uri.split_once('@').unwrap();
-    let (socket, _) = host.split_once('/').unwrap();
-    Client::with_uri_str(format!(
-        "mongodb://__system:{key}@{socket}/admin?authSource=local&directConnection=true"
-    ))
-    .checked()
-    .database("admin")
-}
-
-fn aborted_transactions(admin: &Database) -> i64 {
-    let status = admin.run_command(doc! {"serverStatus": 1}).run().checked();
-    let transactions = status.get_document("transactions").unwrap();
-    transactions.get_i64("totalAborted").unwrap()
-}
-
-/// Hold the next commit open, let `first` reach it, then send a consent.
-/// Returns both replies and whether the consent met the open transaction.
-fn consent_during(
-    admin: &Database,
-    (left, first): (&mut Port, Value),
-    (right, consent): (&mut Port, Value),
-) -> (Value, Value, bool) {
-    let pause = admin
-        .run_command(doc! {
-            "configureFailPoint": "failCommand", "mode": {"times": 1},
-            "data": {"failCommands": ["commitTransaction"],
-                "blockConnection": true, "blockTimeMS": 3_000}
-        })
-        .run()
-        .checked();
-    let entered = pause.get("count").map_or(0, |n| {
-        n.as_i64()
-            .or_else(|| n.as_i32().map(i64::from))
-            .expect("failpoint count")
-    });
-    std::thread::scope(|scope| {
-        let holding = scope.spawn(|| left.send(first));
-        // Every write of the first command is done and its commit is waiting.
-        admin
-            .run_command(doc! {"waitForFailPoint": "failCommand",
-            "timesEntered": entered + 1, "maxTimeMS": 20_000})
-            .run()
-            .checked();
-        let before = aborted_transactions(admin);
-        let running = scope.spawn(|| right.send(consent));
-        // Nothing else runs on this server, so an aborted transaction is the
-        // consent meeting the open one.
-        let mut met = false;
-        while !met && !running.is_finished() && !holding.is_finished() {
-            met = aborted_transactions(admin) > before;
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        (holding.join().unwrap(), running.join().unwrap(), met)
-    })
-}
-
 #[test]
 #[ignore = "requires pinned MongoDB"]
 fn a_consent_waits_for_a_timeout_or_departure() {
@@ -131,11 +69,11 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         let resumed = right.send(proof(id, &format!("{name}-2"), None));
         assert_eq!(resumed["active"], true);
     }
-    let refused = json!({"ok": false, "error": "unauthorized"});
+    let refused = json!({"ok": false, "error": "denied"});
 
     // There is no consent to delete yet, so only the fence can make these
     // transactions meet.
-    let (timeout, reply, met) = consent_during(
+    let (timeout, reply, met) = while_committing(
         &admin,
         (
             &mut left,
@@ -173,18 +111,18 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         ),
     ] {
         let (departed, reply, met) =
-            consent_during(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
+            while_committing(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
         assert_eq!(departed["ok"], true, "{seed}: {departed}");
-        assert_eq!(
-            (reply, met, consents(&db, id)),
-            (refused.clone(), true, 0),
-            "{seed}"
-        );
+        let mut told = json!({"ok": false, "error": "unauthorized"});
+        if seed == "kicked-2" {
+            told["because"] = json!("kicked");
+        }
+        assert_eq!((reply, met, consents(&db, id)), (told, true, 0), "{seed}");
     }
 
     // Repeating a stored consent does not wait, and does not save it either.
     assert_eq!(right.send(consent("early-2", 0))["ok"], true);
-    let (timeout, reply, met) = consent_during(
+    let (timeout, reply, met) = while_committing(
         &admin,
         (
             &mut left,
@@ -240,7 +178,7 @@ fn a_repeated_consent_writes_nothing() {
     // still removed and still usable only once.
     let timeout = left.send(apply_timeout("owner", &target, 1, 1, &test_nonce()));
     assert_eq!(timeout["ok"], true, "{timeout}");
-    right.reject(consent("target-2", 0), "unauthorized");
+    right.reject(consent("target-2", 0), "denied");
     assert_eq!((departures(&db), consents(&db, &target)), (start + 2, 0));
     std::thread::sleep(Duration::from_millis(1_300));
     assert_eq!(right.send(consent("target-2", 0)), accepted);
@@ -301,7 +239,7 @@ fn a_consent_racing_a_timeout_never_outlives_it() {
         assert_eq!(timeout["ok"], true, "round {round}: {timeout}");
         let ok = consented["ok"] == true;
         assert!(
-            ok || consented["error"] == "unauthorized",
+            ok || consented["error"] == "denied",
             "round {round}: {consented}"
         );
         if !repeated && began < finished && started < ended {
@@ -432,7 +370,7 @@ fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
     ] {
         assert_eq!(right.send(consent(seed, 0))["ok"], true);
         let (reply, repeated, met) =
-            consent_during(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
+            while_committing(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
         assert_eq!(reply["ok"], true, "{seed}: {reply}");
         assert_eq!(
             (repeated["ok"].clone(), met, stored(&db, id)),
@@ -446,7 +384,7 @@ fn a_repeat_cannot_restore_a_consent_that_is_being_removed() {
     assert_eq!(right.send(consent("last-2", 1))["ok"], true);
     let to_last = json!({"op":"transfer_ownership","session":hash("heir"),
         "target":&last,"target_generation":1,"revision":1});
-    let (reply, refused, met) = consent_during(
+    let (reply, refused, met) = while_committing(
         &admin,
         (&mut left, to_last),
         (&mut right, consent("late-2", 1)),

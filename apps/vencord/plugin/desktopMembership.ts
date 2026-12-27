@@ -1,4 +1,4 @@
-import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, UnauthorizedResponse, UnavailableResponse } from "./chat";
+import { type Connection, BadRequestResponse, createChat, ForbiddenResponse, NonceConflict, type Removal, UnauthorizedResponse, UnavailableResponse } from "./chat";
 import { createHostSessionCoordinator } from "./hostSessionCoordinator";
 import { parseOffer, type WireFormat } from "./identityWire";
 import type { MemberRoute } from "./memberRoute";
@@ -7,18 +7,24 @@ import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
+import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
-import { createModeration } from "./membershipModeration";
+import { validInviteCode } from "./inviteCodes";
+import { createInvites } from "./membershipInvites";
+import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
+import { createUploads } from "./uploads";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
-type Destination = CommunityLocation & { direct: boolean; issuer?: string; };
+// `invites` is set if members can make and manage invites here.
+type Destination = CommunityLocation & { direct: boolean; issuer?: string; invites?: true; };
 export type MembershipObservation =
     | ({ state: "ready"; } & Destination)
     // Still signed in from an earlier visit.
@@ -26,7 +32,7 @@ export type MembershipObservation =
     | ({ state: "unavailable" | "untrusted"; } & CommunityLocation)
     | { state: "unsupported" | "failed"; };
 export type MembershipStatus = { state: "active" | "inactive"; memberId: string; } |
-    { state: "pending" | "expired" | "disconnected"; } | { state: "failed"; reason?: FailureReason; };
+    { state: "pending" | "expired"; } | { state: "disconnected"; reason?: Removal; } | { state: "failed"; reason?: FailureReason; };
 
 // The page behind a visit is gone: its window closed, it reloaded or went to
 // another document, or its process crashed. Discord's own routing stays in one
@@ -53,10 +59,6 @@ export interface MemberLiveSocket {
     close(): void;
 }
 
-function validInvite(invite: unknown): invite is string {
-    return typeof invite === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invite);
-}
-
 interface Driver extends MemberRoute {
     anonymous: Chat;
     connect: (address: string) => Connection;
@@ -77,15 +79,26 @@ function admission(doc: Record<string, unknown>, memberId: string, wall: number,
     return { memberId, valid, body: { admission, revision } };
 }
 
-function session(driver: Driver, owner: Owner, target: Destination) {
+function session(route: Driver, owner: Owner, target: Destination) {
     const { domain, origin, id, name, direct } = target;
     const { controller, address, accountId, sender } = owner;
     const { signal } = controller;
     const base = "/v1/communities/" + id;
     const host = new URL(origin).hostname;
     let state: MembershipStatus | undefined;
+    // Every request of this session goes through here, so that none can lose
+    // what the host said about its end.
+    let removal: Removal | undefined;
+    const driver: Driver = {
+        ...route,
+        request: (to, request) => route.request(to, request).catch(error => {
+            if (error instanceof UnauthorizedResponse) removal = error.removal;
+            throw error;
+        })
+    };
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
+    const uploads = createUploads();
     let active: {
         member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean;
         renewal: ReturnType<typeof createRenewal>;
@@ -98,7 +111,8 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         active = undefined;
         offer = undefined;
         // Only the public route explains itself. The lab has its own operator.
-        state = reason === "failed" && why && driver.issuer ? { state: reason, reason: why } : { state: reason };
+        state = reason === "failed" && why && (driver.issuer || why === "invite" || why === "banned") ? { state: reason, reason: why }
+            : reason === "disconnected" && removal ? { state: reason, reason: removal } : { state: reason };
         controller.abort();
     }
 
@@ -112,6 +126,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     function withBearer(run: (token: string) => undefined) {
         if (active && !active.renewal.safe()) throw new UnavailableResponse("Waiting for the session to be renewed");
         return !!active?.use(run);
+    }
+
+    // For a request that takes minutes. Call the result once it is over.
+    function holdBearer() {
+        if (!active) throw new Error("No member session");
+        return active.renewal.hold();
     }
 
     // This client and its directory cache belong to a single visit. Discovery
@@ -144,23 +164,31 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         stop("disconnected");
                         throw new Error("Unsupported member request");
                     }
-                    let response: Promise<unknown> | undefined;
-                    if (!withBearer(credential => {
-                        response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
-                    }) || !response) {
-                        stop("expired");
-                        throw new Error("No member session");
+                    const request = { path, method: write?.method ?? "GET" as const, body: write?.body, limit };
+                    function start(send: (credential: string) => Promise<unknown>) {
+                        let response: Promise<unknown> | undefined;
+                        if (!withBearer(credential => { response = send(credential); }) || !response) {
+                            stop("expired");
+                            throw new Error("No member session");
+                        }
+                        return response;
                     }
+                    const response = path === base + "/attachments" && write?.body && "data" in write.body
+                        ? uploads.run(write.body.nonce, holdBearer, upload =>
+                            start(credential => driver.request(origin, { ...request, credential, signal, upload })))
+                        : start(credential => driver.request(origin, { ...request, credential, signal: deadline }));
                     try {
                         const result = await response;
                         if (status().state !== "active") throw new Error();
                         return result;
                     } catch (error) {
+                        if (error instanceof Error && error.message === "Upload stopped") throw error;
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
-                        // with a lock or a role change. Session failures use HTTP 401.
+                        // with a lock or a role change, and one channel can be
+                        // hidden. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
-                            (path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
+                            (path.startsWith(base + "/channels/") || path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
                                 write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
                                     parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
@@ -188,14 +216,20 @@ function session(driver: Driver, owner: Owner, target: Destination) {
 
         const scope = { accountId, domain, origin, communityId: id, memberId };
         let next: ReturnType<typeof admission> | undefined;
+        let refused: "invite" | "banned" | undefined;
         const coordinator = createHostSessionCoordinator({
             now: () => performance.now(),
             operate: () => undefined,
             async exchange() {
                 const wall = Date.now(), at = performance.now();
                 const request = driver.request(origin, { path: base + "/membership/" + action, method: "POST", body, signal });
+                const withInvite = !!body && "invite" in body;
                 body = undefined;
-                const result = await request;
+                const result = await request.catch(error => {
+                    // The host answers the same for every code that does not work.
+                    if (error instanceof ForbiddenResponse) refused = error.removal === "banned" ? "banned" : withInvite ? "invite" : undefined;
+                    throw error;
+                });
                 signal.throwIfAborted();
                 if (record(result) && result.state === "inactive" && action === "resume") {
                     if (!expectedFormat) throw new Error("Invalid offer");
@@ -236,12 +270,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         } else if (next) {
             offer = next;
             state = { state: "inactive", memberId };
-        } else stop("failed", "community");
+        } else stop("failed", refused ?? "community");
     }
 
     function start(action: "resume" | "join", approvedOrigin: string, approvedId: string, invite?: string): MembershipStatus {
         if (signal.aborted || approvedOrigin !== origin || approvedId !== id) return { state: "failed" };
-        if (action === "join" && (direct ? invite !== undefined : !validInvite(invite))) return { state: "failed" };
+        if (action === "join" && (direct ? invite !== undefined : !validInviteCode(invite))) return { state: "failed" };
         if (action === "resume" ? !!state : status().state !== "inactive" || !offer) return { state: "failed" };
         const selected = offer;
         offer = undefined;
@@ -321,11 +355,14 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
+        ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
+        ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
-        target, start, status, stop, revoke, watch, chat: () => {
+        target, start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -439,7 +476,7 @@ export function createDesktopMembership(driver: Driver) {
             stopWatching = onPageEnd(sender, () => close());
             // Another Discord account never meets this one's sessions.
             endKept(sender, entry => entry.accountId !== accountId);
-            const { origin, id, name, membership, signIn } = await driver.anonymous.discover(address);
+            const { origin, id, name, membership, signIn, invites } = await driver.anonymous.discover(address);
             controller.signal.throwIfAborted();
             const location = { domain, origin, id, name };
             // A community that moved is another one and needs a new approval.
@@ -458,7 +495,7 @@ export function createDesktopMembership(driver: Driver) {
                 close();
                 return { state: "untrusted", ...location };
             }
-            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
+            const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer }, ...invites && { invites: true as const } };
             const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
@@ -498,6 +535,16 @@ export function createDesktopMembership(driver: Driver) {
             if (owner?.address === address) owner.close();
             endKept(sender, entry => entry.address === address);
         },
+        // Where this device is signed in, open or not. No credentials.
+        signedIn(sender: Sender) {
+            const owner = owners.get(sender);
+            const open = owner?.session ? [{ address: owner.address!, session: owner.session }] : [];
+            return [...open, ...kept.get(sender)?.entries.values() ?? []].flatMap(({ address, session }) => {
+                const status = session.status();
+                return status.state === "active"
+                    ? [{ address, memberId: status.memberId, name: session.target.name, origin: session.target.origin }] : [];
+            });
+        },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
         ownership(sender: Sender, visit: string) {
@@ -528,19 +575,35 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.timeouts(status.memberId);
         },
-        applyTimeout(sender: Sender, visit: string, target: string, durationSeconds: number, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        invites(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
+            return session.invites(status.memberId);
         },
-        kickMember(sender: Sender, visit: string, target: string, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        createInvite(sender: Sender, visit: string, maxAge: number, maxUses: number, requestId: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.kickMember(status.memberId, target, requestId);
+            return session.createInvite(status.memberId, maxAge, maxUses, requestId);
+        },
+        revokeInvite(sender: Sender, visit: string, id: string, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.revokeInvite(status.memberId, id, requestId);
+        },
+        moderate(sender: Sender, visit: string, action: ModerationAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.moderate(status.memberId, action, requestId);
+        },
+        bans(sender: Sender, visit: string, after?: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.bans(status.memberId, after);
         },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);
@@ -590,6 +653,39 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        readChannel(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannel(status.memberId, id);
+        },
+        readChannelPermissions(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannelPermissions(status.memberId, id);
+        },
+        changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeChannel(status.memberId, action, requestId);
+        },
+        readSettings(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readSettings(status.memberId);
+        },
+        saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.saveSettings(status.memberId, before, values, requestId);
+        },
+        uploads(sender: Sender, visit: string) {
+            return find(sender, visit)?.session?.uploads;
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);

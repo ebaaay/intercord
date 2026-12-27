@@ -5,7 +5,7 @@
 //! transaction. What the policy read and proved reaches the handler as
 //! `Granted`, a value that nothing else creates.
 use super::{dispatch::Context, Failure};
-use intercord_storage::roles::{self, Config, MemberAction, MemberDecision};
+use intercord_storage::roles::{self, MemberAction, MemberDecision};
 use mongodb::error::Result as MongoResult;
 
 /// The kinds of access, for the tests that walk over every command.
@@ -17,7 +17,7 @@ pub enum Access {
     Proof,
     /// Ends the session that it names, if there is one.
     SignOut,
-    /// Any active member who is not timed out.
+    /// Any active member.
     Member,
     /// A member who holds a permission or role for this action.
     Permission,
@@ -93,14 +93,12 @@ impl Policy for Moderators {
 pub(super) struct ActOnMember {
     pub(super) action: MemberAction,
     pub(super) target: String,
-    pub(super) target_generation: i64,
+    /// The membership that the actor saw. Without one, the current membership
+    /// counts, for an action on the person and not on one membership.
+    pub(super) target_generation: Option<i64>,
 }
 
-/// The decision, with the roles and owner that it was made from.
 pub(super) struct Moderator {
-    pub(super) config: Config,
-    pub(super) owner: String,
-    pub(super) owner_generation: i64,
     pub(super) decision: MemberDecision,
 }
 
@@ -111,21 +109,24 @@ impl Policy for ActOnMember {
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<Moderator, Failure>> {
         let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
         let config = ctx.store.roles(ctx.session)?;
+        let target_generation = match self.target_generation {
+            Some(generation) => generation,
+            // Nobody holds roles at generation zero.
+            None => ctx
+                .store
+                .generation(ctx.session, &self.target)?
+                .unwrap_or(0),
+        };
         let decision = roles::decide_member_action(
             &config,
             self.action,
             (&ctx.actor.member, ctx.actor.revision),
-            (&self.target, self.target_generation),
+            (&self.target, target_generation),
             (&owner, owner_generation),
         );
         if decision == MemberDecision::Denied {
             return Ok(Err(Failure::Denied));
         }
-        Ok(Ok(Moderator {
-            config,
-            owner,
-            owner_generation,
-            decision,
-        }))
+        Ok(Ok(Moderator { decision }))
     }
 }

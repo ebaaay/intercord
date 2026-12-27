@@ -7,9 +7,11 @@ import { deliverDraft, hasReplyTarget, uploadDraftAttachments } from "../plugin/
 import { record } from "../plugin/validation.ts";
 import { createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages } from "../plugin/historySync.ts";
 import { address, alice, base, bob, first as destination, fixture as hostFixture, native, origin, id } from "./desktopFixture.mjs";
+import { forgetInvite, keepInvitesOf, rememberInvite, splitInvite, waitingInvite } from "../plugin/inviteCodes.ts";
 import { createLoader } from "./pluginLoader.mjs";
 
-const { canPost } = await import("../plugin/chat.ts");
+const { createRuntime } = await import("./componentRuntime.mjs");
+const { canAttach, canPost } = await import("../plugin/chat.ts");
 const attachments = await import("../plugin/attachment.ts");
 const active = { state: "active", memberId: alice };
 const inactive = { state: "inactive", memberId: alice };
@@ -24,8 +26,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         consentOwnership: () => { throw new Error("No ownership consent"); },
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
-        applyTimeout: () => ({ memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false }),
-        kickMember: () => ({ memberId: bob, targetGeneration: 1, revision: 2, retry: false }),
+        moderate: () => ({ state: "done" }),
+        bans: () => ({ bans: [], more: false }),
         ...overrides
     }).map(([key, implementation]) => [key, async (...args) => {
         calls.push([key, ...args]);
@@ -53,12 +55,13 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         useEffect(run) { cleanup.push(run()); },
         findByCodeLazy: () => stub, findByPropsLazy: () => ({}), findCssClassesLazy: () => ({}),
         findExportedComponentLazy: stub, findComponentByCodeLazy: () => "editor",
-        useChannelRecord: stub, classes: stub, canPost, hasReplyTarget, record,
-        createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft
+        useChannelRecord: stub, classes: stub, canAttach, canPost, hasReplyTarget, record,
+        createHistorySync, guardHistoryWrite, memberHistoryRefreshHasGap, refreshHistory, mergeHistoryPages, deliverDraft,
+        forgetInvite, splitInvite, waitingInvite
     };
     const load = createLoader({ host, globals: {
-        document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto,
-        React: { createElement: (type, props, ...children) => ({ ...props, type, children }) },
+        document: { addEventListener: stub, removeEventListener: stub, activeElement: { matches: () => false } }, crypto, URL,
+        React: { createElement: (type, props, ...children) => ({ ...props, inputType: props?.type, type, children }) },
         setTimeout(fn, ms) {
             const timer = { fn, ms };
             timers.add(timer);
@@ -83,9 +86,9 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         screen = next?.state === "active" && next.confirmation
             ? { ...next.confirmation, session: next.session } : next;
     }
-    const required = { current: false };
+    const required = { current: false }, left = [];
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => display(undefined) }, display, start, required);
+        close = openVisit(client, { accountId, address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -97,7 +100,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, chat, timers, states, ownershipSummary, ownershipView,
+        calls, apiCalls, left, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -114,6 +117,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         },
         input() { return find(MembershipPrompt({ screen }), item => item?.type === "input"); },
         action(label, value) {
+            if (screen.run) return { "Confirm leave": screen.run, Cancel: screen.dismiss }[label];
             const view = MembershipPrompt({ screen });
             const input = find(view, item => item?.type === "input");
             if (input) input.ref.current = { value, reportValidity: () => !!value && new RegExp("^" + input.pattern + "$", "v").test(value) };
@@ -144,51 +148,43 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
             }
             const { footer } = render();
             const editor = find(footer, item => item?.type?.name === "DiscordComposer");
-            const exit = find(footer, item => item?.type === "button" && item.children[0] === "Sign out");
-            const leave = find(footer, item => item?.type === "button" && item.children[0] === "Leave community");
-            const consent = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Consent to ownership");
-            const consentDialog = () => {
-                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
-                    item["aria-label"] === "Ownership consent");
-                if (!current) return undefined;
-                const record = find(current, item => item?.type === "button" &&
-                    ["Record consent", "Recording consent"].includes(item.children[0]));
-                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
-                const alert = find(current, item => item?.type === "p" && item.role === "alert");
-                const status = find(current, item => item?.type === "p" && item.role === "status");
-                return { node: current, record, close, alert, status };
+            // The menu of a member and its dialogs, which open outside the conversation.
+            const waits = [], ids = {};
+            const dialogs = createRuntime({ globals: {
+                requestAnimationFrame: call => { call(); }, cancelAnimationFrame: stub, setTimeout: call => { waits.push(call); }, clearTimeout: stub
+            } });
+            let shown;
+            const { offerOwnership, ownershipItem } = dialogs.load("Ownership.tsx", "", {
+                Menu: { MenuGroup: "group", MenuItem: "item" },
+                Modal: ({ title, notice, actions, children }) => [title, notice && dialogs.element("p", { role: "alert" }, notice.message), children,
+                    ...actions.map(({ text, ...props }) => dialogs.element("button", props, text))],
+                openModal: (render, options) => { shown = { render, options }; }
+            });
+            offerOwnership(ids, {
+                source: { session, ended: () => screen?.state !== "active", current: () => server, refresh() {} },
+                current: () => room.ownership, changed() {}, agreed: { current: -1 }
+            });
+            const item = (id, member) => {
+                const entry = ownershipItem(ids, { id: member, name: "Member" }, {})?.props.children[0].props;
+                return entry?.id === id ? entry : undefined;
             };
-            const transfer = () => find(render().footer, item => item?.type === "button" && item.children[0] === "Transfer ownership");
-            const transferDialog = () => {
-                const current = find(render().footer, item => item?.type === "div" && item.role === "dialog" &&
-                    item["aria-label"] === "Transfer ownership");
-                if (!current) return undefined;
-                const select = find(current, item => item?.type === "select");
-                const options = [];
-                (function collect(node) {
-                    if (node?.type === "option") options.push(node);
-                    for (const child of node?.children ?? []) {
-                        if (Array.isArray(child)) child.forEach(collect);
-                        else collect(child);
-                    }
-                })(select);
-                const confirm = find(current, item => item?.type === "button" &&
-                    ["Confirm transfer", "Transferring"].includes(item.children[0]));
-                const close = find(current, item => item?.type === "button" && ["Cancel", "Close"].includes(item.children[0]));
-                const alert = find(current, item => item?.type === "p" && item.role === "alert");
-                return { node: current, select, options, confirm, close, alert };
+            const consent = () => item("intercord-agree", bob), transfer = () => item("intercord-transfer", bob);
+            const Shown = () => shown ? shown.render({ onClose() { shown = undefined; } }) : null;
+            // The buttons do nothing in the first moment, unless a test asks for it.
+            const dialog = ({ early = false } = {}) => {
+                dialogs.render(Shown, {});
+                if (!shown) return undefined;
+                if (!early) for (const call of waits.splice(0)) call();
+                const one = match => dialogs.all(match)[0];
+                const button = (...labels) => labels.map(dialogs.button).find(Boolean)?.props;
+                return {
+                    text: dialogs.text(), confirm: button("Agree", "Confirm transfer"), close: button("Cancel", "Close"),
+                    sure: one(({ props }) => props.type === "checkbox")?.props,
+                    alert: dialogs.text(one(({ props }) => props.role === "alert")?.children ?? ""), escape: () => shown.options.onCloseRequest()
+                };
             };
-            const result = { editor: editor.type(editor), signOut: exit.onClick, leave: leave.onClick,
-                consent: () => consent(), consentDialog,
-                openConsent: () => consent()?.onClick(),
-                recordConsent: () => consentDialog()?.record?.onClick(),
-                closeConsent: () => consentDialog()?.close?.onClick(),
-                transfer: () => transfer(), transferDialog,
-                openTransfer: () => transfer()?.onClick(),
-                chooseTransfer: id => transferDialog()?.select?.onChange({ target: { value: id } }),
-                confirmTransfer: () => transferDialog()?.confirm?.onClick(),
-                closeTransfer: () => transferDialog()?.close?.onClick(),
-                draft: () => draftState, render };
+            const result = { editor: editor.type(editor), signOut: session.signOut, leave: session.leave, footer,
+                consent, transfer, dialog, draft: () => draftState, render };
             const effects = cleanup.splice(firstEffect);
             unmountConversation = () => { effects.forEach(fn => fn?.()); draftState = undefined; };
             return result;
@@ -196,9 +192,8 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     };
 }
 
-function desktop(account, room) {
-    const event = { sender: new EventEmitter() };
-    const methods = ["observe", "signIn", "join", "cancel", "close", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "applyTimeout", "kickMember"];
+function desktop(account, room, event = { sender: new EventEmitter() }) {
+    const methods = ["observe", "signIn", "join", "cancel", "close", "hide", "signOut", "leave", "status", "community", "history", "send", "ownership", "consentOwnership", "transfer", "timeouts", "moderate", "bans"];
     const bridge = Object.fromEntries(methods.map(key => [key, (...args) => native[key](event, ...args)]));
     return fixture(bridge, bridge, account, room);
 }
@@ -396,6 +391,151 @@ test("only an inactive member after consent can submit an invite, once", async t
     ui.close();
 });
 
+test("a pasted invite is filled in for its own community and used once", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    rememberInvite("other.example", code);
+    const plain = desktop("101");
+    await settle(plain);
+    plain.action("Sign in")();
+    await settle(plain);
+    assert.equal(plain.input().defaultValue, undefined);
+    plain.close();
+
+    rememberInvite(address, code);
+    const ui = desktop("102");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    assert.match(ui.screen.detail, /invite you pasted is filled in/);
+    assert.equal(ui.input().defaultValue, code);
+    assert.ok(!ui.screen.detail.includes(code));
+    ui.action("Join with invite", ui.input().defaultValue)();
+    assert.equal(waitingInvite(address), undefined);
+    await settle(ui);
+    assert.equal(ui.screen.state, "active");
+    assert.equal(lab.requests.filter(request => JSON.stringify(request).includes(code)).length, 1);
+    ui.close();
+    forgetInvite("other.example");
+});
+
+test("a whole invite can be pasted as the code, and a refused one is explained without its code", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url"), spent = Buffer.alloc(32, 10).toString("base64url");
+    const lab = hostFixture(t, { invite: code, identities: [alice, alice] });
+    lab.metadata.membership.direct = false;
+    const ui = desktop("101");
+    for (const [pasted, sent, title] of [[address + "#" + spent, spent, "This invite doesn't work"], [" " + address + "#" + code + " ", code]]) {
+        await settle(ui);
+        ui.action("Sign in")();
+        await settle(ui);
+        ui.action("Join with invite", pasted)();
+        await settle(ui);
+        assert.equal(lab.requests.at(-1).body?.invite ?? lab.requests.find(request => request.body?.invite === sent)?.body.invite, sent);
+        if (!title) break;
+        assert.equal(ui.screen.title, title);
+        assert.match(ui.screen.detail, /expired, been used up or been revoked/);
+        assert.ok(!JSON.stringify(ui.screen).includes(spent));
+        ui.action("Check again")();
+    }
+    assert.equal(ui.screen.session?.memberId, alice);
+    ui.close();
+});
+
+test("an invite for another community is not sent to this one", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    const [domain] = address.split("/");
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in")();
+    await settle(ui);
+    const sent = () => lab.requests.filter(request => JSON.stringify(request).includes(code)).length;
+    for (const [pasted, text] of [
+        ["other.example/club#" + code, /is for other\.example\/club, but you are joining intercord\.test\/retro\. It was not sent/],
+        [domain + "/other#" + code, /is for intercord\.test\/other/], ["sub." + address + "#" + code, /is for sub\.intercord/],
+        [domain + ".evil.example/retro#" + code, /is for intercord\.test\.evil\.example\/retro/],
+        ["intеrcord.test/retro#" + code, /is for xn--/], ["https://" + address + "#" + code, /not a whole invite/],
+        ["other.example#" + code + "#" + code, /not a whole invite/]
+    ]) {
+        ui.action("Join with invite", pasted)();
+        await settle(ui);
+        assert.match(ui.screen.problem, text, pasted);
+        assert.ok(!JSON.stringify(ui.screen).includes(code));
+        assert.equal(ui.screen.title, "You're not a member yet");
+        assert.equal(sent(), 0);
+    }
+    assert.equal(ui.input().inputType, "password", "nobody nearby can read the code");
+    // The same community can be in the sidebar without its slug.
+    ui.action("Join with invite", domain + "#" + code)();
+    await settle(ui);
+    assert.equal(ui.screen.session?.memberId, alice);
+    assert.equal(sent(), 1);
+    ui.close();
+});
+
+test("a pasted code is gone after joining without it, and with another Discord account", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    hostFixture(t);
+    rememberInvite(address, code);
+    const ui = desktop("101");
+    await settle(ui);
+    ui.action("Sign in to join")();
+    await settle(ui);
+    assert.equal(waitingInvite(address), code);
+    ui.action("Join community")();
+    await settle(ui);
+    assert.equal(ui.screen.state, "active");
+    assert.equal(waitingInvite(address), undefined);
+    ui.close();
+
+    keepInvitesOf("101");
+    rememberInvite(address, code);
+    keepInvitesOf("101");
+    assert.equal(waitingInvite(address), code);
+    keepInvitesOf("102");
+    assert.equal(waitingInvite(address), undefined);
+});
+
+test("a pasted code neither uses nor outlives a session that was kept", async t => {
+    const code = Buffer.alloc(32, 9).toString("base64url");
+    t.after(() => forgetInvite(address));
+    const lab = hostFixture(t, { invite: code });
+    lab.metadata.membership.direct = false;
+    const event = { sender: new EventEmitter() };
+    const first = desktop("101", undefined, event);
+    await settle(first);
+    first.action("Sign in")();
+    await settle(first);
+    first.action("Join with invite", code)();
+    await settle(first);
+    assert.equal(first.screen.state, "active");
+    const sent = () => lab.requests.filter(request => JSON.stringify(request).includes(code)).length;
+    assert.equal(sent(), 1);
+    // The view closes, and the session stays for the next visit.
+    first.close();
+    rememberInvite(address, code);
+    rememberInvite("other.example", code);
+    const again = desktop("101", undefined, event);
+    await settle(again);
+    assert.equal(again.screen.state, "active", "no sign-in and no join prompt");
+    assert.equal(waitingInvite(address), undefined);
+    assert.equal(waitingInvite("other.example"), code, "that community has its own");
+
+    rememberInvite(address, code);
+    again.screen.session.leave();
+    again.action("Confirm leave")();
+    for (let i = 0; i < 20; i++) await setImmediate();
+    assert.equal(again.screen.title, "Left community");
+    assert.equal(waitingInvite(address), undefined);
+    assert.equal(sent(), 1);
+    again.close();
+    forgetInvite("other.example");
+});
+
 test("closed admission, failed discovery and expired sessions do not enter public or member chat", async () => {
     const closed = fixture({ observe: () => ({ ...destination, direct: false }) });
     const failed = fixture({ observe: () => ({ state: "failed" }) });
@@ -491,6 +631,28 @@ test("a failed sign-in says what happened and what to do next", async () => {
     assert.equal(titles.size, 9);
 });
 
+test("a kicked or banned person reads that, without addresses", async t => {
+    const refused = fixture({ signIn: () => ({ state: "failed", reason: "banned" }) });
+    await setImmediate();
+    refused.action("Sign in to join")();
+    await setImmediate();
+    assert.deepEqual([refused.screen.title, refused.screen.destination], ["You are banned from this server", undefined]);
+    assert.doesNotMatch(refused.screen.detail, /offline|operator/);
+    refused.close();
+
+    for (const [reason, title, bare] of [
+        ["banned", "You are banned from this server", true], ["kicked", "You were kicked from this server", true],
+        [undefined, "Disconnected on this device", false]
+    ]) {
+        const ui = await activeVisit(t, { status: () => ({ state: "disconnected", ...reason && { reason } }) });
+        await ui.screen.session.check();
+        assert.equal(ui.screen.title, title);
+        assert.equal(ui.screen.destination === undefined, bare);
+        assert.equal(typeof ui.action("Check again"), "function");
+        ui.close();
+    }
+});
+
 test("a community that trusts another sign-in service offers no sign-in and no public fallback", async () => {
     const { name, domain, origin, id } = destination;
     let observations = 0;
@@ -551,7 +713,7 @@ test("leaving is confirmed, cancellable, and ignores stale completion", async ()
     ui.action("Join community")();
     await setImmediate();
     ui.screen.session.leave();
-    assert.equal(ui.screen.title, "Leave community?");
+    assert.equal(ui.screen.name, destination.name);
     const stale = ui.action("Confirm leave");
     ui.action("Cancel")();
     stale();
@@ -570,8 +732,34 @@ test("leaving is confirmed, cancellable, and ignores stale completion", async ()
     assert.equal(ui.screen, undefined);
 });
 
+test("a new name reaches the leave dialog and the screen after signing out", async () => {
+    const ui = fixture();
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    const { session } = ui.screen;
+    session.leave();
+    assert.equal(ui.screen.name, destination.name);
+    ui.action("Cancel")();
+    session.renamed("Arcade");
+    session.leave();
+    assert.equal(ui.screen.name, "Arcade");
+    ui.action("Cancel")();
+    session.signOut();
+    await setImmediate();
+    assert.match(ui.screen.title, /Signed out/);
+    assert.equal(ui.screen.destination.name, "Arcade");
+    // The old visit has no say any more.
+    session.renamed("Late");
+    assert.equal(ui.screen.destination.name, "Arcade");
+    assert.equal((await session.saveSettings(0, {}, "r")).state, "unauthorized");
+    await assert.rejects(session.readSettings(), /No member session/);
+});
+
 for (const failed of [false, true]) {
-    test("member footer requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
+    test("leaving a community requires confirmation and reports " + (failed ? "uncertain departure" : "success"), async t => {
         const lab = hostFixture(t, { leaveStatus: failed ? 503 : undefined });
         lab.members.add(alice);
         const ui = desktop("101");
@@ -581,8 +769,7 @@ for (const failed of [false, true]) {
         const chat = ui.conversation(await ui.directory(), "unsent draft");
         await setImmediate();
         chat.leave();
-        assert.equal(ui.screen.destination.id, destination.id);
-        assert.match(ui.screen.detail, /all devices/);
+        assert.deepEqual([ui.screen.name, ui.screen.direct], [destination.name, true]);
         assert.ok(!lab.requests.some(r => r.method === "DELETE"));
         ui.action("Cancel")();
         assert.equal(ui.screen.state, "active");
@@ -635,12 +822,12 @@ for (const scenario of [
         const button = chat.consent();
         if (scenario.name === "non-owner") {
             assert.ok(button);
-            assert.equal(chat.consentDialog(), undefined);
-            chat.openConsent();
-            assert.ok(chat.consentDialog());
+            assert.equal(chat.dialog(), undefined);
+            chat.consent().action();
+            assert.ok(chat.dialog());
         } else {
             assert.equal(button, undefined);
-            assert.equal(chat.consentDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         }
         assert.ok(!ui.calls.some(([key]) => key === "consentOwnership"));
         ui.close();
@@ -650,31 +837,36 @@ for (const scenario of [
 test("recipient consent requires confirmation and shares one submission across double clicks", async t => {
     const options = { delay: consentPath, ownershipRevision: 3 };
     const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, options);
-    chat.openConsent();
-    assert.ok(chat.consentDialog()?.record, "consent has no native request before confirmation");
-    chat.closeConsent();
-    assert.equal(chat.consentDialog(), undefined);
+    chat.consent().action();
+    assert.ok(chat.dialog()?.confirm, "consent has no native request before confirmation");
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
 
-    chat.openConsent();
-    chat.recordConsent();
-    chat.recordConsent();
+    chat.consent().action();
+    // The second of two quick presses of Enter reaches the last button.
+    chat.dialog({ early: true }).confirm.onClick();
     await setImmediate();
-    assert.equal(chat.consentDialog().record.disabled, true);
-    assert.equal(chat.consentDialog().record.children[0], "Recording consent");
+    assert.equal(lab.requests.filter(request => request.path === consentPath).length, 0);
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
+    await setImmediate();
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().escape();
+    assert.ok(chat.dialog(), "Escape waits for the answer");
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
     options.release();
     for (let i = 0; i < 5; i++) await setImmediate();
 
-    const accepted = chat.consentDialog();
-    assert.match(accepted.status.children[0], /Ownership consent recorded/);
+    const accepted = chat.dialog();
+    assert.match(accepted.text, /You agreed\. The owner can now transfer/);
     assert.equal(chat.consent(), undefined, "a recorded consent does not invite a duplicate");
     assert.deepEqual(lab.consents.get(alice), { targetGeneration: 1, revision: 3 });
     assert.equal(lab.ownershipOwner, bob);
     assert.ok(!lab.requests.some(request => request.path.endsWith("/ownership/transfer")));
     assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
-    chat.closeConsent();
-    assert.equal(chat.consentDialog(), undefined);
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.consent(), undefined);
     ui.close();
 });
@@ -685,18 +877,18 @@ for (const failure of [
 ]) {
     test("recipient consent reports a " + failure.name + " response without retrying", async t => {
         const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } }, failure.options);
-        chat.openConsent();
-        chat.recordConsent();
+        chat.consent().action();
+        chat.dialog().confirm.onClick();
         for (let i = 0; i < 2; i++) await setImmediate();
 
         assert.equal(ui.screen.state, "active");
-        const dialog = chat.consentDialog();
-        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        const dialog = chat.dialog();
+        assert.match(dialog.alert, /It was not tried again/);
         assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
         await setImmediate();
         assert.equal(lab.requests.filter(request => request.path === consentPath).length, 1);
         assert.equal(lab.consents.size, 0);
-        chat.closeConsent();
+        chat.dialog().close.onClick();
         ui.close();
     });
 }
@@ -704,8 +896,8 @@ for (const failure of [
 test("recipient consent retires a revoked visit without retrying", async t => {
     const { lab, ui, chat } = await activeMemberChat(t, bob, { ownership: { owner: bob, revision: 3 } },
         { ownershipRevision: 3, consentStatus: 401 });
-    chat.openConsent();
-    chat.recordConsent();
+    chat.consent().action();
+    chat.dialog().confirm.onClick();
     for (let i = 0; i < 3; i++) await setImmediate();
 
     assert.equal(ui.screen.state, "prompt");
@@ -734,19 +926,18 @@ test("ownership UI exposes candidate targets only to the current owner", () => {
 
 for (const scenario of [
     { name: "recipient", owner: bob, state: { owner: bob, revision: 2, targets: [{ member: alice, generation: 1 }] }, visible: false },
-    { name: "owner without authoritative targets", owner: alice, state: { owner: alice, revision: 2, targets: [] }, visible: true, disabled: true },
-    { name: "owner with an authoritative target", owner: alice, state: transferProof, visible: true, disabled: false }
+    { name: "owner without authoritative targets", owner: alice, state: { owner: alice, revision: 2, targets: [] }, visible: false },
+    { name: "owner with an authoritative target", owner: alice, state: transferProof, visible: true }
 ]) {
     test("transfer control is owner-only and candidate lists stay hidden for " + scenario.name, async t => {
         const { ui, chat } = await activeMemberChat(t, scenario.owner, { ownership: scenario.state });
         const button = chat.transfer();
         if (!scenario.visible) {
             assert.equal(button, undefined);
-            assert.equal(chat.transferDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         } else {
             assert.ok(button);
-            assert.equal(button.disabled, !!scenario.disabled);
-            assert.equal(chat.transferDialog(), undefined);
+            assert.equal(chat.dialog(), undefined);
         }
         ui.close();
     });
@@ -763,26 +954,27 @@ test("owner transfer requires an explicit target and confirmation, preserves the
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    assert.equal(chat.transfer().disabled, false);
-    chat.openTransfer();
-    assert.ok(chat.transferDialog());
-    assert.equal(chat.transferDialog().select.value, "");
-    assert.equal(chat.transferDialog().confirm.disabled, true);
-    assert.deepEqual(chat.transferDialog().options.map(option => option.value), ["", bob]);
-    chat.chooseTransfer(bob);
-    assert.equal(chat.transferDialog().confirm.disabled, false);
-    chat.closeTransfer();
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.transfer().color, "danger");
+    chat.transfer().action();
+    assert.ok(chat.dialog());
+    assert.match(chat.dialog().text, /Transfer ownership of .* to Member\? This takes effect immediately/);
+    assert.equal(chat.dialog().sure.checked, false);
+    chat.dialog().confirm.onClick();
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    assert.equal(chat.dialog().confirm.disabled, false);
+    chat.dialog().close.onClick();
+    assert.equal(chat.dialog(), undefined);
     assert.ok(!lab.requests.some(request => request.path === transferPath));
 
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
     await setImmediate();
     assert.deepEqual(lab.requests.filter(request => request.method === "POST" && request.path === transferPath)
         .map(request => request.body), [{ target: bob, target_generation: 1, revision: 0 }]);
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.draft().text, "unsent draft");
     assert.equal(lab.ownershipOwner, bob);
     ui.close();
@@ -800,17 +992,17 @@ for (const status of [403, 409]) {
         await settle(ui);
         const chat = ui.conversation(await ui.directory(), "unsent draft");
         await setImmediate();
-        chat.openTransfer();
-        chat.chooseTransfer(bob);
-        chat.confirmTransfer();
+        chat.transfer().action();
+        chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+        chat.dialog().confirm.onClick();
         for (let i = 0; i < 2; i++) await setImmediate();
         assert.equal(ui.screen.state, "active");
-        const dialog = chat.transferDialog();
+        const dialog = chat.dialog();
         assert.ok(dialog);
-        assert.match(dialog.alert.children[0], /No automatic retry was made/);
+        assert.match(dialog.alert, /It was not tried again/);
         assert.equal(dialog.confirm, undefined);
         assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
-        chat.closeTransfer();
+        chat.dialog().close.onClick();
         await setImmediate();
         assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
         assert.equal(chat.draft().text, "unsent draft");
@@ -830,19 +1022,19 @@ test("a double-clicked transfer confirmation keeps one mutation in flight and ig
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
+    chat.dialog().confirm.onClick();
     await setImmediate();
     assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
-    assert.equal(chat.transferDialog().confirm.disabled, true);
-    assert.equal(chat.transferDialog().confirm.children[0], "Transferring");
-    chat.closeTransfer();
-    assert.ok(chat.transferDialog(), "cancel is ignored while the mutation is in flight");
+    assert.equal(chat.dialog().confirm.disabled, true);
+    chat.dialog().escape();
+    chat.dialog().close.onClick();
+    assert.ok(chat.dialog(), "cancel is ignored while the mutation is in flight");
     options.release();
     for (let i = 0; i < 3; i++) await setImmediate();
-    assert.equal(chat.transferDialog(), undefined);
+    assert.equal(chat.dialog(), undefined);
     assert.equal(chat.draft().text, "unsent draft");
     assert.equal(lab.ownershipOwner, bob);
     assert.equal(lab.requests.filter(request => request.path === transferPath).length, 1);
@@ -860,9 +1052,9 @@ test("a revoked transfer response retires the visit instead of leaving owner con
     await settle(ui);
     const chat = ui.conversation(await ui.directory(), "unsent draft");
     await setImmediate();
-    chat.openTransfer();
-    chat.chooseTransfer(bob);
-    chat.confirmTransfer();
+    chat.transfer().action();
+    chat.dialog().sure.onChange({ currentTarget: { checked: true } });
+    chat.dialog().confirm.onClick();
     for (let i = 0; i < 4; i++) await setImmediate();
     assert.equal(ui.screen.state, "prompt");
     assert.equal(ui.screen.title, "Disconnected on this device");
@@ -1222,73 +1414,59 @@ test("a failed background ownership read keeps a visit that is still active", as
     assert.equal(first.screen.title, "Couldn't check ownership");
 });
 
-test("member visit validates timeout results and reconciles revoked or expired sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, until: 1_800_000_000_000, revision: 0, retry: false };
-    const accepted = await activeVisit(t, { applyTimeout: () => valid });
-    assert.deepEqual(JSON.parse(JSON.stringify(await accepted.screen.session.applyTimeout(bob, 60, "req-1"))), valid);
-    accepted.close();
-
-    const malformed = await activeVisit(t, { applyTimeout: () => ({ ...valid, memberId: alice }) });
-    await assert.rejects(malformed.screen.session.applyTimeout(bob, 60, "req-2"), /Invalid member timeout response/);
-    assert.equal(malformed.screen.state, "active");
-    assert.ok(malformed.calls.some(([key]) => key === "status"));
-    malformed.close();
+test("an action goes to the open visit only, and an ended session shows at once", async t => {
+    const action = { kind: "kick", target: bob, generation: 1 };
+    const ui = await activeVisit(t, { moderate: () => ({ state: "done" }), bans: () => ({ bans: [], more: false }) });
+    const { moderate, bans } = ui.screen.session;
+    assert.deepEqual(await moderate(action, "r"), { state: "done" });
+    assert.deepEqual(ui.calls.find(([key]) => key === "moderate").slice(2), [action, "r"]);
+    assert.deepEqual(await bans("after"), { bans: [], more: false });
+    ui.close();
+    assert.deepEqual({ ...await moderate(action, "r") }, { state: "unauthorized" });
+    await assert.rejects(bans(), /No member session/);
+    assert.equal(ui.calls.filter(([key]) => ["moderate", "bans"].includes(key)).length, 2);
 
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
     ]) {
-        const ui = await activeVisit(t, {
-            applyTimeout: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.applyTimeout(bob, 60, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.state, "prompt");
-        assert.equal(ui.screen.title, title);
-        ui.close();
+        const ended = await activeVisit(t, { moderate: () => ({ state: "unauthorized" }), status: () => status });
+        await ended.screen.session.moderate(action, "r");
+        await setImmediate();
+        assert.equal(ended.screen.title, title);
+        ended.close();
     }
-
-    const active = await activeVisit(t, {
-        applyTimeout: () => { throw new Error("Member timeout denied"); },
-        status: () => ({ state: "active", memberId: alice })
-    });
-    await assert.rejects(active.screen.session.applyTimeout(bob, 60, "req-4"), /Member timeout denied/);
-    assert.equal(active.screen.state, "active");
-    active.close();
 });
 
-test("member visit validates kick results and reconciles revoked sessions", async t => {
-    const valid = { memberId: bob, targetGeneration: 1, revision: 2, retry: false };
-    const accepted = await activeVisit(t, { kickMember: () => valid });
-    const kick = accepted.screen.session.kickMember;
-    assert.deepEqual(JSON.parse(JSON.stringify(await kick(bob, "req-1"))), valid);
-    assert.deepEqual(accepted.calls.find(([key]) => key === "kickMember").slice(2), [bob, "req-1"]);
-    accepted.close();
-    await assert.rejects(kick(bob, "req-1"), /No member session/);
-    assert.equal(accepted.calls.filter(([key]) => key === "kickMember").length, 1);
-
-    for (const bad of [
-        null, { ...valid, memberId: alice }, { ...valid, targetGeneration: 0 }, { ...valid, revision: 1 },
-        { ...valid, revision: 3 }, { ...valid, retry: "no" }, { ...valid, extra: true }
-    ]) {
-        const ui = await activeVisit(t, { kickMember: () => bad });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-2"), /Invalid member kick response/);
-        assert.equal(ui.screen.state, "active");
-        ui.close();
-    }
-
+test("an ended session is shown after a refused read or save of the settings", async t => {
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
     ]) {
-        const ui = await activeVisit(t, {
-            kickMember: () => { throw new Error("Member access revoked"); },
-            status: () => status
-        });
-        await assert.rejects(ui.screen.session.kickMember(bob, "req-3"), /Member access revoked/);
-        assert.equal(ui.screen.title, title);
-        ui.close();
+        const reading = await activeVisit(t, { readSettings: () => { throw new Error("Member access revoked"); }, status: () => status });
+        await assert.rejects(reading.screen.session.readSettings(), /Member access revoked/);
+        assert.equal(reading.screen.title, title);
+        reading.close();
+
+        const saving = await activeVisit(t, { saveSettings: () => ({ state: "unauthorized" }), status: () => status });
+        assert.equal((await saving.screen.session.saveSettings(0, {}, "r")).state, "unauthorized");
+        await setImmediate();
+        assert.equal(saving.screen.title, title);
+        saving.close();
     }
+    const offline = await activeVisit(t, { readSettings: () => { throw new Error("offline"); } });
+    await assert.rejects(offline.screen.session.readSettings(), /offline/);
+    assert.equal(offline.screen.state, "active");
+    offline.close();
+});
+
+test("leaving is remembered under the community's newest name", async t => {
+    const ui = await activeVisit(t, { leave: () => true });
+    ui.screen.session.renamed("Arcade");
+    ui.screen.session.leave();
+    ui.action("Confirm leave")();
+    await setImmediate();
+    assert.deepEqual(ui.left, ["Arcade"]);
 });
 
 test("loading older member history right after a send leaves no gap", async () => {

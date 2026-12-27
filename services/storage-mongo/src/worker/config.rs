@@ -98,6 +98,20 @@ pub(super) enum Problem {
     Setting(&'static str),
     /// The setting is valid, but no server has made the socket.
     NoSocket(PathBuf),
+    /// The server runs as another system user, so this one cannot connect.
+    OtherUser,
+}
+
+// The socket is private, so only its owner and root can open it.
+#[cfg(unix)]
+fn usable(socket: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self").is_ok_and(|me| me.uid() == 0 || me.uid() == socket.uid())
+}
+
+#[cfg(not(unix))]
+fn usable(_: &fs::Metadata) -> bool {
+    false
 }
 
 pub(super) fn connect() -> Result<Client, Problem> {
@@ -105,8 +119,11 @@ pub(super) fn connect() -> Result<Client, Problem> {
     let uri = read_uri().ok_or_else(problem)?;
     let socket = socket_path(&uri).ok_or_else(problem)?;
     match fs::symlink_metadata(&socket) {
+        Ok(meta) if private(&meta, true) && !usable(&meta) => Err(Problem::OtherUser),
         Ok(meta) if private(&meta, true) => client(&uri).ok_or_else(problem),
         Err(error) if error.kind() == ErrorKind::NotFound => Err(Problem::NoSocket(socket)),
+        // The folder of the socket is closed to this user.
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Err(Problem::OtherUser),
         _ => Err(problem()),
     }
 }
