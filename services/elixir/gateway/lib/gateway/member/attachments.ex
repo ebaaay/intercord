@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.Member.Attachments do
 
   @behaviour Intercord.Gateway.MemberGateway
 
-  alias Intercord.Gateway.{MemberGateway, MemberStore}
+  alias Intercord.Gateway.{MemberGateway, MemberStore, UploadSlots}
   alias Intercord.Gateway.Member.Fields
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [attachment_body: 1, bearer: 1]
@@ -24,7 +24,13 @@ defmodule Intercord.Gateway.Member.Attachments do
   end
 
   def dispatch(conn, _, "POST", {:community, "/attachments"}) do
+    # All of this comes before the body, which can be large. The worker checks the
+    # session again with the upload. `MemberGateway` releases the slot.
     with {:ok, session} <- bearer(conn),
+         :ok <- UploadSlots.take(session),
+         {:ok, %{"active" => true, "member" => member}} <-
+           MemberStore.request(%{op: "auth", session: session}),
+         :ok <- UploadSlots.admit(member),
          {:ok, fields} <- attachment_body(conn),
          {:ok, command} <- attachment_upload_command(fields, session),
          {:ok, response} <- MemberStore.request(command),

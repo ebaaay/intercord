@@ -30,6 +30,7 @@ mod slowmode;
 mod support;
 mod transfers;
 mod two_communities;
+mod upload_flood;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
