@@ -143,6 +143,8 @@ fn the_program_serves_a_call_and_logs_nothing_private() {
     errors.as_mut().unwrap().read_to_string(&mut log).unwrap();
     output.as_mut().unwrap().read_to_string(&mut log).unwrap();
     assert!(log.contains("sfu: ready") && log.contains("a control message is not valid"));
+    let warnings = log.matches("started with --same-user-for-tests").count();
+    assert_eq!(warnings, 1, "{log}");
     let ufrag = offer.lines().find(|line| line.starts_with("a=ice-ufrag:"));
     let token = grant(&good);
     for private in [
@@ -191,4 +193,32 @@ fn the_program_refuses_to_run_as_the_gateway_user() {
         "{log}"
     );
     assert!(!log.contains("ready"));
+}
+
+#[test]
+fn the_program_refuses_to_run_as_root() {
+    let sudo = |arguments: &[&str]| Command::new("sudo").arg("-n").args(arguments).output();
+    if !sudo(&["true"]).is_ok_and(|output| output.status.success()) {
+        assert!(std::env::var_os("CI").is_none(), "CI can become root");
+        eprintln!("skipped: this user cannot become root");
+        return;
+    }
+    let directory = Directory::new("root", 0o750);
+    let (program, _, _) = run(&directory, uid());
+    drop(program);
+    let config = directory.0.join("config.json");
+    let (program, config) = (
+        env!("CARGO_BIN_EXE_intercord-sfu"),
+        config.to_str().unwrap(),
+    );
+    // The switch for tests does not lift this rule. `timeout` ends a program that
+    // starts after all.
+    for arguments in [&[config][..], &["--same-user-for-tests", config]] {
+        let command = [&["timeout", "5", program][..], arguments].concat();
+        let output = sudo(&command).unwrap();
+        assert!(!output.status.success());
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("refusing to run as root"), "{log}");
+        assert!(!log.contains("ready"));
+    }
 }
