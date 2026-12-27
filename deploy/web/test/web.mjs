@@ -192,20 +192,24 @@ const steps = {
         about(await passed(20, () => start("2001:db8:1:1::1")), 10, "starts from one /64");
         // It is one client however the address is written. The next /64 is not,
         // but only 15 pass for the whole /48.
-        assert.ok(await passed(3, () => start("2001:db8:1:1:ffff:1:2:3")) <= 1);
-        about(await passed(12, () => start("2001:db8:1:2::1")), 5, "starts from the next /64");
+        const extra = await passed(3, () => start("2001:db8:1:1:ffff:1:2:3"));
+        assert.ok(extra <= 1, "starts from another /64: " + extra + " passed");
+        assert.equal(await passed(12, () => start("2001:db8:1:2::1")), 5 - extra,
+            "starts from the next /64");
         about(await passed(20, () => comeBack("203.0.113.9")), 10, "returns from one address");
         await s.close();
     },
 
     async returns() {
         const s = await standIns();
-        about(await passed(20, () => comeBack("2001:db8:2:1::1")), 10, "returns from one /64");
-        // The next /64 gets what is left of the 15 for the whole /48. The limit
-        // for everybody is only a little higher, so the proof is that somebody
-        // else still gets through right afterwards.
+        const first = await passed(20, () => comeBack("2001:db8:2:1::1"));
+        about(first, 10, "returns from one /64");
+        // Fifteen returns from one /48 fill the burst for everybody. A refill
+        // can happen while nginx handles the two batches, so count the accepted
+        // requests and require the configured burst, allowing that one refill.
         const rest = await passed(30, () => comeBack("2001:db8:2:2::1"));
-        assert.ok(rest >= 4 && rest <= 6, "returns from the next /64: " + rest + " passed");
+        assert.ok(first + rest >= 15 && first + rest <= 16,
+            "returns from one /48: " + (first + rest) + " passed");
         assert.equal((await comeBack()).status, 200, "one /48 used up the limit for everybody");
         await s.close();
     },

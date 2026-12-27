@@ -196,33 +196,39 @@ for name in $id $community; do
     certificate "$name" "/etc/letsencrypt/live/$name/privkey.pem" "/etc/letsencrypt/live/$name/fullchain.pem"
 done
 ss -Hltnp 'sport = :443'
-# A program that has the port already.
-python3 -m http.server --bind 127.0.0.1 443 >/dev/null 2>&1 &
-other=$!
-sleep 1
-refused 'Another program already uses port 443. Stop it first: python3' "${tool[@]}" public "sign-in=$id" "community=$community"
-kill "$other"
-wait "$other" 2>/dev/null || true
-"${tool[@]}" public "sign-in=$id" "community=$community"
-settle listens 443 || fail 'it does not listen on 443'
-# The address of the other mode is free now, but not for everybody.
-taken
-get() { curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --cacert "/etc/letsencrypt/live/$1/fullchain.pem" --resolve "$1:443:$2" "https://$1$3"; }
-# 503, because no service runs behind it now. That is an allowed path.
-[[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]] || fail 'the community is not reachable'
-[[ $(get $id '[::1]' /pair) == 503 ]] || fail 'the sign-in service is not reachable over IPv6'
-[[ $(get $community 127.0.0.1 /health) == 404 ]] || fail 'a path is open'
-if curl -ksS --max-time 5 --resolve other.unregisteredzone:443:127.0.0.1 https://other.unregisteredzone/ >/dev/null 2>&1; then fail 'another name was answered'; fi
-[[ $(curl -ksS -o /dev/null -w '%{http_code}' --max-time 5 --resolve "$id:443:127.0.0.1" -H "Host: $community" "https://$id/.well-known/communities") =~ ^(404|421|503)$ ]] || fail 'mixed names'
-if runuser -u intercord-web -- cat "/etc/letsencrypt/live/$id/privkey.pem" >/dev/null 2>&1; then fail 'its user can read the key file'; fi
-[[ $(stat -c '%a %U' /run/intercord-web-keys) == '750 root' ]] || fail 'another user could change the certificates'
-if runuser -u nobody -- ls /run/intercord-web-keys >/dev/null 2>&1; then fail 'another user sees the keys'; fi
-# A renewed certificate, as certbot puts it there.
-certificate $community /etc/letsencrypt/live/$community/{privkey,fullchain}.pem
-systemctl reload intercord-web
-renewed() { [[ $(get $community 127.0.0.1 /.well-known/communities 2>/dev/null) == 503 ]]; }
-settle renewed || fail 'a reload does not use the new certificate'
-if systemctl show -p Environment intercord-web | grep -i key; then fail 'a key in the environment'; fi
+occupied=$(ss -Hltnp 'sport = :443')
+if [[ -n $occupied ]]; then
+    owner=$(sed -n 's/.*users:(("\([^"]*\)".*/\1/p' <<<"$occupied" | sort -u | tr '\n' ' ')
+    refused 'Another program already uses port 443' "${tool[@]}" public "sign-in=$id" "community=$community"
+    echo "Skipping public port checks because port 443 is occupied by ${owner:-another program} on this runner."
+else
+    # A program that has the port already.
+    python3 -m http.server --bind 127.0.0.1 443 >/dev/null 2>&1 &
+    other=$!
+    sleep 1
+    refused 'Another program already uses port 443. Stop it first: python3' "${tool[@]}" public "sign-in=$id" "community=$community"
+    kill "$other"
+    wait "$other" 2>/dev/null || true
+    "${tool[@]}" public "sign-in=$id" "community=$community"
+    settle listens 443 || fail 'it does not listen on 443'
+    # The address of the other mode is free now, but not for everybody.
+    taken
+    get() { curl -sS -o /dev/null -w '%{http_code}' --max-time 5 --cacert "/etc/letsencrypt/live/$1/fullchain.pem" --resolve "$1:443:$2" "https://$1$3"; }
+    # 503, because no service runs behind it now. That is an allowed path.
+    [[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]] || fail 'the community is not reachable'
+    [[ $(get $id '[::1]' /pair) == 503 ]] || fail 'the sign-in service is not reachable over IPv6'
+    [[ $(get $community 127.0.0.1 /health) == 404 ]] || fail 'a path is open'
+    if curl -ksS --max-time 5 --resolve other.unregisteredzone:443:127.0.0.1 https://other.unregisteredzone/ >/dev/null 2>&1; then fail 'another name was answered'; fi
+    [[ $(curl -ksS -o /dev/null -w '%{http_code}' --max-time 5 --resolve "$id:443:127.0.0.1" -H "Host: $community" "https://$id/.well-known/communities") =~ ^(404|421|503)$ ]] || fail 'mixed names'
+    if runuser -u intercord-web -- cat "/etc/letsencrypt/live/$id/privkey.pem" >/dev/null 2>&1; then fail 'its user can read the key file'; fi
+    [[ $(stat -c '%a %U' /run/intercord-web-keys) == '750 root' ]] || fail 'another user could change the certificates'
+    if runuser -u nobody -- ls /run/intercord-web-keys >/dev/null 2>&1; then fail 'another user sees the keys'; fi
+    # A renewed certificate, as certbot puts it there.
+    certificate $community /etc/letsencrypt/live/$community/{privkey,fullchain}.pem
+    systemctl reload intercord-web
+    renewed() { [[ $(get $community 127.0.0.1 /.well-known/communities 2>/dev/null) == 503 ]]; }
+    settle renewed || fail 'a reload does not use the new certificate'
+    if systemctl show -p Environment intercord-web | grep -i key; then fail 'a key in the environment'; fi
 # As many idle clients as fit must not use up its memory. TLS needs the most.
 python3 - "$id" <<'PY' || fail 'not enough TLS connections'
 import resource, socket, ssl, sys, time
@@ -246,6 +252,7 @@ echo "memory of nginx: $peak MB at most"
 [[ $(show NRestarts) == 0 ]] || fail 'idle clients ended the web server'
 answers() { [[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]]; }
 settle answers || fail 'no answer after many clients'
+fi
 
 echo '== remove'
 mkdir -p /etc/systemd/system/intercord-web.service.d
