@@ -100,7 +100,7 @@ fn explicit_invite_never_falls_back_to_direct() {
             ..INVITE
         }),
         Some(Invite {
-            expires_at_unix_ms: 999 + 86_400_001,
+            expires_at_unix_ms: 999 + MAX_INVITE_LEFT_MS + 1,
             ..INVITE
         }),
     ] {
@@ -108,7 +108,7 @@ fn explicit_invite_never_falls_back_to_direct() {
     }
     let limit = Invite {
         remaining: 1000,
-        expires_at_unix_ms: 999 + 86_400_000,
+        expires_at_unix_ms: 999 + MAX_INVITE_LEFT_MS,
         ..INVITE
     };
     assert!(plan(CLOSED, JOIN, FIRST, Some(limit), 999).is_some());

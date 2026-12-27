@@ -1,6 +1,7 @@
 import { allowedAttachmentUpload, parseAttachmentIds, validAttachmentId } from "./attachment";
 import { parseMemberHistoryPath } from "./chat";
 import { parseMemberForumRequest } from "./forum";
+import { allowedDirectoryPath } from "./memberDirectory";
 import { noBody, requestTable, route } from "./membershipFeature";
 import { record } from "./validation";
 
@@ -29,6 +30,7 @@ function messageBody(body: unknown) {
 
 export const chatRequests = requestTable(
     route("GET", "/channels", noBody),
+    { method: "GET", allows: (communityId, path, body) => body === undefined && allowedDirectoryPath(communityId, path) },
     { method: "GET", allows: (_communityId, path, body) => body === undefined && historyPath(path) },
     {
         method: "POST",
