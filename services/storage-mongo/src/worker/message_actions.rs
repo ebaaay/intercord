@@ -427,7 +427,7 @@ impl Store<'_> {
             "_id.channel":channel, "_id.author":author, "seq":seq,
             // For a database that lacks the index over these fields.
             "_id":{
-                "$gte":self.message_nonce(channel, author, ""),
+                "$gte":self.message_nonce(channel, author, Bson::MinKey),
                 "$lt":self.message_nonce(channel, author, Bson::MaxKey)
             }
         });
