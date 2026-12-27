@@ -1,5 +1,7 @@
 // Plays the rest of the world for an app inside the fence: Discord by the rules of network.mjs and
 // discord.mjs, and each operator by passing requests on to its gateway. Everything is recorded.
+// Only files under https://discord.com/assets/ are really fetched, and the app chooses which. So a file name
+// is the one thing it can send to the internet.
 import {once} from "node:events";
 import {createServer} from "node:https";
 import {createSecureContext} from "node:tls";

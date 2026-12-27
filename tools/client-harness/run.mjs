@@ -91,7 +91,7 @@ async function fence() {
     problems.push(error.message);
   }
   await operator.stop();
-  return {name: "vesktop-fence", title: "Vesktop and its native code cannot leave this machine", problems, passed: !problems.length, seconds: (Date.now() - begun) / 1000};
+  return {name: "vesktop-fence", title: "Vesktop and its native code reach only the harness", problems, passed: !problems.length, seconds: (Date.now() - begun) / 1000};
 }
 
 // The drift check needs the most memory and time, so it starts first.

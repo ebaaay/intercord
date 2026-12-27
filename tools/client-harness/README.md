@@ -34,6 +34,8 @@ sudo apt-get install --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 li
 
 Vesktop's main process uses Node, which no rule inside the browser can hold back. So the whole app runs in a [network of its own](lib/fence.mjs) that has nothing but loopback. Every name leads to a [local server](lib/front.mjs), which answers for Discord by the rules below and passes the operator's requests to the gateway. `vesktop-fence` tries to get out from the page and from Node on every run.
 
+One way out remains. The harness really downloads Discord's public files, by the rules below, and the app chooses which names under `/assets/` it asks for. So the app could put a little data into a file name, and Discord would see it. The harness searches those names for the operator's data, but not for your files. `/run` and your home folder are hidden from the app, except for its own folders there. It can still read everything else that you may read, such as `/tmp`, and reach programs that listen on a socket there. Use a throwaway machine if that matters.
+
 Vesktop has Node's inspector switched off, so Playwright connects to Chromium's debugging port. The scenarios left out here are listed with their reasons in [vesktop/index.mjs](vesktop/index.mjs), and the run prints them.
 
 It does not cover Windows, Discord's own app, member sessions or a real account. The lab build takes a fixed route to its host, so the public DNS rules of `native.ts` stay with their unit tests.

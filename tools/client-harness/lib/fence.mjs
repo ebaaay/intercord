@@ -1,13 +1,14 @@
 // Runs inside new user, network, mount and process namespaces and starts one app in there. See vesktop.mjs.
 // The app sees a loopback interface and nothing else. Two Unix sockets are the only way through: one to
-// the server that plays the rest of the world, and one for the harness to reach the app's debugging port.
+// the server that plays the rest of the world (and downloads Discord's public files, see front.mjs), and one for the harness to reach the app's debugging port.
 import {spawn, spawnSync} from "node:child_process";
 import {createSocket} from "node:dgram";
 import {lookup} from "node:dns/promises";
 import {once} from "node:events";
 import {existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync} from "node:fs";
 import {connect, createServer} from "node:net";
-import {dirname} from "node:path";
+import {homedir} from "node:os";
+import {dirname, relative, sep} from "node:path";
 import {pathToFileURL} from "node:url";
 
 export const DEBUG_PORT = 9222;
@@ -49,7 +50,24 @@ function relay(from, open) {
   }
 }
 
-async function attempts() {
+// Replaces the user's home folder with an empty one that holds only the given folders. Everything else that
+// this user may read, such as /tmp, stays readable.
+function hideHome(home, folders) {
+  const kept = folders.map(folder => realpathSync(folder)).filter(folder => folder.startsWith(home + sep));
+  const aside = kept.map((_, index) => `${RUN}/kept-${index}`);
+  kept.forEach((folder, index) => {
+    mkdirSync(aside[index]);
+    command("mount", "--rbind", folder, aside[index]);
+  });
+  command("mount", "-t", "tmpfs", "-o", "mode=755", "tmpfs", home);
+  kept.forEach((folder, index) => {
+    mkdirSync(folder, {recursive: true});
+    command("mount", "--rbind", aside[index], folder);
+  });
+  return new Set(kept.map(folder => relative(home, folder).split(sep)[0]));
+}
+
+async function attempts(home, expected) {
   const tcp = (host, port) => new Promise(resolve => {
     const socket = connect({host, port, timeout: 3000}, () => {
       socket.destroy();
@@ -62,7 +80,8 @@ async function attempts() {
   const sent = new Promise(resolve => udp.send("harness", 53, "192.0.2.7", error => resolve(error?.code ?? "sent")));
   const results = {
     ipv4: await tcp("192.0.2.7", 443), ipv6: await tcp("2001:db8::7", 443), udp: await sent,
-    bus: existsSync("/run/dbus/system_bus_socket") ? "reachable" : "hidden", name: (await lookup("guard-node.example")).address,
+    bus: existsSync("/run/dbus/system_bus_socket") ? "reachable" : "hidden",
+    home: readdirSync(home).filter(name => !expected.has(name)), name: (await lookup("guard-node.example")).address,
     fetch: await fetch("https://guard-node.example/").then(() => "answered", error => error.cause?.code ?? error.message)
   };
   udp.close();
@@ -88,7 +107,7 @@ async function sandboxed(app) {
 }
 
 async function main() {
-  const {front, debug, guestToken, uid, gid, args, env, probe} = JSON.parse(process.argv[2]);
+  const {front, debug, folders, guestToken, uid, gid, args, env, probe} = JSON.parse(process.argv[2]);
   const devices = interfaces(readFileSync("/proc/net/dev", "utf8"));
   if (devices.join() !== "lo") throw new Error("This network has a way out: " + devices.join());
   command("ip", "link", "set", "lo", "up");
@@ -104,6 +123,9 @@ async function main() {
     writeFileSync(resolver, "nameserver 127.0.0.1\n");
   } else command("mount", "--bind", RUN + "/resolv.conf", resolver);
 
+  const home = realpathSync(homedir());
+  const visible = hideHome(home, folders);
+
   const names = createSocket("udp4");
   names.on("message", (query, {port, address}) => {
     const {name, reply} = answerName(query);
@@ -115,7 +137,7 @@ async function main() {
   const inspector = createServer(socket => relay(socket, () => connect(DEBUG_PORT, "127.0.0.1"))).listen(debug);
   await Promise.all([names, world, inspector].map(server => once(server, "listening")));
 
-  if (probe) tell("probe", await attempts());
+  if (probe) tell("probe", await attempts(home, visible));
   // A second user namespace takes the rights away that were needed until here.
   const app = spawn("unshare", ["--user", "--map-user=" + uid, "--map-group=" + gid, "--", ...args],
     {env: {...env, XDG_RUNTIME_DIR: RUN + "/user"}, stdio: ["ignore", "inherit", "inherit"]});

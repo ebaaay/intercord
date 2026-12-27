@@ -1,4 +1,5 @@
-// Runs the plugin in Vesktop's own release, with an empty profile, in a network without a way out.
+// Runs the plugin in Vesktop's own release, with an empty profile, in a network that leads only to the harness.
+// The harness itself still downloads Discord's public files, and the app chooses their names. See README.md.
 // Linux only. Vesktop switches off Node's inspector, so Playwright connects to Chromium's debugging port.
 import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
@@ -157,7 +158,7 @@ export async function openVesktop({assets, build, start = "channel", operators, 
     cleanup.push(() => gate.close());
 
     const options = {
-      front: join(directory, "front"), debug, guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe,
+      front: join(directory, "front"), debug, folders: [app, build, directory], guestToken: operators[0].token, uid: process.getuid(), gid: process.getgid(), probe: !!onProbe,
       args: [join(app, "vesktop"), "--remote-debugging-port=9222", "--lang=en-US", ...starts[start]],
       // Nothing else of the harness's environment, which may name other services.
       env: {PATH: process.env.PATH, HOME: home, LANG: "en_US.UTF-8", DISPLAY: display.name, VENCORD_USER_DATA_DIR: data}
@@ -220,6 +221,7 @@ export async function checkFence({assets, build, operators, onSession}) {
   const text = JSON.stringify(probe);
   want([probe?.ipv4, probe?.ipv6, probe?.udp].every(result => /^(?:ENETUNREACH|EADDRNOTAVAIL)$/.test(result)), "An address outside must be unreachable: " + text);
   want(probe?.bus === "hidden", "The machine's own services must be hidden: " + text);
+  want(probe?.home?.length === 0, "The user's home folder must be hidden: " + text);
   want(probe?.name === "127.0.0.1" && probe.fetch !== "answered", "Every name must lead to the harness: " + text);
   const outcome = await session.page.evaluate(async () => {
     const attempt = work => work.then(() => "answered", error => error.name);
