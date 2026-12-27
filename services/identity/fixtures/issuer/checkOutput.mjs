@@ -1,4 +1,4 @@
-// Linux-only, opt-in process check of what a running service prints. It starts
+// Linux-only process check of what a running service prints. It starts
 // the real program from a copy of its source. Only the copy's oauth4webapi is
 // replaced: the replacement re-exports the locked package and simulates
 // discord.com, so nothing reaches the network. Use new disposable files only.
@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
 import { browser, callback, discord, materials, random } from "../../test/productPeer.mjs";
 
 const source = fileURLToPath(new URL("../../src", import.meta.url));
-const totals = "intercord-id: Discord token revocations since start: 1 failed, 0 unknown, 0 succeeded\n";
+const totals = (failed, revoked) =>
+    "intercord-id: Discord token revocations since start: " + failed + " failed, 0 unknown, " + revoked + " succeeded\n";
 
 async function reservePort() {
     const listener = createServer();
@@ -26,24 +27,27 @@ async function reservePort() {
     return port;
 }
 
-// Discord signs Alice in but refuses every revocation. `minute` replaces the
-// real reporting interval.
-const standIn = minute => `
+// Discord signs Alice in and gives `revocation` as its answer to every one, after
+// a wait if it has a third value.
+// `minute` replaces the real reporting interval.
+const refusal = [401, { error: "invalid_client" }];
+const standIn = (minute, revocation) => `
 export * from ${JSON.stringify(import.meta.resolve("oauth4webapi"))};
 const answers = {
     "/api/oauth2/token": [200, { access_token: "fixture-access", refresh_token: "fixture-refresh", token_type: "Bearer", expires_in: 300, scope: "identify" }],
     "/api/v10/users/@me": [200, { id: "810000000000000001", username: "alice" }],
-    "/api/oauth2/token/revoke": [401, { error: "invalid_client" }]
+    "/api/oauth2/token/revoke": ${JSON.stringify(revocation)}
 };
 globalThis.fetch = async url => {
-    const [status, body] = answers[url.slice(${discord.length})];
+    const [status, body, wait] = answers[url.slice(${discord.length})];
+    if (wait) await new Promise(done => setTimeout(done, wait));
     return Object.defineProperty(Response.json(body, { status }), "url", { value: url });
 };
 const every = setInterval;
 globalThis.setInterval = (run, ms) => every(run, ms === 60_000 ? ${minute} : ms);
 `;
 
-async function start(t, minute) {
+async function start(t, minute, revocation = refusal) {
     const directory = await mkdtemp(join(process.cwd(), ".identity-output-"));
     const custody = join(directory, "custody"), dependency = join(directory, "node_modules", "oauth4webapi");
     t.after(async () => {
@@ -53,7 +57,7 @@ async function start(t, minute) {
     await cp(source, join(directory, "src"), { recursive: true });
     await mkdir(dependency, { recursive: true });
     await writeFile(join(dependency, "package.json"), '{"type":"module","exports":"./index.js"}');
-    await writeFile(join(dependency, "index.js"), standIn(minute));
+    await writeFile(join(dependency, "index.js"), standIn(minute, revocation));
 
     const { config, keys, ca } = materials();
     config.port = await reservePort();
@@ -104,9 +108,9 @@ test("program output: one line of totals within the interval, and no repeat", { 
     await s.signIn();
     for (let i = 0; i < 100 && !s.output.stderr; i++) await delay(50);
     await delay(400);
-    assert.deepEqual(s.output, { stdout: "", stderr: totals });
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(1, 0) });
     await s.stop();
-    assert.deepEqual(s.output, { stdout: "", stderr: totals });
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(1, 0) });
 });
 
 test("program output: a stop before the first interval still prints the totals", { timeout: 30_000 }, async t => {
@@ -116,7 +120,43 @@ test("program output: a stop before the first interval still prints the totals",
     const ended = once(s.child, "close");
     await s.stop();
     await ended;
-    assert.deepEqual(s.output, { stdout: "", stderr: totals });
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(1, 0) });
+});
+
+test("program output: a clean stop prints the totals when every revocation succeeded", { timeout: 30_000 }, async t => {
+    const s = await start(t, 100, [200, {}]);
+    await s.signIn();
+    await s.signIn();
+    await delay(400);
+    assert.equal(s.output.stderr, "");
+    const ended = once(s.child, "close");
+    await s.stop();
+    await ended;
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 2) });
+});
+
+test("program output: more signals while stopping lose neither the last revocation nor the totals", { timeout: 30_000 }, async t => {
+    const s = await start(t, 60_000, [200, {}, 1000]);
+    await s.signIn();
+    const ended = once(s.child, "close");
+    const stopped = s.stop();
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGINT"]) {
+        await delay(100);
+        assert.equal(s.child.exitCode, null);
+        s.child.kill(signal);
+    }
+    await stopped;
+    await ended;
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 1) });
+});
+
+test("program output: closing the terminal is a clean stop too", { timeout: 30_000 }, async t => {
+    const s = await start(t, 60_000, [200, {}, 1000]);
+    await s.signIn();
+    const ended = once(s.child, "close");
+    s.child.kill("SIGHUP");
+    assert.deepEqual(await ended, [0, null]);
+    assert.deepEqual(s.output, { stdout: "", stderr: totals(0, 1) });
 });
 
 test("program output: a closed standard error does not stop the service", { timeout: 30_000 }, async t => {

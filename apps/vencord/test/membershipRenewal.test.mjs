@@ -10,7 +10,7 @@ const hooks = registerHooks({
 });
 const { createRenewal } = await import("../plugin/membershipRenewal.ts");
 const { createHostSessionCoordinator } = await import("../plugin/hostSessionCoordinator.ts");
-const { ForbiddenResponse, InvalidResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, InvalidResponse, NotFoundResponse, UnauthorizedResponse, UnavailableResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -116,7 +116,7 @@ test("the end of a sign-in ends the session once", async t => {
 });
 
 test("a host without renewal keeps the session until its own end", async t => {
-    for (const error of [new Error("Unexpected HTTP status 404"), new InvalidResponse("422")]) {
+    for (const error of [new NotFoundResponse("404"), new InvalidResponse("422")]) {
         await t.test(error.message, async t => {
             const s = setup(t, { answers: [error] });
             await s.pass(full);
@@ -125,15 +125,63 @@ test("a host without renewal keeps the session until its own end", async t => {
     }
 });
 
-test("an early renewal waits as long as the host says and then makes another bearer", async t => {
+test("an early renewal waits as long as the host says, and the bearer in use stays good", async t => {
     const s = setup(t, { answers: [new RateLimitedResponse({ retryAfterMs: 45_000, slowmode: false })] });
     await s.pass(full - 5 * minute);
     // Nothing was accepted, so the current bearer is still the only one.
     await s.pass(30_000);
     assert.deepEqual([s.sent.length, s.renewal.safe()], [1, true]);
     await s.pass(15_000);
-    assert.equal(new Set(s.sent).size, 2);
+    assert.equal(s.sent.length, 2);
     assert.equal(s.installed.length, 1);
+});
+
+// Each of these looks like an answer, but none says what became of the first
+// request. Asking for another bearer now would look like theft to the host.
+test("after an unanswered renewal nothing but its own answer allows another request", async t => {
+    const answers = {
+        "the host's 429": () => new RateLimitedResponse({ retryAfterMs: 5000, slowmode: false }),
+        "a 429 without a wait": () => new UnavailableResponse("429"),
+        "a proxy's 408": () => new Error("Unexpected HTTP status 408"),
+        "a proxy's 404": () => new NotFoundResponse("404"),
+        "a 422": () => new InvalidResponse("422"),
+        "a 200 that is not JSON": () => new Error("Invalid JSON response"),
+        "a 200 about something else": () => "other"
+    };
+    for (const [name, answer] of Object.entries(answers)) {
+        await t.test(name, async t => {
+            const s = setup(t, { answers: [lost(), ...Array.from({ length: 8 }, answer)] });
+            await s.pass(full - 5 * minute);
+            await s.pass(21_000);
+            assert.equal(s.renewal.safe(), false, "the old bearer is not used any more");
+            while (!s.installed.length) await s.pass(30_000);
+            assert.equal(s.sent.length, 10);
+            assert.equal(new Set(s.sent).size, 1);
+            assert.equal(s.renewal.safe(), true);
+            // The next renewal is a new one.
+            await s.pass(full);
+            assert.equal(new Set(s.sent).size, 2);
+        });
+        await t.test(name + ", then the end", async t => {
+            const s = setup(t, { answers: [lost(), answer(), new UnauthorizedResponse("401")] });
+            await s.pass(full - 5 * minute);
+            for (let i = 0; i < 4; i++) await s.pass(30_000);
+            assert.deepEqual([s.sent.length, s.ended()], [3, 1]);
+        });
+    }
+});
+
+test("an unreadable first answer counts as unanswered", async t => {
+    for (const error of [new Error("Unexpected HTTP status 408"), new Error("Invalid JSON response"), new UnavailableResponse("429")]) {
+        await t.test(error.message, async t => {
+            const s = setup(t, { answers: [error, error, error, error] });
+            await s.pass(full - 5 * minute);
+            await s.pass(21_000);
+            assert.equal(s.renewal.safe(), false);
+            while (!s.installed.length) await s.pass(30_000);
+            assert.equal(new Set(s.sent).size, 1);
+        });
+    }
 });
 
 test("the last stretch before the seven days are over is not renewed again", async t => {

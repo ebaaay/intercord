@@ -37,14 +37,16 @@ defmodule Intercord.Gateway.Member.RenewalTest do
 
       assert %{
                "metadata" =>
-                 %{"origin" => @origin, "member_id" => ^member, "remaining_ms" => remaining} = metadata
+                 %{"origin" => @origin, "member_id" => ^member, "remaining_ms" => remaining} =
+                   metadata
              } = body = json_response(conn, 200)
 
       assert map_size(body) == 1 and map_size(metadata) == 4
       assert metadata["community_id"] == id()
       assert remaining in 890_000..900_000
       # Neither a bearer, a digest nor the sign-in ID.
-      for secret <- [token, next, sha(token), sha(next), sha(member)], do: refute(conn.resp_body =~ secret)
+      for secret <- [token, next, sha(token), sha(next), sha(member)],
+          do: refute(conn.resp_body =~ secret)
     end
   end
 
@@ -76,7 +78,8 @@ defmodule Intercord.Gateway.Member.RenewalTest do
           {"invalid", 422, true},
           {"unavailable", 503, true},
           {"unknown", 503, true},
-          {"unauthorized", 401, false}
+          {"unauthorized", 401, false},
+          {"reused", 401, false}
         ] do
       {token, other} = {random(), random()}
       {mine, theirs} = {seat(sha(token)), seat(sha(other))}
@@ -137,9 +140,32 @@ defmodule Intercord.Gateway.Member.RenewalTest do
 
     assert {:error, :expired} = VoiceLeases.lookup(scope(), other, sha(third))
     task = Task.async(fn -> delete(auth(third), community() <> "/membership/session") end)
-    answer(%{"op" => "revoke", "session" => sha(third)}, %{})
+    answer(%{"op" => "revoke", "session" => sha(third)}, %{ended: true})
     assert Task.await(task).status == 204
     assert {:error, :expired} = VoiceLeases.lookup(scope(), lease, sha(third))
+  end
+
+  test "a replaced bearer that the worker does not know ends no call, one that ended the sign-in does" do
+    unauthorized = %{ok: false, error: "unauthorized"}
+    sign_out = fn token -> delete(auth(token), community() <> "/membership/session") end
+
+    for {call, reply, status, kept} <- [
+          {sign_out, %{}, 204, true},
+          {&delete(auth(&1), community() <> "/membership"), unauthorized, 401, true},
+          {&renew(&1, Jason.encode!(%{next: sha(random())})), unauthorized, 401, true},
+          {sign_out, %{ended: true}, 204, false},
+          {&renew(&1, Jason.encode!(%{next: sha(random())})), %{unauthorized | error: "reused"},
+           401, false}
+        ] do
+      {first, second} = {random(), random()}
+      lease = seat(sha(first))
+      :ok = VoiceLeases.follow(scope(), sha(first), sha(second))
+      task = Task.async(fn -> call.(first) end)
+      {from, _} = command()
+      respond(from, reply)
+      assert Task.await(task).status == status
+      assert match?({:ok, _}, VoiceLeases.lookup(scope(), lease, sha(second))) == kept
+    end
   end
 
   test "a renewal is not reported while the voice leases cannot follow it" do

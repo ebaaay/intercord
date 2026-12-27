@@ -80,7 +80,8 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 5. **Reuse ends the sign-in.** Two uses of a replaced bearer mean that two parties hold it: asking for a *different* `next` at any time, and any other request after the overlap. Either one ends the whole sign-in with 401, whoever holds the newer bearer. The host remembers a replaced bearer for 15 minutes, which is as long as an honest client can still believe in it.
 6. **Pace.** A sign-in renews at most once a minute. An earlier request gets 429 with `retryAfterMs` and changes nothing. Exact retries don't count.
 7. **`next`** must be new: not the bearer itself and not one that any sign-in uses or used in the last 15 minutes. Otherwise 422.
-8. **Signing out** with the current or a remembered bearer ends the sign-in.
+8. **Signing out** with the current or a remembered bearer ends the sign-in. A forgotten one ends nothing, neither the sign-in nor its voice seat.
+9. **How many.** A member has at most ten sign-ins, enough for several devices. One more ends the oldest, by the time of its proof. So nobody can take the places of other members, and devices that got lost lock nobody out.
 
 | Case | Answer | The old session |
 | --- | --- | --- |
@@ -95,18 +96,20 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 
 - It renews when five to six minutes are left, one renewal at a time, in the native process. Neither bearer reaches Discord's page, a log or a disk.
 - It keeps the current bearer until the answer to a renewal has arrived and been checked, then uses only the next one. It repeats an unanswered renewal with the same `next` until the current session's own end.
+- Unanswered means: no answer, or one that does not say what became of the renewal, such as a 5xx, a 408 or a 200 that cannot be read. After that every other answer except 401 and 403 leaves the first request open, also 404, 422 and 429, so the client goes on asking for the same `next`.
 - **While a renewal is unanswered, it sends nothing else with the old bearer once 20 seconds have passed since the first try.** Otherwise rule 5 would end an honest sign-in after a lost answer. Such a request fails locally, and the renewal is repeated at once.
-- It keeps a working session when the person leaves the community's view, for one window and one Discord account, for at most 16 communities. When the session is really over, it sends the existing sign-out request once.
-- 401 ends the session. 404 means that the host does not know renewal: the session ends after its 15 minutes, as before.
+- It keeps a working session when the person leaves the community's view, for one window and one Discord account, for at most 16 communities. One more ends the one it has not shown for the longest time. When the session is really over, it sends the existing sign-out request once.
+- 401 ends the session. 404 as the first answer means that the host does not know renewal: the session ends after its 15 minutes, as before.
 
 ### Sign-in ID
 
-Live sockets and voice leases must outlive a renewal. The worker gives each sign-in a random-looking ID and accepts it from the gateway in place of a digest, for every command except renewal and starting a session. A live socket keeps this ID instead of a digest. The gateway's voice leases follow a renewal, so a call goes on. If a renewal finds reuse, voice seats end at once. If another request finds it, they end within a minute, when their lease is not renewed. The ID is not a credential: a client sends bearers, which the gateway always hashes first, and the ID never leaves the gateway.
+Live sockets and voice leases must outlive a renewal. The worker gives each sign-in a random-looking ID and accepts it from the gateway in place of a digest, for every command except renewal and starting a session. A live socket keeps this ID instead of a digest. The gateway's voice leases follow a renewal, so a call goes on. If a renewal finds reuse, voice seats end at once. If the worker does not know a bearer at all, seats end only when it is the newest one that the gateway has seen, as after a worker restart. If another request finds it, they end within a minute, when their lease is not renewed. The ID is not a credential: a client sends bearers, which the gateway always hashes first, and the ID never leaves the gateway.
 
 ### What this protects, and what not
 
-- **A stolen bearer** is noticed when both parties go on using the sign-in: whoever comes second with a replaced bearer ends it for both, and the person signs in again. If the person never comes back, a thief can renew until the 7 days are over. Binding each request to a key in the client ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) would close that, and is not planned.
+- **A stolen bearer** is noticed when both parties go on using the *same* sign-in: whoever comes second with a replaced bearer ends it for both. Signing in again does **not** end a stolen sign-in, because it starts another one, and neither does signing out of the new one. If the person's app does not use the old sign-in any more, a thief can renew until the 7 days are over. Until then only leaving the community, a kick, a ban, a host restart or ten newer sign-ins end it. A command to sign out everywhere and a list of a member's sign-ins are planned as slices of their own. Binding each request to a key in the client ([RFC 9449](https://www.rfc-editor.org/rfc/rfc9449)) would close the gap, and is not planned.
 - **A copied database or worker reply** holds no bearer. Sessions are never stored, so a host restart ends them all.
+- **One worker per community.** Each worker process keeps its own sign-ins, so the limit of ten counts per worker. A second worker for the same community learns of a kick, a ban or a timeout from the database at the next request, not at once. So a session there that nobody used during a short timeout works again afterwards, while the worker that applied the timeout has ended it.
 - **Known limit:** if the computer sleeps with a request half sent, that request can arrive after the overlap and end the sign-in. The person then signs in again.
 
 [RFC 9700, 4.14.2](https://www.rfc-editor.org/rfc/rfc9700#section-4.14.2) asks for rotation with reuse detection for clients like this one. The overlap follows the [OWASP session guide](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html). That the client makes the next bearer is our own variant, so that a lost answer needs no second new token.

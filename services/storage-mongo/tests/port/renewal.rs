@@ -214,7 +214,7 @@ fn a_replaced_bearer_ends_a_sign_in_only_when_it_is_reused() {
         port.reject(renew("a-2", used), "invalid");
     }
     // A different next bearer is reuse, even now.
-    port.reject(renew("b", "stolen"), ENDED);
+    port.reject(renew("b", "stolen"), "reused");
     for seed in ["b", "b-2", "stolen"] {
         port.reject(auth(seed), ENDED);
     }
@@ -229,9 +229,14 @@ fn a_replaced_bearer_ends_a_sign_in_only_when_it_is_reused() {
     // Signing out with the old one works as well.
     assert_eq!(
         port.send(json!({"op":"revoke","session":hash("d")})),
-        json!({"ok":true})
+        json!({"ok":true,"ended":true})
     );
     port.reject(auth("d-2"), ENDED);
+    // The second time there is nothing left to end.
+    assert_eq!(
+        port.send(json!({"op":"revoke","session":hash("d")})),
+        json!({"ok":true})
+    );
     // Nobody else was affected.
     for seed in ["a-2", "e-2"] {
         assert_eq!(port.send(auth(seed))["active"], true);
@@ -242,7 +247,7 @@ fn a_replaced_bearer_ends_a_sign_in_only_when_it_is_reused() {
     assert_eq!(third["ok"], true);
     assert!(third["expires"].as_i64() > renewed[0]["expires"].as_i64());
     // The first request again: its bearer has been replaced since.
-    port.reject(renew("a", "a-2"), ENDED);
+    port.reject(renew("a", "a-2"), "reused");
     port.reject(auth("a-3"), ENDED);
 }
 
@@ -272,4 +277,75 @@ fn a_transfer_can_still_be_repeated_after_a_renewal() {
         (&again["ok"], &again["retry"]),
         (&json!(true), &json!(true))
     );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_member_with_too_many_sign_ins_loses_their_own_oldest() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    let (greedy, other) = (name('a'), name('b'));
+    for (member, seed) in [(&greedy, "g0"), (&other, "other")] {
+        assert_eq!(port.send(proof(member, seed, Some(0)))["revision"], 1);
+    }
+    // A second worker of the community has a table of its own.
+    let mut second = Port::start(&fixture);
+    assert_eq!(second.send(proof(&greedy, "s0", None))["active"], true);
+    for n in 1..10 {
+        assert_eq!(
+            port.send(proof(&greedy, &format!("g{n}"), None))["active"],
+            true
+        );
+    }
+    assert_eq!(port.send(renew("g0", "g0-2"))["ok"], true);
+    // Ten live side by side. Each further one ends the oldest that is left.
+    for n in 10..60 {
+        let oldest = if n == 10 {
+            "g0-2".to_owned()
+        } else {
+            format!("g{}", n - 10)
+        };
+        assert_eq!(port.send(auth(&oldest))["active"], true);
+        assert_eq!(
+            port.send(proof(&greedy, &format!("g{n}"), None))["active"],
+            true
+        );
+        port.reject(auth(&oldest), ENDED);
+        port.reject(renew(&oldest, "later"), ENDED);
+    }
+    for seed in ["other", "g50", "g59"] {
+        assert_eq!(port.send(auth(seed))["active"], true);
+    }
+    assert_eq!(second.send(auth("s0"))["active"], true);
+    // A proof for somebody who has left signs nobody in, and ends nothing.
+    assert_eq!(
+        second.send(json!({"op":"leave","session":hash("s0")}))["error"],
+        "denied",
+        "the owner cannot leave"
+    );
+    assert_eq!(port.send(kick("g59", &other, 1, "kick"))["ok"], true);
+    assert_eq!(port.send(proof(&other, "again", None))["active"], false);
+    assert_eq!(port.send(auth("g50"))["active"], true);
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_renewal_that_was_given_up_replaces_nothing_later() {
+    let fixture = Fixture::create();
+    let mut port = Port::start(&fixture);
+    assert_eq!(port.send(proof(&name('a'), "one", Some(0)))["revision"], 1);
+    fixture.fail_commands(
+        "alwaysOn",
+        doc! {"failCommands": ["find"], "namespace": "intercord.members",
+        "blockConnection": true, "blockTimeMS": 1_000},
+    );
+    let late = json!({"within_ms":300,"command":renew("one", "two")});
+    let reply = port.send_bytes(late.to_string().as_bytes());
+    assert_eq!(reply, json!({"ok":false,"error":"unavailable"}));
+    fixture.fail_commands("off", doc! {});
+    // The database lets it go on, but it was already answered.
+    thread::sleep(Duration::from_millis(1_500));
+    port.reject(auth("two"), ENDED);
+    assert_eq!(port.send(auth("one"))["active"], true);
+    assert_eq!(port.send(renew("one", "two"))["ok"], true);
 }

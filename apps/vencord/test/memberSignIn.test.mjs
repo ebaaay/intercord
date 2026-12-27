@@ -437,7 +437,8 @@ test("a kept session is not used for a community that moved, and the old host is
     w.discovery.origin = "https://moved" + w.domain;
     const next = await w.native.observe(w.event, randomUUID(), discordId, w.address);
     assert.deepEqual([next.state, next.origin], ["ready", w.discovery.origin]);
-    while (w.sessions.size) await delay(5);
+    for (let i = 0; i < 400 && w.sessions.size; i++) await delay(5);
+    assert.equal(w.sessions.size, 0, "the old host must be told");
     const ended = w.host.requests.filter(r => r.method === "DELETE");
     assert.deepEqual(ended.map(r => r.headers.host), [w.domain]);
 });

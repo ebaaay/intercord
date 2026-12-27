@@ -157,11 +157,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         return result;
                     } catch (error) {
                         // Attachment denial can mean a missing file or a channel
-                        // permission change. A forum write can race with a lock
-                        // or a role change. Session failures use HTTP 401.
+                        // permission change. A message or forum write can race
+                        // with a lock or a role change. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
                             (path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
-                                write && parseMemberForumRequest(id, write.method, path, write.body))) throw error;
+                                write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
+                                    parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {
                             stop("disconnected");
                             throw new ForbiddenResponse("Member access revoked");
@@ -345,9 +346,9 @@ export function createDesktopMembership(driver: Driver) {
     type Session = ReturnType<typeof session>;
     // `release` gives up the visit without ending its session.
     type Slot = Owner & { release: () => void; close: (told?: boolean) => void; session?: Session; };
-    type Kept = { accountId: string; address: string; session: Session; release: () => void; };
+    type Kept = { accountId: string; address: string; session: Session; };
     const owners = new WeakMap<Sender, Slot>();
-    const kept = new WeakMap<Sender, Map<string, Kept>>();
+    const kept = new WeakMap<Sender, { entries: Map<string, Kept>; stopWatching: () => void; }>();
     const keptKey = (accountId: string, { domain, origin, id }: CommunityLocation) => JSON.stringify([accountId, domain, origin, id]);
 
     // The end of a sign-in on this device. The host hears of it once, if it can.
@@ -357,9 +358,20 @@ export function createDesktopMembership(driver: Driver) {
         session?.stop("disconnected");
     }
 
+    // Takes a kept session out of the list, without ending it.
+    function take(sender: Sender, key: string) {
+        const mine = kept.get(sender);
+        const entry = mine?.entries.get(key);
+        if (mine?.entries.delete(key) && !mine.entries.size) {
+            mine.stopWatching();
+            kept.delete(sender);
+        }
+        return entry;
+    }
+
     function endKept(sender: Sender, match: (entry: Kept, key: string) => boolean) {
-        for (const [key, entry] of kept.get(sender) ?? []) if (match(entry, key)) {
-            entry.release();
+        for (const [key, entry] of [...kept.get(sender)?.entries ?? []]) if (match(entry, key)) {
+            take(sender, key);
             finish(entry.session);
         }
     }
@@ -370,16 +382,15 @@ export function createDesktopMembership(driver: Driver) {
         const { session, accountId, address } = owner ?? {};
         if (!owner || !session || session.status().state !== "active") return owner?.close();
         owner.release();
-        const entries = kept.get(sender) ?? new Map<string, Kept>();
-        kept.set(sender, entries);
         const key = keptKey(accountId!, session.target);
-        endKept(sender, (_entry, other) => other === key);
-        if (entries.size >= maxKept) endKept(sender, (_entry, other) => other === entries.keys().next().value);
-        const stopWatching = onPageEnd(sender, () => endKept(sender, (_entry, other) => other === key));
-        entries.set(key, { accountId: accountId!, address: address!, session, release() {
-            stopWatching();
-            entries.delete(key);
-        } });
+        finish(take(sender, key)?.session);
+        // The first one was left the longest ago. Only that one makes room.
+        const [oldest] = kept.get(sender)?.entries.keys() ?? [];
+        if ((kept.get(sender)?.entries.size ?? 0) >= maxKept) finish(take(sender, oldest)?.session);
+        let mine = kept.get(sender);
+        // One set of listeners for all of them.
+        if (!mine) kept.set(sender, mine = { entries: new Map(), stopWatching: onPageEnd(sender, () => endKept(sender, () => true)) });
+        mine.entries.set(key, { accountId: accountId!, address: address!, session });
     }
 
     function find(sender: Sender, visit: string) {
@@ -448,8 +459,7 @@ export function createDesktopMembership(driver: Driver) {
                 return { state: "untrusted", ...location };
             }
             const destination = { ...location, direct: membership.direct, ...driver.issuer && { issuer: driver.issuer } };
-            const earlier = kept.get(sender)?.get(key);
-            earlier?.release();
+            const earlier = take(sender, key);
             const status = earlier?.session.status();
             if (earlier && status?.state === "active") {
                 owner.session = earlier.session;

@@ -15,6 +15,8 @@ defmodule Intercord.Gateway.VoiceLeases do
   A sign-in replaces its bearer every few minutes. `follow/3` records that two
   digests belong together, so that a lease and a revocation still find each
   other. A lease keeps the digest that the sign-in had first in this process.
+  Once the worker has forgotten a replaced digest, it means nothing here either,
+  also when it is that first one.
 
   Every function returns `{:error, :unavailable}` when this process does not
   answer in time. The exit itself is not passed on, because it would carry the
@@ -42,11 +44,15 @@ defmodule Intercord.Gateway.VoiceLeases do
   @max_session_reservations 4
   # A digest is replaced or ends within 15 minutes.
   @follow_ms 16 * 60_000
+  # The worker remembers a replaced one for 15 minutes. Never outlast it.
+  @replaced_ms 15 * 60_000 - 10_000
   @token_bytes 32
   @seat_bytes 16
 
   def start_link(_opts) do
-    GenServer.start_link(__MODULE__, %{leases: %{}, reservations: %{}, subscribers: %{}, first: %{}},
+    GenServer.start_link(
+      __MODULE__,
+      %{leases: %{}, reservations: %{}, subscribers: %{}, transfers: %{}, first: %{}},
       name: __MODULE__
     )
   end
@@ -87,12 +93,32 @@ defmodule Intercord.Gateway.VoiceLeases do
     call({:follow, scope, session, next, now})
   end
 
-  def revoke_session(scope, session) do
-    call({:revoke_session, scope, session})
+  def revoke_session(scope, session, now \\ System.system_time(:millisecond)) do
+    call({:revoke_session, scope, session, now})
+  end
+
+  @doc """
+  The worker does not know this digest. If it is the newest one here, the worker
+  has restarted and the sign-in is over. A replaced one can be long out of use,
+  and ends nothing.
+  """
+  def revoke_unknown(scope, session, now \\ System.system_time(:millisecond)) do
+    call({:revoke_unknown, scope, session, now})
   end
 
   def revoke_scope(scope) do
     call({:revoke_scope, scope})
+  end
+
+  @doc """
+  End every seat after ownership moved to `revision`.
+
+  A former owner can repeat a completed transfer forever. A `repeat` ends seats
+  only if this process has not ended them for that revision or a later one, as
+  when the first answer was lost. Returns whether seats were ended.
+  """
+  def revoke_transfer(scope, revision, repeat) do
+    call({:revoke_transfer, scope, revision, repeat})
   end
 
   @doc """
@@ -118,7 +144,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   @impl true
   def handle_call({:reserve, scope, session, now}, _from, state)
       when is_tuple(scope) and is_binary(session) and is_integer(now) do
-    session = first(state, scope, session)
+    session = first(state, scope, session, now)
     # The cap keeps this scan short whatever callers do.
     state = drop_reservations(state, &(&1.expires_at <= now))
     held = Enum.count(state.reservations, fn {_, entry} -> entry.session == session end)
@@ -176,7 +202,7 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:lookup, scope, token, session, now}, _from, state) do
-    session = first(state, scope, session)
+    session = first(state, scope, session, now)
     state = expire(state, token, now)
 
     case state.leases[token] do
@@ -190,7 +216,7 @@ defmodule Intercord.Gateway.VoiceLeases do
 
   def handle_call({:renew, scope, token, session, session_expires, now}, _from, state)
       when is_integer(session_expires) and is_integer(now) do
-    session = first(state, scope, session)
+    session = first(state, scope, session, now)
     state = expire(state, token, now)
 
     case state.leases[token] do
@@ -222,14 +248,29 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:follow, scope, session, next, now}, _from, state) do
-    first = first(state, scope, session)
-    known = Map.filter(state.first, fn {_, {_, until}} -> until > now end)
-    {:reply, :ok, %{state | first: Map.put(known, {scope, next}, {first, now + @follow_ms})}}
+    first = first(state, scope, session, now)
+
+    known =
+      state.first
+      |> Map.filter(fn {_, {_, until, _}} -> until > now end)
+      |> Map.put({scope, session}, {first, now + @replaced_ms, :replaced})
+      |> Map.put({scope, next}, {first, now + @follow_ms, :newest})
+
+    {:reply, :ok, %{state | first: known}}
   end
 
-  def handle_call({:revoke_session, scope, session}, _from, state) do
-    session = first(state, scope, session)
-    known = Map.reject(state.first, fn {{of, _}, {first, _}} -> of == scope and first == session end)
+  def handle_call({:revoke_unknown, scope, session, now}, from, state) do
+    case state.first do
+      %{{^scope, ^session} => {_, _, :replaced}} -> {:reply, :ok, state}
+      _ -> handle_call({:revoke_session, scope, session, now}, from, state)
+    end
+  end
+
+  def handle_call({:revoke_session, scope, session, now}, _from, state) do
+    session = first(state, scope, session, now)
+
+    known =
+      Map.reject(state.first, fn {{of, _}, {first, _, _}} -> of == scope and first == session end)
 
     state =
       %{state | first: known}
@@ -240,10 +281,19 @@ defmodule Intercord.Gateway.VoiceLeases do
   end
 
   def handle_call({:revoke_scope, scope}, _from, state) do
-    state = drop_reservations(state, &(&1.scope == scope))
-    {ended, leases} = Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope end)
-    notify(state, scope, :community, :authority, ended)
-    {:reply, :ok, %{state | leases: Map.new(leases)}}
+    {:reply, :ok, end_scope(state, scope)}
+  end
+
+  def handle_call({:revoke_transfer, scope, revision, repeat}, _from, state)
+      when is_integer(revision) and is_boolean(repeat) do
+    if repeat and revision <= Map.get(state.transfers, scope, -1) do
+      {:reply, {:ok, false}, state}
+    else
+      # A restored backup can bring back lower revisions, so do not keep the
+      # highest one but the newest.
+      state = put_in(state.transfers[scope], revision)
+      {:reply, {:ok, true}, end_scope(state, scope)}
+    end
   end
 
   def handle_call({:subscribe, scope}, {pid, _}, state) do
@@ -276,10 +326,18 @@ defmodule Intercord.Gateway.VoiceLeases do
     {:noreply, state}
   end
 
-  defp first(state, scope, session) do
+  defp first(state, scope, session, now \\ System.system_time(:millisecond)) do
     case state.first do
-      %{{^scope, ^session} => {first, _}} -> first
-      _ -> session
+      %{{^scope, ^session} => {first, until, _}} when until > now ->
+        first
+
+      # A newer digest still leads to this one, so the worker has forgotten it.
+      known ->
+        if Enum.any?(known, fn {{of, _}, {first, until, _}} ->
+             of == scope and first == session and until > now
+           end),
+           do: :forgotten,
+           else: session
     end
   end
 
@@ -311,12 +369,20 @@ defmodule Intercord.Gateway.VoiceLeases do
     %{state | leases: Map.new(leases)}
   end
 
+  defp end_scope(state, scope) do
+    state = drop_reservations(state, &(&1.scope == scope))
+    {ended, leases} = Enum.split_with(state.leases, fn {_, lease} -> lease.scope == scope end)
+    notify(state, scope, :community, :authority, ended)
+    %{state | leases: Map.new(leases)}
+  end
+
   defp notify(state, scope, target, reason, ended) do
     event = %{scope: scope, target: target, reason: reason, seats: seats(ended)}
     for {_, {^scope, pid}} <- state.subscribers, do: send(pid, {:voice_cancel, event})
   end
 
-  defp seats(leases), do: Enum.map(leases, fn {_, lease} -> Map.take(lease, [:seat_id, :expires_at]) end)
+  defp seats(leases),
+    do: Enum.map(leases, fn {_, lease} -> Map.take(lease, [:seat_id, :expires_at]) end)
 
   defp random(bytes), do: Base.url_encode64(:crypto.strong_rand_bytes(bytes), padding: false)
 end

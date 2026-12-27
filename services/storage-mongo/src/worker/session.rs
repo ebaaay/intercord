@@ -21,6 +21,7 @@ use mongodb::{
 };
 use serde::{de::Error as _, Deserialize, Deserializer};
 use serde_json::json;
+use std::sync::Mutex;
 
 const MAX_PROOF_MS: i64 = 120_000;
 
@@ -134,6 +135,7 @@ impl Store<'_> {
     // is spent even on denial or a lost response. A fresh proof can recover
     // or retry the original intent without duplicating membership writes.
     fn consume(&self, proof: Digest, deadline: &Deadline) -> Result<(), Failure> {
+        self.still_wanted().map_err(|_| Failure::Unavailable)?;
         self.check_ledger().map_err(|_| Failure::Unavailable)?;
         if !deadline.live() {
             return Err(Failure::Denied);
@@ -212,6 +214,12 @@ pub(super) struct Admit {
     join: Option<(i64, Method)>,
 }
 
+impl Admit {
+    pub(super) fn session(&self) -> Digest {
+        self.session
+    }
+}
+
 impl ProofCommand for Resume {
     fn admit(self) -> Admit {
         Admit {
@@ -262,7 +270,7 @@ impl MemberCommand for Auth {
 }
 
 /// Spend the proof, then resume or join the member and start the session.
-pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) -> Reply {
+pub(super) fn establish(store: &Store<'_>, grants: &Mutex<Grants>, request: Admit) -> Reply {
     let Admit {
         member: id,
         discord_id,
@@ -285,7 +293,7 @@ pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) 
     };
     let deadline = Deadline::new(expires, MAX_PROOF_MS)?;
     store.consume(proof, &deadline)?;
-    if !grants.accepts(&session.0) {
+    if !grants.lock().unwrap().accepts(&session.0, &id) {
         return Err(Failure::Denied);
     }
     let status = if let Some((previous_generation, method)) = join {
@@ -322,9 +330,10 @@ pub(super) fn establish(store: &Store<'_>, grants: &mut Grants, request: Admit) 
         State::Active(revision) if revision < MAX_GENERATION => revision,
         _ => return Err(Failure::Unavailable),
     };
-    Ok(grants
-        .insert(session.0, id, discord_id, revision)
-        .response())
+    // Another command may have taken the bearer or the last place meanwhile.
+    let mut grants = grants.lock().unwrap();
+    let grant = grants.insert(session.0, id, discord_id, revision);
+    Ok(grant.ok_or(Failure::Denied)?.response())
 }
 
 #[cfg(test)]

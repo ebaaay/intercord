@@ -220,7 +220,7 @@ The gateway verifies a versioned Intercord ID proof and the matching host-signed
 
 For a canonical proof the gateway submits the verified `discord_id`, the pairwise member pseudonym, the version-separated replay digest `SHA256([op, 0, "icp2", 0, jti])`, the verified expiry (at most 120 seconds remaining) and a fresh bearer digest. For a legacy proof it omits `discord_id` and sends the original digest `SHA256([op, 0, jti])`. The selected version and digest stay fixed across retries. An absent `discord_id` selects the legacy `recover`/`admit` paths, while a present value selects `recover_bound`/`admit_bound`; explicit `null`, malformed values and duplicate fields are rejected before dispatch. Legacy commands never invent or clear a canonical mapping, and legacy grants do not require one. Canonical commands bind a legacy row atomically on first verified use or verify the existing mapping, failing closed on conflict, cross-scope ownership or corruption. A proof is spent even when admission later fails. Resume never joins and, for a confirmed-absent member, does not insert a row. Session digests live only in memory, for at most 900 seconds. Restarting the worker requires fresh sign-in, not a new membership. Revocation removes one session. Departure atomically advances the member generation, drops its receipt, retains the canonical mapping, records the event and fences concurrent posts. Every authorized operation rechecks the current revision; a canonical grant also rechecks the persisted one-to-one canonical binding in its transaction.
 
-`renew` replaces a bearer digest with the client's next one, by the [renewal rules](../../docs/host-membership-increment.md#session-renewal). It first runs the same transaction as `auth`. Both answer with `sign_in`, an ID that the gateway may send as `session` in every command except `renew`, `resume` and `join`. Sign-ins and replaced digests live in the worker's memory only, in [`grants.rs`](src/worker/grants.rs).
+`renew` replaces a bearer digest with the client's next one, by the [renewal rules](../../docs/host-membership-increment.md#session-renewal). It first runs the same transaction as `auth`. Both answer with `sign_in`, an ID that the gateway may send as `session` in every command except `renew`, `resume` and `join`. Sign-ins and replaced digests live in the worker's memory only, in [`grants.rs`](src/worker/grants.rs). Each member has at most ten there. `renew` answers `reused` when it has ended a sign-in that two parties used, and `revoke` adds `"ended":true` when there was a sign-in to end.
 
 The first admitted member creates the scoped ownership record. While the community has an [owner invite](#the-owner-invite), only its holder can be that member. Before an owner
 can call `POST /v1/communities/{id}/ownership/transfer`, the authenticated
@@ -232,8 +232,16 @@ active generations, revision and the exact consent in one transaction. It
 atomically deletes the consent, updates ownership and inserts one
 `ownership_transferred` audit event. A stale or otherwise denied owner attempt
 also consumes a matching consent, so the owner must obtain a fresh recipient
-decision. Repeating the exact request after a committed response returns the
-same revision without another event or consent check. A recipient departure
+decision. A transfer may carry a `request_id` of 1 to 128 letters, digits, `_`
+or `-`. The worker then stores a receipt in the same transaction. The former
+owner can repeat the exact request after a lost reply or a restart, from any
+session of the same membership generation, and gets the same revision with
+`retry: true`. Reusing the ID for another transfer answers `conflict` to the
+owner and `denied` to anyone else. Without a `request_id`, only the session that
+made the transfer can repeat it, and only until the worker restarts. Adding a
+`request_id` to such a repeat stores no receipt, so that is also denied after a
+restart. A repeat ends voice seats only if this gateway has seen no answer to
+the transfer since it started. A recipient departure
 removes any pending consent, so a rejoin requires a fresh decision. A timeout
 removes it too. Consent takes the same write fence as timeouts, departures and
 transfers. One that races a timeout or departure of the same member either
@@ -275,7 +283,9 @@ message and nonce reference before enabling a future ScyllaDB dual-write. The
 worker accepts legacy rows during the transition, but new writes include both
 fields and malformed parity fields fail closed.
 
-This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text channels, while announcement channels are read-only and the legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
+This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. `MANAGE_MESSAGES` is also Discord's permission to delete other people's messages, which this port does not support yet. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps that right to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning, message editing, deletion, invitation issuance or backup repair in this port.
+
+The `directory` command returns the owner, roles, channels and active members as one viewer may see them, in sections with digests. See [the member directory](../../docs/member-directory.md). It reads no messages apart from the newest ID of each visible channel, and it needs no collection or index of its own. The older `channels` command lists active members only: authors who left come with the history page that shows them.
 
 Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. Applying a timeout, and changing or ending one that is running, also follows the rank rule shared with `kick`: nobody can act on themselves or on the current owner, the owner can act on anyone else, and every other actor needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. As in Discord, nobody can time out a member who has `ADMINISTRATOR`, not even the owner: take the role away first, or kick them. If `@everyone` has `ADMINISTRATOR`, nobody can be timed out. The rule is checked inside the transaction from the current roles. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
 
@@ -327,6 +337,22 @@ For rollback, switch the issuer back to legacy `icp1` emission first while dual-
 
 Retire dual-read only in a later controlled release after inventorying all legacy emitters and confirming there are no live `icp1`/`ica1` proofs or offers. Drain at least the 120-second proof and offer lifetime; operationally allow at least one full release train (24 hours). Update the worker and gateway atomically before removing legacy readers, and never drop persisted canonical mappings. See the [identity wire contract](../identity/discord-identity.md) and [maintenance policy](../../docs/maintaining.md).
 
+## Deadlines and lost answers
+
+The gateway waits at most five seconds for a command, including its time in the queue. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.
+
+The worker answers by that deadline, even if MongoDB does not. It keeps running, so nobody is signed out. Retries of a transaction stop at the same deadline. There are three outcomes without a result, which clients all see as 503:
+
+| Outcome | Meaning |
+| --- | --- |
+| not sent | The worker never received the command. |
+| `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. |
+| `unknown` | The commit was under way. Repeat the exact request to learn the result. |
+
+A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
+
+After an `unknown` answer, that commit may stay open for a while. Until it ends, the worker admits nobody to a voice channel, because the open commit may be a kick or timeout of the same member. A call that is already running keeps its lease until it has to be renewed.
+
 ## Changing the worker
 
 Each feature has its own file in [`src/worker`](src/worker). The commands of the larger features are in a `*_commands.rs` file next to the rules and queries. A feature describes itself in one `FEATURE` constant, which lists its commands and collections. A new feature file needs its `mod` line and its entry in `FEATURES`, both in [`mod.rs`](src/worker/mod.rs).
@@ -352,7 +378,7 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds) |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout or kick request, or scoped forum event key | event: joined, left, kicked, ownership_transferred, ownership_transfer_receipt, timeout_applied, member_kicked, forum_post_created, forum_reply_created or forum_thread_updated; forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq) |
