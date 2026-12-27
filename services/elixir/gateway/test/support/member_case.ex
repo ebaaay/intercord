@@ -13,7 +13,7 @@ defmodule Intercord.Gateway.MemberCase do
   import ExUnit.Assertions
   import Phoenix.ConnTest
   import Plug.Conn
-  alias Intercord.Gateway.{MemberStore, ReadFeed, VoiceLeases}
+  alias Intercord.Gateway.{MemberStore, ReadFeed, UploadSlots, VoiceLeases}
 
   @endpoint Intercord.Gateway.Endpoint
   @origin "https://intercord.test"
@@ -53,6 +53,7 @@ defmodule Intercord.Gateway.MemberCase do
     Process.register(self(), MemberStore)
     ExUnit.Callbacks.start_supervised!(VoiceLeases)
     ExUnit.Callbacks.start_supervised!(ReadFeed)
+    ExUnit.Callbacks.start_supervised!({UploadSlots, []})
     :error = Application.fetch_env(:gateway, :membership)
     Application.put_env(:gateway, :membership, config)
     ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:gateway, :membership) end)
