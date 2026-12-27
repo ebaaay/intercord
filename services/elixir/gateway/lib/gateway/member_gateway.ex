@@ -51,6 +51,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Directory,
     Fields,
     Forum,
+    Invites,
     MemberDirectory,
     Messages,
     Moderation,
@@ -172,6 +173,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "channels" | _] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
+      ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}

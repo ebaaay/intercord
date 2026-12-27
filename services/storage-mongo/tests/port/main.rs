@@ -17,6 +17,7 @@ mod forum_listing;
 mod forum_paging;
 mod hierarchy;
 mod init;
+mod invites;
 mod member_lookup;
 mod messages;
 mod moderation;
