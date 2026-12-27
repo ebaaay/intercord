@@ -162,7 +162,21 @@ pub(super) fn gateway(host: &Fixture) -> (Service, u16) {
     gateway_at(host, ORIGIN, "https://id.intercord.test")
 }
 
+/// As `gateway`, with another limit for the size of a file.
+pub(super) fn gateway_with(host: &Fixture, max_file_bytes: &str) -> (Service, u16) {
+    start_gateway(host, ORIGIN, "https://id.intercord.test", max_file_bytes)
+}
+
 fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
+    start_gateway(host, origin, issuer, "1048576")
+}
+
+fn start_gateway(
+    host: &Fixture,
+    origin: &str,
+    issuer: &str,
+    max_file_bytes: &str,
+) -> (Service, u16) {
     let mut cmd = runner("gateway");
     cmd.env("ERL_CRASH_DUMP", "/dev/null")
         .env("INTERCORD_MEMBERSHIP", "1")
@@ -171,7 +185,7 @@ fn gateway_at(host: &Fixture, origin: &str, issuer: &str) -> (Service, u16) {
             env!("CARGO_BIN_EXE_intercord-mongo"),
         )
         .env("INTERCORD_ID_ISSUER", issuer)
-        .env("INTERCORD_ATTACHMENT_MAX_BYTES", "1048576")
+        .env("INTERCORD_ATTACHMENT_MAX_BYTES", max_file_bytes)
         .env("INTERCORD_ATTACHMENT_MAX_FILES", "2")
         .env("INTERCORD_ID_PUBLIC_KEY_FILE", host.dir.join("public"))
         .env("INTERCORD_MEMBER_KEY_FILE", host.dir.join("admission"));

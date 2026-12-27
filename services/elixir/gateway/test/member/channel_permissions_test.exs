@@ -25,7 +25,7 @@ defmodule Intercord.Gateway.Member.ChannelPermissionsTest do
           {%{channel: "help", retry: true, changed: false, voice: []}, 200},
           {%{channel: "other", retry: false, changed: true, voice: []}, 503},
           {%{channel: "help", retry: false}, 503},
-          {%{ok: false, error: "full"}, 413},
+          {%{ok: false, error: "too_many"}, 429},
           {%{ok: false, error: "conflict"}, 409},
           {%{ok: false, error: "denied"}, 403},
           {%{ok: false, error: "not_found"}, 404}

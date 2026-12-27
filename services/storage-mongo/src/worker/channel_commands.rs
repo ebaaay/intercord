@@ -446,7 +446,7 @@ impl<'a> Request<'a> {
         mut channels: Vec<Channel>,
     ) -> MongoResult<Reply> {
         if channels.len() > MAX_CHANNELS {
-            return Ok(Err(Failure::Full));
+            return Ok(Err(Failure::TooMany));
         }
         if let Some(limit) = self.limited(ctx)? {
             return Ok(Err(Failure::RateLimited(limit)));
@@ -471,7 +471,7 @@ impl<'a> Request<'a> {
         };
         let voice = ended_calls(&manager.config, &next)?;
         if roles::too_many_overwrites(&manager.config, &next) {
-            return Ok(Err(Failure::Full));
+            return Ok(Err(Failure::TooMany));
         }
         ctx.store
             .replace_channels(ctx.session, &manager.config, &next)?;

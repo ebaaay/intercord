@@ -263,6 +263,24 @@ fn invalid_policy_and_invite_fields_fail_closed() {
             Err(StoreError::Corrupt)
         ));
     }
+    let mut made = offer.clone();
+    made.extend(doc! {
+        "id": format!("inv-{}", "a".repeat(32)), "inviter": format!("m_{}", "b".repeat(43)),
+        "createdAt": DateTime::from_millis(1), "maxUses": 1
+    });
+    assert!(rows::invite(scope, digest, &made).unwrap().is_some());
+    for (field, value) in doc! {
+        "id": "inv-1", "inviter": "alice", "createdAt": 1_i64, "maxUses": 0,
+        // More than its creator allowed.
+        "remaining": 2
+    } {
+        let mut invalid = made.clone();
+        invalid.insert(field, value);
+        assert!(matches!(
+            rows::invite(scope, digest, &invalid),
+            Err(StoreError::Corrupt)
+        ));
+    }
     offer.insert("revoked", true);
     assert!(rows::invite(scope, digest, &offer).unwrap().is_none());
 }

@@ -21,6 +21,7 @@ export function RateLimitNotice({ limit, seconds }: { limit?: ActiveLimit; secon
     return <div className={limit && "ic-status"}>
         <span role="status">{!limit ? "" : !seconds ? "You can send again." : limit.slowmode
             ? "Slowmode is on in this channel. Your message was kept."
+            : limit.uploading ? "Too many files are being uploaded here right now. Your message was kept."
             : "You’re sending messages too quickly. Your message was kept."}</span>
         {limit && seconds > 0 && <> <span role="timer" aria-label="Time until you can send">{formatWait(seconds)}</span></>}
     </div>;
