@@ -20,6 +20,7 @@ defmodule Intercord.Gateway.Application do
           [
             {MemberStore, Map.take(config, [:origin, :community, :executable])},
             {Intercord.Gateway.VoiceLeases, []},
+            {Intercord.Gateway.UploadSlots, []},
             LiveFeed,
             Endpoint,
             # Last, so that its end takes nothing else down.

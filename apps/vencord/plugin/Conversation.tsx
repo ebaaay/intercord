@@ -57,7 +57,7 @@ export function Conversation({ markRead, room, draft, update, expanded, toggle, 
     const people = useMemo(() => {
         const known = new Set(server.members.map(member => member.id));
         const departed = authors.filter(id => !known.has(id)).map(id => ({
-            id, name: "Member " + id.slice(2, 10), role: "Members", color: "#C0C5CE"
+            id, name: "Member " + id.slice(2, 10), role: "Members", color: ""
         }));
         return departed.length ? [...server.members, ...departed] : server.members;
     }, [server.members, authors]);
