@@ -201,7 +201,12 @@ const steps = {
     async returns() {
         const s = await standIns();
         about(await passed(20, () => comeBack("2001:db8:2:1::1")), 10, "returns from one /64");
-        about(await passed(12, () => comeBack("2001:db8:2:2::1")), 5, "returns from the next /64");
+        // The next /64 gets what is left of the 15 for the whole /48. The limit
+        // for everybody is only a little higher, so the proof is that somebody
+        // else still gets through right afterwards.
+        const rest = await passed(30, () => comeBack("2001:db8:2:2::1"));
+        assert.ok(rest >= 4 && rest <= 6, "returns from the next /64: " + rest + " passed");
+        assert.equal((await comeBack()).status, 200, "one /48 used up the limit for everybody");
         await s.close();
     },
 
@@ -218,20 +223,22 @@ const steps = {
         await s.close();
     },
 
-    // Ten /64 of one /48 open pages and ask for results all the time. Others
-    // still get both.
+    // 40 /64 of one /48 open 50 pages and ask for 200 results a second, more than
+    // everybody together may. The requests come one by one, so that no gap
+    // between them helps the others. They still get both.
     async networks() {
         const s = await standIns();
         const ask = from => call(signIn, "/v1/native/redeem", { method: "POST", from });
         let count = 0;
+        const began = Date.now();
         const attack = setInterval(() => {
-            for (let i = 0; i < 14; i++) {
-                const from = "2001:db8:66:" + count++ % 10 + "::1";
-                (i < 4 ? call(signIn, "/pair", { from }) : ask(from)).catch(() => {});
+            for (const due = (Date.now() - began) / 4; count < due; count++) {
+                const from = "2001:db8:66:" + (count % 40).toString(16) + "::1";
+                (count % 5 ? ask(from) : call(signIn, "/pair", { from })).catch(() => {});
             }
-        }, 100);
+        }, 4);
         await delay(8000);
-        for (let i = 0; i < 8; i++) {
+        for (let i = 0; i < 12; i++) {
             const from = client();
             assert.deepEqual([(await call(signIn, "/pair", { from })).status, (await ask(from)).status], [200, 200], "person " + i);
             await delay(500);
