@@ -3,6 +3,7 @@
 export const required = [
   "open-community",
   "native-rows",
+  "name-colors",
   "hover-and-menus",
   "menu-after-thread",
   "send-reply-edit-delete",

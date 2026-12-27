@@ -7,6 +7,7 @@ import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
 import { MemberAvatar } from "./DiscordMessage";
+import { ColoredName } from "./ColoredName";
 import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { returnToRow } from "./rowFocus";
@@ -57,7 +58,7 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
             className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find, ids, { restoreFocus })}
             avatar={<MemberAvatar member={person} size={32} />}
-            name={<bdi className={rowStyle.username} style={{ color: person.color }}>{person.name}</bdi>} />}
+            name={<bdi className={rowStyle.username}><ColoredName member={person} /></bdi>} />}
     </Popout>;
 }
 

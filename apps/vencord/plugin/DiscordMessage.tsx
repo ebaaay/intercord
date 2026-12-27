@@ -14,6 +14,7 @@ import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
+import { authorColor } from "./nameColor";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
 import { plainMarkup, webLink } from "./links";
@@ -162,6 +163,8 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
     const compact = compactMode.useSetting();
     const record = useRecord(ids, channel, message, member, preview, !preview);
     const quoted = useRecord(ids, channel, parent, parentMember);
+    // The header is memoized, so keep the author between renders.
+    const author = useMemo(() => ({ nick: member?.name ?? "Unknown member", ...authorColor(member) }), [member]);
     const quote = useRef<HTMLDivElement>(null);
     function jumpToParent() {
         function jump() {
@@ -180,10 +183,10 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
         ? <><strong>{parentMember?.name}</strong> {parent.content}</> : "Original message unavailable"}</div>;
     // Never supply NOT_LOADED. Discord plugins can try to fetch that ID on hover.
     const reply = message.replyTo && (quoted || message.parentDeleted ? <ErrorBoundary fallback={() => fallback}>
-        <div className="ic-quote" ref={quote} style={parent && messageStyle(parent, parentMember)}>
-            <ReplyQuote baseMessage={record} baseAuthor={{ nick: member?.name }} channel={channel}
+        <div className="ic-quote" ref={quote} style={parent && messageStyle(parent)}>
+            <ReplyQuote baseMessage={record} baseAuthor={{ nick: member?.name, ...authorColor(member) }} channel={channel}
                 referencedMessage={quoted ? { state: referenceState.LOADED, message: quoted } : { state: referenceState.DELETED }}
-                repliedAuthor={quoted && { nick: parentMember?.name }}
+                repliedAuthor={quoted && { nick: parentMember?.name, ...authorColor(parentMember) }}
                 content={quoted?.content} compact={compact} showReplySpine isReplySpineClickable={!!quoted}
                 isReplyAuthorBlocked={false} isReplyAuthorIgnored={false}
                 onClickReply={parent && jumpToParent} />
@@ -197,16 +200,13 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
     return <ChatMessage id={"ic-message-" + record.id} channel={channel} message={record}
         compact={compact} groupId={ids.message(channel.id, groupId)}
         intercord={{
-            buttons, editor, reply,
+            buttons, editor, reply, author,
             describedBy: [quoted && "message-reply-context-" + record.id, attachmentsId].filter(Boolean).join(" ") || undefined
         }} />;
 }
 
-function messageStyle(message: Message, member?: Member) {
-    return {
-        "--ic-author": member?.color,
-        "--ic-avatar": `url("${avatar(message.authorId)}")`
-    } as CSSProperties;
+function messageStyle(message: Message) {
+    return { "--ic-avatar": `url("${avatar(message.authorId)}")` } as CSSProperties;
 }
 
 function DeleteConfirmation({ ids, channel, message, member, actions, modal, find }: Props & { modal: RenderModalProps; }) {
@@ -231,7 +231,7 @@ function DeleteConfirmation({ ids, channel, message, member, actions, modal, fin
             { text: getIntlMessage("CANCEL"), variant: "secondary", onClick: modal.onClose, disabled: busy },
             { text: getIntlMessage("DELETE"), variant: "critical-primary", onClick: remove, loading: busy, disabled: busy }
         ]}>
-        <div className="ic-message ic-delete-preview" style={messageStyle(message, member)} inert>
+        <div className="ic-message ic-delete-preview" style={messageStyle(message)} inert>
             <NativeMessage ids={ids} channel={channel} message={message} member={member} groupId={message.id} find={find} preview />
         </div>
     </Modal>;
@@ -326,7 +326,7 @@ export function DiscordMessage(props: Props) {
         if (event.type === "click") toggleAuthor(event.target);
     }
     return <>
-        <div className="ic-message" ref={root} style={messageStyle(message, props.member)}
+        <div className="ic-message" ref={root} style={messageStyle(message)}
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
