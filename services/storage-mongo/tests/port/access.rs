@@ -145,10 +145,11 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "YWI=",
     );
     let file = port.send(upload)["attachment"]["id"].clone();
-    // Only its uploader can read a file that no message uses.
+    // Only its uploader can read a file that no message uses. The examples of
+    // editing and deleting name this message of the owner's.
     let mut post = post("owner", "With a file");
     post["attachments"] = json!([file]);
-    assert_eq!(port.send(post)["ok"], true);
+    assert_eq!(port.send(post)["message"]["id"], "msg-1");
 
     // Everyone sees channels and their history. The moderator may also time
     // members out and kick them.
@@ -168,6 +169,7 @@ fn readers_and_moderators_get_no_more_than_their_rights() {
         "forum_thread_page",
         "history",
         "history_page",
+        "message_page",
     ];
     let mut wrong = vec![];
     for command in commands() {

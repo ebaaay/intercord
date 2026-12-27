@@ -6,6 +6,13 @@ if [[ ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux || ${R
     exit 1
 fi
 
+# CI splits the port tests over two machines. Without this, run all of them.
+half=${PORT_TESTS_HALF:-all}
+if [[ $half != [12] && $half != all ]]; then
+    echo 'PORT_TESTS_HALF must be 1 or 2.' >&2
+    exit 1
+fi
+
 umask 077
 work=$(mktemp -d "${RUNNER_TEMP:?}/intercord-mongo.XXXXXXXXXX")
 pids=()
@@ -99,6 +106,16 @@ git fetch --quiet --depth=1 origin "$base"
 mkdir "$work/port-tests"
 bash tools/port-tests.sh FETCH_HEAD "$work/port-tests" >"$work/port-tests.names"
 mapfile -t port_test_names <"$work/port-tests.names"
+
+# Every second test, so that slow neighbours are shared out. Each name is in
+# exactly one half.
+if [[ $half != all ]]; then
+    for i in "${!port_test_names[@]}"; do
+        (( i % 2 == half - 1 )) || unset "port_test_names[i]"
+    done
+fi
+echo "Half $half: ${#port_test_names[@]} port tests"
+(( ${#port_test_names[@]} > 0 ))
 
 for test_name in "${port_test_names[@]}"; do
     TMPDIR="$work" INTERCORD_TEST_MONGOD="$work/mongod" \

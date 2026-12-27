@@ -7,6 +7,7 @@ mod access;
 mod attachment;
 mod attachment_commands;
 mod attachment_objects;
+mod bans;
 mod catalog;
 mod chat;
 mod chat_commands;
@@ -20,6 +21,8 @@ mod grants;
 mod host;
 mod init;
 mod invites;
+mod message_actions;
+mod message_changes;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -57,6 +60,7 @@ const MAX_MEMBERS: u64 = 256;
 #[serde(rename_all = "snake_case")]
 enum Failure {
     Denied,
+    Banned,
     NotFound,
     Unauthorized,
     /// Only for a renewal: it ended a sign-in that two parties used.
@@ -90,6 +94,7 @@ impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         match error {
             StoreError::Denied => Self::Denied,
+            StoreError::Banned => Self::Banned,
             StoreError::Conflict => Self::Conflict,
             StoreError::Invalid => Self::Invalid,
             StoreError::CommitUnknown => Self::Unknown,
@@ -133,6 +138,7 @@ fn corrupt() -> Error {
 /// here; the compiler reports the module as unused without this line.
 const FEATURES: &[Feature] = &[
     attachment_commands::FEATURE,
+    bans::FEATURE,
     catalog::FEATURE,
     chat_commands::FEATURE,
     departure::FEATURE,
@@ -140,6 +146,7 @@ const FEATURES: &[Feature] = &[
     forum_commands::FEATURE,
     host::FEATURE,
     invites::FEATURE,
+    message_actions::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
@@ -158,7 +165,9 @@ pub enum Ended {
 }
 
 /// Entry point for the gateway's local subprocess, never a network listener.
-/// Startup and --check never create missing data.
+/// Startup and --check never create missing data. `errors` gets one line when
+/// the community and this version do not match, or what `--check` recommends
+/// when nothing is wrong.
 pub fn run_port(
     check: bool,
     input: impl io::Read,
@@ -176,13 +185,20 @@ pub fn run_port(
                 None => Ended::Failed,
             };
         }
+        if check {
+            if !worker.bans_are_kept() {
+                return Ended::Failed;
+            }
+            for advice in worker.slow_without() {
+                let _ = writeln!(errors, "{advice}");
+            }
+            return Ended::Done;
+        }
         let runner = Runner::new(worker);
-        let served = check
-            || wire::serve(input, output, |within, op, body| {
-                runner.run(within, op, body)
-            })
-            .is_ok();
-        if served {
+        let served = wire::serve(input, output, |within, op, body| {
+            runner.run(within, op, body)
+        });
+        if served.is_ok() {
             Ended::Done
         } else {
             Ended::Failed

@@ -234,15 +234,14 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                 if (attachments?.length) {
                     const api = attachmentApi;
                     if (!api || !session || !attachmentReceipts) throw new Error("Member visit required");
-                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
+                    const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }, check) => {
                         const data = await readAttachmentFile(file);
-                        if (!viewOpen.current) throw new Error("Channel view is closed");
+                        check();
                         const uploaded = unlessLimited(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
                         }, session.visit), true);
                         return uploaded.id;
                     });
-                    if (!viewOpen.current) throw new Error("Channel view is closed");
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
                         undefined, undefined, session.visit, files));
                 } else {

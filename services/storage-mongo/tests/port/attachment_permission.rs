@@ -271,6 +271,78 @@ fn unposted_files_belong_to_their_uploader() {
 }
 
 /// "files" follows the overwrites of its category.
+/// A deletion closes the files of that message only, and an upgrade never opens
+/// or changes what a deletion has left.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn deleting_a_message_closes_only_its_own_files() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let [owner, author, reader] = ['a', 'b', 'c'].map(member);
+    let mut port = Port::start(&fixture);
+    for (id, seed) in [(&owner, "owner"), (&author, "author"), (&reader, "reader")] {
+        join(&mut port, id, seed);
+    }
+    let everyone = ["owner", "author", "reader"];
+    let mut upload = |port: &mut Port, data: &str| {
+        let request = upload_to("author", "general", &test_nonce(), data);
+        file_id(&accepted(port, request))
+    };
+    // One in the message, one in another as well, one without a message.
+    let [gone, shared, pending] = ["b25l", "dHdv", "c2l4"].map(|data| upload(&mut port, data));
+    let post = |files: Value| {
+        let mut request = post_with("author", "general", &test_nonce(), "");
+        request["attachments"] = files;
+        request
+    };
+    let first = accepted(&mut port, post(json!([gone, shared])));
+    accepted(&mut port, post(json!([shared])));
+    let state = |file: &str| {
+        db.collection::<Document>("attachments")
+            .find_one(doc! {"_id.attachment":file})
+            .run()
+            .checked()
+            .unwrap()
+    };
+    // As an older worker left it. A deletion does not depend on the upgrade.
+    db.collection::<Document>("attachments")
+        .update_one(doc! {"_id.attachment":&shared}, doc! {"$unset":{"state":1}})
+        .run()
+        .checked();
+    let deletion = super::message_actions::delete(
+        "author",
+        "general",
+        first["message"]["id"].as_str().unwrap(),
+        "d1",
+    );
+    accepted(&mut port, deletion);
+
+    let look = |port: &mut Port| {
+        for seed in everyone {
+            port.reject(attachment_get(seed, &gone), "denied");
+        }
+        port.reject(post(json!([gone])), "invalid");
+        accepted(port, attachment_get("author", &pending));
+        for seed in ["owner", "reader"] {
+            port.reject(attachment_get(seed, &pending), "denied");
+        }
+    };
+    look(&mut port);
+    port.reject(attachment_get("reader", &shared), "denied");
+    let left = state(&gone);
+    assert_eq!(left.get_bool("revoked"), Ok(true));
+    assert!(!left.contains_key("state"), "{left}");
+
+    // The upgrade finds the shared file in the message that is left.
+    super::upgrade::upgrade(&fixture);
+    look(&mut port);
+    accepted(&mut port, attachment_get("reader", &shared));
+    assert_eq!(state(&gone), left);
+    assert_eq!(state(&pending).get_str("state"), Ok("pending"));
+    accepted(&mut port, post(json!([pending])));
+    accepted(&mut port, attachment_get("reader", &pending));
+}
+
 fn private_channel(kind: &str, denied: u64) -> Value {
     let mut files = json!({"id":"files","name":"files","type":kind,"parentId":"private",
         "position":2,"topic":null,"slowmode":0,"permissionsMode":"category"});

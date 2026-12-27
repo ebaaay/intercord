@@ -258,6 +258,11 @@ impl Fixture {
             );
             thread::sleep(Duration::from_millis(50));
         }
+        // After a restart the server elects itself again. A worker that starts
+        // before that refuses to run.
+        if !self.setup.is_empty() {
+            wait_primary(&client(&self.setup).database("admin"));
+        }
     }
 
     fn initialize(&mut self) {
@@ -358,11 +363,13 @@ impl Fixture {
     /// Configure the server's `failCommand` fail point. The worker never sees
     /// this account.
     pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        self.fail_point("failCommand", mode, data);
+    }
+
+    pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")
-            .run_command(doc! {
-                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
-            })
+            .run_command(doc! {"configureFailPoint": name, "mode": mode.into(), "data": data})
             .run()
             .checked();
     }
@@ -404,20 +411,43 @@ impl Fixture {
         client(&fs::read_to_string(self.dir.join("uri")).unwrap()).database("admin")
     }
 
-    /// The reads of one collection that `work` causes, as MongoDB's profiler
-    /// records them.
-    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+    /// Everything that `work` makes the server do, as MongoDB's profiler
+    /// records it.
+    pub fn profiled(&self, work: impl FnOnce()) -> Vec<Document> {
         let db =
             client(&fs::read_to_string(self.dir.join("watcher")).unwrap()).database("intercord");
+        let entries = db.collection::<Document>("system.profile");
+        entries.drop().run().checked();
         db.run_command(doc! {"profile": 2}).run().checked();
         work();
         db.run_command(doc! {"profile": 0}).run().checked();
-        db.collection::<Document>("system.profile")
-            .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+        entries
+            .find(doc! {"ns": {"$ne": "intercord.system.profile"}})
             .run()
             .checked()
             .map(|entry| entry.checked())
             .collect()
+    }
+
+    /// The updates that the last `profiled_reads` or `profiled` recorded.
+    pub fn profiled_updates(&self, collection: &str) -> Vec<Document> {
+        client(&fs::read_to_string(self.dir.join("watcher")).unwrap())
+            .database("intercord")
+            .collection::<Document>("system.profile")
+            .find(doc! {"op": "update", "ns": format!("intercord.{collection}")})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
+    }
+
+    /// The reads of one collection that `work` causes.
+    pub fn profiled_reads(&self, collection: &str, work: impl FnOnce()) -> Vec<Document> {
+        let ns = format!("intercord.{collection}");
+        let mut entries = self.profiled(work);
+        entries
+            .retain(|entry| entry.get_str("op") == Ok("query") && entry.get_str("ns") == Ok(&ns));
+        entries
     }
 
     /// Rename a collection, which keeps its rows and indexes.

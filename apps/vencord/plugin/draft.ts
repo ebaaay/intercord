@@ -1,10 +1,13 @@
 import type { Channel, Message } from "./chat";
+import type { CleanedFile } from "./imageMetadata";
 import type { ActiveLimit, LimitRules, RateLimitedResponse } from "./rateLimit";
 
-export interface DraftAttachment {
-    file: File;
+// Made by `draftAttachment` only, so that no file skips the cleaning.
+export interface DraftAttachment extends CleanedFile {
     nonce: string;
 }
+
+export type Unsent = "stopped" | "left" | "failed";
 
 export interface Draft {
     text: string;
@@ -12,10 +15,12 @@ export interface Draft {
     plain?: boolean;
     sending?: { nonce: string };
     failedNonce?: string;
-    // The host answered the last attempt with a refusal, so nothing was sent.
+    // The host refused the last attempt, and no earlier one may have been posted.
     refused?: boolean;
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
+    // Why the last attempt ended before the message was posted.
+    unsent?: Unsent;
     attachments?: DraftAttachment[];
 }
 
@@ -73,24 +78,44 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     return next;
 }
 
+const stopped = new WeakSet<DraftAttachment>();
+// Errors that came before the post of the message.
+const unposted = new WeakMap<object, Unsent>();
+
+// Also stops between two files, when nothing is on its way.
+export function stopUploads(files: DraftAttachment[]) {
+    for (const file of files) stopped.add(file);
+}
+
 export async function uploadDraftAttachments(
     files: DraftAttachment[],
     receipts: WeakMap<DraftAttachment, string>,
     open: () => boolean,
-    upload: (entry: DraftAttachment) => Promise<string>
+    upload: (entry: DraftAttachment, check: () => void) => Promise<string>
 ) {
     const ids: string[] = [];
-    for (const file of files) {
+    for (const file of files) stopped.delete(file);
+    function check() {
         if (!open()) throw new Error("Channel view is closed");
-        let id = receipts.get(file);
-        if (id === undefined) {
-            id = await upload(file);
-            receipts.set(file, id);
-        }
-        ids.push(id);
+        if (files.some(file => stopped.has(file))) throw new Error("Upload stopped");
     }
-    if (!open()) throw new Error("Channel view is closed");
-    return ids;
+    try {
+        for (const file of files) {
+            check();
+            let id = receipts.get(file);
+            if (id === undefined) {
+                id = await upload(file, check);
+                receipts.set(file, id);
+            }
+            ids.push(id);
+        }
+        check();
+        return ids;
+    } catch (error) {
+        const failure = error instanceof Error ? error : new Error("Upload failed");
+        unposted.set(failure, !open() ? "left" : files.some(file => stopped.has(file)) ? "stopped" : "failed");
+        throw failure;
+    }
 }
 
 // A failed native editor must keep its working textarea, not its sent payload.
@@ -115,13 +140,18 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
     delete pending.refused;
+    delete pending.unsent;
     update(pending);
     try {
         await send(draft, attempt.nonce);
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
+        // An earlier try with this nonce may have been posted without our knowing.
+        const unclear = draft.failedNonce && !draft.unsent && !draft.refused;
+        const unsent = unclear ? undefined : unposted.get(error as object);
+        const refused = !unclear && refusedByHost(error);
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...refusedByHost(error) && { refused: true },
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...refused && { refused },
                 ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }

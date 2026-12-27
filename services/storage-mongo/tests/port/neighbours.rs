@@ -1,0 +1,223 @@
+//! Commands read their own community, however many others share the database.
+use super::message_actions::{delete, edit, page, say};
+use super::*;
+use intercord_storage_mongo::{commands, schema::collections};
+
+/// Communities with a copy of every row, sorted before and after ours.
+const NEIGHBOURS: usize = 150;
+/// More than any command here needs, and less than one row per neighbour.
+const MOST: i64 = 50;
+
+fn id(ch: char) -> String {
+    format!("m_{}", ch.to_string().repeat(43))
+}
+
+/// Name another community in a key. Audit keys can nest it one level down.
+fn moved(row: &Document, community: &str) -> Document {
+    let mut row = row.clone();
+    let mut key = row.get_document("_id").unwrap().clone();
+    if key.contains_key("community") {
+        key.insert("community", community);
+    } else {
+        let field = ["scope", "member"]
+            .into_iter()
+            .find(|field| key.contains_key(field))
+            .expect("row without a community");
+        let mut scope = key.get_document(field).unwrap().clone();
+        assert!(scope.insert("community", community).is_some());
+        key.insert(field, scope);
+    }
+    row.insert("_id", key);
+    row
+}
+
+fn add_neighbours(db: &Database) {
+    for collection in collections() {
+        let rows = db.collection::<Document>(collection.name);
+        let ours: Vec<_> = rows
+            .find(doc! {})
+            .run()
+            .checked()
+            .map(Checked::checked)
+            .collect();
+        let copies: Vec<_> = (0..NEIGHBOURS)
+            .flat_map(|n| {
+                let side = if n % 2 == 0 { "35" } else { "37" };
+                let community = format!("0194ad{side}-298f-7b7a-aee5-{n:012x}");
+                ours.iter()
+                    .map(|row| moved(row, &community))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(!copies.is_empty(), "no {} row to copy", collection.name);
+        rows.insert_many(copies).run().checked();
+    }
+}
+
+fn number(entry: &Document, field: &str) -> i64 {
+    entry.get(field).map_or(0, |value| {
+        value
+            .as_i64()
+            .or_else(|| value.as_i32().map(i64::from))
+            .unwrap()
+    })
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn no_command_reads_the_rows_of_other_communities() {
+    let fixture = Fixture::create();
+    let db = fixture.database();
+    let mut port = Port::start(&fixture);
+    let mut channels = forum_channels("Read first.", forum_tags(&[("bug", "Bug", false, false)]));
+    channels
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"talk","name":"talk","type":"voice",
+        "parentId":null,"position":2,"topic":null,"slowmode":0,"overwrites":[]}));
+    // Ann owns the community. Every collection gets a row, so that a walk over any
+    // of them shows up.
+    for ch in ['a', 'b', 'c', 'd', 'e', 'g', 'h'] {
+        let joined = port.send(proof(&id(ch), &ch.to_string(), Some(0)));
+        assert_eq!(joined["revision"], 1, "{joined}");
+    }
+    let mut ok = |request: Value| {
+        let reply = port.send(request.clone());
+        assert_eq!(reply["ok"], true, "{request}: {reply}");
+        reply
+    };
+    let mut before = channels.clone();
+    before.as_array_mut().unwrap().push(
+        json!({"id":"old","name":"old","type":"text","parentId":null,"position":3,
+            "topic":null,"slowmode":0,"overwrites":[]}),
+    );
+    ok(replace_channels("a", 0, before));
+    ok(replace_channels("a", 1, channels.clone()));
+    let upload = |nonce: &str, data: &str| {
+        attachment_upload("b", "general", nonce, "a.txt", "text/plain", data)
+    };
+    let file = ok(upload(&test_nonce(), "YQ=="))["attachment"]["id"].clone();
+    let thread = ok(forum_post(
+        "b",
+        "help",
+        &test_nonce(),
+        "Title",
+        &["bug"],
+        "Text",
+    ));
+    let thread = thread["thread"]["id"].as_str().unwrap().to_owned();
+    ok(forum_reply("b", &thread, &test_nonce(), "Reply"));
+    let hello = ok(post("b", "Hello"))["message"]["id"].clone();
+    let hello = hello.as_str().unwrap();
+    // The first edit, deletion and ban each create a collection.
+    let slip = ok(say("b", "general", "slip", "Slip"))["message"]["id"].clone();
+    ok(edit("b", "general", hello, "e-1", "Hello all"));
+    ok(delete("b", "general", slip.as_str().unwrap(), "d-1"));
+    let by_owner = |op: &str, target: char, request: &str| json!({"op":op,"session":hash("a"),"target":id(target),"request_id":request});
+    ok(by_owner("ban", 'g', "ban-1"));
+    ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
+    ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
+    let invite = |code: &str| {
+        json!({"op":"invite_create","session":hash("a"),"digest":hash(code),"max_age":3600,
+        "max_uses":1,"request_id":code})
+    };
+    let made = ok(invite("i-1"))["invite"]["id"].clone();
+    add_neighbours(&db);
+
+    let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
+    let mut again = post("b", "Again");
+    again["nonce"] = json!(test_nonce());
+    let mut admit = by("voice_admit", "a");
+    admit["channel"] = json!("talk");
+    admit["seat"] = json!("listen");
+    let mut consent = by("consent_ownership", "b");
+    consent["revision"] = json!(0);
+    let mut transfer = by("transfer_ownership", "a");
+    transfer["target"] = json!(id('b'));
+    transfer["target_generation"] = json!(1);
+    transfer["revision"] = json!(0);
+    let mut revoke = by("invite_revoke", "a");
+    revoke["invite"] = made;
+    revoke["request_id"] = json!("i-3");
+    let mut release = by_owner("remove_timeout", 'd', "timeout-3");
+    release["target_generation"] = json!(1);
+    let requests = [
+        json!({"op":"ping"}),
+        json!({"op":"settings"}),
+        by("auth", "b"),
+        by("channels", "b"),
+        by("directory", "b"),
+        by("ownership", "a"),
+        by("roles", "a"),
+        history("b"),
+        history_page("b", None),
+        again,
+        page("b", "general"),
+        edit("b", "general", hello, "e-2", "Hello everyone"),
+        delete("b", "general", hello, "d-2"),
+        upload(&test_nonce(), "Yg=="),
+        attachment_get("b", file.as_str().unwrap()),
+        forum_list("b", "help"),
+        forum_post("b", "help", &test_nonce(), "Other", &["bug"], "Text"),
+        forum_reply("b", &thread, &test_nonce(), "Reply"),
+        forum_thread("b", &thread),
+        forum_thread_page("b", &thread, None),
+        forum_update("a", &thread, &test_nonce(), Some(true), None, None),
+        observe_timeouts("a"),
+        admit,
+        invite("i-2"),
+        by("invites", "a"),
+        revoke,
+        role_replace("a", 2, json!([]), json!([])),
+        replace_channels("a", 3, channels),
+        proof(&id('f'), "f", Some(0)),
+        proof(&id('b'), "b-2", None),
+        json!({"op":"renew","session":hash("b-2"),"next":hash("b-3")}),
+        apply_timeout("a", &id('c'), 1, 60, "timeout-2"),
+        release,
+        kick("a", &id('e'), 1, "kick-1"),
+        by_owner("ban", 'h', "ban-2"),
+        by("bans", "a"),
+        by_owner("unban", 'g', "unban-1"),
+        consent,
+        transfer,
+        by("leave", "a"),
+        by("revoke", "b-3"),
+    ];
+    let mut listed: Vec<_> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
+    listed.sort_unstable();
+    let mut every: Vec<_> = commands().map(|command| command.op).collect();
+    every.sort_unstable();
+    assert_eq!(listed, every, "each command needs one request in this test");
+
+    let mut wide = vec![];
+    let mut look = |op: &str, entries: &[Document]| {
+        for entry in entries {
+            let read = (number(entry, "docsExamined"), number(entry, "keysExamined"));
+            let plan = entry.get_str("planSummary").unwrap_or_default();
+            // A scan that stops at the first match can be short by luck.
+            if read.0 > MOST || read.1 > MOST || plan.contains("COLLSCAN") {
+                let ns = entry.get_str("ns").unwrap();
+                wide.push(format!("{op} {ns} {plan}: {read:?} rows and keys"));
+            }
+        }
+    };
+    // Not a command of the gateway, but it reads by range too.
+    let entries = fixture.profiled(|| super::upgrade::upgrade(&fixture));
+    let read = |name: &str| {
+        let ns = format!("intercord.{name}");
+        entries.iter().any(|entry| entry.get_str("ns") == Ok(&ns))
+    };
+    assert!(["attachments", "messages", "upgrades"]
+        .into_iter()
+        .all(read));
+    look("--upgrade", &entries);
+    for request in requests {
+        let op = request["op"].as_str().unwrap().to_owned();
+        let entries = fixture.profiled(|| {
+            ok(request);
+        });
+        look(&op, &entries);
+    }
+    assert!(wide.is_empty(), "{wide:#?}");
+}

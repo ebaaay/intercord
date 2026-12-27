@@ -171,10 +171,12 @@ impl Store<'_> {
     /// can read it. Safe to interrupt and to repeat.
     pub(super) fn backfill_attachment_states(&self) -> MongoResult<()> {
         let attachments = self.db.collection::<Document>("attachments");
+        let mut with_files = super::rows::of_community(self.scope);
+        with_files.insert("attachments", doc! {"$exists": true});
         let messages = self
             .db
             .collection::<Document>("messages")
-            .find(doc! {"_id": super::rows::scope_range(self.scope), "attachments": {"$exists": true}})
+            .find(with_files)
             .projection(doc! {"author": 1, "attachments.id": 1})
             .run()?;
         for message in messages {
@@ -203,12 +205,10 @@ impl Store<'_> {
                 )
                 .run()?;
         }
+        let mut without_state = super::rows::of_community(self.scope);
+        without_state.extend(doc! {"revoked": false, "state": {"$exists": false}});
         attachments
-            .update_many(
-                doc! {"_id": super::rows::scope_range(self.scope), "revoked": false,
-                "state": {"$exists": false}},
-                doc! {"$set": {"state": PENDING}},
-            )
+            .update_many(without_state, doc! {"$set": {"state": PENDING}})
             .run()?;
         Ok(())
     }
@@ -225,7 +225,7 @@ pub(super) fn attached(row: &Document) -> MongoResult<bool> {
     }
 }
 
-fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
+pub(super) fn nonce_key(store: &Store<'_>, member: &str, nonce: &str) -> Document {
     let mut value = super::rows::key(store.scope);
     value.insert("member", member);
     value.insert("nonce", nonce);

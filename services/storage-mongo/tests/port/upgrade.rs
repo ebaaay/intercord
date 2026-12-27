@@ -16,7 +16,7 @@ fn run(host: &Fixture) -> (bool, String) {
     (worked, errors)
 }
 
-fn upgrade(host: &Fixture) {
+pub fn upgrade(host: &Fixture) {
     assert_eq!(run(host), (true, String::new()));
 }
 
@@ -216,6 +216,13 @@ fn upgrade_grants_attach_files_once() {
         .update_one(doc! {"_id":key()}, doc! {"$unset":{"unknown":1}})
         .run()
         .checked();
+
+    // Without the row that holds the roles, the message names it.
+    let saved = config(&db, COMMUNITY);
+    roles.delete_one(doc! {"_id":key()}).run().checked();
+    stopped(&fixture, "in the collection role_config is missing");
+    assert_counts(&db, &[("upgrades", 0)]);
+    roles.insert_one(saved).run().checked();
 
     // The grant and the row that records it are saved together. A grant on its
     // own would be made again, after the owner has taken it away.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { changeDraft, changeDraftAttachments, deliverDraft, hasReplyTarget, updateChannelDraft } from "../plugin/draft.ts";
+import { draftAttachment } from "../plugin/imageMetadata.ts";
 import { handleSearchKey } from "../plugin/messageKeys.ts";
 import { matchesSearch } from "../plugin/transcriptSearch.ts";
 import { createLoader } from "./pluginLoader.mjs";
@@ -23,7 +24,7 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
             return [state[index] ?? initial, value => { state[index] = value; }];
         },
         getUserSettingLazy: stub, IconUtils: { getDefaultAvatarURL: stub }, canPost: () => true, canAttach: () => true, changeDraft,
-        changeDraftAttachments, attachmentApi: {},
+        changeDraftAttachments, draftAttachment, attachmentApi: {},
         Menu: { MenuItem: "item" }, ContextMenuApi: { openContextMenu(event, render) { menu = render(); } },
         useChannelRecord: stub, createHistorySync: stub, guardHistoryWrite: stub, hasReplyTarget, handleSearchKey, matchesSearch,
         ReplyBar: "bar", i18n: { intl: { formatToPlainString: stub }, t: {} }, getIntlMessageFromHash: stub
@@ -72,26 +73,52 @@ function fixture(messages, requestAnimationFrame = assert.fail, attachmentLimits
     };
 }
 
-test("the desktop file picker honors the host's byte and count limits", () => {
+test("the desktop file picker honors the host's byte and count limits", async () => {
     const render = fixture([], assert.fail, { maxFileBytes: 3, maxFilesPerMessage: 1 });
     let draft = { text: "" };
     const controls = () => render([], draft, change => { draft = change(draft); })
         .composer().children.find(child => child?.className === "ic-attachment-controls");
-    function select(files) {
+    const picker = () => controls().children.find(child => child?.type === "input");
+    function select(files, input = picker()) {
         const currentTarget = { files, value: "selection" };
-        controls().children.find(child => child?.type === "input").onChange({ currentTarget });
+        const added = input.onChange({ currentTarget });
         assert.equal(currentTarget.value, "");
+        return added;
     }
     const within = new File(["bye"], "bye.txt");
-    select([new File(["hello"], "hello.txt")]);
+    await select([new File(["hello"], "hello.txt")]);
     assert.equal(draft.attachments, undefined);
     assert.match(controls().children.find(child => child?.role === "alert").children.join(""), /1 nonempty file, each no larger than 3 bytes/);
-    select([within, within]);
+    await select([within, within]);
     assert.equal(draft.attachments, undefined);
-    select([within]);
+    // A second choice while the first one is prepared would pass the limit.
+    const input = picker();
+    await Promise.all([select([within], input), select([within], input)]);
     assert.equal(draft.attachments.length, 1);
     assert.equal(draft.attachments[0].file, within);
     assert.equal(controls().children.find(child => child?.children?.[0] === "Attach files").disabled, true);
+});
+
+test("a chosen photo loses its metadata, and the sender hears about a file that keeps it", async () => {
+    const render = fixture([], assert.fail, { maxFileBytes: 100, maxFilesPerMessage: 4 });
+    let draft = { text: "" };
+    const controls = () => render([], draft, change => { draft = change(draft); })
+        .composer().children.find(child => child?.className === "ic-attachment-controls");
+    const warnings = () => controls().children.flat().filter(child => child?.role === "alert");
+    const select = files => controls().children.find(child => child?.type === "input")
+        .onChange({ currentTarget: { files, value: "selection" } });
+    const picture = Buffer.from("ffd8ffdb00040102ffd9", "hex");
+    const photo = Buffer.concat([picture.subarray(0, 2), Buffer.from("fffe0008534543524554", "hex"), picture.subarray(2)]);
+    await select([new File([photo], "photo.jpg", { type: "image/jpeg" })]);
+    assert.deepEqual(Buffer.from(await draft.attachments[0].file.arrayBuffer()), picture);
+    assert.deepEqual(warnings(), []);
+    // The same picker works again afterwards, and so does sending.
+    const picker = controls().children.find(child => child?.type === "input");
+    const video = new File(["video"], "clip.mp4", { type: "video/mp4" }), text = new File(["text"], "a.txt", { type: "text/plain" });
+    for (const file of [video, text]) await picker.onChange({ currentTarget: { files: [file], value: "selection" } });
+    assert.equal(draft.attachments.length, 3);
+    assert.equal(warnings().length, 1);
+    assert.match(warnings()[0].children.flat().map(child => child?.children?.join("") ?? child).join(""), /clip\.mp4 may contain the place/);
 });
 
 test("Messages by selects one member, not namesakes, partial names or mentions", () => {

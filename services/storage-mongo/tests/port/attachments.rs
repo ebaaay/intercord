@@ -35,9 +35,9 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         "text/plain",
         data,
     ));
-    // The ID does not follow from the bytes, so it cannot be guessed from them.
     let attachment_id = file_id(&created);
-    assert_ne!(attachment_id, format!("att-{digest}"));
+    // An ID made from the bytes would tell others that they are stored here.
+    assert!(!attachment_id.contains(&digest));
     assert_eq!(created["attachment"]["channelId"], "general");
     assert_eq!(created["attachment"]["size"], 5);
     assert_eq!(created["replay"], false);
@@ -75,6 +75,38 @@ fn attachments_require_current_channel_access_and_replay_nonces() {
         port.send(attachment_get("attachment-uploader", &attachment_id))["attachment"]["id"],
         attachment_id
     );
+
+    // Files from before that rule keep their ID, also for a repeated upload.
+    let db = fixture.database();
+    let legacy_id = format!("att-{digest}");
+    let mut id = key();
+    id.insert("attachment", &attachment_id);
+    let files = db.collection::<Document>("attachments");
+    let row = files.find_one_and_delete(doc! {"_id":&id}).run();
+    let mut row = row.checked().unwrap();
+    id.insert("attachment", &legacy_id);
+    row.insert("_id", id);
+    files.insert_one(row).run().checked();
+    let receipts = db.collection::<Document>("attachment_nonces");
+    receipts
+        .update_one(
+            doc! {"attachment":&attachment_id},
+            doc! {"$set":{"attachment":&legacy_id}},
+        )
+        .run()
+        .checked();
+    let attachment_id = legacy_id;
+    let legacy = attachment_upload(
+        "attachment-uploader",
+        "general",
+        &nonce,
+        "hello.txt",
+        "text/plain",
+        data,
+    );
+    let legacy = port.send(legacy);
+    assert_eq!(legacy["replay"], true);
+    assert_eq!(legacy["attachment"]["id"], attachment_id);
 
     let scoped_nonce = test_nonce();
     let mut scoped = attachment_upload(

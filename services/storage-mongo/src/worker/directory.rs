@@ -319,7 +319,7 @@ impl Store<'_> {
             let seq = match cache.latest.get(&channel.id) {
                 Some(seq) => *seq,
                 None => {
-                    let seq = self.channel_latest(session, &channel.id)?;
+                    let seq = self.newest_existing(session, &channel.id)?;
                     cache.latest.insert(channel.id.clone(), seq);
                     seq
                 }
@@ -360,6 +360,8 @@ pub(super) const FEATURE: Feature = Feature {
 impl MemberCommand for Directory {
     type Input = Self;
     type Policy = AnyMember;
+    const NEEDS_SETTLED: bool = false;
+    const MAY_TAKE_RIGHTS: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))

@@ -114,6 +114,8 @@ impl fmt::Display for Mismatch {
 enum Stop {
     Mismatch(Mismatch),
     NoCommunity,
+    /// The community exists, but its roles and channels do not.
+    NoRoles,
     /// The named collection is missing or lacks an index.
     Unfit(&'static str),
     Malformed,
@@ -133,6 +135,12 @@ impl fmt::Display for Stop {
                 out,
                 "This database has no such community. Check INTERCORD_ORIGIN and \
                  INTERCORD_COMMUNITY_ID. Nothing was changed."
+            ),
+            Self::NoRoles => write!(
+                out,
+                "The row of this community in the collection role_config is missing. It holds the \
+                 roles and channels, and nothing can make it anew. If this database was restored, \
+                 the restore is incomplete. Restore a backup that has the row. Nothing was changed."
             ),
             Self::Unfit(name) => write!(
                 out,
@@ -211,7 +219,7 @@ impl Store<'_> {
         let mut cursor = self
             .db
             .collection::<Document>(UPGRADES)
-            .find(doc! {"_id": rows::scope_range(self.scope)})
+            .find(rows::of_community(self.scope))
             .session(&mut *session)
             .run()?;
         for row in cursor.iter(session) {
@@ -264,6 +272,10 @@ impl Store<'_> {
             return Err(Stop::Mismatch(Mismatch::Newer));
         }
         // Everything that can be refused comes before the first changed row.
+        let roles = self.read(&mut session, "role_config", rows::key(self.scope))?;
+        if roles.is_none() {
+            return Err(Stop::NoRoles);
+        }
         self.create_missing(UPGRADES)?;
         for step in STEPS {
             if !self.is_finished(&mut session, step)? {
