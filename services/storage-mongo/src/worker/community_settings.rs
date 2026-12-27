@@ -366,8 +366,9 @@ impl MemberCommand for UpdateSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::dispatch::offline;
+    use crate::{attempt::Attempt, worker::dispatch::offline};
     use serde_json::Value;
+    use std::time::Duration;
 
     /// Asks an offline worker. A request that gets past its own check ends at
     /// the unknown session.
@@ -378,7 +379,11 @@ mod tests {
         change(&mut body);
         let mut reply = json!(null);
         offline(|worker| {
-            reply = match worker.dispatch("update_settings", body.to_string().as_bytes()) {
+            reply = match worker.dispatch(
+                &Attempt::within(Duration::from_secs(5)),
+                "update_settings",
+                body.to_string().as_bytes(),
+            ) {
                 Ok(value) => value,
                 Err(error) => json!(error),
             }

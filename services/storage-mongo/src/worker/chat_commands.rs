@@ -193,8 +193,13 @@ impl MemberCommand for Post {
                 attachments: &input.attachments,
                 max_files: ctx.attachment_limits.max_files_per_message,
                 slowmode_seconds: granted.slowmode_seconds,
-                bypass_slowmode: *member == granted.owner
-                    || roles::administrator(&granted.config, Some((member, ctx.actor.revision))),
+                bypass_slowmode: roles::skips_slowmode(
+                    &granted.config,
+                    (member, ctx.actor.revision),
+                    &granted.owner,
+                    &input.channel,
+                )
+                .map_err(|_| corrupt())?,
             },
         )
     }

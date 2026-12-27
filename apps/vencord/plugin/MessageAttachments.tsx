@@ -119,8 +119,8 @@ function ImageGallery({ images, load }: { images: AttachmentReference[]; load: L
     </figure>;
 }
 
-export function MessageAttachments({ files, load, galleryOpen, toggleGallery }: {
-    files: AttachmentReference[]; load: LoadAttachment; galleryOpen: boolean; toggleGallery: () => void;
+export function MessageAttachments({ id, files, load, galleryOpen, toggleGallery }: {
+    id?: string; files: AttachmentReference[]; load: LoadAttachment; galleryOpen: boolean; toggleGallery: () => void;
 }) {
     const images = files.filter(file => isPreviewableImage(file.contentType));
     return <div className="ic-message-attachments">
@@ -128,7 +128,7 @@ export function MessageAttachments({ files, load, galleryOpen, toggleGallery }: 
             {galleryOpen ? "Hide preview" : images.length === 1 ? "Preview image" : `Preview ${images.length} images`}
         </Button>}
         {galleryOpen && images.length > 0 && <ImageGallery key={images.map(image => image.id).join(":")} images={images} load={load} />}
-        <ul className="ic-attachment-list" aria-label="Attachments">
+        <ul id={id} className="ic-attachment-list" aria-label="Attachments">
             {files.map(file => <AttachmentDownload key={file.id} file={file} load={load} />)}
         </ul>
     </div>;
