@@ -57,7 +57,7 @@ const channel = (id, type = "text") => ({
 async function community(...channels) {
     const notices = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
-    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {} };
+    const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test", disconnect: assert.fail, check() {}, renamed() {} };
     const view = mount("Community.tsx", "Session", {
         GuildSidebar: ({ list }) => list,
         GuildChannels: ({ channels, select }) => channels.map(item =>
@@ -235,29 +235,6 @@ test("loading older messages keeps focus on its button", () => {
     same(view.dom.focused, button);
     assert.equal(button.getAttribute("disabled"), null);
     assert.equal(button.getAttribute("aria-disabled"), "true");
-});
-
-test("the ownership panels take focus and give it back", async () => {
-    for (const [owner, open, first, act] of [[bob, "Consent to ownership", "Record consent", "Cancel"], [alice, "Transfer ownership", "select", "Cancel"]]) {
-        const view = mount("Composer.tsx", "Composer");
-        const button = name => view.dom.document.querySelectorAll("button").find(node => view.ui.button(name)?.props === node.props);
-        view.ui.render(view.Composer, {
-            people, draft: { text: "" }, update() {}, send() {}, sent() {},
-            room: {
-                channel: channel("general"), ownership: { owner, revision: 3, targets: [{ member: bob }] },
-                server: { name: "Retro", members: people, canSend: true }, session: { memberId: alice, transfer() {}, consentOwnership() {} }
-            }
-        });
-        const opener = button(open);
-        opener.focus();
-        opener.props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, first === "select" ? view.dom.document.querySelector("select") : button(first));
-        button(act).focus();
-        button(act).props.onClick();
-        await view.ui.settle();
-        same(view.dom.focused, button(open));
-    }
 });
 
 test("a forum reply returns to its box, and Down on the last post goes there", async () => {

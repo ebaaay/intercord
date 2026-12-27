@@ -1,5 +1,6 @@
 defmodule Intercord.Gateway.MemberStoreTest do
   use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
 
   alias Intercord.Gateway.MemberStore
 
@@ -9,6 +10,21 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # Wait for the first failed connection.
     assert %{port: nil} = :sys.get_state(pid)
     pid
+  end
+
+  # An attempt is over when its port is closed again.
+  defp wait_for(pid, told, tries \\ 250) do
+    case :sys.get_state(pid) do
+      %{port: nil, told: ^told} ->
+        :ok
+
+      _ when tries > 0 ->
+        Process.sleep(20)
+        wait_for(pid, told, tries - 1)
+
+      state ->
+        flunk("the worker did not end: #{inspect(state)}")
+    end
   end
 
   test "a command that never reached the worker is not an unknown outcome" do
@@ -25,6 +41,48 @@ defmodule Intercord.Gateway.MemberStoreTest do
     # A command that waited past its deadline is dropped, not sent late.
     past = System.monotonic_time(:millisecond) - 1
     assert GenServer.call(pid, {past, "{}", 1_024}) == :not_sent
+  end
+
+  @tag :tmp_dir
+  @tag skip: match?({:win32, _}, :os.type()) && "needs a shell script as the worker"
+  test "a worker that needs an upgrade is reported once and tried again later", %{tmp_dir: dir} do
+    worker = Path.join(dir, "worker")
+
+    ended = fn code ->
+      File.write!(worker, "#!/bin/sh\nsleep 0.1\nexit #{code}\n")
+      File.chmod!(worker, 0o700)
+    end
+
+    ended.(3)
+    config = %{origin: "https://intercord.test", community: "c", executable: worker}
+
+    first =
+      capture_log(fn ->
+        pid = start_supervised!({MemberStore, config})
+        wait_for(pid, 3)
+      end)
+
+    assert first =~ "run `intercord-mongo --upgrade`"
+    assert MemberStore.request(%{op: "kick"}) == {:error, :not_sent}
+
+    pid = Process.whereis(MemberStore)
+
+    again = fn code ->
+      fn ->
+        send(pid, :connect)
+        assert %{port: port} = :sys.get_state(pid)
+        assert port != nil
+        wait_for(pid, code)
+      end
+    end
+
+    # The same problem is not repeated, another one is.
+    refute capture_log(again.(3)) =~ "intercord-mongo"
+    ended.(4)
+    assert capture_log(again.(4)) =~ "A newer version has upgraded this community"
+    # An ordinary failure is no reason to tell the operator to upgrade.
+    ended.(1)
+    refute capture_log(again.(4)) =~ "community"
   end
 
   test "a command that was sent without a usable answer has an unknown outcome" do

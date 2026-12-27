@@ -4,7 +4,7 @@ use super::{
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
     grants::Grant,
-    roles_ops::OverwriteInput,
+    roles_ops::{decimal, OverwriteInput},
     rows,
     schema::collection,
     wire::{request, Digest},
@@ -156,6 +156,13 @@ pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Chann
     roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
 }
 
+/// Whether a member may also post files there, as the `post` and
+/// `attachment_upload` commands decide it.
+pub(super) fn attaches(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_attach(config, member, Some(owner), &channel.id).unwrap_or(false)
+}
+
 /// Whether a voice seat may listen, and whether it may also speak.
 pub(super) fn voice_seats(
     config: &Config,
@@ -210,7 +217,7 @@ pub(super) fn forum_value(forum: &ForumConfig) -> Value {
 }
 
 impl Store<'_> {
-    fn replace_channels(
+    pub(super) fn replace_channels(
         &self,
         session: &mut ClientSession,
         current: &Config,
@@ -357,6 +364,9 @@ fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
                 value["canConnect"] = json!(connect);
                 value["canSpeak"] = json!(speak);
             } else if channel.kind != "forum" {
+                if channel.kind != "category" {
+                    value["canAttach"] = json!(attaches(&config, grant, owner, channel));
+                }
                 value["latestMessageId"] =
                     json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
             } else {
@@ -430,8 +440,8 @@ fn channels_from_wire(
                             kind: overwrite.kind,
                             id: overwrite.id,
                             generation: overwrite.generation,
-                            allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
-                            deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                            allow: decimal(&overwrite.allow)?,
+                            deny: decimal(&overwrite.deny)?,
                         })
                     })
                     .collect::<Result<Vec<_>, Failure>>()?

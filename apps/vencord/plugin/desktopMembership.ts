@@ -7,14 +7,16 @@ import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
+import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
 import { createInvites } from "./membershipInvites";
-import { createModeration } from "./membershipModeration";
+import { createModeration, type ModerationAction } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 import { createUploads } from "./uploads";
@@ -342,10 +344,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
+        ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
         target, start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
@@ -520,6 +524,16 @@ export function createDesktopMembership(driver: Driver) {
             if (owner?.address === address) owner.close();
             endKept(sender, entry => entry.address === address);
         },
+        // Where this device is signed in, open or not. No credentials.
+        signedIn(sender: Sender) {
+            const owner = owners.get(sender);
+            const open = owner?.session ? [{ address: owner.address!, session: owner.session }] : [];
+            return [...open, ...kept.get(sender)?.entries.values() ?? []].flatMap(({ address, session }) => {
+                const status = session.status();
+                return status.state === "active"
+                    ? [{ address, memberId: status.memberId, name: session.target.name, origin: session.target.origin }] : [];
+            });
+        },
         signOut: (sender: Sender, visit: string) => end(sender, visit, "device"),
         leave: (sender: Sender, visit: string) => end(sender, visit, "membership"),
         ownership(sender: Sender, visit: string) {
@@ -568,19 +582,17 @@ export function createDesktopMembership(driver: Driver) {
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
             return session.revokeInvite(status.memberId, id, requestId);
         },
-        applyTimeout(sender: Sender, visit: string, target: string, durationSeconds: number, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        moderate(sender: Sender, visit: string, action: ModerationAction, requestId: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
-            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.applyTimeout(status.memberId, target, durationSeconds, requestId);
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.moderate(status.memberId, action, requestId);
         },
-        kickMember(sender: Sender, visit: string, target: string, requestId: string) {
-            const owner = find(sender, visit);
-            const session = owner?.session;
+        bans(sender: Sender, visit: string, after?: string) {
+            const session = find(sender, visit)?.session;
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
-            return session.kickMember(status.memberId, target, requestId);
+            return session.bans(status.memberId, after);
         },
         voiceAdmit(sender: Sender, visit: string, channelId: string, seat: "listen" | "publish") {
             const owner = find(sender, visit);
@@ -630,6 +642,36 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        readChannel(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannel(status.memberId, id);
+        },
+        readChannelPermissions(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannelPermissions(status.memberId, id);
+        },
+        changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeChannel(status.memberId, action, requestId);
+        },
+        readSettings(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readSettings(status.memberId);
+        },
+        saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.saveSettings(status.memberId, before, values, requestId);
         },
         uploads(sender: Sender, visit: string) {
             return find(sender, visit)?.session?.uploads;

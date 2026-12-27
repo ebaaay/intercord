@@ -16,6 +16,7 @@ import type { Member, Message } from "./chat";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 import { openMessageMenu } from "./MessageMenu";
 import { escapeFirst, handleSubmitKey, messageAction, quickDelete } from "./messageKeys";
+import { plainMarkup, webLink } from "./links";
 import { ChatMessage } from "./nativeMessage";
 
 const ChannelMessage = findComponentByCodeLazy("childrenExecutedCommand:", ".hideAccessories");
@@ -140,19 +141,18 @@ function InlineEdit({ message, save, close }: {
     </div>;
 }
 
-function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, member?: Member, preview?: boolean) {
+function useRecord(ids: ViewIds, channel: ChannelRecord, message?: Message, member?: Member, preview?: boolean, links = false) {
     return useMemo(() => {
         if (!message) return;
         const name = member?.name ?? "Unknown member";
         return makeMessage({
             id: ids.message(channel.id, message.id, preview), channel_id: channel.id, type: 0, flags: 0,
             author: { id: ids.member(message.authorId), username: name, global_name: name, avatar: null, discriminator: "0" },
-            // Break Discord mentions, custom emoji and invite/link syntax before native parsing.
-            content: message.content.replace(/<(?=[@#:/at])/g, "<\u200b").replace(/(https?:|discord\.gg)\//gi, "$1\u200b/"),
+            content: plainMarkup(message.content, links),
             timestamp: message.createdAt, edited_timestamp: message.editedAt ?? null,
             mentions: [], mention_roles: [], attachments: [], embeds: []
         });
-    }, [ids, channel, message, member?.name, preview]);
+    }, [ids, channel, message, member?.name, preview, links]);
 }
 
 function NativeMessage({ ids, channel, message, member, parent, parentMember, groupId, attachmentsId, buttons, editor, preview, find }: Pick<Props,
@@ -160,7 +160,7 @@ function NativeMessage({ ids, channel, message, member, parent, parentMember, gr
     buttons?: ReactNode; editor?: ReactNode; preview?: boolean;
 }) {
     const compact = compactMode.useSetting();
-    const record = useRecord(ids, channel, message, member, preview);
+    const record = useRecord(ids, channel, message, member, preview, !preview);
     const quoted = useRecord(ids, channel, parent, parentMember);
     const quote = useRef<HTMLDivElement>(null);
     function jumpToParent() {
@@ -308,16 +308,17 @@ export function DiscordMessage(props: Props) {
     };
     function menu(event: MouseEvent) {
         const author = (event.target as Element).closest(".ic-quote") ? props.parentMember : member;
-        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find);
+        if (author && authorTarget(event.target)) return openMemberMenu(event, author, find, props.ids, { restoreFocus: props.restoreFocus });
         if (editing) {
             event.stopPropagation();
             return;
         }
-        openMessageMenu(event, handlers);
+        openMessageMenu(event, handlers, props.ids, author, props.restoreFocus);
     }
 
     // Intercept the native header before its Discord profile and mention handlers.
     function guard(event: MouseEvent) {
+        if (webLink(event.target)) return;
         if (!authorTarget(event.target) && (event.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
         if (event.type !== "mousedown") event.preventDefault();
         event.stopPropagation();
@@ -328,6 +329,7 @@ export function DiscordMessage(props: Props) {
             onContextMenuCapture={menu} onClickCapture={guard} onDoubleClickCapture={guard}
             onMouseDownCapture={guard} onAuxClickCapture={guard}
             onKeyDownCapture={e => {
+                if (e.key === "Enter" && webLink(e.target)) return;
                 if (!authorTarget(e.target) && (e.target as Element).closest('[role="group"], .ic-inline-edit, .ic-quote')) return;
                 const pressed = e.defaultPrevented || !(e.target instanceof Element) ? undefined :
                     quickDelete(e.nativeEvent, e.target, editing) ? "remove" as const : messageAction(e.nativeEvent, e.target, editing);
@@ -356,7 +358,8 @@ export function DiscordMessage(props: Props) {
         </div>
         {showAuthor && shown && <Popout targetElementRef={author} position="right" shouldShow
             onRequestClose={() => setShowAuthor(undefined)}
-            renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />} find={find} />}>
+            renderPopout={() => <MemberRoles ids={props.ids} member={shown} avatar={<MemberAvatar member={shown} size={40} />}
+                find={find} from={{ close: () => setShowAuthor(undefined), restoreFocus: props.restoreFocus }} />}>
             {() => null}
         </Popout>}
     </>;

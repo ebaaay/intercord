@@ -51,6 +51,9 @@ defmodule Intercord.Gateway.MemberGateway do
   alias Intercord.Gateway.Member.{
     Attachments,
     Bans,
+    ChannelChange,
+    ChannelPermissions,
+    ChannelSettings,
     ChannelMessages,
     Directory,
     Fields,
@@ -61,6 +64,7 @@ defmodule Intercord.Gateway.MemberGateway do
     Moderation,
     Ownership,
     Roles,
+    Settings,
     Voice
   }
 
@@ -76,10 +80,11 @@ defmodule Intercord.Gateway.MemberGateway do
   @doc """
   Every route that is not a GET, and whether voice seats end when it changed
   something or may have. `:id` stands for one path segment. `:transfers` is
-  `:ends_voice` for the ownership transfer, which counts only once.
+  `:ends_voice` for the ownership transfer, which counts only once. `:channels`
+  ends only the calls that the answer names. See `Member.ChannelChange`.
   """
   @callback changes() :: [
-              {method :: String.t(), path, :ends_voice | :transfers | :keeps_voice}
+              {method :: String.t(), path, :ends_voice | :transfers | :channels | :keeps_voice}
             ]
 
   @max_revision Fields.max_revision()
@@ -194,6 +199,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
+      ["", "channel-permissions" | _] -> {:ok, ChannelPermissions}
+      ["", "channel-settings" | _] -> {:ok, ChannelSettings}
       ["", "channels", rest] -> {:ok, if(rest =~ "/", do: ChannelMessages, else: Directory)}
       ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
@@ -202,6 +209,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", "moderation" | _] -> {:ok, Moderation}
       ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
+      ["", "settings" | _] -> {:ok, Settings}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}
       ["", "ownership" | _] -> {:ok, Ownership}
@@ -260,6 +268,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
       unclear ->
         end_voice(config)
+        # A channel may be gone. Nobody learns of that from an ended session.
+        if effect == :channels, do: LiveFeed.publish_catalog(config.origin, config.community)
         unclear
     end
   end
@@ -319,6 +329,14 @@ defmodule Intercord.Gateway.MemberGateway do
       {:ok, true} -> changed(config, data, :ok)
       error -> changed(config, data, error)
     end
+  end
+
+  defp authority_changed(config, %{"changed" => changed, "voice" => channels} = data, :channels) do
+    reply = ChannelChange.reply(data)
+
+    if changed,
+      do: changed(config, reply, VoiceLeases.revoke_channels({config.origin, config.community}, channels)),
+      else: {:ok, reply}
   end
 
   defp authority_changed(config, data, _), do: changed(config, data, end_voice(config))

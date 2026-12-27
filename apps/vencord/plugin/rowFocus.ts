@@ -39,6 +39,25 @@ export function limitTabStops(list: HTMLElement, keep = true) {
         control.tabIndex = row === current ? 0 : -1;
 }
 
+// A dialog holds focus until its closing animation ends.
+function whenPopupsClosed(document: Document, then: () => void) {
+    let frames = 120;
+    const wait = () => {
+        if (document.querySelector(popups) && frames-- > 0) requestAnimationFrame(wait);
+        else then();
+    };
+    requestAnimationFrame(wait);
+}
+
+// Returns to a row after a dialog that was opened from its menu or popout. Those
+// are gone by then, so the browser would leave focus on the page.
+export function returnToRow(row: HTMLElement | null) {
+    if (row) whenPopupsClosed(row.ownerDocument, () => {
+        const { activeElement, body } = row.ownerDocument;
+        if (row.isConnected && (!activeElement || activeElement === body)) row.focus({ preventScroll: true });
+    });
+}
+
 // Remembers the row in use. When its message is deleted, or a dialog opened
 // from it closes, the browser would otherwise drop focus on the page.
 export function createRowMemory() {
@@ -53,14 +72,8 @@ export function createRowMemory() {
             // Focus moves to null when the row itself is removed.
             if (next && !list.contains(next) && !next.closest(popups)) last = undefined;
         },
-        // A dialog holds focus until its closing animation ends.
         afterDialog(list: HTMLElement | null) {
-            let frames = 120;
-            const wait = () => {
-                if (list?.ownerDocument.querySelector(popups) && frames-- > 0) requestAnimationFrame(wait);
-                else this.restore(list, true);
-            };
-            requestAnimationFrame(wait);
+            if (list) whenPopupsClosed(list.ownerDocument, () => this.restore(list, true));
         },
         // A closed dialog may return to a row that is still there. Otherwise only a
         // removed row counts: a click on empty space also leaves focus on the page.

@@ -3,7 +3,7 @@
 use super::fixture::OnTerminal;
 use super::{
     advice, check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port,
-    COMMUNITY,
+    COMMUNITY, ORIGIN,
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
@@ -20,17 +20,18 @@ use std::{
 };
 
 const OTHER: &str = "0194ad36-298f-7b7a-aee5-a860e50fef99";
-const SEEDED: [&str; 4] = [
+const SEEDED: [&str; 5] = [
     "chat_counters",
     "community_settings",
     "policies",
     "role_config",
+    "upgrades",
 ];
 
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 23] = [
+const EXPECTED: [(&str, &[&str]); 24] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
@@ -74,6 +75,7 @@ const EXPECTED: [(&str, &[&str]); 23] = [
     ("policies", &[]),
     ("proofs", &["expires_1 expiry"]),
     ("role_config", &[]),
+    ("upgrades", &[]),
 ];
 
 /// The names of a collection's own indexes, with the options that matter.
@@ -226,7 +228,7 @@ fn seeded(db: &Database) -> Vec<&'static str> {
         .map(|collection| collection.name)
         .filter(|name| {
             let rows = db.collection::<Document>(name);
-            rows.find_one(doc! {"_id":super::key()})
+            rows.find_one(doc! {"_id.origin":ORIGIN,"_id.community":COMMUNITY})
                 .run()
                 .checked()
                 .is_some()
@@ -585,7 +587,7 @@ fn interrupted_at_every_step() {
             found = seeded(&db);
         }
         assert!(found.is_empty() || found == SEEDED, "{found:?}");
-        if found.is_empty() && stopped && steps < 25 {
+        if found.is_empty() && stopped && steps < 26 {
             check(&fixture, false);
         }
 

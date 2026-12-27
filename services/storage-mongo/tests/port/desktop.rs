@@ -1,7 +1,10 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
 use super::{key, persisted, Checked, Fixture, ORIGIN};
-use mongodb::bson::{doc, DateTime, Document};
+use mongodb::{
+    bson::{doc, DateTime, Document},
+    sync::Database,
+};
 use std::{
     env,
     io::{Read, Write},
@@ -216,6 +219,38 @@ fn phase_with(
     gateway.finish();
 }
 
+/// What the owner changed in the second phase, saved with their name. The counts
+/// that follow are about joins and messages, so take these rows away.
+fn renamed(db: &Database) {
+    let settings = db
+        .collection::<Document>("community_settings")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(settings.get_str("name"), Ok("Arcade \u{1f3ae}"));
+    assert_eq!(settings.get_i64("revision"), Ok(1));
+    let audit = db.collection::<Document>("audit");
+    let row = audit
+        .find_one_and_delete(doc! {"event":"settings_changed"})
+        .run()
+        .checked()
+        .unwrap();
+    let owner = db
+        .collection::<Document>("ownership")
+        .find_one(doc! {})
+        .run()
+        .checked()
+        .unwrap();
+    assert_eq!(row.get_str("actor"), owner.get_str("member"));
+    // One channel, created, renamed, hidden, shown to one member and deleted. Each
+    // step has a row with the member and one for the new revision.
+    let changes = doc! {"event":{"$in":["channel_changed","roles"]}};
+    let actor = doc! {"event":"channel_changed","actor":owner.get_str("member").unwrap()};
+    assert_eq!(audit.count_documents(actor).run().checked(), 5);
+    assert_eq!(audit.delete_many(changes).run().checked().deleted_count, 10);
+}
+
 #[test]
 #[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
 fn two_members() {
@@ -232,8 +267,29 @@ fn two_members() {
     host.start();
     persisted(&host.database(), 2); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
+    renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
+    // Alice times Bob out, kicks and bans him. He comes back after each.
+    phase(&host, &mut desktop, "moderated");
+    let db = host.database();
+    let audit = db.collection::<Document>("audit");
+    for (event, reason) in [
+        ("timeout_applied", Some("Spam")),
+        ("timeout_removed", None),
+        ("member_kicked", Some("Off topic")),
+        ("member_banned", Some("Sold fake keys")),
+        ("member_unbanned", None),
+    ] {
+        let rows = audit
+            .find(doc! {"event": event})
+            .run()
+            .checked()
+            .map(Checked::checked)
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "{event}");
+        assert_eq!(rows[0].get_str("reason").ok(), reason, "{event}");
+    }
     desktop.finish();
 }
 

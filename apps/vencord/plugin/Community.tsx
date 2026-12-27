@@ -1,7 +1,7 @@
 import "./community.css";
 
 import { Button } from "@components/Button";
-import { openModal, ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
+import { ReactDOM, useEffect, useLayoutEffect, useMemo, useRef, useState } from "@webpack/common";
 import type { KeyboardEvent, MouseEvent } from "react";
 
 import { createViewIds } from "./viewIds";
@@ -9,6 +9,10 @@ import { trackLastChannel, useReadState } from "./readState";
 import { GuildSidebar } from "./GuildSidebar";
 import { GuildChannels } from "./GuildChannels";
 import { ServerHeader } from "./ServerHeader";
+import { offerModeration } from "./ModerationMenu";
+import { offerOwnership } from "./Ownership";
+import { createSettingsSource, offerSettings, openSettings } from "./SettingsScreen";
+import { leaveServer } from "./discordText";
 import { api as Native, directoryLive, type OwnershipState } from "./api";
 import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
@@ -19,7 +23,6 @@ import { focusView } from "./rowFocus";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
 import { createSpread } from "./liveSpread";
 import { refreshWhenShown } from "./shownRefresh";
-import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
 import { VoiceConversation } from "./VoiceConversation";
@@ -81,6 +84,10 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     const [attempt, retry] = useState(0);
     const [failed, setFailed] = useState(false);
     const [ownership, setOwnership] = useState<OwnershipView>();
+    // The menu of a member opens outside this view and reads these.
+    const shownOwnership = useRef(ownership);
+    shownOwnership.current = ownership;
+    const agreed = useRef(-1);
     const ownershipGeneration = useRef(0);
     const [view, setView] = useState<ChannelDrafts & { source: Directory; server: Directory; channel?: Channel; }>();
     const attachmentReceipts = useMemo(() => new WeakMap<DraftAttachment, string>(), []);
@@ -139,18 +146,25 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         };
     }, [address, source, session]);
 
+    // One socket for the whole visit. Opening it again after each new directory
+    // would read the directory a second time.
+    const origin = source?.origin;
+    const communityId = source?.id;
     useEffect(() => {
         const live = directoryLive;
-        if (!source || !session || !live) return;
+        if (origin === undefined || communityId === undefined || !session || !live) return;
         const key = crypto.randomUUID();
         let stopped = false;
+        let again: ReturnType<typeof setTimeout>;
+        let pause = 2000;
         const next = async () => {
             try {
-                const first = live.watchDirectory(key, session.visit, source.origin, source.id);
+                const first = live.watchDirectory(key, session.visit, origin, communityId);
                 // The open channel asks for its notices on this same socket.
                 setLiveKey(key);
                 let notice = await first;
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
+                    pause = 2000;
                     if (notice !== "idle") {
                         spread.run(() => {
                             // The directory does not say who owns the community.
@@ -163,18 +177,54 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     forumRefresh.current(notice === "idle");
                     notice = await live.nextDirectoryUpdate(key);
                 }
-                if (!stopped && notice === "revoked") session.disconnect();
+                if (notice === "revoked") {
+                    if (!stopped) session.disconnect();
+                    return;
+                }
             } catch {
-                // Polling remains active when the optional live catalog route is unavailable.
+                // Polling continues while there is no live route.
             }
+            if (stopped) return;
+            // The open channel's notices ended with it. It asks again on the new one.
+            setLiveKey(undefined);
+            // The native side ends a watch that nobody asked about for a minute,
+            // as after sleep. The first notice of a new one reads what was missed.
+            again = setTimeout(next, pause);
+            pause = Math.min(pause * 2, 60_000);
         };
         void next();
         return () => {
             stopped = true;
+            clearTimeout(again);
             setLiveKey(current => current === key ? undefined : current);
             live.unwatchDirectory(key);
         };
-    }, [source, session]);
+    }, [origin, communityId, session]);
+
+    // The sign-in screens, the leave dialog and the sidebar still have the name
+    // from the start of the visit.
+    const name = server?.name;
+    useEffect(() => { if (name !== undefined) session?.renamed(name); }, [session, name]);
+
+    // The server menu and an open settings window get the newest directory here.
+    const settings = useRef<ReturnType<typeof createSettingsSource> | undefined>(undefined);
+    useEffect(() => { if (server) settings.current?.update(server); }, [server]);
+    const loaded = !!server;
+    useEffect(() => {
+        if (!session || !visible.current) return;
+        const source = settings.current = createSettingsSource(session, visible.current, () => refreshDirectory.current());
+        const withdraw = [offerSettings(address, source), offerModeration(ids, source), offerOwnership(ids, {
+            source, agreed, current: () => shownOwnership.current,
+            changed() {
+                setOwnership(undefined);
+                readOwnership();
+            }
+        })];
+        return () => {
+            for (const stop of withdraw) stop();
+            source.end();
+        };
+    }, [session, address, ids, loaded]);
 
     useEffect(() => {
         let stopped = false;
@@ -230,22 +280,20 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
         document.getElementById("ic-channel-" + channel.id)?.scrollIntoView({ block: "nearest" });
     }, [server, channel]);
 
+    // A live notice reads the ownership too. Without the socket, a directory with
+    // another owner does.
+    const ownerId = server?.ownerId;
     useEffect(() => {
         let stopped = false;
         const generation = ++ownershipGeneration.current;
         setOwnership(undefined);
-        if (!sessionOwnership || !server) return;
+        if (!sessionOwnership || !loaded) return;
         sessionOwnership().then(state => {
             const view = ownershipView(state, sessionMember);
             if (!stopped && generation === ownershipGeneration.current && view) setOwnership(view);
         }).catch(() => {});
         return () => { stopped = true; };
-    }, [sessionOwnership, sessionMember, server]);
-
-    function refreshOwnership() {
-        setOwnership(undefined);
-        if (server) readOwnership();
-    }
+    }, [sessionOwnership, sessionMember, loaded, ownerId]);
 
     // Keeps the current view, so a live notice does not close an open panel.
     function readOwnership(background = false) {
@@ -262,12 +310,12 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     return <>
         {ReactDOM.createPortal(<GuildSidebar guildId={ids.guild} name={server?.name ?? address} onMenu={onMenu} onKeyDown={navigateChannels}
             header={<ServerHeader guildId={ids.guild} name={server?.name ?? address} description={server?.branding?.description}
-                onMenu={onMenu} onInvite={onInvite}
-                onManageChannels={session && ownership?.owner === sessionMember
-                    ? () => openModal(props => <ChannelSettings modal={props} session={session} onSaved={() => refreshDirectory.current()} />)
-                    : undefined} />}
+                onMenu={onMenu} onInvite={onInvite} />}
             list={channel && server && <GuildChannels ids={ids} address={address} onInvite={onInvite} read={read}
-                channels={server.channels} categories={server.categories} selected={channel.id} select={next => {
+                channels={server.channels} categories={server.categories} selected={channel.id}
+                manage={session && server.can?.manageChannels
+                    ? target => settings.current && openSettings(settings.current, "channels", target) : undefined}
+                select={next => {
                     if (visible.current !== server) return;
                     setView(current => current?.server === server ? { ...current, channel: next } : current);
                     lastChannel.current?.choose(next.id);
@@ -287,7 +335,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
             {view && server && channel && draftKey && owner ? channel.type === "forum"
                 ? <ForumConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
                     forumRefresh,
-                    ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? (() => setView(current => {
                         if (!current || current.owners.get(draftKey) !== owner) return current;
@@ -305,7 +352,6 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     }, channel, title))} />
                 : channel.type === "voice"
                 ? <VoiceConversation key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                    ownership, ownershipChanged: refreshOwnership,
                     beginDelete: read.beginDelete,
                     revoked: session?.disconnect ?? (() => setView(current => {
                         if (!current || current.owners.get(draftKey) !== owner) return current;
@@ -321,7 +367,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         accountId, address, visit: session.visit, origin: server.origin, id: server.id
                     }, channel, title))} />
                 : <Conversation markRead={read.markRead} key={draftKey} room={{ ids, server, address, channel, session, refreshDirectory,
-                ownership, ownershipChanged: refreshOwnership, attachmentReceipts, liveKey, messageRefresh,
+                attachmentReceipts, liveKey, messageRefresh,
                 beginDelete: read.beginDelete,
                 revoked: session && !server.memberMessageActions ? session.disconnect : () => {
                     // Losing one channel does not end a visit. If the session is
@@ -354,7 +400,7 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                         <Button onClick={() => retry(i => i + 1)}>Retry</Button>
                     </> : server ? "No channels are available." : "Opening community…"}
                     {session && <Button variant="secondary" onClick={session.signOut}>Sign out</Button>}
-                    {session && <Button variant="secondary" onClick={session.leave}>Leave community</Button>}
+                    {session && <Button variant="secondary" onClick={() => session.leave()}>{leaveServer()}</Button>}
                 </div>}
         </div>
     </>;

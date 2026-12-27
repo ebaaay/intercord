@@ -27,7 +27,7 @@ const event = { preventDefault() {} };
 function setup(globals) {
     const ended = [];
     const session = { visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
-        disconnect: () => ended.push("disconnected"), check() {} };
+        disconnect: () => ended.push("disconnected"), check() {}, renamed() {} };
     const directory = channel => ({
         id: session.id, origin: session.origin, domain: session.domain, name: "Retro", canSend: true, memberId: alice,
         members: [{ id: alice, name: "Alice" }, { id: bob, name: "Bob" }], channels: [channel]
@@ -456,26 +456,6 @@ test("a slow older thread read cannot replace a newer one", async () => {
     }
 });
 
-test("recorded ownership consent only hides the action for its own revision", async () => {
-    const { ui, room, session } = setup();
-    const { Composer } = ui.load("Composer.tsx", "Composer");
-    session.consentOwnership = async () => ({ memberId: alice, targetGeneration: 1, revision: 3 });
-    const text = { id: "general", name: "general", type: "text", canSend: true };
-    const show = revision => ui.render(Composer, {
-        room: { ...room(text), ownership: { owner: bob, revision } }, people: [], draft: { text: "" }, update() {}, send() {}, sent() {}
-    });
-    show(3);
-    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
-        ui.button(label).props.onClick();
-        await ui.settle();
-    }
-    assert.equal(ui.button("Consent to ownership"), undefined);
-    show(4);
-    assert.ok(ui.button("Consent to ownership"));
-    show(2); // The consent can be newer than the view that offered it.
-    assert.equal(ui.button("Consent to ownership"), undefined);
-});
-
 test("the composer in an announcement channel follows the host's answer", () => {
     const { ui, room } = setup();
     const { Composer } = ui.load("Composer.tsx", "Composer");
@@ -496,7 +476,8 @@ test("the composer in an announcement channel follows the host's answer", () => 
 });
 
 test("a refused post reads the permissions again, but other failures do not", async () => {
-    for (const [status, reads] of [[403, 2], [503, 1]]) {
+    // The last refusal has another cause, so the member may still post.
+    for (const [status, reads, allowed] of [[403, 2, false], [503, 1, true], [403, 2, true]]) {
         const { ui, session, directory } = setup();
         session.ownership = async () => undefined;
         const news = { id: "news", name: "news", category: "News", topic: "", type: "announcement" };
@@ -505,7 +486,7 @@ test("a refused post reads the permissions again, but other failures do not", as
             findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined,
             directoryLive: undefined, live: undefined,
             api: {
-                community: async () => directory({ ...news, canSend: ++communities === 1 }),
+                community: async () => directory({ ...news, canSend: ++communities === 1 || allowed }),
                 history: () => new Promise(() => {}),
                 // The error as it arrives through desktop IPC.
                 send: async () => { throw new Error("Error invoking remote method: Error: Unexpected HTTP status " + status); }
@@ -519,13 +500,49 @@ test("a refused post reads the permissions again, but other failures do not", as
         await editor().props.onSubmit();
         await ui.settle();
         assert.equal(communities, reads);
-        assert.equal(!!ui.button("Retry"), status !== 403);
-        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), status === 403);
+        assert.equal(!!ui.button("Retry"), allowed);
+        assert.equal(/You don’t have permission to post announcements here/.test(ui.text()), !allowed);
+        assert.equal(/Couldn’t confirm delivery/.test(ui.text()), status === 503);
+        assert.equal(/This message wasn’t sent\. The community refused it/.test(ui.text()), status === 403 && allowed);
     }
 });
 
+test("the upload button follows the permission, and chosen files can still be removed without it", () => {
+    const { ui, room } = setup();
+    const { Composer } = ui.load("Composer.tsx", "Composer", {
+        attachmentApi: {}, Tooltip: ({ children: [render] }) => render({})
+    });
+    const file = { file: new File(["hi"], "a.txt"), nonce: "f" };
+    let draft = { text: "", plain: true };
+    const show = canAttach => {
+        const view = room({ id: "general", name: "general", type: "text", canSend: true, canAttach });
+        view.server.messageAttachments = { version: 1 };
+        ui.render(Composer, { room: view, people: [], draft, update(change) { draft = change(draft); }, send() {}, sent() {} });
+    };
+    for (const canAttach of [true, undefined]) {
+        show(canAttach);
+        assert.ok(ui.find("Attach files"));
+    }
+    show(false);
+    assert.equal(ui.find("Attach files"), undefined);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+
+    draft = { text: "With a file", plain: true, attachments: [file] };
+    show(true);
+    assert.equal(ui.button("Send with attachments").props.disabled, false);
+    show(false);
+    assert.match(ui.text(), /You can’t attach files in this channel/);
+    assert.equal(ui.find("Attach files"), undefined);
+    assert.equal(ui.button("Send with attachments"), undefined);
+    assert.equal(ui.find("Send message").props.disabled, true);
+    ui.find("Remove a.txt").props.onClick();
+    show(false);
+    assert.equal(ui.find("Send message").props.disabled, false);
+    assert.doesNotMatch(ui.text(), /attach files/i);
+});
+
 test("a live notice offers consent again after someone else becomes the owner", async () => {
-    const notices = [];
+    const notices = [], offers = [];
     const notice = () => new Promise(resolve => notices.push(resolve));
     const { ui, session, directory } = setup();
     let owner = { owner: bob, revision: 3, targets: [] };
@@ -535,40 +552,23 @@ test("a live notice offers consent again after someone else becomes the owner", 
     const text = { id: "general", name: "general", category: "Text", topic: "", type: "text", canSend: true };
     const { Session } = ui.load("Community.tsx", "Session", {
         api: { community: async () => directory(text), history: () => new Promise(() => {}) },
+        offerOwnership: (_ids, offer) => { offers.push(offer); return () => {}; },
         directoryLive: { watchDirectory: notice, nextDirectoryUpdate: notice, unwatchDirectory() {} }
     });
     ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
     await ui.settle();
-    for (const label of ["Consent to ownership", "Record consent", "Close"]) {
-        ui.button(label).props.onClick();
-        await ui.settle();
-    }
-    assert.equal(ui.button("Consent to ownership"), undefined);
-    owner = { owner: "m_" + "C".repeat(43), revision: 4, targets: [] };
+    const { ownershipItem, offerOwnership } = ui.load("Ownership.tsx", "", { Menu: { MenuGroup: "group", MenuItem: "item" } });
+    const ids = {}, offer = offers.at(-1);
+    offerOwnership(ids, offer);
+    const entry = member => ownershipItem(ids, { id: member, name: "Owner" }, {})?.props.children[0].props.label;
+    assert.equal(entry(bob), "Agree to become the owner");
+    offer.agreed.current = 3;
+    assert.equal(entry(bob), undefined);
+    const carol = "m_" + "C".repeat(43);
+    owner = { owner: carol, revision: 4, targets: [] };
     reads.length = 0;
     notices.shift()("refresh");
     await ui.settle();
     assert.deepEqual(reads, [true]);
-    assert.ok(ui.button("Consent to ownership"));
-});
-
-test("slowmode ignores input that is not a number", async () => {
-    const { ui } = setup();
-    const { ChannelSettings } = ui.load("ChannelSettings.tsx", "draft");
-    const saved = [];
-    const channel = { id: "general", name: "general", type: "text", parentId: null, topic: null, slowmode: 5 };
-    ui.render(ChannelSettings, { modal: {}, session: {
-        ownerChannels: async () => ({ revision: 0, channels: [channel] }),
-        replaceChannels: async (_revision, [edit]) => { saved.push(edit.slowmode); return { state: "unavailable" }; }
-    } });
-    await ui.settle();
-    const field = () => ui.find("Channel general slowmode").props;
-    for (const [value, shown] of [["5s", "5"], ["-5", "5"], ["1e3", "5"], ["", "0"], ["21600", "21600"]]) {
-        field().onChange(value);
-        await ui.settle();
-        assert.equal(field().value, shown);
-    }
-    ui.button("Save channel settings").props.onClick();
-    await ui.settle();
-    assert.deepEqual(saved, [21600]);
+    assert.deepEqual([entry(carol), entry(bob)], ["Agree to become the owner", undefined]);
 });

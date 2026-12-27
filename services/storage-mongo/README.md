@@ -70,6 +70,8 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 ## Create a community
 
+[deploy/host](../../deploy/host/README.md) has a script and units that do all of this for one community on one machine. The steps below are for doing it by hand.
+
 `intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. It needs a running MongoDB, the `intercord_app` user and a private file with its address. If you have none of these yet, set them up first.
 
 ### Prepare MongoDB
@@ -142,7 +144,7 @@ intercord-mongo --check
 
 The name and description must not start or end with a space. Control characters, line separators, text-direction characters and invisible characters are refused, because a client that cannot show the name signs its members out.
 
-The command creates every collection and index that is missing, then writes the community's `policies`, `community_settings`, `chat_counters` and `role_config` rows in one transaction. The community starts with the channel `general`, which every member can read and post in. Nothing else needs to be done by hand. Then the [owner joins](#the-owner-invite).
+The command creates every collection and index that is missing, then writes the community's `policies`, `community_settings`, `chat_counters`, `role_config` and `upgrades` rows in one transaction. The community starts with the channel `general`, which every member can read, post in and upload files to. Nothing else needs to be done by hand. Then the [owner joins](#the-owner-invite).
 
 It refuses, with a reason on stderr and exit code 1, when:
 
@@ -187,7 +189,7 @@ intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
 intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-`--owner-invite` needs no more than the worker. Before the next `--init`, or before you create an index for an upgrade, give the user `readWrite` again. Afterwards repeat only the last line above.
+`--owner-invite` and `--upgrade` need no more than the worker. A second community in the same database needs no more either. The user needs `readWrite` again only to create an index: when `--init` says that it lacks a right, or when an upgrade asks for one. Afterwards repeat only the last line above.
 
 ```js
 db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })
@@ -195,9 +197,9 @@ db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] 
 
 ## Running the private port
 
-Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index and the forum write-limit index on `audit` were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
+Build from the root with `cargo build --locked --release --manifest-path services/storage-mongo/Cargo.toml --bin intercord-mongo`. Set `INTERCORD_ORIGIN`, `INTERCORD_COMMUNITY_ID` and `INTERCORD_MONGO_URI_FILE`. The gateway reads the same community ID and starts only when it is a lower-case UUID with hyphens. It serves that one community and answers 404 for every other. `INTERCORD_MONGO_URI_FILE` is an absolute path to a private read-only file (0400 or 0440) with no trailing newline. The [parser](src/worker/config.rs) accepts only a direct, authenticated Unix socket for the `intercord` replica set and database, using `intercord_app` and a random 64-character lowercase hex password. Keep the socket owner-only. No TCP fallback. Run `intercord-mongo --check` with the same configuration: exit zero means a writable primary, scoped policy, counter, collections, the proof-expiry index, the scoped canonical-member unique partial index, the forum write-limit index on `audit` and a finished [upgrade](#upgrading-an-existing-community) were found. Index keys must be in the documented order. The worker makes the same checks when it starts and on every ping. The features [list every collection and index](src/worker/schema.rs) and say which of them these checks require. Neither the worker nor `--check` creates or repairs anything. To set up a new community, use [`--init`](#create-a-community).
 
-Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700) when uploads should be stored as private immutable files instead of inline base64 fields. The worker writes and fsyncs a temporary 0600 file, hard-links it into the directory under a scope-bound digest name, verifies the digest on every read, and only then commits the MongoDB metadata and nonce receipt. A configured directory is required to be present and private at startup and at `--check`. Existing inline rows remain readable. Object files are content-addressed within one community scope, so identical bytes are shared while attachment IDs and authorization remain separate. Include the object directory with the MongoDB database and keys in backups. The worker does not garbage-collect orphaned objects or restore missing files.
+Set `INTERCORD_ATTACHMENT_OBJECT_DIR` to an absolute owner-only directory (0700) when uploads should be stored as private immutable files instead of inline base64 fields. The worker checks the member and the permission, then writes the file, and only then opens the transaction that stores its row and checks both again. Other members' messages therefore cannot hold up a large upload. An upload that is refused or lost in between can leave a file that no row names. The worker writes and fsyncs a temporary 0600 file, hard-links it into the directory under a scope-bound digest name, verifies the digest on every read, and only then commits the MongoDB metadata and nonce receipt. A configured directory is required to be present and private at startup and at `--check`. Existing inline rows remain readable. Uploading to a text or announcement channel, and posting there with files, needs `ATTACH_FILES` as well as the right to post. The directory reports it as `canAttach`. Only the uploader can read a file until a message uses it. After that, everyone who can read the channel can. Turning the channel into a forum or voice channel closes its files together with its messages. Every upload gets an ID of its own, so nobody can find out from the bytes whether someone else has stored the same file. Files from older workers can keep an ID made from their bytes. An upload shares the scope write fence with posts, departures and role changes, so one that began before a kick or a lost permission is checked again and refused. Object files are content-addressed within one community scope, so identical bytes are shared while attachment IDs and authorization remain separate. Include the object directory with the MongoDB database and keys in backups. The worker does not garbage-collect orphaned objects or restore missing files.
 
 Operators can lower either attachment write limit by adding the corresponding
 setting to the gateway service environment. The supplied systemd unit reads
@@ -264,17 +266,131 @@ treated as unavailable and never inferred from an arbitrary member. The
 `ownership_consents` collection must also exist, but starts empty; never
 backfill a consent because it records a recipient decision.
 
-The `community_settings` collection stores read-only member metadata. Each
-scope has one exact row with `_id` containing
-`origin` and `community`, a validated `name`, nullable `description` and
-nullable HTTPS `icon`, plus a nonnegative `revision`. The worker must reject a
-missing, cross-scoped, extra-field or malformed row instead of inventing
-defaults. Its read command projects only the public name and versioned
-branding fields. It never returns the revision, owner, session or database
-keys. Existing databases require an operator backfill after verifying the
-scope and chosen values in a backup. No consent, ownership, member or audit
-row is inferred during that backfill. Mutating settings will require a later
-owner-authorized compare-and-swap transaction.
+The `community_settings` collection holds what a community shows of itself. Each
+scope has one exact row with `_id` containing `origin` and `community`, a
+`name`, a nullable `description`, a nullable HTTPS `icon` and a nonnegative
+`revision`. The worker rejects a missing, cross-scoped or extra-field row and
+wrong types instead of inventing defaults. The public `settings` command returns only
+the name and versioned branding fields. Existing databases require an operator
+backfill after verifying the scope and chosen values in a backup.
+
+### Changing the settings
+
+`GET /v1/communities/{id}/settings` returns `revision`, `name`, `description` and
+`direct` (whether people can join without an invite). `PUT` takes the same four
+fields, a `request_id`, and in `from` the name, description and `direct` that
+were read. The current owner may use both, and so may a member with
+`ADMINISTRATOR` or `MANAGE_GUILD`. They can also open and close the community,
+which in Discord would be a matter of invites: listing a server publicly there
+needs `ADMINISTRATOR`.
+
+Before this command, `MANAGE_GUILD` (bit 5) did nothing. List the roles that
+have it, or `ADMINISTRATOR`, before you upgrade. `everyone` means every member:
+
+```js
+db.role_config.find().forEach(({ _id, roles }) => roles
+  .filter(role => (BigInt(role.permissions) & (1n << 5n | 1n << 3n)) !== 0n)
+  .forEach(role => print(_id.community, role.id, role.name)));
+```
+
+- **Conflicts.** A save names the revision and the values that were read. If
+  somebody else saved in the meantime, the answer is 409 and nothing changes.
+  The same happens after an operator changed a value in the database, also
+  without raising the revision. One revision covers the name, the description
+  and the join policy, which is stored in `policies`.
+- **Retries.** Each save that changes something writes one `settings_changed`
+  audit row with the member, the time and all three values `before` and `after`.
+  The same request from the same membership finds that row and gets the first
+  answer again. The same `request_id` for anything else is a conflict.
+- **Joining.** Every join writes the `policies` row. A join that began under the
+  old policy meets the change there and is decided again under the new one.
+- **Lost rights.** The save takes the shared write fence, so it cannot commit
+  after a transfer, departure, timeout or role change that took the right away.
+- **Text.** A name has at most 100 and a description at most 160 UTF-16 code
+  units, without spaces at the ends. Both need a visible character. Control,
+  direction and invisible characters and line separators are refused, because a
+  client signs a member out when it cannot show the name. `--init` and the
+  worker use one function, and the gateway and the client share its
+  [test vectors](../../packages/protocol/community-text-vectors.json).
+- **Limit.** Ten saves in ten seconds for each member, because each one makes
+  every connected client read again. The answer is 429 with the wait.
+- **Stored by an operator.** A value that clients refuse does not close the
+  community. The worker shows the name without the refused characters and leaves
+  out a bad description or icon, such as an address with capitals in the host
+  name. `--check` fails then and says so, and the next save through the settings
+  replaces the bad values.
+
+The gateway tells connected members to reload after a save, and when the answer
+to one was lost. If a save commits only after the gateway has stopped waiting for
+it, they can miss it until their next read, at most a minute later. Their
+sessions and calls continue. Audit rows are never deleted. The icon cannot be changed yet, and no client shows it.
+
+### Changing channels
+
+The owner, and a member with `ADMINISTRATOR` or `MANAGE_CHANNELS`, can change
+single channels and categories. They need to see the channel too: a hidden one
+answers 404, as one that does not exist.
+
+| Request below `/v1/communities/{id}/channel-settings` | What it does |
+| --- | --- |
+| `GET /{channel}` | The stored values of one channel |
+| `POST` with `name`, `type`, `parent` and, for a forum, `forum` | Creates it as the last one in the category `parent`, or without one for null. The host chooses the ID. With `private: true`, which also needs `MANAGE_ROLES`, only its maker, the owner and administrators see it |
+| `PATCH /{channel}` with `changes` | Changes any of `name`, `topic`, `slowmode`, `guidelines`, `tags` and `type`. The type can only change between text and announcement |
+| `POST /{channel}/move` with `from` and `to` | Puts it below `after` in the category `parent`. Null for `after` is the first place |
+| `POST /{channel}/delete` with `name` | Deletes it. `general` cannot be deleted |
+
+- **Conflicts.** Each change says what the member saw: `{"from": …, "to": …}` for
+  a value, the old place for a move, the name for a deletion. It is refused with
+  409 only if exactly that has changed since. Two people can therefore work on
+  different channels, or on different values of one, at the same time.
+- **Permissions stay.** A channel that leaves its category takes a copy of the
+  category's overwrites with it, unless the new category has the same ones. The
+  channels of a deleted category stay, without a category. So neither a move nor
+  a deletion shows a private channel to anyone.
+- **Deleting.** The messages stay in the database, but nobody can reach them, and
+  the ID is never used again. Calls in a deleted voice channel end, and no others.
+- **Announcements.** Turning an announcement channel into a text channel also needs
+  `MANAGE_MESSAGES` there, because everyone could post in it afterwards.
+- **Hidden categories.** A category that a member may not view is listed if they see
+  a channel in it. They cannot change it or put anything into it.
+- **Size.** At most 200 channels and categories, and 2,000 overwrites in all of them
+  together, because the owner reads them in one answer. A change beyond that gets
+  429 without a wait, for example the deletion of a category with many overwrites and channels.
+- **Retries and limit.** Each request has a `request_id`. Its audit row,
+  `channel_changed`, holds the member, the time and the channel before and after,
+  and answers the same request again. For a deleted category it also lists the
+  channels that were in it (`released`). Ten changes in ten seconds for each
+  member. A repeated request and one that changes nothing do not count, and they
+  neither end calls nor tell anyone to read again. If the worker itself had to
+  repeat a change because MongoDB's answer was lost, it answers `unknown`. The
+  gateway then ends every call and tells everyone, and the member's next try
+  learns that the change was saved.
+
+`PUT /v1/communities/{id}/channels` still replaces the whole list and is for the
+owner only.
+
+### Changing who can use a channel
+
+This needs `MANAGE_ROLES` as well as `MANAGE_CHANNELS`, or `ADMINISTRATOR`, or
+the owner. A hidden channel answers 404 here too.
+
+| Request below `/v1/communities/{id}/channel-permissions` | What it does |
+| --- | --- |
+| `GET /{channel}` | The rules for roles and members that apply, whether they come from the category (`synced`), what each role may do in the community, and what the reader may do here (`own`) |
+| `PATCH /{channel}` with `changes` | Changes up to 50 rules. Each names a role or member by `type` and `id`, and the bits `from` and `to`. No bits at all is no rule |
+| `POST /{channel}/sync` with `from` | Drops the channel's own rules and uses those of its category again. `from` lists every rule that gets lost |
+
+- **Only what you have.** A member can change a permission only if they have it
+  in that channel themselves, whether they allow it, deny it or remove a rule.
+- **Not for a channel.** `ADMINISTRATOR`, `MANAGE_CHANNELS` and `MANAGE_ROLES`
+  count for the whole community, so no rule can get them. An older rule that has
+  them can stay or go.
+- **Synchronized channels.** The first change of a synchronized channel copies the
+  category's rules into it. After that the category no longer decides about it.
+- **Conflicts, retries and limit** work as for the other channel changes, and
+  share their audit event and their limit. A rule that someone else changed in
+  the meantime gives 409, and then nothing of the request is saved.
+- **Calls.** A call ends only in the voice channels whose rules changed.
 
 Message parity fields (`messageId`, `bucket`) and nonce parity fields are an
 explicit operator backfill for existing databases. Derive `messageId` from the
@@ -283,7 +399,7 @@ message and nonce reference before enabling a future ScyllaDB dual-write. The
 worker accepts legacy rows during the transition, but new writes include both
 fields and malformed parity fields fail closed.
 
-This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). Uploading a file to a channel needs the same rights as posting in it. **As in Discord, `MANAGE_MESSAGES` also lets a member delete the messages of others.** Before this version it did not. So look at who has it before the upgrade, also through a role that was only meant for announcements. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps both rights to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning or backup repair in this port.
+This increment stores a bounded ordered channel set in the durable role aggregate with categories, text and announcement records. Member history and post commands can route to durable text and announcement channels. Posting in either needs `VIEW_CHANNEL`, `READ_MESSAGE_HISTORY` and `SEND_MESSAGES` in that channel. An announcement channel also needs `MANAGE_MESSAGES`, so on existing hosts only the owner and administrators can post there until a role or a channel overwrite grants it, unless a role already has that bit (13). **As in Discord, `MANAGE_MESSAGES` also lets a member delete the messages of others.** Before this version it did not. So look at who has it before the upgrade, also through a role that was only meant for announcements. Allowing it with an overwrite in the announcement channel, instead of in a role, keeps both rights to the one channel. Both kinds share the nonce, burst and slowmode rules, and the directory reports each member's answer as `canSend`. The legacy `general` route remains available. It supports up to 200 channel records, 256 distinct members including retained departures, 4,096 live grants, and the latest 50 messages in order. Channel replacement is owner-only and revisioned. Removing a channel writes a scoped tombstone in `channel_tombstones` in the same transaction, and a removed identifier cannot be reused. Tombstones retain only the identifier and removal revision, so they do not disclose channel metadata to members. Existing deployments must create the empty `channel_tombstones` collection before upgrading, because readiness fails closed when the collection is absent. Operators must backfill tombstones for historical channel IDs that are absent from the active catalog before enabling reuse fencing. It permits ten fresh posts per member in ten seconds. Identical retries return the original message; changed content under the same nonce conflicts. Keep a consistent backup of all collections. Only expired proof rows are garbage-collected. There is no automatic history pruning or backup repair in this port.
 
 A post can name an earlier message of the same channel in `replyTo`. The author can change the text with `message_edit` and remove the message with `message_delete`, as long as they can read the channel, even if they may no longer post there. `MANAGE_MESSAGES`, `ADMINISTRATOR` and the owner can delete the messages of others, whatever their rank, and nobody can edit them. These are Discord's rules. Each edit and deletion carries a nonce, and an exact retry returns the current state without writing.
 
@@ -318,7 +434,7 @@ The `directory` command returns the owner, roles, channels and active members as
 
 Durable member timeouts are stored per target in `member_timeouts`, with a strictly validated row containing only the scoped `_id`, positive int64 `generation`, `until` (Unix milliseconds), nonnegative int64 `revision` and a 1-128 character `[A-Za-z0-9_-]` `requestId`. A timeout applies for 1-2,419,200 seconds (28 days) to one active member at the exact generation observed by the caller. Only the current owner at the exact owner generation, or a member whose `@everyone` role or assigned roles at their exact active generation include `ADMINISTRATOR` or `MODERATE_MEMBERS`, may observe or apply timeouts; role names never grant authority. Applying a timeout, and changing or ending one that is running, also follows the rank rule shared with `kick`: nobody can act on themselves or on the current owner, the owner can act on anyone else, and every other actor needs a highest assigned role strictly above the target's. Members without assigned roles have position zero, and `ADMINISTRATOR` does not bypass the hierarchy. As in Discord, nobody can time out a member who has `ADMINISTRATOR`, not even the owner: take the role away first, or kick them. If `@everyone` has `ADMINISTRATOR`, nobody can be timed out. The rule is checked inside the transaction from the current roles. Every retained timeout row is parsed strictly, including expired and older-generation rows, so malformed state fails closed.
 
-The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation, duration and reason returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The exact repeat still returns its receipt after a role change, as long as the actor keeps the permission to moderate. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Every moderator gets the same list, including members they cannot act on. The list does not say which members those are, and every refusal is a plain `denied`. A moderation screen needs the target's rank, owner and administrator state from the worker to explain why a member cannot be changed. Each timeout is reported under the member's current generation, which is the one to use when changing it.
+The `apply_timeout` command validates those bounds and authorization in one transaction, fences concurrent membership and ownership changes with the shared `chat_counters` departure fence, writes the timeout row and one `timeout_applied` audit receipt, then returns the exact generation, `until`, `revision` and `retry` flag. The request ID is scoped by origin and community. A repeat with the exact same actor generation, target, target generation, duration and reason returns the original receipt with `retry: true` and writes nothing; any changed reuse of the request ID conflicts. The exact repeat still returns its receipt after a role change, as long as the actor keeps the permission to moderate. The `timeouts` command returns all active member generations and the unexpired timeouts of active members, sorted by member. Every moderator gets the same list, including members they cannot act on. The list does not say which members those are, and every refusal is a plain `denied`. The [member directory](../../docs/member-directory.md) tells a client the owner, the rank of every role and, for members who may act on others, which roles are administrators, so that a moderation screen can explain why a member cannot be changed. Each timeout is reported under the member's current generation, which is the one to use when changing it.
 
 An unexpired timeout applies to the member until its original `until`, including every generation started by a later rejoin. As in Discord, it has no effect while the member is the current owner or has `ADMINISTRATOR`. It keeps running and stays listed, and it applies again if the member loses the role before `until`. Meanwhile nobody can extend it, but anyone who may act on the member by rank can shorten or remove it. Discord refuses that too. A member with a running timeout can neither consent to receive ownership nor receive it, administrator or not. The stored `generation` only records which one it was applied to. Applying a timeout immediately retires matching local worker grants. For everyone else, an unexpired timeout denies direct authentication, resume, admission retry, leave, history, posts, role, ownership and timeout commands, and is rechecked from durable state on every authorized operation, so other workers reject stale grants on the target's next request. The gateway publishes a catalog invalidation after an accepted apply so connected member sockets reauthorize and close. Applying a timeout again replaces `until` and advances `revision`, also across generations. Timeout rows are not deleted on expiry or generation replacement, an expired row never applies again, and expiry never deletes membership or changes its generation. Existing deployments must create the empty `member_timeouts` collection before upgrading because readiness fails closed when it is absent. Older workers ignored a timeout from an earlier generation, so a member could rejoin and receive ownership while a timeout was still running. An owner with such a row is exempt from it.
 
@@ -330,7 +446,32 @@ When upgrading from a version without the rank rule, update every worker of a co
 
 The `kick` command removes one active member at the exact generation observed by the caller. The actor must be the current owner at the exact owner generation, or hold `ADMINISTRATOR` or `KICK_MEMBERS` at their exact active generation. The rank rule described for timeouts applies too, without the exemption for administrators. An absent target is denied. An inactive target or another generation conflicts.
 
-A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a [ban](#bans), so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation through `timeouts`, so an actor with only `KICK_MEMBERS` cannot kick from it yet.
+A kick shares the departure transaction with `leave`. It strips role assignments, member overwrites and pending ownership consent, advances the generation, retains the canonical Discord binding and records the departure as `kicked`. It also writes one `member_kicked` audit receipt with a request ID scoped by origin and community. While the actor keeps general kick authority, an exact repeat returns the original receipt with `retry: true` and writes nothing, even after the target rejoins. Changed reuse of the request ID conflicts. Matching local grants are retired after the commit, other workers reject stale grants from durable state, and the gateway publishes a catalog invalidation. A kick is not a [ban](#bans), so the member may rejoin when the admission policy allows it. A kick does not touch the timeout row, so a member kicked while timed out can rejoin, but the new session is refused until the timeout expires or a moderator ends it. The desktop client reads the target's generation from the member directory.
+
+### Upgrading an existing community
+
+`intercord-mongo --upgrade` makes the one-time changes that a new version needs in existing rows. Stop the gateway and every worker of the community, also those on other machines, and check that they have ended. Then take a backup, run the command with the worker's configuration, and start the new version:
+
+```sh
+intercord-mongo --upgrade && intercord-mongo --check
+```
+
+Without a finished upgrade, `--check` and the worker print one line that names this command, and exit with code 3. The gateway logs the line once and tries again every minute. The command itself says what stopped it. It is safe to interrupt and to repeat. Run it once for each community made before this version. `--init` leaves nothing to upgrade.
+
+**If an old worker was still running,** stop it and run `--upgrade` again. It may have stored or posted files that the first run no longer saw. Only their uploaders can read those until then, and `--check` does not notice.
+
+**If the command was killed,** just run it again. MongoDB can keep the changes of the killed run locked for a while, so the new run may print nothing for about 90 seconds before it goes on. Let it finish.
+
+**How long it takes.** It goes through every message with files and every stored file. In a test with 100,000 files in 90,000 messages it took between one and a half and four and a half minutes. It shows no progress meanwhile.
+
+It works through a list of steps in order, and `upgrades` holds one row for each finished step. A step also creates the collections that it introduces. Once it has finished, a missing collection is an error again, because an incomplete restore looks the same. There is one step now:
+
+- **`attach-files`.** Uploading needs `ATTACH_FILES` (bit 15), which existing roles lack. The step adds it to every role and channel overwrite that grants `SEND_MESSAGES`, so the same people can upload as before. An overwrite that already denies the bit keeps denying it. The change raises the role revision by one, and is recorded in `upgrades` in the same transaction. Later runs do not grant it again, so an owner can take it away for good.
+- **State of stored files.** Files in a message become `attached` and all others `pending`. Every run repeats this part for files that lack the right state. **After a rollback, run the command again before you return to this version**, also if it had finished before. Files that an older worker stored or posted meanwhile are otherwise readable only by their uploaders, and `--check` does not notice, because looking for them would read every file's row.
+
+An older worker ignores the new permission, the state and the `upgrades` collection, so this upgrade itself does not stand in the way of going back. Replies, edits, deletions and bans [do](#running-the-private-port) once somebody has used them. While it runs, any member who can read the channel can read an unposted file whose ID they know, as before.
+
+**Versions that do not match.** Each row in `upgrades` names the oldest worker that may still run after its step, as `oldestWorker`. A worker checks every row of its community, also of steps that it does not know. If one needs a newer worker, it exits with code 4, says so in one line, and `--upgrade` refuses too. Then run the newer version, or restore a backup from before that upgrade. Versions from before `upgrades` cannot check this.
 
 ## Bans
 
@@ -433,26 +574,27 @@ Each feature has its own file in [`src/worker`](src/worker). The commands of the
 - **Queries.** Read by whole key where you can. For all rows of the community use `rows::of_community`, never a filter on `_id.origin` and `_id.community` alone: no index serves that filter, so it reads every other community too. A row whose key was edited by hand into another field order lies outside the range. Lists ignore it, as reads by key do. They no longer stop with an error. A test runs each command beside 150 other communities and counts the rows it reads. It fails until a new command has a line in [`neighbours.rs`](tests/port/neighbours.rs).
 - **Fence.** A command that writes must also write a row that role changes, kicks and timeouts write, usually with `departure_fence`. Without it, a member can lose a right between the check and the commit and the write still goes through. The access tests cannot see a missing fence. Test it by holding the command while another worker takes the right away, as [`invites.rs`](tests/port/invites.rs) does.
 - **Effects outside the database.** A transaction that has to start over runs its handler again. Set `ctx.after` to end sessions once the transaction has committed.
-- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it. `--check` still passes without an optional index, and prints the command that creates it on stderr. Without the one on the authors of `messages`, each post reads the messages of every community.
+- **Collection or index.** Add it to the feature's `collections` and describe it below. Startup, `--check`, each ping and `--init` read all of these lists, and the test fixture runs `--init`. Existing databases need a new required entry before the upgrade, so document the command that creates it. `--check` still passes without an optional index, and prints the command that creates it on stderr. If an index over the same fields has other options, MongoDB would refuse that command, so it prints one before it that drops the old index. Without the one on the authors of `messages`, each post reads the messages of every community.
+- **Upgrade step.** When existing communities need new rows or collections, add a `Step` at the end of `STEPS` in [`upgrade.rs`](src/worker/upgrade.rs) and make `--init` create the same result. A step names the collections it introduces, the work that every run may repeat and the work that must happen once. The worker then refuses a community until `--upgrade` has finished the step. If earlier workers would refuse, misread or overwrite what the step leads to, add one to `WORKER` in the same file and give the step that number as `oldest_worker`. Otherwise 1 is enough, because every row counts. Rows in `upgrades` may gain fields, but `oldestWorker` must keep its name and meaning.
 - **Test with a real server.** Add an ignored test to the feature's file in [`tests/port`](tests/port), with shared helpers in [`support.rs`](tests/port/support.rs). The integration workflow finds it by itself. The workflow fails when a test from the base branch is gone, unless [`removed.txt`](tests/port/removed.txt) names it.
 
 ## Private data contract
 
-Use a complete, validated database on a replica set. `--init` creates one. The adapter does not issue invites, migrate data or certify a restore. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
+Use a complete, validated database on a replica set. `--init` creates one. The adapter does not issue invites or certify a restore. Only [`--upgrade`](#upgrading-an-existing-community) migrates rows. Keys below are embedded BSON `_id` values, in the listed order, with the normal unique index and simple collation. Use only canonical writers. An invite digest is 32 bytes of generic BSON binary.
 
 | Collection | Key, in order | Other fields |
 | --- | --- | --- |
 | policies | origin, community | Boolean direct; nonnegative int32 or int64 joins; only until the owner joins, `owner_invite` with a 32-byte generic binary digest and int64 expires (Unix milliseconds) |
 | ownership | origin, community | Pairwise member, positive generation and nonnegative revision |
 | ownership_consents | origin, community, member | Positive target generation and nonnegative ownership revision; single-use |
-| community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision |
+| community_settings | origin, community | Name, nullable validated description and HTTPS icon, nonnegative revision, which also counts changes of `direct` in policies |
 | role_config | origin, community | Nonnegative int64 revision; roles, assignments and channels arrays. A role has id, name, int32 position, nullable color, hoist and permissions as a decimal string. An assignment has member, int64 generation and roleIds. A channel has id, name, type, nullable parentId, int32 position, nullable topic, int64 slowmode, permissionsMode, overwrites and, for a forum, forum. An overwrite has type, id, nullable int64 generation, and allow and deny as decimal strings |
 | members | origin, community, member | Boolean active; nonnegative int64 generation; receipt only while active; optional canonical positive uint64 decimal string `discord_id` |
 | member_timeouts | origin, community, member | Pairwise member; positive int64 generation and until (Unix ms), nonnegative int64 revision, validated requestId; retained after expiry and generation replacement |
 | channel_tombstones | origin, community, channel | Nonnegative removal revision; retained to fence identifier reuse |
 | invites | origin, community, digest | Boolean revoked; int32 remaining (0 to 1000); int64 expires (Unix milliseconds). Rows from the invite commands also have id, inviter, maxUses (int32) and BSON datetime createdAt |
 | bans | origin, community, member | Pairwise actor, int64 createdAt (Unix ms), optional discord_id and reason; unique per Discord ID in a community; deleted when the ban is lifted |
-| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban or invite request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
+| audit | member (full member key), generation (int64), scoped transfer revision, scoped transfer, timeout, timeout removal, kick, ban, unban, invite, settings or channel request, or scoped forum event key | event: joined, left, kicked, banned, invite_created, invite_revoked, ownership_transferred, ownership_transfer_receipt, timeout_applied, timeout_removed, member_kicked, member_banned, member_unbanned, settings_changed, channel_changed, forum_post_created, forum_reply_created, forum_thread_updated or message_deleted (with actor, actorGeneration, channel, seq, the author as target and createdAt); forum events include actor, actorGeneration, channel, thread and event-specific starterId, visibility, messageId or lifecycle booleans |
 | proofs | origin, community, proof (lowercase SHA-256 hex) | BSON datetime expires, TTL index with expireAfterSeconds 0 |
 | chat_counters | origin, community | int64 next, initially 0; optional int64 departures fence |
 | messages | origin, community, channel, seq (int64) | author, content, BSON datetime createdAt, logical `messageId` decimal string and UTC `bucket` (legacy rows derive these from seq); optional attachments, replyTo (an earlier seq, int64) and BSON datetime editedAt, not before createdAt. A deleted message has only BSON datetime deletedAt |
@@ -463,7 +605,8 @@ Use a complete, validated database on a replica set. `--init` creates one. The a
 | forum_messages | origin, community, thread, seq (int64) | pairwise author, validated content, BSON datetime createdAt and starter boolean; the starter must match the thread author and createdAt |
 | forum_nonces | origin, community, operation, target, author, nonce | lowercase SHA-256 request hash and canonical JSON response receipt; exact retries only |
 | outbox | origin, community, event, thread, plus message or revision where applicable | type, ordering, actor/actorGeneration, channel/thread, BSON datetime createdAt and event details; written in the same transaction as the matching audit row |
-| attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt and revoked boolean. A withdrawn file lacks nonce, filename, content type and data, and without object storage has only revoked |
+| attachments | origin, community, attachment (`att-` plus lowercase SHA-256 hex) | channel, nonce, author, validated filename and content type, positive size, lowercase SHA-256 hex, either base64 data or `storage: object-v1`, BSON datetime createdAt, revoked boolean and `state`: `pending` until a message uses the file, then `attached`. Rows from older workers lack it and count as pending. A withdrawn file lacks nonce, filename, content type, data and `state`, and without object storage has only revoked |
+| upgrades | origin, community, upgrade (the name of a step, now only `attach-files`) | int32 oldestWorker and BSON datetime appliedAt; later versions may add fields. Written once by `--upgrade` or `--init` and required by every start |
 | attachment_nonces | origin, community, member, nonce | request hash and the attachment ID; exact retries only. The ID is a hash of the scope, member, nonce and request. Uploads from before this rule without `scoped` keep an ID made from their bytes |
 
 An active receipt contains the previous int64 generation and either `direct: true` or the digest. Retain inactive rows after departure so the canonical mapping remains reserved. A restore must never roll generations back. The adapter alone cannot distinguish a missing member after an incomplete restore from a first join.

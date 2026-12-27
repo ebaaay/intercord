@@ -148,6 +148,18 @@ test("only a working session is kept: leaving during sign-in cancels it", async 
     await native.close(event, bobVisit);
 });
 
+test("the list of signed-in communities has open and kept ones, for this window only, without credentials", async t => {
+    const s = await joined(t);
+    const row = { address, memberId: alice, name: destination.name, origin };
+    assert.deepEqual(await native.signedIn(s.event), [row]);
+    await native.hide(s.event, aliceVisit);
+    assert.deepEqual(await native.signedIn(s.event), [row]);
+    assert.deepEqual(await native.signedIn({ sender: new EventEmitter() }), []);
+    await native.forget(s.event, address);
+    assert.deepEqual(await native.signedIn(s.event), []);
+    assert.equal(s.ended(), 1);
+});
+
 test("signing out and leaving tell the host once and keep nothing", async t => {
     for (const [action, path] of [["signOut", "/membership/session"], ["leave", "/membership"]]) {
         await t.test(action, async t => {

@@ -1,20 +1,26 @@
 import { Button } from "@components/Button";
 import { Paragraph } from "@components/Paragraph";
-import { useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
+import { closeModal, Modal, openModal, useCallback, useLayoutEffect, useRef, useState } from "@webpack/common";
 import type { ReactNode } from "react";
 
 import {
     membership, type MembershipObservation, type MembershipStatus, type OwnershipConsent, type OwnershipState, type OwnershipTransfer,
-    type KickResult, type TimeoutResult, type TimeoutState
+    type TimeoutState
 } from "./api";
 import { captureAdmissionFocus, type AdmissionFocus } from "./admissionFocus";
+import { cancel, discordText, leaveServer } from "./discordText";
 import { dropDrafts } from "./draftStore";
 import { type InviteActions, inviteActions } from "./inviteActions";
+import { pressGuard } from "./pressGuard";
 import { forgetInvite, waitingInvite } from "./inviteCodes";
 import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ChannelPermissions } from "./channelRules";
+import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
+import type { BanPage, ModerationAction, ModerationResult } from "./membershipModeration";
+import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
 type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -75,26 +81,6 @@ function timeoutStateResponse(doc: unknown): TimeoutState {
     return { members, timeouts };
 }
 
-function timeoutResultResponse(doc: unknown, target: string): TimeoutResult {
-    if (!record(doc) || Object.keys(doc).length !== 5 || doc.memberId !== target) {
-        throw new Error("Invalid member timeout response");
-    }
-    const targetGeneration = doc.targetGeneration, until = doc.until, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(until, 1) || !timeoutInteger(revision, 0) ||
-        typeof retry !== "boolean") throw new Error("Invalid member timeout response");
-    return { memberId: target, targetGeneration, until, revision, retry };
-}
-
-function kickResultResponse(doc: unknown, target: string): KickResult {
-    if (!record(doc) || Object.keys(doc).length !== 4 || doc.memberId !== target) {
-        throw new Error("Invalid member kick response");
-    }
-    const targetGeneration = doc.targetGeneration, revision = doc.revision, retry = doc.retry;
-    if (!timeoutInteger(targetGeneration, 1) || !timeoutInteger(revision, 2) || revision !== targetGeneration + 1 ||
-        typeof retry !== "boolean") throw new Error("Invalid member kick response");
-    return { memberId: target, targetGeneration, revision, retry };
-}
-
 export interface MemberVisit {
     visit: string;
     domain: string;
@@ -105,14 +91,22 @@ export interface MemberVisit {
     admissionFocus?: AdmissionFocus;
     check: () => void;
     disconnect: () => void;
-    signOut: () => void;
-    leave: () => void;
+    signOut: () => Promise<void>;
+    // Runs after the question has closed without leaving.
+    leave: (restoreFocus?: () => void) => void;
     ownership: (background?: boolean) => Promise<OwnershipState | undefined>;
     consentOwnership: () => Promise<OwnershipConsent>;
     transfer: (target: string) => Promise<OwnershipTransfer>;
     timeouts: () => Promise<TimeoutState | undefined>;
-    applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
-    kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    moderate: (action: ModerationAction, requestId: string) => Promise<ModerationResult>;
+    bans: (after?: string) => Promise<BanPage | undefined>;
+    // The community's name changed while this visit is open.
+    renamed: (name: string) => void;
+    readChannel: (id: string) => Promise<StoredChannel | undefined>;
+    readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
+    changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
+    readSettings: () => Promise<CommunitySettings | undefined>;
+    saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -131,7 +125,9 @@ interface Prompt {
     cancel: boolean;
 }
 
-type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: Prompt; };
+interface LeaveQuestion { name: string; direct: boolean; run: () => void; dismiss: () => void; }
+
+type View = Prompt | { state: "public"; } | { state: "active"; session: MemberVisit; confirmation?: LeaveQuestion; };
 
 interface Props {
     accountId: string;
@@ -259,7 +255,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
         };
         admissionFocus?.approve();
         try { onJoined?.(host); } catch { /* Bookmark persistence must not block the host session. */ }
-        let confirmation: Prompt | undefined;
+        let confirmation: LeaveQuestion | undefined;
         let ownershipRequest: Promise<OwnershipState | undefined> | undefined;
         async function readOwnership() {
             const state = await bridge.ownership(visit);
@@ -302,26 +298,6 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 return reconcileSession(error);
             }
         }
-        async function submitTimeout(target: string, durationSeconds: number, requestId: string): Promise<TimeoutResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.applyTimeout(visit, target, durationSeconds, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return timeoutResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
-        async function submitKick(target: string, requestId: string): Promise<KickResult> {
-            if (current !== screen) throw new Error("No member session");
-            try {
-                const result = await bridge.kickMember(visit, target, requestId);
-                if (current !== screen) throw new Error("No member session");
-                return kickResultResponse(result, target);
-            } catch (error) {
-                return reconcileSession(error);
-            }
-        }
         const screen: Extract<View, { state: "active"; }> = { state: "active", session: {
             visit, memberId, memberLabel, domain: host.domain, origin: host.origin, id: host.id, admissionFocus,
             check: () => check(),
@@ -335,29 +311,29 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 if (confirmed) ended("Signed out on this device", "Your membership and other devices are unchanged.");
                 else disconnected();
             },
-            leave() {
+            leave(restoreFocus) {
                 if (current !== screen) return;
                 if (confirmation) return;
-                const dialog: Prompt = {
-                    state: "prompt", destination, title: "Leave community?", cancel: true,
-                    detail: "Leaving as " + memberLabel + " ends your membership on all devices. You may need an invite to rejoin.",
+                const dialog: LeaveQuestion = {
+                    name: destination?.name ?? host.name, direct: host.direct,
                     dismiss() {
                         if (current !== screen || confirmation !== dialog) return;
                         confirmation = undefined;
                         display(screen);
+                        restoreFocus?.();
                     },
-                    action: { label: "Confirm leave", async run() {
+                    async run() {
                         if (current !== screen || confirmation !== dialog) return;
                         const waiting = prompt("Leaving community", "Closing now won't undo a completed departure.");
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
                             dropHere();
-                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
                         }
                         else if (current === waiting) ended("Couldn't confirm whether you left", "Sign in again to check your membership.");
-                    } }
+                    }
                 };
                 confirmation = dialog;
                 display({ ...screen, confirmation });
@@ -424,8 +400,47 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                 });
             },
             timeouts: readTimeouts,
-            applyTimeout: submitTimeout,
-            kickMember: submitKick,
+            async moderate(action: ModerationAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.moderate(visit, action, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            bans(after?: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.bans(visit, after).catch(reconcileSession);
+            },
+            renamed(name: string) {
+                if (current !== screen || !destination || destination.name === name) return;
+                destination = { ...destination, name };
+                try { onJoined?.({ ...host, name }); } catch { /* As above. */ }
+            },
+            readChannel(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannel(visit, id).catch(reconcileSession);
+            },
+            readChannelPermissions(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannelPermissions(visit, id).catch(reconcileSession);
+            },
+            async changeChannel(action: ChannelAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.changeChannel(visit, action, requestId);
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            readSettings() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readSettings(visit).catch(reconcileSession);
+            },
+            async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.saveSettings(visit, before, values, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
             ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));
@@ -546,17 +561,24 @@ function MembershipPrompt({ screen, bindRegion }: { screen: Prompt; bindRegion?:
     </main>;
 }
 
-function LeaveDialog({ screen }: { screen: Prompt; }) {
-    const ref = useRef<HTMLDialogElement>(null);
+// Discord's own question, in the app's language.
+function LeaveDialog({ question }: { question: LeaveQuestion; }) {
     useLayoutEffect(() => {
-        const dialog = ref.current!;
-        dialog.showModal();
-        return () => dialog.close();
-    }, []);
-    return <dialog ref={ref} role="alertdialog" aria-label={screen.title}
-        onCancel={event => { event.preventDefault(); screen.dismiss(); }}>
-        <MembershipPrompt screen={screen} />
-    </dialog>;
+        const { name, direct, run, dismiss } = question;
+        const guard = pressGuard();
+        const key = openModal(modal => <Modal {...modal} role="alertdialog" title={discordText("1GX6P/", `Leave '${name}'`, { name })}
+            subtitle={direct ? discordText("ZHTXVD", `Are you sure you want to leave ${name}?`, { name })
+                : discordText("ZEXC0r", `Are you sure you want to leave ${name}? You won’t be able to re-join this server unless you are re-invited.`, { name })}
+            actions={[
+                { text: cancel(), variant: "secondary", onClick: modal.onClose },
+                { text: leaveServer(), variant: "critical-primary", onClick: () => { if (guard.ready()) run(); } }
+            ]} />, { onCloseCallback: dismiss });
+        return () => {
+            guard.stop();
+            closeModal(key);
+        };
+    }, [question]);
+    return null;
 }
 
 export function Membership({ address, accountId, onClose, onJoined, onLeft, children }: Props) {
@@ -588,7 +610,7 @@ export function Membership({ address, accountId, onClose, onJoined, onLeft, chil
     if (!membership || view?.state === "public") return children();
     if (view?.state === "active") return <>
         {children(view.session)}
-        {view.confirmation && <LeaveDialog screen={view.confirmation} />}
+        {view.confirmation && <LeaveDialog question={view.confirmation} />}
     </>;
     return view ? <MembershipPrompt screen={view} bindRegion={bindRegion} /> : null;
 }

@@ -5,6 +5,7 @@ defmodule Intercord.Gateway.MemberStore do
   """
 
   use GenServer
+  require Logger
 
   @timeout 5_000
   # The worker answers by the deadline that it was given. Giving it up ends
@@ -21,6 +22,18 @@ defmodule Intercord.Gateway.MemberStore do
   @max_wait 21_600_000
   # The largest roles and channels that the worker stores, with a page of members.
   @max_directory_reply 5 * 1024 * 1024
+  # The worker's exit codes when it and the community do not match. Only an
+  # operator can change that, so say what to do and look again less often.
+  @mismatches %{
+    3 =>
+      "This community needs an upgrade. Stop the gateway, take a backup, then run " <>
+        "`intercord-mongo --upgrade`.",
+    4 =>
+      "A newer version has upgraded this community, and this version cannot read it. " <>
+        "Run the newer version, or restore a backup from before that upgrade."
+  }
+  @retry 1_000
+  @mismatch_retry 60_000
   @errors %{
     "unauthorized" => 401,
     "reused" => :reused,
@@ -92,7 +105,7 @@ defmodule Intercord.Gateway.MemberStore do
     send(self(), :connect)
 
     {:ok,
-     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false})}
+     Map.merge(config, %{port: nil, current: nil, waiting: :queue.new(), deadlines: false, told: nil})}
   end
 
   @impl true
@@ -115,6 +128,16 @@ defmodule Intercord.Gateway.MemberStore do
       {:ok, %{"ok" => ok} = reply} when is_boolean(ok) -> answered(current.from, reply, state)
       _ -> failed(current.from, state)
     end
+  end
+
+  # The worker looked at the community and refused to serve it.
+  def handle_info(
+        {port, {:exit_status, code}},
+        %{port: port, current: %{from: :connect}} = state
+      )
+      when is_port(port) and is_map_key(@mismatches, code) do
+    if state.told != code, do: Logger.error(@mismatches[code])
+    {:noreply, disconnect(%{state | told: code}, @mismatch_retry)}
   end
 
   # An exit, interrupted call or unsolicited frame discards the stream. A
@@ -150,7 +173,7 @@ defmodule Intercord.Gateway.MemberStore do
       when origin == state.origin and id == state.community and is_boolean(direct) and
              (not is_map_key(ping, "historyPagination") or
                 :erlang.map_get("historyPagination", ping) == 1) ->
-        {:noreply, next(%{state | deadlines: ping["deadlines"] == 1})}
+        {:noreply, next(%{state | deadlines: ping["deadlines"] == 1, told: nil})}
 
       _ ->
         {:noreply, disconnect(state)}
@@ -242,7 +265,7 @@ defmodule Intercord.Gateway.MemberStore do
   defp reply_limit(_), do: @max_reply
 
   # The current command may have been carried out. The waiting ones were not.
-  defp disconnect(state) do
+  defp disconnect(state, retry \\ @retry) do
     if state.port && Port.info(state.port), do: Port.close(state.port)
 
     if state.current do
@@ -251,7 +274,7 @@ defmodule Intercord.Gateway.MemberStore do
     end
 
     for {from, _} <- :queue.to_list(state.waiting), do: GenServer.reply(from, :not_sent)
-    Process.send_after(self(), :connect, 1_000)
+    Process.send_after(self(), :connect, retry)
     %{state | port: nil, current: nil, waiting: :queue.new(), deadlines: false}
   end
 end

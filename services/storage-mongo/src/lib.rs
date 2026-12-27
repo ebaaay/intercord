@@ -3,10 +3,14 @@
 //! encoded invites. No Store result is itself proof of authorization.
 
 mod attempt;
+mod display;
 mod rows;
 mod worker;
 
-pub use worker::{commands, run_init, run_owner_invite, run_port, schema, Access, Command};
+pub use worker::{
+    commands, run_init, run_owner_invite, run_port, run_upgrade, schema, Access, Command, Ended,
+    Mismatch,
+};
 
 use attempt::Attempt;
 use intercord_storage::admission::{
@@ -233,6 +237,14 @@ impl<'a> Store<'a> {
             scope,
             live_index: Default::default(),
             attempt: None,
+        }
+    }
+
+    /// Say that the command's transactions have only read so far. Otherwise its
+    /// deadline would end in "unknown", as if something might be stored.
+    pub(crate) fn stored_nothing(&self) {
+        if let Some(attempt) = &self.attempt {
+            attempt.commit_failed();
         }
     }
 

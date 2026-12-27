@@ -98,6 +98,8 @@ export function guardHeldKeys(window: Window) {
 
 export const popups = '[role="dialog"],[role="alertdialog"],[role="menu"]';
 
+const dialogs = '[aria-modal="true"]';
+
 // Installs the Escape shortcut while a community is open and returns its cleanup.
 export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: Element, onClose: () => void) {
     const { ownerDocument: document } = page;
@@ -107,13 +109,17 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
     // side the user last touched. Opening a community counts as touching it.
     let touched = true;
     let popup = false;
+    let dialogEscape = -Infinity;
     const touch = (e: Event) => {
         const path = e.composedPath();
         // A menu or dialog returns the user to the side that opened it.
         if (!path.some(node => (node as Partial<Element>).matches?.(popups))) touched = !!surface(path);
     };
     // A popup can close before its Escape finishes bubbling, so look first.
-    const before = () => { popup = !!document.querySelector(popups); };
+    const before = (e: KeyboardEvent) => {
+        popup = !!document.querySelector(popups);
+        if (e.key === "Escape" && document.querySelector(dialogs)) dialogEscape = e.timeStamp;
+    };
     const escape = (e: KeyboardEvent) => {
         if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
         const path = e.composedPath();
@@ -123,6 +129,11 @@ export function workspaceEscape(page: HTMLElement, sidebar: HTMLElement, rail: E
         // Intercord surface.
         if (slot ? !slot.contains(focus) : !touched || focus !== document.body || path[0] !== focus) return;
         if (popup || document.querySelector(popups)) return;
+        // Several quick presses are meant for the dialog that the first one closed.
+        if (e.timeStamp - dialogEscape < 1000) {
+            dialogEscape = e.timeStamp;
+            return consume(e);
+        }
         // Holding Escape after clearing a search must not also discard the workspace.
         if (e.repeat) return consume(e);
         // An open edit goes first, so an unsaved text never closes with the community.

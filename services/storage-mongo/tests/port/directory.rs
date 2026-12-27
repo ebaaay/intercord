@@ -362,15 +362,17 @@ fn each_viewer_receives_only_what_they_may_see() {
     assert_eq!(a.member(&member).unwrap()["generation"], 1);
     assert_eq!(
         a.head["can"],
-        json!({"manageRoles":true,"manageChannels":true,"moderate":true,"kick":true})
+        json!({"manageCommunity":true,"manageRoles":true,"manageChannels":true,"editChannels":true,"managePermissions":true,"moderate":true,"kick":true,"ban":true})
     );
 
     // Managing channels shows an empty category, but not a hidden one.
     assert_eq!(c.channels(), ["general", "empty", "mixed"]);
     assert_eq!(b.channels(), ["general"]);
-    let none = json!({"manageRoles":false,"manageChannels":false,"moderate":false,"kick":false});
-    for view in [&b, &c] {
-        assert_eq!(view.head["can"], none);
+    let none = json!({"manageCommunity":false,"manageRoles":false,"manageChannels":false,"editChannels":false,"managePermissions":false,"moderate":false,"kick":false,"ban":false});
+    let mut channels = none.clone();
+    channels["editChannels"] = json!(true);
+    for (view, can) in [(&b, none), (&c, channels)] {
+        assert_eq!(view.head["can"], can);
         assert_eq!(view.latest, json!({}));
         assert_eq!(view.members().len(), 3);
         for word in [
@@ -554,7 +556,7 @@ fn communities_with_the_same_ids_do_not_mix() {
     assert!(a.member(&member).is_none() && b.member(&member).is_some());
 }
 
-/// `canSend` must say what the `post` command does, whoever may post where.
+/// `canSend` and `canAttach` must say what the commands do, whoever may post where.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn both_directories_agree_with_the_post_command() {
@@ -564,8 +566,8 @@ fn both_directories_agree_with_the_post_command() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     join(&mut port, &helper, "dir-helper");
-    // Manage messages, which decides who may announce.
-    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "8192")]);
+    // Manage messages, which decides who may announce, and attach files.
+    let roles = json!([everyone(), role("helper", 1, Value::Null, false, "40960")]);
     let general = json!([{"id":"general","overwrites":[]}]);
     set_roles(&mut port, 0, roles, &[(&helper, &["helper"])], general);
     let mut quiet = channel("quiet", "text", None, 1);
@@ -584,7 +586,18 @@ fn both_directories_agree_with_the_post_command() {
         let older = port.send(json!({"op":"channels","session":hash(seed)}));
         for n in 0..3 {
             let (new, old) = (&view.head["channels"][n], &older["channels"][n]);
-            assert_eq!((&new["id"], &new["canSend"]), (&old["id"], &old["canSend"]));
+            for field in ["id", "canSend", "canAttach"] {
+                assert_eq!(new[field], old[field], "{field}");
+            }
+            let mut upload = super::attachment_permission::upload_to(
+                seed,
+                new["id"].as_str().unwrap(),
+                &test_nonce(),
+                "aGVsbG8=",
+            );
+            upload["session"] = json!(hash(seed));
+            let reply = port.send(upload);
+            assert_eq!(reply["ok"], new["canAttach"], "{seed} in {}", new["id"]);
             let mut message = post(seed, "hello");
             message["channel"] = new["id"].clone();
             let reply = port.send(message);
@@ -602,15 +615,21 @@ fn members_who_may_act_on_others_receive_generations() {
     join(&mut port, &owner, "dir-owner");
     join(&mut port, &member, "dir-member");
     let mut view = View::new("dir-member");
-    // Kick, time out, administrator, and two that act on nobody.
+    // Kick, time out, administrator, ban, and three that act on nobody. A ban
+    // names a person and not a membership, so it needs no generation.
     let cases = [
-        ("2", true, false, true),
-        ("1099511627776", true, true, false),
-        ("8", true, true, true),
-        ("16", false, false, false),
-        ("8192", false, false, false),
+        ("2", true, false, true, false),
+        ("1099511627776", true, true, false, false),
+        ("8", true, true, true, true),
+        ("4", false, false, false, true),
+        ("16", false, false, false, false),
+        ("32", false, false, false, false),
+        // Manage roles, alone and with manage channels.
+        ("268435456", false, false, false, false),
+        ("268435472", false, false, false, false),
+        ("8192", false, false, false, false),
     ];
-    for (revision, (bits, generations, moderate, kick)) in (0..).zip(cases) {
+    for (revision, (bits, generations, moderate, kick, ban)) in (0..).zip(cases) {
         let roles = json!([everyone(), role("helper", 1, Value::Null, false, bits)]);
         let general = json!([{"id":"general","overwrites":[]}]);
         set_roles(
@@ -621,13 +640,27 @@ fn members_who_may_act_on_others_receive_generations() {
             general,
         );
         view.sync(&mut port);
+        // The community's settings need one of these two.
+        let community = ["8", "32"].contains(&bits);
+        let channels = ["8", "16", "268435472"].contains(&bits);
+        let permissions = ["8", "268435472"].contains(&bits);
+        // An older client refuses the directory if `manageChannels` is true and
+        // the revision is missing.
+        assert_eq!(view.head.get("revision"), None);
         assert_eq!(
             view.head["can"],
-            json!({"manageRoles":false,"manageChannels":false,"moderate":moderate,"kick":kick}),
+            json!({"manageCommunity":community,"manageRoles":false,"manageChannels":false,"editChannels":channels,"managePermissions":permissions,"moderate":moderate,"kick":kick,"ban":ban}),
             "{bits}"
         );
         for person in view.members() {
             assert_eq!(person.get("generation").is_some(), generations, "{bits}");
+        }
+        // Which roles make an administrator, but no other permission.
+        for role in view.head["roles"].as_array().unwrap() {
+            let administrator = role["id"] == "helper" && bits == "8";
+            let expected = (moderate || kick || ban).then_some(json!(administrator));
+            assert_eq!(role.get("administrator"), expected.as_ref(), "{bits}");
+            assert!(role.get("permissions").is_none(), "{bits}");
         }
     }
 }

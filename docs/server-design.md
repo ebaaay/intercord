@@ -156,9 +156,11 @@ only late. When a member signs out, or a replaced
 bearer is used again and that ends the sign-in, its sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
 answers for older clients, without replies, edits or deleted messages.
 
+Uploads need `ATTACH_FILES`, and only the uploader can read a file before a message uses it.
+
 Private attachments use the same host session and channel permission checks as
-messages. Uploads are bounded to 8 MiB, stored with scoped metadata and a
-content-addressed `att-` identifier, and returned only through an authenticated
+messages. Uploads are bounded to 8 MiB, stored with scoped metadata and an
+`att-` identifier of their own, and returned only through an authenticated
 retrieval route. The wire contract does not expose object-store credentials.
 
 The authenticated member API exposes forum threads through

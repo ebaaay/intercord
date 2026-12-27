@@ -152,7 +152,7 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
        when is_list(roles) and length(roles) in 1..250 and is_list(channels) and
               length(channels) <= 200 do
     MemberProof.member?(owner) and valid_can?(can) and valid_revision?(head, can) and
-      Enum.all?(roles, &valid_role?(&1, can["manageRoles"])) and unique?(roles, & &1["id"]) and
+      Enum.all?(roles, &valid_role?(&1, can)) and unique?(roles, & &1["id"]) and
       unique?(roles, & &1["position"]) and Enum.any?(roles, &(&1["id"] == "everyone")) and
       Enum.all?(channels, &valid_channel?/1) and unique?(channels, & &1["id"]) and
       valid_parents?(channels)
@@ -161,10 +161,20 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_head?(_), do: false
 
   defp valid_can?(
-         %{"manageRoles" => roles, "manageChannels" => channels, "moderate" => moderate, "kick" => kick} =
+         %{
+           "manageCommunity" => community,
+           "manageRoles" => roles,
+           "manageChannels" => replace,
+           "editChannels" => channels,
+           "managePermissions" => permissions,
+           "moderate" => moderate,
+           "kick" => kick,
+           "ban" => ban
+         } =
            can
        ),
-       do: map_size(can) == 4 and Enum.all?([roles, channels, moderate, kick], &is_boolean/1)
+       do: map_size(can) == 8 and
+           Enum.all?([community, roles, replace, channels, permissions, moderate, kick, ban], &is_boolean/1)
 
   defp valid_can?(_), do: false
 
@@ -172,22 +182,23 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_revision?(%{"revision" => revision} = head, can),
     do:
       map_size(head) == 5 and is_integer(revision) and revision in 0..@max_revision and
-        (can["manageRoles"] or can["manageChannels"])
+        can["manageRoles"]
 
   defp valid_revision?(head, can),
-    do: map_size(head) == 4 and not can["manageRoles"] and not can["manageChannels"]
+    do: map_size(head) == 4 and not can["manageRoles"]
 
   defp valid_role?(
          %{"id" => id, "name" => name, "position" => position, "color" => color, "hoist" => hoist} = role,
-         permissions
+         can
        ) do
+    acts = can["moderate"] or can["kick"] or can["ban"]
+
     valid_id?(id) and valid_text?(name, 100) and is_integer(position) and position in 0..249 and
       (id == "everyone") == (position == 0) and is_boolean(hoist) and
       (is_nil(color) or (is_binary(color) and Regex.match?(~r/\A#[0-9A-Fa-f]{6}\z/, color))) and
-      if(permissions,
-        do: map_size(role) == 6 and valid_permissions?(role["permissions"]),
-        else: map_size(role) == 5
-      )
+      map_size(role) == 5 + Enum.count([can["manageRoles"], acts], & &1) and
+      (not can["manageRoles"] or valid_permissions?(role["permissions"])) and
+      (not acts or is_boolean(role["administrator"]))
   end
 
   defp valid_role?(_, _), do: false
@@ -225,8 +236,9 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
   defp valid_rights?(%{"canConnect" => connect, "canSpeak" => speak} = channel, "voice"),
     do: map_size(channel) == 8 and is_boolean(connect) and is_boolean(speak)
 
-  defp valid_rights?(%{"canSend" => send} = channel, type) when type in ["text", "announcement"],
-    do: map_size(channel) == 7 and is_boolean(send)
+  defp valid_rights?(%{"canSend" => send, "canAttach" => attach} = channel, type)
+       when type in ["text", "announcement"],
+       do: map_size(channel) == 8 and is_boolean(send) and is_boolean(attach)
 
   defp valid_rights?(_, _), do: false
 

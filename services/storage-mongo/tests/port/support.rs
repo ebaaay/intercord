@@ -25,7 +25,20 @@ pub fn command(host: &Fixture) -> Command {
 pub fn check(host: &Fixture, expected: bool) {
     let output = command(host).arg("--check").output().unwrap();
     assert_eq!(output.status.success(), expected);
-    assert!(output.stderr.is_empty() && output.stdout.is_empty());
+    assert!(output.stdout.is_empty());
+    // The one thing it explains is an upgrade that is missing or too new.
+    let explained = matches!(output.status.code(), Some(3 | 4));
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(errors.lines().count(), usize::from(explained), "{errors}");
+}
+
+/// What `--check` says about settings that clients refuse.
+pub fn settings_complaint(host: &Fixture) {
+    let output = command(host).arg("--check").output().unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains("name, description, icon"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
 }
 
 /// What `--check` recommends for a database that passes.
@@ -84,7 +97,7 @@ impl Port {
         let mut header = [0; 4];
         output.read_exact(&mut header).unwrap();
         let n = u32::from_be_bytes(header);
-        assert!((1..=1024 * 1024).contains(&n));
+        assert!((1..=12 * 1024 * 1024).contains(&n));
         let mut bytes = vec![0; n as usize];
         output.read_exact(&mut bytes).unwrap();
         serde_json::from_slice(&bytes).unwrap()
@@ -487,7 +500,7 @@ pub fn role_replace(session: &str, revision: i64, assignments: Value, overwrites
     json!({"op":"replace_roles","session":hash(session),"revision":revision,
         "roles":[
             {"id":"everyone","name":"@everyone","position":0,"color":null,"hoist":false,"permissions":"66560"},
-            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"2048"}],
+            {"id":"writer","name":"Writer","position":1,"color":null,"hoist":false,"permissions":"34816"}],
         "assignments":assignments,
         "channels":[{"id":"general","overwrites":overwrites}]})
 }

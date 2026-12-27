@@ -856,386 +856,173 @@ async function joinedThree(t, options = {}) {
     return { state, a, b, c };
 }
 
-test("a moderator applies an exact-generation timeout, observes it and revokes the target session", async t => {
+const timeout = (target, seconds = 60, more) => ({ kind: "timeout", target, generation: 1, seconds, ...more });
+const kick = (target, more) => ({ kind: "kick", target, generation: 1, ...more });
+const sent = (state, from) => state.requests.slice(from).map(({ method, path }) => [method, path]);
+
+test("a timeout names one membership, ends its session and shows in the list", async t => {
     const { state, a, b } = await joinedMembers(t);
-    assert.deepEqual(await native.timeouts(a, aliceVisit), {
-        members: [{ member: alice, generation: 1 }, { member: bob, generation: 1 }],
-        timeouts: []
-    });
+    const members = [{ member: alice, generation: 1 }, { member: bob, generation: 1 }];
+    assert.deepEqual(await native.timeouts(a, aliceVisit), { members, timeouts: [] });
     const bobToken = [...state.sessions].find(([, member]) => member === bob)[0];
     const before = state.requests.length;
-    const result = await native.applyTimeout(a, aliceVisit, bob, 60, "timeout-1");
-    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
-        ["GET", timeoutPath], ["POST", timeoutPath]
-    ]);
-    assert.deepEqual(state.requests[before + 1].body, {
-        target: bob, target_generation: 1, duration_seconds: 60, request_id: "timeout-1"
+    const result = await native.moderate(a, aliceVisit, timeout(bob, 60, { reason: "Spam" }), "timeout-1");
+    const { until } = state.timeouts.get(bob);
+    assert.deepEqual(result, { state: "done", until });
+    assert.deepEqual(sent(state, before), [["POST", timeoutPath]]);
+    assert.deepEqual(state.requests[before].body, {
+        target: bob, target_generation: 1, duration_seconds: 60, reason: "Spam", request_id: "timeout-1"
     });
-    assert.equal(state.requests[before].auth, state.requests[before + 1].auth);
-    assert.equal(result.memberId, bob);
-    assert.equal(result.targetGeneration, 1);
-    assert.equal(result.revision, 0);
-    assert.equal(result.retry, false);
-    assert.equal(result.until, state.timeouts.get(bob).until);
     assert.equal(state.members.has(bob), true);
     assert.equal(state.sessions.has(bobToken), false);
-    assert.equal(state.timeoutReceipts.size, 1);
-    assert.deepEqual(await native.timeouts(a, aliceVisit), {
-        members: [{ member: alice, generation: 1 }, { member: bob, generation: 1 }],
-        timeouts: [{ member: bob, generation: 1, until: result.until, revision: 0 }]
-    });
+    assert.deepEqual(await native.timeouts(a, aliceVisit), { members, timeouts: [{ member: bob, generation: 1, until, revision: 0 }] });
     // A stale grant from another worker is still denied by the durable timeout.
     state.sessions.set(bobToken, bob);
     assert.equal(await native.history(b, address, origin, id, "general", bobVisit), "revoked");
     assert.deepEqual(await native.status(b, bobVisit), { state: "disconnected" });
 });
 
-test("timeout permissions, self-protection, active membership and exact generations are enforced", async t => {
-    const { state, a, b } = await joinedMembers(t);
+test("an action that no host can accept is never sent", async t => {
+    const { state, a } = await joinedMembers(t);
     const before = state.requests.length;
-    for (const call of [
-        () => native.applyTimeout(a, aliceVisit, alice, 60, "self"),
-        () => native.applyTimeout(a, aliceVisit, bob, 0, "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, -1, "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, 2_419_201, "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, 1.5, "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, "60", "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, true, "bad-duration"),
-        () => native.applyTimeout(a, aliceVisit, bob, 60, ""),
-        () => native.applyTimeout(a, aliceVisit, bob, 60, "bad id"),
-        () => native.applyTimeout(a, aliceVisit, bob, 60, "bad/id"),
-        () => native.applyTimeout(a, aliceVisit, bob, 60, "x".repeat(129)),
-        () => native.applyTimeout(a, aliceVisit, "guest", 60, "bad-target"),
-        () => native.applyTimeout(a, aliceVisit, bob, 60, "extra", { revision: 0 })
+    for (const [action, requestId = "r"] of [
+        [timeout(alice)], [kick(alice)], [{ kind: "ban", target: alice }], [timeout("guest")], [timeout(bob, 0)], [timeout(bob, -1)],
+        [timeout(bob, 2_419_201)], [timeout(bob, 1.5)], [timeout(bob, "60")], [timeout(bob, true)], [timeout(bob, 60, { generation: 0 })],
+        [kick(bob, { generation: undefined })], [kick(bob, { reason: "a\nb" })], [kick(bob, { reason: "" })], [kick(bob, { reason: null })],
+        [{ kind: "purge", target: bob }], [{ kind: "toString", target: bob }], [null], [undefined],
+        [kick(bob), ""], [kick(bob), "bad id"], [kick(bob), "bad/id"], [kick(bob), "x".repeat(129)], [kick(bob), 1]
     ]) {
-        await assert.rejects(call(), /Invalid member timeout/);
+        assert.deepEqual(await native.moderate(a, aliceVisit, action, requestId), { state: "invalid" }, JSON.stringify(action));
     }
     await assert.rejects(native.timeouts(a, aliceVisit, { extra: true }), /Invalid timeout observation request/);
+    await assert.rejects(native.bans(a, aliceVisit, "guest"), /Invalid ban list request/);
     assert.equal(state.requests.length, before);
-
-    const absent = state.requests.length;
-    await assert.rejects(native.applyTimeout(a, aliceVisit, carol, 60, "absent"), /Target is not an active member/);
-    assert.deepEqual(state.requests.slice(absent).map(({ method, path }) => [method, path]), [["GET", timeoutPath]]);
-
-    const denied = state.requests.length;
-    assert.equal(await native.timeouts(b, bobVisit), undefined);
-    await assert.rejects(native.applyTimeout(b, bobVisit, alice, 60, "deny"), /Member timeout was denied/);
-    assert.deepEqual(state.requests.slice(denied).map(({ method }) => method), ["GET", "GET"]);
-    assert.deepEqual(await native.status(b, bobVisit), { state: "active", memberId: bob });
-    assert.equal(state.timeoutReceipts.size, 0);
-
-    const admin = await joinedMembers(t, { owner: alice, admins: [bob] });
-    const ownerAttempt = admin.state.requests.length;
-    await assert.rejects(native.applyTimeout(admin.b, bobVisit, alice, 60, "owner"), /Member timeout was denied/);
-    assert.deepEqual(admin.state.requests.slice(ownerAttempt).map(({ method }) => method), ["GET", "POST"]);
-    assert.equal(admin.state.timeoutReceipts.size, 0);
-    assert.deepEqual(await native.status(admin.b, bobVisit), { state: "active", memberId: bob });
-
-    for (const role of ["moderators", "admins"]) {
-        const { state: staff, b: actor } = await joinedThree(t, { owner: alice, [role]: [bob] });
-        const start = staff.requests.length;
-        const result = await native.applyTimeout(actor, bobVisit, carol, 60, "role-" + role);
-        assert.equal(result.memberId, carol);
-        assert.equal(result.targetGeneration, 1);
-        assert.equal(result.retry, false);
-        assert.deepEqual(staff.requests.slice(start).map(({ method }) => method), ["GET", "POST"]);
-        assert.equal(staff.timeouts.get(carol).generation, 1);
-    }
 });
 
-test("timeout mutations re-read the exact active generation and ignore stale rows", async t => {
+test("the host decides who may act on whom, and a refusal keeps the session", async t => {
+    const { state, a, b, c } = await joinedThree(t, { admins: [bob], moderators: [carol] });
+    for (const [actor, visit, action] of [
+        [b, bobVisit, timeout(alice)], [b, bobVisit, kick(alice)], [b, bobVisit, kick(carol)], [c, carolVisit, kick(bob)]
+    ]) {
+        const before = state.requests.length;
+        assert.deepEqual(await native.moderate(actor, visit, action, "deny"), { state: "denied" });
+        assert.equal(state.requests.length, before + 1);
+        assert.equal((await native.status(actor, visit)).state, "active");
+    }
+    assert.deepEqual([state.members.size, state.kickReceipts.size, state.timeoutReceipts.size], [3, 0, 0]);
+    assert.equal((await native.moderate(b, bobVisit, timeout(carol), "staff")).state, "done");
+    assert.equal((await native.moderate(a, aliceVisit, kick(bob), "owner")).state, "done");
+
+    const ordinary = await joinedMembers(t);
+    assert.equal(await native.timeouts(ordinary.b, bobVisit), undefined);
+    assert.deepEqual(await native.moderate(ordinary.b, bobVisit, timeout(alice), "deny"), { state: "denied" });
+});
+
+test("a membership that has changed since is a conflict and not another try", async t => {
     const { state, a, b } = await joinedMembers(t);
     const bobToken = [...state.sessions].find(([, member]) => member === bob)[0];
-    const first = await native.applyTimeout(a, aliceVisit, bob, 60, "old-generation");
-    assert.equal(first.targetGeneration, 1);
+    assert.equal((await native.moderate(a, aliceVisit, timeout(bob), "old")).state, "done");
     state.advanceGeneration(bob);
     const observed = await native.timeouts(a, aliceVisit);
     assert.deepEqual(observed.members.filter(entry => entry.member === bob), [{ member: bob, generation: 2 }]);
-    assert.deepEqual(observed.timeouts, []);
     state.sessions.set(bobToken, bob);
     assert.deepEqual(await native.history(b, address, origin, id, "general", bobVisit), []);
-    assert.deepEqual(await native.status(b, bobVisit), { state: "active", memberId: bob });
-    state.sessions.delete(bobToken);
-    const before = state.requests.length;
-    const replacement = await native.applyTimeout(a, aliceVisit, bob, 60, "new-generation");
-    assert.equal(replacement.targetGeneration, 2);
-    assert.equal(replacement.revision, 0);
-    assert.equal(state.requests[before + 1].body.target_generation, 2);
-    assert.equal(state.timeouts.get(bob).generation, 2);
-    assert.equal(state.timeoutReceipts.size, 2);
+    for (const action of [timeout(bob), kick(bob)]) {
+        const before = state.requests.length;
+        assert.deepEqual(await native.moderate(a, aliceVisit, action, "stale"), { state: "conflict" });
+        await setImmediate();
+        assert.equal(state.requests.length, before + 1);
+    }
+    assert.equal(state.members.has(bob), true);
+    assert.equal((await native.moderate(a, aliceVisit, kick(bob, { generation: 2 }), "now")).state, "done");
+    assert.equal(state.members.has(bob), false);
+    assert.equal(await native.history(b, address, origin, id, "general", bobVisit), "revoked");
 });
 
-test("timeouts expire without deleting membership and observations expose only active entries", async t => {
+test("a timeout ends by itself and the member stays", async t => {
     const { state, a, b } = await joinedMembers(t);
     const bobToken = [...state.sessions].find(([, member]) => member === bob)[0];
-    const applied = await native.applyTimeout(a, aliceVisit, bob, 2, "short-timeout");
-    assert.equal(state.sessions.has(bobToken), false);
-    const during = await native.timeouts(a, aliceVisit);
-    assert.deepEqual(during.timeouts, [{ member: bob, generation: 1, until: applied.until, revision: 0 }]);
+    const { until } = await native.moderate(a, aliceVisit, timeout(bob, 2), "short");
     state.advanceClock(1_000);
-    assert.deepEqual((await native.timeouts(a, aliceVisit)).timeouts, [
-        { member: bob, generation: 1, until: applied.until, revision: 0 }
-    ]);
+    assert.deepEqual((await native.timeouts(a, aliceVisit)).timeouts, [{ member: bob, generation: 1, until, revision: 0 }]);
     state.advanceClock(1_001);
     const after = await native.timeouts(a, aliceVisit);
     assert.deepEqual(after.timeouts, []);
     assert.ok(after.members.some(entry => entry.member === bob && entry.generation === 1));
-    assert.equal(state.members.has(bob), true);
     state.sessions.set(bobToken, bob);
     assert.deepEqual(await native.history(b, address, origin, id, "general", bobVisit), []);
-    assert.deepEqual(await native.status(b, bobVisit), { state: "active", memberId: bob });
 });
 
-test("timeout retries are idempotent and request id reuse conflicts without a second audit row", async t => {
+test("the same action with the same request ID happens once, and any other use of the ID conflicts", async t => {
     const { state, a, b } = await joinedThree(t, { owner: alice, moderators: [bob] });
-    const first = await native.applyTimeout(a, aliceVisit, carol, 60, "req-1");
-    assert.equal(first.retry, false);
+    const first = await native.moderate(a, aliceVisit, timeout(carol), "req-1");
+    assert.deepEqual(await native.moderate(a, aliceVisit, timeout(carol), "req-1"), first);
+    for (const [actor, visit, action] of [
+        [a, aliceVisit, timeout(carol, 61)], [a, aliceVisit, timeout(bob)], [b, bobVisit, timeout(carol)]
+    ]) assert.deepEqual(await native.moderate(actor, visit, action, "req-1"), { state: "conflict" });
     assert.equal(state.timeoutReceipts.size, 1);
-    const beforeRetry = state.requests.length;
-    const retry = await native.applyTimeout(a, aliceVisit, carol, 60, "req-1");
-    assert.deepEqual(retry, { ...first, retry: true });
-    assert.deepEqual(state.requests.slice(beforeRetry).map(({ method, path }) => [method, path]), [
-        ["GET", timeoutPath], ["POST", timeoutPath]
-    ]);
-    assert.equal(state.timeoutReceipts.size, 1);
-    assert.equal(state.timeouts.get(carol).revision, first.revision);
+    assert.equal(state.timeouts.get(carol).revision, 0);
+});
 
-    for (const [actor, visit, target, duration] of [
-        [a, aliceVisit, carol, 61],
-        [a, aliceVisit, bob, 60],
-        [b, bobVisit, carol, 60]
+test("a malformed list of timeouts is refused", async t => {
+    const row = { member: alice, generation: 1 }, entry = { ...row, until: 1, revision: 0 };
+    for (const timeoutState of [
+        null, { members: [], timeouts: [], extra: true }, { members: "invalid", timeouts: [] },
+        { members: [{ ...row, generation: 0 }], timeouts: [] }, { members: [row, row], timeouts: [] },
+        { members: [row], timeouts: [{ ...entry, generation: 2 }] }, { members: [row], timeouts: [{ ...entry, member: bob }] },
+        { members: [row], timeouts: [{ ...entry, until: 0 }] }, { members: [row], timeouts: [{ ...entry, revision: -1 }] },
+        { members: [row], timeouts: [entry, { ...entry, until: 2, revision: 1 }] }
     ]) {
-        const before = state.requests.length;
-        await assert.rejects(native.applyTimeout(actor, visit, target, duration, "req-1"),
-            /stale target or request conflict/);
-        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-        await setImmediate();
-        assert.equal(state.requests.length, before + 2);
-        assert.equal(state.timeoutReceipts.size, 1);
+        const { a } = await joinedMembers(t, { timeoutState });
+        await assert.rejects(native.timeouts(a, aliceVisit), /Invalid member timeout state/);
+        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
     }
-    assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-    assert.deepEqual(await native.status(b, bobVisit), { state: "active", memberId: bob });
 });
 
-test("a duplicate in-flight timeout submission cannot start a second mutation", async t => {
-    const options = { delay: timeoutPath, delayMethod: "POST" };
-    const { state, a } = await joinedMembers(t, options);
-    const before = state.requests.length;
-    const pending = native.applyTimeout(a, aliceVisit, bob, 60, "one");
-    await assert.rejects(native.applyTimeout(a, aliceVisit, bob, 60, "two"), /already in progress/);
-    await setImmediate();
-    assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-    assert.equal(state.requests.slice(before).filter(request => request.method === "POST").length, 1);
-    options.release();
-    const result = await pending;
-    assert.equal(result.retry, false);
-    assert.equal(state.timeoutReceipts.size, 1);
-});
-
-test("malformed timeout state and results fail closed without automatic retries", async t => {
-    const invalidStates = [
-        null,
-        { members: [], timeouts: [], extra: true },
-        { members: "invalid", timeouts: [] },
-        { members: [{ member: alice, generation: 0 }], timeouts: [] },
-        { members: [{ member: alice, generation: 1 }, { member: alice, generation: 1 }], timeouts: [] },
-        { members: [{ member: alice, generation: 1 }], timeouts: [{ member: alice, generation: 2, until: 1, revision: 0 }] },
-        { members: [{ member: alice, generation: 1 }], timeouts: [{ member: bob, generation: 1, until: 1, revision: 0 }] },
-        { members: [{ member: alice, generation: 1 }], timeouts: [{ member: alice, generation: 1, until: 0, revision: 0 }] },
-        { members: [{ member: alice, generation: 1 }], timeouts: [{ member: alice, generation: 1, until: 1, revision: -1 }] },
-        {
-            members: [{ member: alice, generation: 1 }],
-            timeouts: [
-                { member: alice, generation: 1, until: 1, revision: 0 },
-                { member: alice, generation: 1, until: 2, revision: 1 }
-            ]
+test("an answer that proves nothing is unclear, and sending the same again finds out", async t => {
+    const until = 1_800_000_000_000, applied = { member_id: bob, target_generation: 1, until, revision: 0, retry: false };
+    const kicked = { member_id: bob, target_generation: 1, revision: 2, retry: false };
+    const without = (doc, key) => Object.fromEntries(Object.entries(doc).filter(([name]) => name !== key));
+    for (const [option, action, good, bad] of [
+        ["timeoutResponse", timeout(bob), applied, [{ ...applied, until: 0 }, { ...applied, revision: -1 }, without(applied, "until")]],
+        ["kickResponse", kick(bob), kicked, [{ ...kicked, revision: 1 }, { ...kicked, revision: 3 }, without(kicked, "revision")]]
+    ]) {
+        for (const answer of [
+            null, { ...good, member_id: alice }, { ...good, target_generation: 2 }, { ...good, retry: "no" }, { ...good, extra: true },
+            without(good, "retry"), ...bad
+        ]) {
+            const options = { [option]: answer };
+            const { state, a } = await joinedMembers(t, options);
+            const before = state.requests.length;
+            assert.deepEqual(await native.moderate(a, aliceVisit, action, "lost"), { state: "indeterminate" });
+            await setImmediate();
+            assert.equal(state.requests.length, before + 1);
+            assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
+            delete options[option];
+            assert.equal((await native.moderate(a, aliceVisit, action, "lost")).state, "done");
+            assert.equal(state.timeoutReceipts.size + state.kickReceipts.size, 1);
         }
-    ];
-    for (const timeoutState of invalidStates) {
-        const { state, a } = await joinedMembers(t, { timeoutState });
-        const before = state.requests.length;
-        await assert.rejects(native.timeouts(a, aliceVisit),
-            error => error.message === "Member timeout state request failed" && error.cause?.message === "Invalid member timeout state");
-        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET"]);
-        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-        const afterRead = state.requests.length;
-        await assert.rejects(native.applyTimeout(a, aliceVisit, bob, 60, "bad-state"), /Member timeout state request failed/);
-        assert.deepEqual(state.requests.slice(afterRead).map(({ method }) => method), ["GET"]);
-        assert.equal(state.timeoutReceipts.size, 0);
-    }
-
-    const valid = { member_id: bob, target_generation: 1, until: 1_800_000_000_000, revision: 0, retry: false };
-    const invalidResults = [
-        null,
-        { ...valid, member_id: alice },
-        { ...valid, target_generation: 2 },
-        { ...valid, until: 0 },
-        { ...valid, revision: -1 },
-        { ...valid, retry: "no" },
-        { member_id: bob, target_generation: 1, until: 1_800_000_000_000, revision: 0 },
-        { ...valid, extra: true }
-    ];
-    for (const timeoutResponse of invalidResults) {
-        const { state, a } = await joinedMembers(t, { timeoutResponse });
-        const before = state.requests.length;
-        await assert.rejects(native.applyTimeout(a, aliceVisit, bob, 60, "bad-result"),
-            error => error.message === "Member timeout failed" && error.cause?.message === "Invalid member timeout response");
-        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-        await setImmediate();
-        assert.equal(state.requests.length, before + 2);
-        assert.equal(state.timeoutReceipts.size, 1);
-        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
     }
 });
 
-test("timeout HTTP failures are terminal and retire only revoked sessions", async t => {
-    for (const status of [403, 409, 422, 413, 503]) {
-        const { state, a } = await joinedMembers(t, { timeoutStatus: status });
-        const before = state.requests.length;
-        await assert.rejects(native.applyTimeout(a, aliceVisit, bob, 60, "status-" + status), /Member timeout/);
-        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-        await setImmediate();
-        assert.equal(state.requests.length, before + 2);
-        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-        assert.equal(state.timeoutReceipts.size, 0);
+test("each HTTP failure has its own meaning, and only an ended session ends", async t => {
+    for (const [option, action] of [["timeoutStatus", timeout(bob)], ["kickStatus", kick(bob)]]) {
+        for (const [status, expected] of [
+            [403, "denied"], [409, "conflict"], [422, "invalid"], [413, "indeterminate"], [503, "indeterminate"], [401, "unauthorized"]
+        ]) {
+            const { state, a } = await joinedMembers(t, { [option]: status });
+            const before = state.requests.length;
+            assert.deepEqual(await native.moderate(a, aliceVisit, action, "s"), { state: expected });
+            await setImmediate();
+            assert.equal(state.requests.length, before + 1);
+            assert.equal((await native.status(a, aliceVisit)).state, status === 401 ? "disconnected" : "active");
+            if (status === 401) assert.deepEqual(await native.moderate(a, aliceVisit, action, "s"), { state: "unauthorized" });
+        }
     }
-
-    const revoked = await joinedMembers(t, { timeoutStatus: 401 });
-    const before = revoked.state.requests.length;
-    await assert.rejects(native.applyTimeout(revoked.a, aliceVisit, bob, 60, "unauthorized"), /401|Member timeout/);
-    assert.deepEqual(revoked.state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-    await setImmediate();
-    assert.equal(revoked.state.requests.length, before + 2);
-    assert.deepEqual(await native.status(revoked.a, aliceVisit), { state: "disconnected" });
-
-    const observation = await joinedMembers(t);
-    observation.state.sessions.clear();
-    const beforeObservation = observation.state.requests.length;
-    await assert.rejects(native.timeouts(observation.a, aliceVisit));
-    assert.equal(observation.state.requests.length, beforeObservation + 1);
-    assert.deepEqual(await native.status(observation.a, aliceVisit), { state: "disconnected" });
-});
-
-const kickPath = base + "/moderation/kicks";
-
-test("a kick re-reads the exact generation, removes the member and is not retried", async t => {
-    const { state, a, b } = await joinedMembers(t);
-    state.advanceGeneration(bob);
-    const before = state.requests.length;
-    assert.deepEqual(await native.kickMember(a, aliceVisit, bob, "kick-1"), {
-        memberId: bob, targetGeneration: 2, revision: 3, retry: false
-    });
-    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [
-        ["GET", timeoutPath], ["POST", kickPath]
-    ]);
-    assert.deepEqual(state.requests[before + 1].body, { target: bob, target_generation: 2, request_id: "kick-1" });
-    assert.equal(state.requests[before].auth, state.requests[before + 1].auth);
-    assert.equal(state.members.has(bob), false);
-    assert.equal(await native.history(b, address, origin, id, "general", bobVisit), "revoked");
-    assert.deepEqual(await native.status(b, bobVisit), { state: "disconnected" });
-
-    // The departed target is no longer listed, so an explicit retry stops here.
-    const retry = state.requests.length;
-    await assert.rejects(native.kickMember(a, aliceVisit, bob, "kick-1"), /Target is not an active member/);
-    assert.deepEqual(state.requests.slice(retry).map(({ method, path }) => [method, path]), [["GET", timeoutPath]]);
-    assert.equal(state.kickReceipts.size, 1);
-    assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-});
-
-test("the exact retry of an unconfirmed kick returns the stored result", async t => {
-    const options = { kickResponse: null };
-    const { state, a } = await joinedThree(t, options);
-    await assert.rejects(native.kickMember(a, aliceVisit, bob, "lost"), /Member kick failed/);
-    assert.equal(state.members.has(bob), false);
-    delete options.kickResponse;
-    assert.equal((await native.kickMember(a, aliceVisit, carol, "next")).retry, false);
-
-    // Another request is a new kick and needs the current list.
-    await assert.rejects(native.kickMember(a, aliceVisit, bob, "other"), /Target is not an active member/);
-    const before = state.requests.length;
-    assert.deepEqual(await native.kickMember(a, aliceVisit, bob, "lost"), {
-        memberId: bob, targetGeneration: 1, revision: 2, retry: true
-    });
-    assert.deepEqual(state.requests.slice(before).map(({ method, path }) => [method, path]), [["POST", kickPath]]);
-    await assert.rejects(native.kickMember(a, aliceVisit, bob, "lost"), /Target is not an active member/);
-});
-
-test("kick input, permissions and protected targets fail without removing anyone", async t => {
-    const { state, a, b, c } = await joinedThree(t, { admins: [bob], moderators: [carol] });
-    const before = state.requests.length;
-    for (const call of [
-        () => native.kickMember(a, aliceVisit, alice, "self"),
-        () => native.kickMember(a, aliceVisit, "guest", "bad-target"),
-        () => native.kickMember(a, aliceVisit, bob, ""),
-        () => native.kickMember(a, aliceVisit, bob, "bad/id"),
-        () => native.kickMember(a, aliceVisit, bob, "x".repeat(129)),
-        () => native.kickMember(a, aliceVisit, bob, 1),
-        () => native.kickMember(a, aliceVisit, bob),
-        () => native.kickMember(a, aliceVisit, bob, "extra", 1)
-    ]) await assert.rejects(call(), /Invalid member kick/);
-    assert.equal(state.requests.length, before);
-
-    for (const [actor, visit, target] of [[b, bobVisit, alice], [b, bobVisit, carol], [c, carolVisit, bob]]) {
-        const start = state.requests.length;
-        await assert.rejects(native.kickMember(actor, visit, target, "deny"), /Member kick was denied/);
-        assert.deepEqual(state.requests.slice(start).map(({ method }) => method), ["GET", "POST"]);
-    }
-    assert.equal(state.members.size, 3);
-    assert.equal(state.kickReceipts.size, 0);
-
-    const ordinary = await joinedMembers(t);
-    const start = ordinary.state.requests.length;
-    await assert.rejects(native.kickMember(ordinary.b, bobVisit, alice, "deny"), /Member kick was denied/);
-    assert.deepEqual(ordinary.state.requests.slice(start).map(({ method }) => method), ["GET"]);
-});
-
-test("a duplicate in-flight kick cannot start a second mutation", async t => {
-    const options = { delay: kickPath, delayMethod: "POST" };
-    const { state, a } = await joinedMembers(t, options);
-    const before = state.requests.length;
-    const pending = native.kickMember(a, aliceVisit, bob, "one");
-    await assert.rejects(native.kickMember(a, aliceVisit, bob, "two"), /already in progress/);
-    await setImmediate();
-    assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-    options.release();
-    assert.equal((await pending).retry, false);
-    assert.equal(state.kickReceipts.size, 1);
-});
-
-test("kick HTTP failures and malformed results are terminal", async t => {
-    for (const [status, message] of [
-        [403, /Member kick was denied/], [409, /stale target or request conflict/], [422, /Member kick failed/], [503, /Member kick failed/]
-    ]) {
-        const { state, a } = await joinedMembers(t, { kickStatus: status });
-        const before = state.requests.length;
-        await assert.rejects(native.kickMember(a, aliceVisit, bob, "status-" + status), message);
-        await setImmediate();
-        assert.deepEqual(state.requests.slice(before).map(({ method }) => method), ["GET", "POST"]);
-        assert.deepEqual(await native.status(a, aliceVisit), { state: "active", memberId: alice });
-    }
-
-    const revoked = await joinedMembers(t, { kickStatus: 401 });
-    await assert.rejects(native.kickMember(revoked.a, aliceVisit, bob, "unauthorized"));
-    assert.deepEqual(await native.status(revoked.a, aliceVisit), { state: "disconnected" });
-
-    const valid = { member_id: bob, target_generation: 1, revision: 2, retry: false };
-    for (const kickResponse of [
-        null,
-        { ...valid, member_id: alice },
-        { ...valid, target_generation: 2 },
-        { ...valid, revision: 1 },
-        { ...valid, revision: 3 },
-        { ...valid, retry: "no" },
-        { member_id: bob, target_generation: 1, revision: 2 },
-        { ...valid, extra: true }
-    ]) {
-        const { state, a } = await joinedMembers(t, { kickResponse });
-        const before = state.requests.length;
-        await assert.rejects(native.kickMember(a, aliceVisit, bob, "bad-result"),
-            error => error.message === "Member kick failed" && error.cause?.message === "Invalid member kick response");
-        await setImmediate();
-        assert.equal(state.requests.length, before + 2);
-    }
+    const { state, a } = await joinedMembers(t);
+    state.sessions.clear();
+    await assert.rejects(native.timeouts(a, aliceVisit));
+    assert.deepEqual(await native.status(a, aliceVisit), { state: "disconnected" });
 });
 
 test("releasing a voice lease accepts the empty success response", async t => {

@@ -24,10 +24,13 @@ export interface Category {
 }
 
 export interface DirectoryRights {
+    manageCommunity: boolean;
     manageRoles: boolean;
     manageChannels: boolean;
+    managePermissions: boolean;
     moderate: boolean;
     kick: boolean;
+    ban: boolean;
 }
 
 interface Head {
@@ -112,7 +115,8 @@ function parseRole(value: unknown, managed: boolean): Role {
     if ((id === "everyone") !== (position === 0)) invalid("role");
     return {
         id, name: named(doc.name, id), position, hoist: flag(doc.hoist), color: doc.color === null ? null : color(doc.color),
-        ...managed && { permissions: permissionBits(doc.permissions) }
+        ...managed && { permissions: permissionBits(doc.permissions) },
+        ...doc.administrator !== undefined && { administrator: flag(doc.administrator) }
     };
 }
 
@@ -141,7 +145,11 @@ function parseChannel(doc: Record<string, unknown>, categories: Map<string, stri
     switch (doc.type) {
         case "text":
         case "announcement":
-            return { ...base, type: doc.type, canSend: flag(doc.canSend) };
+            // Hosts from before the permission to attach files do not send it.
+            return {
+                ...base, type: doc.type, canSend: flag(doc.canSend),
+                ...doc.canAttach !== undefined && { canAttach: flag(doc.canAttach) }
+            };
         case "forum":
             return {
                 ...base, type: doc.type, canSend: false, canPost: flag(doc.canPost), canModerate: flag(doc.canModerate),
@@ -158,11 +166,16 @@ function parseHead(value: unknown): Head {
     const doc = object(value);
     const rights = object(doc.can);
     const can = {
-        manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
-        moderate: flag(rights.moderate), kick: flag(rights.kick)
+        // Older hosts do not send these three. The host's own `manageChannels` is
+        // only for clients from before `editChannels`.
+        manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
+        managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
+        manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
+        manageRoles: flag(rights.manageRoles),
+        moderate: flag(rights.moderate), kick: flag(rights.kick),
+        // Missing from a host that is older than bans.
+        ban: rights.ban !== undefined && flag(rights.ban)
     };
-    // Needed to save a change.
-    const managed = can.manageRoles || can.manageChannels;
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
@@ -175,7 +188,8 @@ function parseHead(value: unknown): Head {
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
-        ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
+        // Needed to save roles.
+        ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
     };
 }

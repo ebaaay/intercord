@@ -3,9 +3,13 @@
 #![cfg(target_os = "linux")]
 mod access;
 mod announcements;
+mod attachment_permission;
 mod attachments;
 mod bans;
 mod catalog;
+mod channel_commands;
+mod channel_permissions;
+mod community_settings;
 mod consent_race;
 mod deadlines;
 mod desktop;
@@ -35,6 +39,7 @@ mod support;
 mod timeout_removal;
 mod transfers;
 mod two_communities;
+mod upgrade;
 mod upload_flood;
 mod voice;
 
