@@ -20,6 +20,7 @@ mod forum;
 mod forum_commands;
 mod host;
 mod init;
+mod invites;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -61,9 +62,9 @@ enum Failure {
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// A limit on how many may exist. Waiting alone does not help.
+    TooMany,
     Invalid,
-    /// The change is fine, but the community has as much as it can hold.
-    Full,
     Unavailable,
     Unknown,
 }
@@ -137,6 +138,7 @@ const FEATURES: &[Feature] = &[
     directory::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
+    invites::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
