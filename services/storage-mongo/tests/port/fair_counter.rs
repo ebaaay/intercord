@@ -121,6 +121,87 @@ fn posts_and_role_changes_without_pause_both_go_on() {
     both_go_on(|n| role_replace("owner-2", n as i64, json!([]), json!([])));
 }
 
+/// An overwrite for every poster except the target, who needs a role.
+fn others_may_post() -> Value {
+    posters()
+        .iter()
+        .map(|member| json!({"type":"member","id":member,"generation":1,"allow":"2048","deny":"0"}))
+        .collect()
+}
+
+/// Several members post without pause on one worker. The owner stops one of them
+/// on the other worker.
+fn stops(what: &str, change: Value) {
+    let (_fixture, mut first, mut second) = two_workers();
+    let roles = json!([{"member":TARGET,"generation":1,"roleIds":["writer"]}]);
+    let reply = second.send(role_replace("owner-2", 0, roles, others_may_post()));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let done = AtomicBool::new(false);
+    let (posts, answered, took) = thread::scope(|scope| {
+        let done = &done;
+        let posts = scope.spawn(move || {
+            let mut posts = Vec::new();
+            for member in posters().iter().cycle() {
+                for (seed, target) in [("target", true), (member.as_str(), false)] {
+                    let sent = Instant::now();
+                    let reply = first.send(say(seed));
+                    posts.push((sent, target, reply));
+                }
+                if done.load(Relaxed) {
+                    return posts;
+                }
+            }
+            unreachable!()
+        });
+        thread::sleep(Duration::from_millis(300));
+        let sent = Instant::now();
+        let reply = second.send(change);
+        let answered = Instant::now();
+        assert_eq!(reply["ok"], true, "{what}: {reply}");
+        thread::sleep(Duration::from_millis(300));
+        done.store(true, Relaxed);
+        (posts.join().unwrap(), answered, answered - sent)
+    });
+    println!("{what} took {took:?} against {} posts", posts.len());
+    assert!(took < LONGEST, "{what}: {took:?}");
+    let count = |of_target: bool, after: bool, fits: &dyn Fn(&Value) -> bool| {
+        posts
+            .iter()
+            .filter(|(sent, target, _)| *target == of_target && (*sent > answered) == after)
+            .filter(|(_, _, reply)| fits(reply))
+            .count()
+    };
+    let stored = |reply: &Value| reply["ok"] == true;
+    // The limit of ten posts is not enough: they must have no right any more.
+    let refused = |reply: &Value| {
+        ["denied", "unauthorized"]
+            .iter()
+            .any(|e| reply["error"] == *e)
+    };
+    assert!(count(true, false, &stored) > 0, "{what}: never posted");
+    assert!(count(true, true, &refused) > 0, "{what}: no post after it");
+    assert_eq!(
+        count(true, true, &|reply| !refused(reply)),
+        0,
+        "{what}: the target went on"
+    );
+    assert!(
+        count(false, true, &stored) > 0,
+        "{what}: the others were stopped too"
+    );
+}
+
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn somebody_who_posts_without_pause_can_be_stopped() {
+    stops("a kick", kick("owner-2", TARGET, 1, "k"));
+    stops("a timeout", apply_timeout("owner-2", TARGET, 1, 600, "t"));
+    stops(
+        "a role change",
+        role_replace("owner-2", 1, json!([]), others_may_post()),
+    );
+}
+
 /// These take the row and then write nothing.
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]

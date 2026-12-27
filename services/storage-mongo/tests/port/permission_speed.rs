@@ -10,11 +10,15 @@ use std::{
 };
 
 const OWNER: &str = "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const MEMBERS: usize = 256;
 const WITH_ROLES: usize = 100;
 const CHANNELS: usize = 50;
 const POSTERS: usize = 60;
 const RUN: Duration = Duration::from_secs(6);
+
+/// `INTERCORD_SPEED_MEMBERS` tries a larger community.
+fn members() -> usize {
+    std::env::var("INTERCORD_SPEED_MEMBERS").map_or(256, |count| count.parse().unwrap())
+}
 
 fn name(n: usize) -> String {
     let digest = hex::encode(Sha256::digest(format!("member {n}").as_bytes()));
@@ -32,7 +36,7 @@ fn channel_name(n: usize) -> String {
 /// leaves the same rows.
 fn fill(fixture: &Fixture, port: &mut Port) {
     assert_eq!(port.send(proof(OWNER, "owner", Some(0)))["active"], true);
-    let rows = (0..MEMBERS - 1).map(|n| {
+    let rows = (0..members() - 1).map(|n| {
         doc! {"_id":member_key(&name(n)),"active":true,"generation":1_i64,
         "receipt":{"previous":0_i64,"direct":true},"discord_id":canonical(&name(n))}
     });
@@ -271,6 +275,19 @@ fn change_roles<'a>(
     }
 }
 
+/// Kicks members who do not post, each one once.
+fn kick_out(client: &mut Client, pause: Duration) -> impl FnOnce(Instant) -> Option<Times> + '_ {
+    move |started| {
+        let mut times = Times::default();
+        while started.elapsed() < RUN {
+            let target = name(WITH_ROLES + POSTERS + times.taken.len());
+            times.add(client.send(kick("owner", &target, 1, &test_nonce())));
+            thread::sleep(pause);
+        }
+        Some(times)
+    }
+}
+
 fn time_out(client: &mut Client, pause: Duration) -> impl FnOnce(Instant) -> Option<Times> + '_ {
     move |started| {
         let mut times = Times::default();
@@ -400,5 +417,23 @@ fn the_cost_of_a_permission() {
         "two post, a third changes roles often",
         &mut [&mut first, &mut second],
         change_roles(&mut third, &fixture, often),
+    );
+    together(
+        &fixture,
+        "two post, a third changes roles all the time",
+        &mut [&mut first, &mut second],
+        change_roles(&mut third, &fixture, always),
+    );
+    together(
+        &fixture,
+        "two post, a third gives timeouts all the time",
+        &mut [&mut first, &mut second],
+        time_out(&mut third, always),
+    );
+    together(
+        &fixture,
+        "two post, a third kicks often",
+        &mut [&mut first, &mut second],
+        kick_out(&mut third, often),
     );
 }
