@@ -211,7 +211,8 @@ const steps = {
         const rest = await passed(4, () => comeBack("2001:db8:2:2::1"));
         assert.equal(first + rest, 14, "returns from one /48");
         assert.equal((await comeBack()).status, 200, "one /48 used up the limit for everybody");
-        assert.equal((await comeBack()).status, 429, "the shared return limit has one place");
+        assert.equal((await comeBack()).status, 200, "the shared return burst has one place");
+        assert.equal((await comeBack()).status, 429, "the shared return limit is full");
         await s.close();
     },
 
