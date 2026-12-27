@@ -62,5 +62,5 @@ jobs:
           CONTAINER_FOLDERS=$node:$mix:$erl:$HOME/.mix CONTAINER_PATH=$node/bin:$mix/bin:$erl/bin \
             INTERCORD_WEB_CONTAINER=1 INTERCORD_WEB_PUBLIC_MARKER="$GITHUB_WORKSPACE/.web-public-ran" \
             deploy/lib/test/container.sh deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
-        - name: Verify public checks ran
-          run: grep -Fx container "$GITHUB_WORKSPACE/.web-public-ran"
+      - name: Verify public checks ran
+        run: grep -Fx container "$GITHUB_WORKSPACE/.web-public-ran"
