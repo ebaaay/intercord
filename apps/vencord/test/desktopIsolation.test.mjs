@@ -75,7 +75,7 @@ function fixture() {
         ...directory, ...drafts, ...history, canPost, createViewIds, api, live,
         findByCodeLazy: () => stub, findCssClassesLazy: () => ({}), findByPropsLazy: stub,
         findExportedComponentLazy: stub, findComponentByCodeLazy: stub, classes: stub,
-        useNameColor: () => () => ({}), ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
+        ReplyBar: "reply", useChannelRecord: stub, useReadState: () => ({}), ReactDOM: { createPortal: stub },
         trackLastChannel(key, load) { load(); return { stop: stub }; },
         useEffect, useLayoutEffect: useEffect,
         useRef(initial) { return slot().ref ??= { current: initial }; },

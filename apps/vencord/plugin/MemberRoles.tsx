@@ -5,7 +5,7 @@ import { findComponentByCodeLazy } from "@webpack";
 import { ContextMenuApi, Dialog, Menu, useMemo } from "@webpack/common";
 import type { MouseEvent, ReactNode } from "react";
 
-import { useNameColor } from "./nameColor";
+import { ColoredName } from "./ColoredName";
 import type { ViewIds } from "./viewIds";
 import type { Member } from "./chat";
 
@@ -24,8 +24,6 @@ interface Props {
 }
 
 export function MemberRoles({ ids, member, avatar, find }: Props) {
-    // No dot here. The roles below show their colors.
-    const color = useNameColor()(member.color);
     const guild = useMemo(() => ({ id: ids.guild, features: new Set<string>() }), [ids]);
     const roles = useMemo(() => {
         const assigned = member.roles ?? [{ id: member.role, name: member.role, position: 1, color: member.color }];
@@ -38,8 +36,8 @@ export function MemberRoles({ ids, member, avatar, find }: Props) {
         onContextMenuCapture={event => openMemberMenu(event, member, find)}>
         <div className="ic-member-heading">
             {avatar}
-            <Heading tag="h3" className="ic-ellipsis" style={{ color: color.text }}>
-                <bdi>{member.name}</bdi>
+            <Heading tag="h3" className="ic-ellipsis">
+                <bdi><ColoredName member={member} /></bdi>
             </Heading>
         </div>
         {roles.length > 0 && <ErrorBoundary fallback={() => <div>{roles.map(role => role.name).join(", ")}</div>}>

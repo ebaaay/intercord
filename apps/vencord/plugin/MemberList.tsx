@@ -6,8 +6,8 @@ import type { MouseEvent, ReactNode } from "react";
 import type { ViewIds } from "./viewIds";
 import type { ChannelRecord } from "./ChannelView";
 import type { Member } from "./chat";
-import { useNameColor } from "./nameColor";
 import { MemberAvatar } from "./DiscordMessage";
+import { ColoredName } from "./ColoredName";
 import { RowNavigatorProvider, useKeptFocus, useListItem, useRowNavigator } from "./listNavigator";
 import { type FindMessages, MemberRoles, openMemberMenu } from "./MemberRoles";
 
@@ -47,7 +47,6 @@ interface MemberScroller {
 function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & { person: Member; index: number; }) {
     const item = useListItem(String(index));
     const target = useRef<HTMLDivElement>(null);
-    const { text, dot } = useNameColor()(person.color);
     return <Popout targetElementRef={target} position="left" renderPopout={() =>
         <MemberRoles ids={ids} member={person} avatar={<MemberAvatar member={person} size={40} />} find={find} />}>
         {(trigger, { isShown }) => <Row {...item} {...trigger} ref={target} data-ic-member={person.id}
@@ -56,7 +55,7 @@ function MemberRow({ ids, person, index, find }: Pick<Props, "ids" | "find"> & {
             className={classes(members.member, rowStyle.member, isShown && rowState.selected)} innerClassName={rowStyle.memberInner}
             onContextMenu={(event: MouseEvent) => openMemberMenu(event, person, find)}
             avatar={<MemberAvatar member={person} size={32} />}
-            name={<>{dot && <span className="ic-role-dot" style={{ background: dot }} aria-hidden />}<bdi className={rowStyle.username} style={{ color: text }}>{person.name}</bdi></>} />}
+            name={<bdi className={rowStyle.username}><ColoredName member={person} /></bdi>} />}
     </Popout>;
 }
 

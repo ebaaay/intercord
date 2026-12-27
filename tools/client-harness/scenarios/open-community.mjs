@@ -14,9 +14,11 @@ export async function run({client, operators: [operator]}) {
   const ranked = roles.toSorted((a, b) => b.position - a.position);
   const expected = members.map(({user, roles: assigned}) => {
     const own = ranked.filter(role => assigned.includes(role.id));
+    // The lab's gray means no color. Such a name has none of its own and takes the theme's.
     const color = own.find(role => role.color)?.color ?? 0xC0C5CE;
-    return {name: user.global_name, position: own.find(role => role.hoist)?.position ?? -1, color: `rgb(${color >> 16}, ${color >> 8 & 255}, ${color & 255})`};
+    return {name: user.global_name, position: own.find(role => role.hoist)?.position ?? -1,
+      color: color === 0xC0C5CE ? "" : `rgb(${color >> 16}, ${color >> 8 & 255}, ${color & 255})`};
   }).sort((a, b) => b.position - a.position || a.name.localeCompare(b.name, "en", {sensitivity: "base"}));
-  const shown = () => client.page.locator('.ic-members bdi[class*="username"]').evaluateAll(items => items.map(item => ({name: item.innerText.trim(), color: item.style.color})));
+  const shown = () => client.page.locator('.ic-members bdi[class*="username"]').evaluateAll(items => items.map(item => ({name: item.innerText.trim(), color: item.querySelector("[style]")?.style.color ?? ""})));
   await client.eventually(shown, expected.map(({name, color}) => ({name, color})), "The member list must match the operator's");
 }

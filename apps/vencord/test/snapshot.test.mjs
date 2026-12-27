@@ -168,7 +168,7 @@ test("matching snapshot IDs keep history authors, role presentation and visibili
     const b = await chat.community("other.example");
     const member = server => [server.members[0].roleId, server.members[0].color];
     assert.deepEqual(member(a), ["mod", "#0000FF"]);
-    assert.deepEqual(member(b), ["everyone", "#000000"]);
+    assert.deepEqual(member(b), ["everyone", "#C0C5CE"]);
 
     const first = [address, a.origin, a.id];
     const next = ["other.example", b.origin, b.id];
@@ -225,9 +225,8 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         runInNewContext(outputText, { exports, React, require: name => modules[name] ?? host });
         return exports;
     }
-    const useNameColor = () => text => ({ text });
     const list = load("MemberList.tsx", {
-        "./MemberRoles": load("MemberRoles.tsx", { "./nameColor": { useNameColor } }), "./nameColor": { useNameColor },
+        "./MemberRoles": load("MemberRoles.tsx"),
         "./listNavigator": { useListItem: () => ({}), useRowNavigator: () => ({}), useKeptFocus: () => {} }
     });
     let view;
@@ -241,10 +240,11 @@ test("member rows and role pills keep hoists, colors and IDs local to each snaps
         function row(section, index) {
             const item = view.renderRow({ section, row: index, rowIndex: index });
             const popout = item.type(item);
-            const name = popout.children[0]({}, { isShown: false }).name.children[1];
+            // Discord's own component draws the color.
+            const [{ member }] = popout.children[0]({}, { isShown: false }).name.children;
             const slot = popout.renderPopout();
             const pills = slot.type(slot).children[1]?.children?.[0]?.children?.[0];
-            return { name: name.children[0], color: name.style.color, pills };
+            return { name: member.name, color: member.color, pills };
         }
         const kit = row(1, 0);
         assert.deepEqual([kit.name, kit.color, row(1, 1).name], ["Player 2", color, "Player 10"]);

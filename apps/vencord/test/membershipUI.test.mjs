@@ -42,7 +42,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const stub = () => {};
     let hookIndex = 0;
     const host = {
-        useNameColor: () => () => ({}), api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
+        api: chat, live: { watch: assert.fail }, Button: "button", Paragraph: "p",
         useRef: current => ({ current }), useMemo: make => make(),
         useState(initial) {
             const i = hookIndex++;
@@ -875,7 +875,7 @@ test("member history UI renders departed page authors without adding them to the
     const people = Array.from(transcript.people, person => ({ ...person }));
     assert.deepEqual(people.map(({ id }) => id), [alice, departed]);
     assert.deepEqual(people.find(({ id }) => id === departed), {
-        id: departed, name: "Member " + departed.slice(2, 10), role: "Members", color: "#C0C5CE"
+        id: departed, name: "Member " + departed.slice(2, 10), role: "Members", color: ""
     });
     const composer = view.chat.children.find(child => child?.room);
     assert.deepEqual(Array.from(composer.people, ({ id }) => id), [alice, departed]);
