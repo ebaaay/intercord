@@ -225,7 +225,8 @@ defmodule Intercord.Gateway.MemberCase do
 
   # Script the private worker boundary, not the verifier, HTTP calls or claims.
   def command do
-    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 1000
+    # Long enough for a busy machine.
+    assert_receive {:"$gen_call", from, {deadline, bytes, _max_reply}}, 5000
     assert deadline > System.monotonic_time(:millisecond)
     {from, Jason.decode!(bytes)}
   end

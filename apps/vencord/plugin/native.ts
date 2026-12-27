@@ -3,6 +3,7 @@ import type https from "node:https";
 import { isIPv4 } from "node:net";
 import WebSocket from "ws";
 
+import { MAX_MESSAGE_ATTACHMENTS } from "./attachment";
 import { type Connection, createChat } from "./chat";
 import { createDesktopMembership, type Sender } from "./desktopMembership";
 import { publicLookup, requestJson, TIMEOUT_MS } from "./hostTransport";
@@ -15,7 +16,7 @@ import * as pairingBrowser from "./pairingBrowser";
 import { parseAddress } from "./protocol";
 import { reportLimit } from "./rateLimit";
 import { signInOrigin } from "./signInOrigin";
-import { record } from "./validation";
+import { identifier, record } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 
 const LAB_HOST = "intercord.test";
@@ -359,6 +360,19 @@ export async function attachmentUpload(event: Event, address: string, origin: st
         throw new Error("Invalid attachment upload request");
     }
     return reportLimit(client(event, visit, address).attachmentUpload(address, origin, id, channelId, input));
+}
+
+function uploadNonces(value: unknown) {
+    if (!Array.isArray(value) || value.length > MAX_MESSAGE_ATTACHMENTS) throw new Error("Invalid attachment request");
+    return value.map(identifier);
+}
+
+export async function attachmentProgress({ sender }: Event, visit: string, nonces: string[]) {
+    return membership.uploads(sender, visit)?.progress(uploadNonces(nonces)) ?? null;
+}
+
+export async function stopAttachmentUploads({ sender }: Event, visit: string, nonces: string[]) {
+    membership.uploads(sender, visit)?.stop(uploadNonces(nonces));
 }
 
 export async function attachmentGet(event: Event, address: string, origin: string, id: string, attachment: string, visit?: string) {

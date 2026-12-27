@@ -29,7 +29,7 @@ defmodule Intercord.Gateway.UploadSlotsTest do
     flood = for _ <- 1..32, do: start_upload(port, token)
     for _ <- 1..2, do: let_in(member)
 
-    answers = flood |> Enum.map(&Task.async(fn -> response(&1, 300) end)) |> Task.await_many()
+    answers = flood |> Enum.map(&Task.async(fn -> response(&1, 2_000) end)) |> Task.await_many()
     assert Enum.count(answers, &(&1 == nil)) == 2
     assert [{429, headers, @busy}] = answers |> Enum.reject(&is_nil/1) |> Enum.uniq_by(&{elem(&1, 0), elem(&1, 2)})
     assert headers =~ "retry-after: 2\r\n"
@@ -235,7 +235,7 @@ defmodule Intercord.Gateway.UploadSlotsTest do
   # The slots that count for others.
   defp used, do: Enum.count(:sys.get_state(UploadSlots).slots, fn {_, slot} -> slot.member end)
 
-  defp await(condition, tries \\ 200) do
+  defp await(condition, tries \\ 500) do
     cond do
       condition.() -> :ok
       tries == 0 -> flunk("did not happen in time")

@@ -14,6 +14,8 @@ export interface Draft {
     failedNonce?: string;
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
+    // The last attempt ended before the message was sent.
+    unsent?: boolean;
     attachments?: DraftAttachment[];
 }
 
@@ -70,23 +72,35 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
     return next;
 }
 
+const stopped = new WeakSet<DraftAttachment>();
+
+// Also stops between two files, when nothing is on its way.
+export function stopUploads(files: DraftAttachment[]) {
+    for (const file of files) stopped.add(file);
+}
+
 export async function uploadDraftAttachments(
     files: DraftAttachment[],
     receipts: WeakMap<DraftAttachment, string>,
     open: () => boolean,
-    upload: (entry: DraftAttachment) => Promise<string>
+    upload: (entry: DraftAttachment, check: () => void) => Promise<string>
 ) {
     const ids: string[] = [];
-    for (const file of files) {
+    for (const file of files) stopped.delete(file);
+    function check() {
         if (!open()) throw new Error("Channel view is closed");
+        if (files.some(file => stopped.has(file))) throw new Error("Upload stopped");
+    }
+    for (const file of files) {
+        check();
         let id = receipts.get(file);
         if (id === undefined) {
-            id = await upload(file);
+            id = await upload(file, check);
             receipts.set(file, id);
         }
         ids.push(id);
     }
-    if (!open()) throw new Error("Channel view is closed");
+    check();
     return ids;
 }
 
@@ -106,13 +120,16 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
     const attempt = { nonce: draft.failedNonce ?? crypto.randomUUID() };
     const pending: Draft = { ...draft, sending: attempt };
     delete pending.limited;
+    delete pending.unsent;
     update(pending);
     try {
         await send(draft, attempt.nonce);
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
+        // Only the text of an error survives desktop IPC. Both come before the post.
+        const unsent = error instanceof Error && /\b(?:Upload stopped|Channel view is closed)$/.test(error.message);
         update(current => current.sending === attempt
-            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...limited && { limited: { ...limited, rules } } } : current);
+            ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...limited && { limited: { ...limited, rules } } } : current);
         return false;
     }
     update(current => current.sending === attempt ? clearSentDraft(current) : current);

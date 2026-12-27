@@ -451,8 +451,10 @@ function fixture(t, options = {}) {
     }
 
     t.mock.method(https, "request", (request, respond) => {
-        const stream = new EventEmitter();
-        stream.end = raw => {
+        const stream = new EventEmitter(), pieces = [];
+        request.signal?.addEventListener("abort", () => { if (stream.listenerCount("error")) stream.emit("error", new Error("aborted")); });
+        stream.write = (piece, done) => { pieces.push(piece); setImmediate(done); };
+        stream.end = (raw = pieces.length ? Buffer.concat(pieces).toString() : undefined) => {
             const { hostname, servername, port, ca, headers, path, method } = request;
             const body = raw ? JSON.parse(raw) : undefined;
             requests.push({ path, method, body, auth: headers.Authorization });

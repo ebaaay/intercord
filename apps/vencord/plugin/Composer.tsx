@@ -15,6 +15,7 @@ import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type Dra
 import { limitRules } from "./rateLimit";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
+import { UploadStatus } from "./UploadStatus";
 
 const SendIcon = findExportedComponentLazy("SendMessageIcon");
 const TextArea = findComponentByCodeLazy("editorClassName", "CHANNEL_TEXT_AREA");
@@ -270,8 +271,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
         </ErrorBoundary>}
         {canSend && <RateLimitNotice limit={limited} seconds={waitSeconds} />}
         {canSend && failedNonce && !limited && !sending && <div className="ic-status" role="alert">
-            Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
+            {draft.unsent ? "This message wasn’t sent. It was kept with its files." : "Couldn’t confirm delivery."} <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
+        {sending && session && files.length > 0 && <UploadStatus files={files} done={room.attachmentReceipts} visit={session.visit} />}
         {attachmentLimits && <div className="ic-attachment-controls">
             <input hidden type="file" multiple ref={picker} onChange={event => {
                 const selected = Array.from(event.currentTarget.files ?? []);

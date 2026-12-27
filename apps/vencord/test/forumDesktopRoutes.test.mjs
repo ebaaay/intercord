@@ -92,6 +92,30 @@ test("desktop attachments use the member route and verify the reply against the 
     assert.deepEqual(state.requests.slice(beforeRevocation).map(request => request.auth), [download.auth]);
 });
 
+test("only the page that uploads a file can follow or stop it", async t => {
+    const input = { nonce: "upload-1", data: "aGVsbG8=", filename: "hello.txt", contentType: "text/plain" };
+    const path = base + "/attachments";
+    const { event } = await signedIn(t, { attachment: () => [200, {}], delay: path });
+    const sending = native.attachmentUpload(event, address, origin, id, "general", input, aliceVisit);
+    const ended = assert.rejects(sending, /^Error: Upload stopped$/);
+    for (let i = 0; i < 10; i++) await setImmediate();
+    const progress = await native.attachmentProgress(event, aliceVisit, ["other", "upload-1"]);
+    assert.deepEqual(structuredClone(progress), { nonce: "upload-1", sent: progress.total, total: progress.total });
+    assert.ok(progress.total > input.data.length);
+    assert.equal(await native.attachmentProgress(event, bobVisit, ["upload-1"]), null);
+    assert.equal(await native.attachmentProgress({ sender: new EventEmitter() }, aliceVisit, ["upload-1"]), null);
+    for (const bad of [undefined, "upload-1", [""], [1], Array(5).fill("n")]) {
+        await assert.rejects(native.attachmentProgress(event, aliceVisit, bad));
+        await assert.rejects(native.stopAttachmentUploads(event, aliceVisit, bad));
+    }
+    await native.stopAttachmentUploads(event, bobVisit, ["upload-1"]);
+    assert.ok(await native.attachmentProgress(event, aliceVisit, ["upload-1"]));
+    await native.stopAttachmentUploads(event, aliceVisit, ["upload-1"]);
+    await ended;
+    assert.equal(await native.attachmentProgress(event, aliceVisit, ["upload-1"]), null);
+    assert.deepEqual(await native.status(event, aliceVisit), { state: "active", memberId: alice });
+});
+
 test("attachment route validation runs before the desktop sends a credential", async t => {
     const { state, event } = await signedIn(t, { attachment: () => assert.fail("Unexpected request") });
     const start = state.requests.length;

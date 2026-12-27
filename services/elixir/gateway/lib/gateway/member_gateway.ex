@@ -82,6 +82,8 @@ defmodule Intercord.Gateway.MemberGateway do
   @max_revision Fields.max_revision()
   @max_body 262_144
   @max_attachment_body 12 * 1024 * 1024
+  # 8 MiB as base64 at 2 Mbit/s.
+  @max_attachment_ms 45_000
 
   # Errors that mean nothing changed. `:not_sent` never reached the worker, and
   # `:not_committed` means that the worker gave up before its commit. The caller
@@ -482,18 +484,18 @@ defmodule Intercord.Gateway.MemberGateway do
 
   @doc "The JSON body as a map without duplicate keys. The limit is 256 KiB."
   def body(conn) do
-    read(conn, @max_body)
+    read(conn, &RequestBody.read(&1, @max_body))
   end
 
-  @doc "As `body/1`, with the 12 MiB limit for an upload."
+  @doc "As `body/1`, with the limits for an upload: 12 MiB, and time for a slow line."
   def attachment_body(conn) do
-    read(conn, @max_attachment_body)
+    read(conn, &RequestBody.read_slowly(&1, @max_attachment_body, @max_attachment_ms))
   end
 
-  defp read(conn, max_body) do
+  defp read(conn, read_body) do
     with [type] <- get_req_header(conn, "content-type"),
          {:ok, "application", "json", _} <- Plug.Conn.Utils.media_type(type) do
-      case RequestBody.read(conn, max_body) do
+      case read_body.(conn) do
         {:ok, data} -> decode(data)
         :error -> {:error, 400}
         :too_large -> {:error, 413}

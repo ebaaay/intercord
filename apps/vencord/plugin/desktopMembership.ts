@@ -14,6 +14,7 @@ import { createOwnership } from "./membershipOwnership";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
+import { createUploads } from "./uploads";
 
 type CommunityLocation = { domain: string; origin: string; id: string; name: string; };
 // `issuer` is the sign-in service the person will use. The lab has none to name.
@@ -83,6 +84,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     let state: MembershipStatus | undefined;
     let offer: ReturnType<typeof admission> | undefined;
     const liveSockets = new Set<MemberLiveSocket>();
+    const uploads = createUploads();
     let active: { member: string; chat: Chat; logout: () => void; use: (run?: (token: string) => undefined) => boolean; } | undefined;
 
     function stop(reason: "expired" | "failed" | "disconnected", why?: FailureReason) {
@@ -133,7 +135,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                     }
                     let response: Promise<unknown> | undefined;
                     if (!active?.use(credential => {
-                        response = driver.request(origin, { path, method: write?.method ?? "GET", body: write?.body, credential, signal: deadline, limit });
+                        const request = { path, method: write?.method ?? "GET" as const, body: write?.body, credential, limit };
+                        response = path === base + "/attachments" && write?.body && "data" in write.body
+                            ? uploads.run(write.body.nonce, upload => driver.request(origin, { ...request, signal, upload }))
+                            : driver.request(origin, { ...request, signal: deadline });
                     }) || !response) {
                         stop("expired");
                         throw new Error("No member session");
@@ -143,6 +148,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         if (status().state !== "active") throw new Error();
                         return result;
                     } catch (error) {
+                        if (error instanceof Error && error.message === "Upload stopped") throw error;
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
                         // with a lock or a role change. Session failures use HTTP 401.
@@ -293,7 +299,7 @@ function session(driver: Driver, owner: Owner, target: Destination) {
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
         ...createVoice(feature("voice")),
-        start, status, stop, revoke, watch, chat: () => {
+        start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
             return current.state === "active" ? active?.chat : undefined;
         }
@@ -472,6 +478,9 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        uploads(sender: Sender, visit: string) {
+            return find(sender, visit)?.session?.uploads;
         },
         chat(sender: Sender, visit: string, address: string) {
             const owner = find(sender, visit);
