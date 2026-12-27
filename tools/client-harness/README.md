@@ -18,7 +18,25 @@ You need Node.js 24, Elixir 1.18 with OTP 27, Git and OpenSSL. Downloads, builds
 - The repository's real gateway, once per host, with its own store and guest token.
 - The plugin's own `chat.ts` and `liveBridge.ts` in Node, in place of the desktop app's IPC. One scenario also covers Vencord Web, where the browser contacts the operator itself over TLS.
 
-It does not cover `native.ts`, Electron, Vesktop, real member sessions or a real account's data. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
+It does not cover `native.ts`, Electron, real member sessions or a real account's data. The next section covers the first two. The lab gateway has no members or forums, so `forum-scroll` answers those calls itself, from [member.mjs](lib/member.mjs). It covers the plugin's views in Discord's layout, not a server.
+
+## Vesktop
+
+```sh
+npm run check:vesktop    # Linux only
+```
+
+This runs the scenarios in Vesktop's own release instead of Chromium, with the plugin's real `native.ts`. The release is pinned by checksum in [vesktop.mjs](lib/vesktop.mjs). Every session has an empty profile with the invented account, and your own Vesktop is never read or changed. It needs `Xvfb`, `certutil`, `unshare`, `ip` and the libraries of an Electron app. On Ubuntu 24.04:
+
+```sh
+sudo apt-get install --no-install-recommends xvfb libnss3-tools libgtk-3-0t64 libasound2t64 libgbm1
+```
+
+Vesktop's main process uses Node, which no rule inside the browser can hold back. So the whole app runs in a [network of its own](lib/fence.mjs) that has nothing but loopback. Every name leads to a [local server](lib/front.mjs), which answers for Discord by the rules below and passes the operator's requests to the gateway. `vesktop-fence` tries to get out from the page and from Node on every run.
+
+Vesktop has Node's inspector switched off, so Playwright connects to Chromium's debugging port. The scenarios left out here are listed with their reasons in [vesktop/index.mjs](vesktop/index.mjs), and the run prints them.
+
+It does not cover Windows, Discord's own app, member sessions or a real account. The lab build takes a fixed route to its host, so the public DNS rules of `native.ts` stay with their unit tests.
 
 ## Network rules
 

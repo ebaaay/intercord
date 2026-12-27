@@ -1,0 +1,141 @@
+// Plays the rest of the world for an app inside the fence: Discord by the rules of network.mjs and
+// discord.mjs, and each operator by passing requests on to its gateway. Everything is recorded.
+import {once} from "node:events";
+import {createServer} from "node:https";
+import {createSecureContext} from "node:tls";
+import {buffer} from "node:stream/consumers";
+import {WebSocketServer} from "ws";
+import {account, answerApi, isGateway, serveGateway} from "./discord.mjs";
+import {appDocument, buildNumber, classify, isDiscord} from "./network.mjs";
+
+// Vesktop looks for its own updates on every start, and Electron for a spelling dictionary. Our certificate
+// does not name these hosts, so the connection ends in the TLS greeting, before any request.
+const refused = new Set(["github.com", "redirector.gvt1.com"]);
+const known = name => isDiscord("https://" + name) || name === "badges.vencord.dev";
+
+export function expected(name, operators) {
+  return refused.has(name) || known(name) || operators.some(({host}) => host === name);
+}
+
+// Before Discord's own code, as if this account had signed in earlier. The cookie is bait for the leak checks.
+export function signedIn(html) {
+  const script = `<script>localStorage.setItem("token", ${JSON.stringify(JSON.stringify(account.token))})</script>`;
+  const text = html.toString();
+  const parts = text.split("<head>");
+  if (parts.length !== 2) throw new Error("Discord's page has another structure");
+  return parts.join("<head>" + script);
+}
+
+const connectionHeaders = new Set(["connection", "content-encoding", "content-length", "host", "keep-alive", "transfer-encoding", "accept-encoding"]);
+const forwarded = headers => Object.fromEntries([...headers].filter(([name]) => !connectionHeaders.has(name)));
+
+// Discord's page reads from its other hosts, so they must allow it.
+function crossOrigin(headers) {
+  return headers.origin === "https://discord.com" ? {
+    "access-control-allow-origin": headers.origin, "access-control-allow-credentials": "true",
+    "access-control-allow-methods": headers["access-control-request-method"] ?? "GET", "access-control-allow-headers": headers["access-control-request-headers"] ?? "*"
+  } : {};
+}
+
+export async function openFront({path, tls, assets, operators, faults, via, session, violation, activity, holdModule, released}) {
+  const operatorOf = host => operators.find(operator => operator.host === host);
+  const context = createSecureContext(tls);
+  const sockets = new WebSocketServer({noServer: true, perMessageDeflate: false});
+
+  async function toOperator(operator, incoming, outgoing) {
+    const body = await buffer(incoming);
+    const response = await operator.request(via, incoming.url, {
+      method: incoming.method, headers: forwarded(Object.entries(incoming.headers)), body: body.length ? body : undefined
+    });
+    const answer = Buffer.from(await response.arrayBuffer());
+    // The operator has stored the message. Only its answer is lost.
+    if (incoming.method === "POST" && faults.dropAcknowledgements > 0) {
+      faults.dropAcknowledgements--;
+      return incoming.socket.destroy();
+    }
+    outgoing.writeHead(response.status, forwarded(response.headers)).end(answer);
+  }
+
+  async function toDiscord(address, incoming, outgoing) {
+    // Chromium asks first before some requests to another of Discord's hosts.
+    const asked = incoming.method === "OPTIONS" && incoming.headers["access-control-request-method"];
+    const kind = classify(asked || incoming.method, address, incoming.headers["sec-fetch-dest"] === "document" ? "document" : "other");
+    const reply = ({status, contentType, body}, headers) =>
+      outgoing.writeHead(status, {...contentType && {"content-type": contentType}, ...crossOrigin(incoming.headers), ...headers}).end(body);
+    if (asked && kind === "local") return reply({status: 204});
+    if (kind === "local") {
+      session.answered.push({method: incoming.method, url: address, headers: incoming.headers, body: (await buffer(incoming)).toString()});
+      return reply(answerApi(incoming.method, new URL(address).pathname));
+    }
+    if (kind !== "document" && kind !== "asset") {
+      violation(`${incoming.method} ${address.slice(0, 200)}`);
+      return reply({status: 404});
+    }
+    session.loading.add(address);
+    const file = await assets.get(kind === "document" ? appDocument : address).finally(() => session.loading.delete(address));
+    if (kind === "document") {
+      assets.discordBuild ??= buildNumber(file.body);
+      return reply({...file, body: signedIn(file.body)}, {"set-cookie": `harness=${account.cookie}; Path=/; Secure; SameSite=None`});
+    }
+    if (holdModule && file.body.includes(holdModule)) {
+      session.held.push(address);
+      await released;
+    }
+    return reply(file);
+  }
+
+  const server = createServer({
+    ...tls,
+    SNICallback(name, done) {
+      if (!expected(name, operators)) violation("Connection to " + name);
+      done(null, context);
+    }
+  }, async (incoming, outgoing) => {
+    activity();
+    const {host} = incoming.headers;
+    const operator = operatorOf(host);
+    try {
+      await (operator ? toOperator(operator, incoming, outgoing) : toDiscord(`https://${host}${incoming.url}`, incoming, outgoing));
+    } catch (error) {
+      violation(`${host}: ${error.message}`);
+      incoming.socket.destroy();
+    }
+  });
+
+  server.on("upgrade", (incoming, socket, head) => {
+    activity();
+    const {host} = incoming.headers;
+    const operator = operatorOf(host);
+    const accept = use => sockets.handleUpgrade(incoming, socket, head, use);
+    if (operator) {
+      const upstream = operator.socket(incoming.url);
+      upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+      upstream.onopen = () => accept(client => {
+        upstream.onmessage = ({data}) => client.send(data);
+        upstream.onerror = () => client.terminate();
+        upstream.onclose = () => client.terminate();
+        client.on("message", data => upstream.send(data.toString()));
+        client.on("close", () => upstream.close());
+      });
+      return;
+    }
+    const address = `wss://${host}${incoming.url}`;
+    if (!isGateway(address)) {
+      violation("WebSocket " + address.slice(0, 200));
+      return socket.destroy();
+    }
+    accept(client => serveGateway({
+      url: () => address, send: data => client.send(data), close: () => client.close(), onMessage: use => client.on("message", (data, binary) => use(binary ? data : data.toString()))
+    }, session.frames, violation, activity));
+  });
+
+  server.listen(path);
+  await once(server, "listening");
+  return {
+    async close() {
+      for (const client of sockets.clients) client.terminate();
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  };
+}
