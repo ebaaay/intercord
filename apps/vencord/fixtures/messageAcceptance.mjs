@@ -10,7 +10,7 @@ import { acceptanceTarget, client, loadDesktop } from "./desktopAcceptance.mjs";
 import { createHookRuntime } from "./hookRuntime.mjs";
 
 const { address, origin, id, channel } = acceptanceTarget;
-const MANAGE_MESSAGES = String(1 << 13);
+const VIEW_CHANNEL = String(1 << 10), MANAGE_MESSAGES = String(1 << 13);
 // The gateway spreads and combines notices, and a client polls every four
 // seconds without them. So a change that arrives sooner than that came live.
 const LIVE_MS = 3000, POLL_MS = 4000;
@@ -73,7 +73,6 @@ function openChannel(member) {
             if (notice !== "idle") room.messageRefresh.current();
             notice = await member.native.nextDirectoryUpdate(member.event, key);
         }
-        if (notice === "revoked") revoked = true;
     }
     directory().catch(stub);
     runtime.mount(() => useHistory(room));
@@ -86,6 +85,16 @@ function openChannel(member) {
         // The host announces changes, and nothing polls without them.
         live: () => until("live messages", () => view().messages && announced && timers.size === 0),
         polling: () => timers.size > 0,
+        // A client that still polls reads at least every four seconds.
+        async stopsReading() {
+            let seen = reads.length, since = Date.now();
+            await until("an end to polling", () => {
+                if (reads.length !== seen) since = Date.now();
+                seen = reads.length;
+                return Date.now() - since > POLL_MS + 1000;
+            });
+        },
+        // The host refused the channel, and the hook told the community view.
         revoked: () => revoked,
         text: content => view().messages?.find(item => item.content === content),
         async sees(what, check) {
@@ -120,12 +129,12 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
     let kept;
 
     // The desktop client has no role settings yet, so the owner uses the route.
-    async function setRoles(owner, revision, moderator) {
+    async function setRoles(owner, revision, moderator, overwrites = []) {
         const role = (name, position, permissions) => ({ id: name, name: name === "everyone" ? "@everyone" : name, position, color: null, hoist: false, permissions });
         const status = await network.request(owner, "PUT", "/v1/communities/" + id + "/roles", {
             revision, roles: [role("everyone", 0, "68608"), role("mod", 1, MANAGE_MESSAGES)],
             assignments: moderator ? [{ member: moderator, generation: 1, roleIds: ["mod"] }] : [],
-            channels: [{ id: channel, overwrites: [] }]
+            channels: [{ id: channel, overwrites }]
         });
         assert.equal(status, 200);
     }
@@ -154,8 +163,10 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
         async beforeRestart() {
             const alice = await enter(0), bob = await enter(1);
             await seed();
-            const a = show(alice), b = show(bob);
+            const a = show(alice);
+            let b = show(bob);
             await Promise.all([a.live(), b.live()]);
+            await Promise.all([a.stopsReading(), b.stopsReading()]);
 
             // Bob scrolls back to the beginning. Seventy messages are older.
             b.view().loadOlder(() => {});
@@ -213,6 +224,7 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             assert.ok(b.find("msg-1"), "the older page must stay");
             assert.ok(b.reads.slice(reads).some(since => since && since !== "0"));
             await b.live();
+            await b.stopsReading();
 
             // Alice takes the role back while Bob has the message open.
             const target = b.text("while away");
@@ -221,6 +233,21 @@ export async function createMessageAcceptance({ gatewayCA, gatewayPort, issuer, 
             await until("the controls to go", () => !b.view().canManage);
             assert.equal((await bob.status()).state, "active");
             assert.ok(a.find(target.id));
+
+            // Then the channel is hidden from everyone but the owner. Bob's view of
+            // it closes and shows nothing, and the visit goes on.
+            await setRoles(alice, 2, undefined, [{ type: "role", id: "everyone", generation: null, allow: "0", deny: VIEW_CHANNEL }]);
+            assert.ok(await b.sees("the closed channel", () => b.revoked()) < LIVE_MS);
+            await until("an empty view", () => b.view().messages === undefined);
+            assert.equal(await bob.native.history(bob.event, address, origin, id, channel, bob.visit), "revoked");
+            assert.equal((await bob.status()).state, "active");
+            b.close();
+
+            // Bob gets the channel back and opens it again.
+            await setRoles(alice, 3);
+            await bob.directory();
+            b = show(bob);
+            await b.live();
 
             // Alice removes Bob while Bob edits. Whichever came first, both
             // Alice and the database agree, and Bob is out.
