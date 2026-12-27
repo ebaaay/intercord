@@ -50,7 +50,7 @@ test("standalone provider startup: pinned TLS entry, no output except totals and
     for (const key of Object.values(keys)) key.fill(0);
     await chmod(directory, 0o500);
 
-    async function run(env, accepted, form = 'action="/sign-in"', report = accepted ? totals : "") {
+    async function run(env, accepted, report = accepted ? totals : "") {
         const child = spawn(process.execPath, [script, "--serve", directory], {
             env, stdio: ["ignore", "pipe", "pipe"], timeout: 5000, killSignal: "SIGKILL"
         });
@@ -69,8 +69,8 @@ test("standalone provider startup: pinned TLS entry, no output except totals and
                         await delay(25);
                     }
                 }
-                const other = form === 'name="handle"' ? 'action="/sign-in"' : 'name="handle"';
-                assert.ok(res?.status === 200 && res.body.includes(form) && !res.body.includes(other) && res.headers["cache-control"] === "no-store");
+                // The code comes first, with one community and with several.
+                assert.ok(res?.status === 200 && res.body.includes('name="handle"') && !res.body.includes('action="/sign-in"') && res.headers["cache-control"] === "no-store");
                 child.kill("SIGTERM");
             }
             assert.deepEqual(await closed, [accepted ? 0 : 1, null]);
@@ -80,7 +80,7 @@ test("standalone provider startup: pinned TLS entry, no output except totals and
             await closed;
         }
     }
-    const refused = place => run({}, false, undefined, "identity.json rejected: " + place + "\n");
+    const refused = place => run({}, false, "identity.json rejected: " + place + "\n");
     async function configure(value, raw = JSON.stringify(value) + "\n") {
         const file = join(directory, "identity.json");
         await chmod(directory, 0o700);
@@ -97,7 +97,7 @@ test("standalone provider startup: pinned TLS entry, no output except totals and
         return { origin: "https://" + host, domain: host, communityId, name: "\u{1f3ae}".repeat(100) };
     });
     await configure({ ...service, destinations });
-    await run({}, true, 'name="handle"');
+    await run({}, true);
     await configure({ ...service, destinations: [...destinations.slice(1), destinations[1]] });
     await refused("entry 16, communityId");
     await configure({ ...config, clientSecret: "unsupported" });
