@@ -425,7 +425,12 @@ fn two_people_keep_each_others_rules_or_hear_of_them() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_change_names_the_voice_channels_where_someone_may_have_lost_a_right() {
-    let Host { mut one, top, .. } = host(0);
+    let Host {
+        fixture: _fixture,
+        mut one,
+        top,
+        ..
+    } = host(0);
     let mut create = |name: &str, parent: Option<&str>| {
         let reply = one.send(
             json!({"op":"create_channel","session":hash("ann"),"name":name,
