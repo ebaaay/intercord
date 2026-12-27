@@ -1,0 +1,18 @@
+{
+  "name": "intercord-client-harness",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "setup": "node setup.mjs",
+    "check": "node run.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1",
+    "pnpm": "12.29.0"
+  }
+}
