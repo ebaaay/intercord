@@ -9,7 +9,7 @@
 
 Intercord adds self-hosted, Discord-like community servers to your Discord sidebar, next to your Discord servers. Each community runs on its operator's host, which keeps its channels, members and messages. [Vencord](apps/vencord/README.md) is the first supported plugin host, and we plan to support others.
 
-Intercord is a prototype. Member sign-in has not run with real Discord accounts, and ordinary builds do not include it yet.
+Intercord is a prototype. Member sign-in has run with real Discord accounts only once, in a supervised test with two accounts, and ordinary builds do not include it yet.
 
 ## What works today
 
@@ -27,13 +27,13 @@ By default it serves one sample community with made-up members and messages. You
 
 ### Member communities
 
-An operator can instead run the gateway for one community with individual members, stored in MongoDB by a [Rust storage worker](services/storage-mongo/README.md). This is in the code and tested with Discord simulated:
+An operator can instead run the gateway for one community with individual members, stored in MongoDB by a [Rust storage worker](services/storage-mongo/README.md). Automated tests cover the following with Discord simulated. The supervised test tried sign-in, chat, a timeout and a ban with real accounts.
 
 - [Sign in with Discord](apps/vencord/README.md#member-sign-in) through a separate sign-in service, then join directly or with an invite. Members can create and manage invites if their permissions allow it.
 - Text, announcement and forum channels with roles and permissions. Members can post, reply, edit and delete, see live updates in text and announcement channels and attach files.
-- The owner can edit channel settings and transfer ownership. The host enforces timeouts, kicks and bans, but the desktop plugin has no moderation screens yet.
+- Members whose role allows it can change the community's settings, channels and channel permissions, and can time out, kick and ban others. The owner can also transfer ownership.
 
-This is not ready for general use. The project has not chosen the sign-in service's address, so ordinary desktop builds cannot sign in, and there is no end-to-end deployment guide for a member community yet. Member sign-in is desktop only.
+This is not ready for general use. The project has not chosen the sign-in service's address, so ordinary desktop builds cannot sign in. The [hosting guide](docs/self-hosting.md) goes from an empty Debian machine to the first message, but you need a desktop build with your sign-in service's [address set](apps/vencord/README.md#member-sign-in). Member sign-in is desktop only.
 
 Voice does not work yet: the plugin lists voice channels but cannot connect to them. The [audio server](services/sfu), [thumbnail maker](services/media) and [link preview fetcher](services/unfurl) are separate programs that are not part of a working feature. See the [roadmap](docs/compatibility-roadmap.md) for the remaining work.
 
