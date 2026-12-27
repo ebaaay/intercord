@@ -258,6 +258,11 @@ impl Fixture {
             );
             thread::sleep(Duration::from_millis(50));
         }
+        // After a restart the server elects itself again. A worker that starts
+        // before that refuses to run.
+        if !self.setup.is_empty() {
+            wait_primary(&client(&self.setup).database("admin"));
+        }
     }
 
     fn initialize(&mut self) {
