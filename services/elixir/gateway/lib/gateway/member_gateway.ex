@@ -49,6 +49,7 @@ defmodule Intercord.Gateway.MemberGateway do
 
   alias Intercord.Gateway.Member.{
     Attachments,
+    Bans,
     Directory,
     Fields,
     Forum,
@@ -96,6 +97,7 @@ defmodule Intercord.Gateway.MemberGateway do
     415,
     422,
     429,
+    :banned,
     :bad_request,
     :not_sent,
     :not_committed
@@ -147,6 +149,11 @@ defmodule Intercord.Gateway.MemberGateway do
               reason: if(slowmode, do: "slowmode", else: "burst")
             })
 
+          # Only after a verified sign-in. A client that does not know the code
+          # sees an ordinary refusal.
+          {:error, :banned} ->
+            conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
           {:error, code} ->
             code = normalize_error_code(code)
             conn |> put_status(code) |> json(%{error: Plug.Conn.Status.reason_phrase(code)})
@@ -187,6 +194,7 @@ defmodule Intercord.Gateway.MemberGateway do
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
       ["", "moderation" | _] -> {:ok, Moderation}
+      ["", "bans" | _] -> {:ok, Bans}
       ["", "roles" | _] -> {:ok, Roles}
       ["", "voice" | _] -> {:ok, Voice}
       ["", "attachments" | _] -> {:ok, Attachments}

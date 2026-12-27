@@ -4,6 +4,7 @@
 mod access;
 mod announcements;
 mod attachments;
+mod bans;
 mod catalog;
 mod consent_race;
 mod deadlines;
@@ -29,6 +30,7 @@ mod schema;
 mod sessions;
 mod slowmode;
 mod support;
+mod timeout_removal;
 mod transfers;
 mod two_communities;
 mod upload_flood;

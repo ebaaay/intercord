@@ -22,6 +22,7 @@ defmodule Intercord.Gateway.MemberStore do
     "unauthorized" => 401,
     "reused" => :reused,
     "denied" => 403,
+    "banned" => :banned,
     "not_found" => 404,
     "conflict" => 409,
     "invalid" => 422,
