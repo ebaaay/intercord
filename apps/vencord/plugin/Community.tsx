@@ -15,6 +15,7 @@ import type { MemberVisit } from "./Membership";
 import type { Channel } from "./chat";
 import { channelDraftKey, syncChannelDrafts, updateChannelDraft, type ChannelDrafts, type DraftAttachment } from "./draft";
 import { createDirectoryRefresh, reconcileDirectory } from "./directoryRefresh";
+import { createSpread } from "./liveSpread";
 import { ChannelSettings } from "./ChannelSettings";
 import type { Directory, OwnershipSummary, OwnershipView } from "./room";
 import { Conversation } from "./Conversation";
@@ -94,6 +95,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
     }, [reads, address, read, server]);
     const [expanded, setExpanded] = useState(() => window.innerWidth >= 1000);
     const refreshDirectory = useRef<() => void>(() => {});
+    const spread = useMemo(createSpread, []);
+    useEffect(() => spread.stop, []);
     const forumRefresh = useRef<(failedOnly?: boolean) => void>(() => {});
     const resumeDirectory = useRef<Directory | undefined>(undefined);
     const lastChannel = useRef<ReturnType<typeof trackLastChannel> | null>(null);
@@ -147,9 +150,11 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                 while (!stopped && notice !== "closed" && notice !== "revoked") {
                     pause = 2000;
                     if (notice !== "idle") {
-                        // The directory does not say who owns the community.
-                        readOwnership(true);
-                        refreshDirectory.current();
+                        spread.run(() => {
+                            // The directory does not say who owns the community.
+                            readOwnership(true);
+                            refreshDirectory.current();
+                        });
                     }
                     // Idle notices only retry a failed read. Others keep their pages.
                     forumRefresh.current(notice === "idle");
