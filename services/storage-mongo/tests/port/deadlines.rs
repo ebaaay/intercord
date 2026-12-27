@@ -256,6 +256,53 @@ fn a_transaction_that_runs_again_after_an_unclear_commit_happens_once() {
     assert_counts(&fixture.database(), &[("members", 2)]);
 }
 
+/// The same for a change to a channel. "Nothing changed" would be the only answer
+/// that the gateway gets, and it would end no call and tell nobody.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_channel_change_found_after_an_unclear_commit_is_unknown() {
+    let hide = json!({"op":"update_channel_permissions","session":hash("owner"),
+        "channel":"voice","request_id":"hide-1","changes":[{"type":"role","id":"everyone",
+            "from":{"allow":"0","deny":"0"},"to":{"allow":"0","deny":"1024"}}]});
+    let delete = json!({"op":"delete_channel","session":hash("owner"),"channel":"voice",
+        "name":"voice","request_id":"delete-1"});
+    for request in [hide, delete] {
+        let fixture = Fixture::create();
+        let mut port = start(&fixture);
+        open_voice(&mut port);
+        let db = fixture.database();
+        let revision = || {
+            let rows = db.collection::<Document>("role_config");
+            let row = rows.find_one(doc! {"_id": key()}).run().checked().unwrap();
+            row.get_i64("revision").unwrap()
+        };
+        let before = revision();
+        let later = doc! {
+            "failCommands": ["commitTransaction"], "errorCode": 251,
+            "errorLabels": ["TransientTransactionError"]
+        };
+        let once = doc! {"times": 1};
+        let reply = lose_answer(
+            &fixture,
+            &mut port,
+            40_000,
+            later,
+            once,
+            request.clone(),
+            || revision() > before,
+        );
+        assert_eq!(reply, refused("unknown"), "{}", request["op"]);
+        assert_eq!(revision(), before + 1);
+        // The client repeats its request and learns that it was saved.
+        let repeat = port.send(request);
+        assert_eq!(
+            repeat,
+            json!({"ok":true,"channel":"voice","retry":true,"changed":false,"voice":[]})
+        );
+        assert_eq!(revision(), before + 1);
+    }
+}
+
 /// The last write of the transaction is the slow one, so only the commit is
 /// left when the server answers.
 #[test]
