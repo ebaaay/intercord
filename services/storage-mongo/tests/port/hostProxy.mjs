@@ -24,7 +24,8 @@ export function createHostProxy(host) {
     const received = [];
     const credentials = new Set();
     // `ended` is the last bearer that signed out. Set `backend` to a port.
-    const traffic = { received, credentials, ended: undefined, backend: undefined, handler };
+    // `liveSockets` counts the live sockets that Phoenix accepted.
+    const traffic = { received, credentials, ended: undefined, backend: undefined, liveSockets: 0, handler, upgrade };
 
     function record(incoming) {
         received.push(incoming.url, ...incoming.rawHeaders);
@@ -64,6 +65,37 @@ export function createHostProxy(host) {
         outgoing.on("close", () => upstream.destroy());
         incoming.on("error", () => upstream.destroy());
         incoming.pipe(upstream);
+    }
+
+    // The live socket. Without it a client only polls, which would hide a change
+    // that never reached the socket.
+    function upgrade(incoming, client, head) {
+        const port = traffic.backend;
+        client.on("error", () => client.destroy());
+        if (!port || incoming.headers.host !== host || !/^\/v1\/communities\/[\w-]+\/channels\/live(?:\?|$)/.test(incoming.url)) {
+            client.destroy();
+            return;
+        }
+        record(incoming);
+        const headers = { host, "x-forwarded-proto": "https" };
+        for (const name of ["authorization", "connection", "upgrade", "sec-websocket-key", "sec-websocket-version"]) {
+            if (incoming.headers[name]) headers[name] = incoming.headers[name];
+        }
+        const upstream = request({ host: loopback, port, agent: false, headers, path: incoming.url });
+        upstream.on("error", () => client.destroy());
+        upstream.on("response", () => client.destroy());
+        upstream.on("upgrade", (response, server, first) => {
+            traffic.liveSockets++;
+            const lines = Object.entries(response.headers).map(([name, value]) => name + ": " + value);
+            client.write("HTTP/1.1 101 Switching Protocols\r\n" + lines.join("\r\n") + "\r\n\r\n");
+            client.write(first);
+            server.write(head);
+            server.on("error", () => client.destroy());
+            server.on("close", () => client.destroy());
+            client.on("close", () => server.destroy());
+            server.pipe(client).pipe(server);
+        });
+        upstream.end();
     }
 
     return traffic;

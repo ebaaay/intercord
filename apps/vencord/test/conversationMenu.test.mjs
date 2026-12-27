@@ -112,8 +112,11 @@ test("a chosen photo loses its metadata, and the sender hears about a file that 
     await select([new File([photo], "photo.jpg", { type: "image/jpeg" })]);
     assert.deepEqual(Buffer.from(await draft.attachments[0].file.arrayBuffer()), picture);
     assert.deepEqual(warnings(), []);
-    await select([new File(["video"], "clip.mp4", { type: "video/mp4" })]);
-    assert.equal(draft.attachments.length, 2);
+    // The same picker works again afterwards, and so does sending.
+    const picker = controls().children.find(child => child?.type === "input");
+    const video = new File(["video"], "clip.mp4", { type: "video/mp4" }), text = new File(["text"], "a.txt", { type: "text/plain" });
+    for (const file of [video, text]) await picker.onChange({ currentTarget: { files: [file], value: "selection" } });
+    assert.equal(draft.attachments.length, 3);
     assert.equal(warnings().length, 1);
     assert.match(warnings()[0].children.flat().map(child => child?.children?.join("") ?? child).join(""), /clip\.mp4 may contain the place/);
 });

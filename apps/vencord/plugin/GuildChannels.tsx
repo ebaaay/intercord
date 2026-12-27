@@ -7,6 +7,7 @@ import { categoryKey, type ViewIds } from "./viewIds";
 import { Category } from "./Category";
 import { openChannelMenu } from "./ChannelMenu";
 import type { Channel } from "./chat";
+import type { Category as CategoryEntry } from "./memberDirectory";
 import { RowNavigatorProvider, useKeptFocus, useRowNavigator } from "./listNavigator";
 import type { useReadState } from "./readState";
 
@@ -22,6 +23,8 @@ interface Props {
     onInvite: () => void;
     read: ReturnType<typeof useReadState>;
     channels: Channel[];
+    // Signed-in members only. Without it, a category exists through its channels.
+    categories?: CategoryEntry[];
     selected: string;
     select: (channel: Channel) => void;
 }
@@ -54,10 +57,20 @@ export function bindList(render: () => ReactNode) {
 
 const kinds: Partial<Record<Channel["type"], string>> = { announcement: "announcement", forum: "forum", voice: "voice" };
 
-export function GuildChannels({ ids, address, onInvite, read, channels, selected, select }: Props) {
+// Channels without a category come first, as in Discord. Then every category in
+// order, with or without channels.
+function sections(channels: Channel[], categories?: CategoryEntry[]) {
+    const groups = Map.groupBy(channels, categoryKey);
+    if (!categories) return Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items }));
+    const listed = categories.map(({ id, name }) => ({ key: id, name, items: groups.get(id) ?? [] }));
+    for (const { key } of listed) groups.delete(key);
+    return [...Array.from(groups, ([key, items]) => ({ key, name: items[0].category, items })), ...listed];
+}
+
+export function GuildChannels({ ids, address, onInvite, read, channels, categories, selected, select }: Props) {
     const [collapsed, setCollapsed] = useState(new Set<string>());
-    const groups = Array.from(Map.groupBy(channels, categoryKey), ([key, items]) => ({
-        key, name: items[0].category, items: items.filter(c => c.id === selected || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
+    const groups = sections(channels, categories).map(({ key, name, items }) => ({
+        key, name, items: items.filter(c => c.id === selected || (!collapsed.has(key) && !(read.hideMuted && read.muted.has(c.id))))
             .sort((a, b) => Number(read.pinned.has(b.id)) - Number(read.pinned.has(a.id)))
     }));
     const scroller = useRef<Scroller | null>(null);
