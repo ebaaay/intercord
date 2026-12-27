@@ -475,6 +475,32 @@ test("the composer in an announcement channel follows the host's answer", () => 
     assert.match(ui.text(), /You don’t have permission to send messages in this channel/);
 });
 
+test("a live connection that the host closed asks why before the view ends", async () => {
+    const { ui, session, directory } = setup();
+    const order = [];
+    let over = false;
+    Object.assign(session, {
+        ownership: async () => undefined,
+        async check() { await undefined; order.push("shown"); },
+        disconnect: () => order.push("disconnected")
+    });
+    const { Session } = ui.load("Community.tsx", "Session", {
+        findComponentByCodeLazy: () => "discord-part", getUserSettingLazy: () => undefined, live: undefined,
+        directoryLive: { watchDirectory: async () => { over = true; return "revoked"; }, unwatchDirectory() {} },
+        api: {
+            async community() {
+                if (!over) return directory({ id: "general", name: "general", category: "", topic: "", type: "text", canSend: true });
+                order.push("asked");
+                throw new Error("Member access revoked");
+            },
+            history: () => new Promise(() => {})
+        }
+    });
+    ui.render(Session, { reads: new Map(), address: "host.test", accountId: "1", session, sidebar: {} });
+    await ui.settle();
+    assert.deepEqual(order, ["asked", "shown", "disconnected"]);
+});
+
 test("a refused post reads the permissions again, but other failures do not", async () => {
     // The last refusal has another cause, so the member may still post.
     for (const [status, reads, allowed] of [[403, 2, false], [503, 1, true], [403, 2, true]]) {

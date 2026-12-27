@@ -183,8 +183,8 @@ fn a_ban_ends_the_membership_and_refuses_every_way_back() {
     let request = because(ban("owner", &target, "ban-1"), "Spam");
     assert_eq!(port.send(request.clone()), done(&target, false));
     // Sessions end at once on this worker and on another one.
-    port.reject(history("target"), "unauthorized");
-    other.reject(history("phone"), "unauthorized");
+    port.reject(history("target"), "unauthorized: banned");
+    other.reject(history("phone"), "unauthorized: banned");
     assert_eq!(count(&db, "ownership_consents", doc! {}), 0);
     let mut departed = member_key(&target);
     departed = doc! {"_id.member": departed, "event": "banned"};
@@ -315,7 +315,7 @@ fn a_ban_and_a_join_at_the_same_time_leave_nobody_inside() {
     );
     assert_eq!(first["revision"], 3, "{first}");
     assert_eq!((second, met), (done(&joiner, false), true));
-    right.reject(history("joiner-2"), "unauthorized");
+    right.reject(history("joiner-2"), "unauthorized: banned");
     let active = doc! {"_id.member": {"$ne": member("owner")}, "active": true};
     assert_eq!(count(&db, "members", active), 0);
     assert_eq!(count(&db, "bans", doc! {}), 3);
@@ -370,7 +370,9 @@ fn a_role_change_that_is_being_saved_stops_a_ban() {
         (&mut right, unban("banner-2", &lifted, &test_nonce())),
     );
     assert_eq!(first, done(&banner, false));
-    assert_eq!((second, met), (refused("unauthorized"), true));
+    let mut told = refused("unauthorized");
+    told["because"] = json!("banned");
+    assert_eq!((second, met), (told, true));
     assert_eq!(count(&db, "bans", doc! {}), 2);
 }
 

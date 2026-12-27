@@ -887,12 +887,18 @@ fn durable_member_kicks() {
     assert_eq!(overwrites.len(), 1);
     assert_eq!(overwrites[0]["id"], "helper");
 
-    // Local sessions are retired and another worker rejects its stale grant.
-    port.reject(json!({"op":"auth","session":hash("d")}), "unauthorized");
-    second.reject(post("d-second", "blocked elsewhere"), "unauthorized");
+    // Every worker rejects the old sessions, and says why.
+    port.reject(
+        json!({"op":"auth","session":hash("d")}),
+        "unauthorized: kicked",
+    );
+    second.reject(
+        post("d-second", "blocked elsewhere"),
+        "unauthorized: kicked",
+    );
     second.reject(
         json!({"op":"auth","session":hash("d-second")}),
-        "unauthorized",
+        "unauthorized: kicked",
     );
     assert_eq!(
         port.send(json!({"op":"auth","session":hash("b")}))["active"],

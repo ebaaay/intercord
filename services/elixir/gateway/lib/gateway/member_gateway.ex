@@ -118,6 +118,7 @@ defmodule Intercord.Gateway.MemberGateway do
   @impl true
   def call(conn, _opts) do
     conn = RequestBody.start(conn)
+    MemberStore.forget_removal()
 
     case Application.fetch_env(:gateway, :membership) do
       :error ->
@@ -163,6 +164,13 @@ defmodule Intercord.Gateway.MemberGateway do
           # sees an ordinary refusal.
           {:error, :banned} ->
             conn |> put_status(403) |> json(%{error: "Forbidden", code: "banned"})
+
+          # As above. The bearer is one that this person got after a verified
+          # sign-in. Neither the moderator nor their reason is ever named.
+          {:error, 401} ->
+            body = %{error: "Unauthorized"}
+            why = MemberStore.removal()
+            conn |> put_status(401) |> json(if(why, do: Map.put(body, :code, why), else: body))
 
           {:error, code} ->
             code = normalize_error_code(code)

@@ -265,19 +265,13 @@ impl MemberCommand for Kick {
             },
         )?;
         Ok(match outcome {
-            moderation::ActionOutcome::Committed { revision, retry } => {
-                // The kicked generation can never become active again, so an
-                // exact retry may also retire it here. Other workers reject it
-                // from durable state. A newer generation keeps its sessions.
-                ctx.after = After::EndGeneration(input.target.clone(), input.target_generation);
-                Ok(json!({
-                    "ok": true,
-                    "member": &input.target,
-                    "generation": input.target_generation,
-                    "revision": revision,
-                    "retry": retry
-                }))
-            }
+            moderation::ActionOutcome::Committed { revision, retry } => Ok(json!({
+                "ok": true,
+                "member": &input.target,
+                "generation": input.target_generation,
+                "revision": revision,
+                "retry": retry
+            })),
             moderation::ActionOutcome::Denied => Err(Failure::Denied),
             moderation::ActionOutcome::Conflict => Err(Failure::Conflict),
         })

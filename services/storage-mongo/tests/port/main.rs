@@ -30,6 +30,7 @@ mod moderation;
 mod neighbours;
 mod owner_invite;
 mod rate_limit_wait;
+mod removal_reason;
 mod renewal;
 mod roles;
 mod schema;

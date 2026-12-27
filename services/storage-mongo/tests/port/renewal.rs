@@ -94,7 +94,12 @@ fn renewal_needs_a_member_in_good_standing() {
         "nobody",
     ] {
         let next = format!("{seed}-2");
-        port.reject(renew(seed, &next), ENDED);
+        let expected = if seed == "kicked" {
+            "unauthorized: kicked"
+        } else {
+            ENDED
+        };
+        port.reject(renew(seed, &next), expected);
         port.reject(auth(&next), ENDED);
     }
 
@@ -104,10 +109,13 @@ fn renewal_needs_a_member_in_good_standing() {
         true
     );
     for seed in ["stays", "stays-2"] {
-        port.reject(auth(seed), ENDED);
-        port.reject(renew(seed, "stays-3"), ENDED);
+        port.reject(auth(seed), "unauthorized: kicked");
     }
-    port.reject(json!({"op":"auth","session":id}), ENDED);
+    port.reject(renew("stays-2", "stays-3"), "unauthorized: kicked");
+    port.reject(json!({"op":"auth","session":id}), "unauthorized: kicked");
+    // A replaced bearer still ends the sign-in that it belonged to.
+    port.reject(renew("stays", "stays-3"), "reused");
+    port.reject(auth("stays-2"), ENDED);
     // Coming back is a new sign-in. The old bearers stay dead.
     assert_eq!(
         port.send(proof(&name('f'), "back", Some(2)))["active"],
@@ -142,11 +150,14 @@ fn a_kick_and_a_renewal_leave_no_session_in_either_order() {
             kicked.join().unwrap();
             reply
         });
-        assert!(reply["ok"] == true || reply == json!({"ok":false,"error":ENDED}));
-        for seed in [&old, &new] {
-            port.reject(auth(seed), ENDED);
-        }
-        port.reject(renew(&new, "later"), ENDED);
+        // Only a bearer that belongs to the sign-in learns about the kick.
+        let kicked = "unauthorized: kicked";
+        let renewed = reply["ok"] == true;
+        assert!(renewed || reply == json!({"ok":false,"error":ENDED,"because":"kicked"}));
+        port.reject(auth(&old), kicked);
+        let known = if renewed { kicked } else { ENDED };
+        port.reject(auth(&new), known);
+        port.reject(renew(&new, "later"), known);
     }
 }
 

@@ -61,7 +61,7 @@ async function loadDirectory(address: string, session?: MemberVisit) {
         }
         return data;
     } catch (error) {
-        session?.check();
+        await session?.check();
         throw error;
     }
 }
@@ -178,6 +178,8 @@ function Session({ reads, address, accountId, session, sidebar, onMenu, onInvite
                     notice = await live.nextDirectoryUpdate(key);
                 }
                 if (notice === "revoked") {
+                    // The notice says no more than this. An ordinary request learns why.
+                    if (!stopped) await loadDirectory(address, session).catch(() => {});
                     if (!stopped) session.disconnect();
                     return;
                 }

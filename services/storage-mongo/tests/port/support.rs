@@ -113,7 +113,11 @@ impl Port {
             self.limited(request);
             return;
         }
-        assert!(self.send(request) == json!({"ok":false,"error":expected}));
+        let expected = match expected.strip_prefix("unauthorized: ") {
+            Some(why) => json!({"ok":false,"error":"unauthorized","because":why}),
+            None => json!({"ok":false,"error":expected}),
+        };
+        assert!(self.send(request) == expected);
     }
 
     /// The wait in milliseconds of a refused write, and whether slowmode is

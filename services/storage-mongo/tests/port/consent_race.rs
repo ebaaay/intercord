@@ -113,11 +113,11 @@ fn a_consent_waits_for_a_timeout_or_departure() {
         let (departed, reply, met) =
             while_committing(&admin, (&mut left, first), (&mut right, consent(seed, 0)));
         assert_eq!(departed["ok"], true, "{seed}: {departed}");
-        assert_eq!(
-            (reply, met, consents(&db, id)),
-            (refused.clone(), true, 0),
-            "{seed}"
-        );
+        let mut told = refused.clone();
+        if seed == "kicked-2" {
+            told["because"] = json!("kicked");
+        }
+        assert_eq!((reply, met, consents(&db, id)), (told, true, 0), "{seed}");
     }
 
     // Repeating a stored consent does not wait, and does not save it either.

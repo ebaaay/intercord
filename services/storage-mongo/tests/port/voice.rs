@@ -204,11 +204,17 @@ fn voice_admission_checks_one_snapshot() {
         other.send(kick("va-moderator", &speaker, 1, "va-k"))["revision"],
         2
     );
-    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    port.reject(
+        admit("va-speaker", "voice", "listen"),
+        "unauthorized: kicked",
+    );
     assert_eq!(
         other.send(proof(&speaker, "va-rejoined", Some(2)))["revision"],
         3
     );
-    port.reject(admit("va-speaker", "voice", "listen"), "unauthorized");
+    port.reject(
+        admit("va-speaker", "voice", "listen"),
+        "unauthorized: kicked",
+    );
     allowed(&mut other, "va-rejoined", &speaker, 3, "listen");
 }

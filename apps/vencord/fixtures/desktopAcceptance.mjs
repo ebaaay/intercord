@@ -134,8 +134,8 @@ async function turnedAway(native, slot, name) {
         await native.signIn(event, visit, origin, id);
         const signal = AbortSignal.timeout(30_000);
         while (true) {
-            const { state } = await native.status(event, visit);
-            if (state !== "pending") return state;
+            const status = await native.status(event, visit);
+            if (status.state !== "pending") return status;
             await delay(20, undefined, { signal });
         }
     } finally {
@@ -301,9 +301,9 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
                 return c;
             };
             const person = async () => (await owner.directory()).members.find(member => member.id === bob);
-            const revoked = async c => {
+            const revoked = async (c, reason) => {
                 await assert.rejects(c.directory(), { message: "Member access revoked" });
-                assert.deepEqual(await c.status(), { state: "disconnected" });
+                assert.deepEqual(await c.status(), { state: "disconnected", ...reason && { reason } });
             };
 
             let member = await enter(bob);
@@ -319,13 +319,13 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.deepEqual(await owner.moderate(...timeout), applied);
             await revoked(member);
             assert.deepEqual((await owner.timeouts()).timeouts, [{ member: bob, generation, until: applied.until, revision: 0 }]);
-            assert.ok(!["active", "inactive"].includes(await turnedAway(second, 1, name)));
+            assert.ok(!["active", "inactive"].includes((await turnedAway(second, 1, name)).state));
             assert.deepEqual(await owner.moderate({ kind: "endTimeout", target: bob, generation }, randomUUID()), { state: "done" });
             member = await enter(bob);
 
             const kick = [{ kind: "kick", target: bob, generation, reason: "Off topic" }, randomUUID()];
             assert.deepEqual(await owner.moderate(...kick), { state: "done" });
-            await revoked(member);
+            await revoked(member, "kicked");
             assert.equal(await person(), undefined);
             // Bob joins again as a new member. What was meant for the old one does not reach him.
             member = await enter();
@@ -336,12 +336,13 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal((await member.directory()).can.kick, false);
 
             assert.deepEqual(await owner.moderate({ kind: "ban", target: bob, reason: "Sold fake keys" }, randomUUID()), { state: "done" });
-            await revoked(member);
+            await revoked(member, "banned");
             assert.equal(await person(), undefined);
             const { bans: [{ at, ...ban }], more } = await owner.bans();
             assert.ok(Math.abs(Date.now() - at) < 60_000);
             assert.deepEqual([ban, more], [{ member: bob, discordId, by: alice, reason: "Sold fake keys" }, false]);
-            assert.ok(!["active", "inactive"].includes(await turnedAway(second, 1, name)));
+            // The sign-in itself is genuine, so he is told.
+            assert.deepEqual(await turnedAway(second, 1, name), { state: "failed", reason: "banned" });
 
             assert.deepEqual(await owner.moderate({ kind: "unban", target: bob }, randomUUID()), { state: "done" });
             assert.deepEqual(await owner.bans(), { bans: [], more: false });

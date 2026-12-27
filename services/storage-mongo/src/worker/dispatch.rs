@@ -377,7 +377,6 @@ impl Worker<'_> {
         let (reply, after) = store.transaction(member, |s, state| {
             refused.set(false);
             if !grant.deadline.live()
-                || !matches!(state.membership,Membership::Active {generation,..} if generation == grant.revision)
                 || grant.discord_id.as_deref().is_some_and(|discord_id| {
                     state.discord_id.as_deref() != Some(discord_id)
                 })
@@ -390,6 +389,19 @@ impl Worker<'_> {
                     return Err(denied());
                 }
                 store.verify_discord_binding(s, member, discord_id)?;
+            }
+            if !matches!(state.membership, Membership::Active { generation, .. } if generation == grant.revision)
+            {
+                // Whoever holds this sign-in has proven who they are.
+                let why = if C::Policy::REPORTS_ENDED_SESSION {
+                    store.removal(s, member, grant.revision)?
+                } else {
+                    None
+                };
+                return why.map_or_else(
+                    || Err(denied()),
+                    |why| Ok((Err(Failure::Removed(why)), After::Nothing)),
+                );
             }
             let mut ctx = Context {
                 store,

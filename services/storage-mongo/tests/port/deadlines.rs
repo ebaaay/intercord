@@ -475,6 +475,6 @@ fn no_voice_seat_while_a_kick_is_undecided() {
 
     thread::sleep(Duration::from_millis(2_500));
     assert!(kicked(&fixture));
-    port.reject(seat("member"), "unauthorized");
+    port.reject(seat("member"), "unauthorized: kicked");
     assert_eq!(port.send(seat("owner"))["ok"], true);
 }

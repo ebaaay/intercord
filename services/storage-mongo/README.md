@@ -549,6 +549,10 @@ Members create, list and revoke invites through the gateway:
 
 Creating and revoking each write one `audit` row, `invite_created` and `invite_revoked`.
 
+## What a removed member learns
+
+A command from a sign-in whose membership a moderator ended answers `unauthorized` with `because`: `banned` while a ban holds, otherwise `kicked`. It is read in the command's transaction, from the ban and from the `audit` row of that departure, so every worker knows it. The answer never has the moderator or their reason. Discord keeps the reason [in the audit log](https://docs.discord.com/developers/resources/guild#remove-guild-member) too. An unknown bearer, a member who left and a sign-in of another Discord account get plain `unauthorized`. Kicks and bans leave the ended sign-ins in memory until they expire, at most 15 minutes, only to say this: every command still asks the database.
+
 ## Deadlines and lost answers
 
 The gateway gives a command five seconds, including its time in the queue. It allows two more for the worker's answer before it gives up the worker, which ends every session. One command is with the worker at a time and at most 32 wait; more are refused at once. A worker that reports `deadlines: 1` in its ping receives the time that is left, as `{"within_ms":4200,"command":{...}}`.

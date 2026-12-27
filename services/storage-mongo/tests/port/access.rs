@@ -90,7 +90,11 @@ fn every_command_refuses_a_member_without_access() {
         };
         for seed in ["timed-out", "kicked"] {
             let reply = port.send(request(command, seed));
-            assert_eq!(reply, refused(ended), "{} from {seed}", command.op);
+            let mut expected = refused(ended);
+            if seed == "kicked" && ended == "unauthorized" {
+                expected["because"] = json!("kicked");
+            }
+            assert_eq!(reply, expected, "{} from {seed}", command.op);
         }
         if command.access != Access::Member {
             let reply = port.send(request(command, "plain"));

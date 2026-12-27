@@ -613,7 +613,10 @@ fn a_kick_during_a_new_invite_stops_it() {
             assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
         },
     );
-    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
+    );
     assert!(ids(&right.send(list("o2"))).is_empty());
     right.reject(join(INVITER, "back", 2, "late"), "denied");
 }
@@ -636,7 +639,10 @@ fn a_kick_during_a_repeat_stops_the_new_code() {
             assert_eq!(right.send(kick("o2", INVITER, 1, "k"))["ok"], true);
         },
     );
-    assert_eq!(reply, json!({"ok":false,"error":"unauthorized"}));
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":"unauthorized","because":"kicked"})
+    );
     assert!(ids(&right.send(list("o2"))).is_empty());
 }
 

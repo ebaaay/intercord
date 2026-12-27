@@ -86,7 +86,7 @@ The host never sends a renewed bearer, so a lost answer loses nothing: the clien
 | Case | Answer | The old session |
 | --- | --- | --- |
 | Renewed, or an exact retry | 200 | Works for the rest of its 30 seconds |
-| Signed out, left, kicked, banned, timed out, Discord account changed, 7 days over, unknown bearer | 401 | Over |
+| Signed out, left, kicked, banned, timed out, Discord account changed, 7 days over, unknown bearer | 401. For a member who was kicked or banned, the body has `"code": "kicked"` or `"banned"` | Over |
 | Reuse (rule 5) | 401 | Over, with every newer bearer of the sign-in |
 | Wrong form, or `next` in use | 422 | Unchanged |
 | Too early | 429 | Unchanged |
