@@ -162,6 +162,20 @@ test("a page with impossible changes is refused whole", () => {
     ]) assert.throws(() => parseMessagePage(bad, undefined, since), JSON.stringify(bad));
 });
 
+test("a full page and a hundred changed messages may all have different authors", () => {
+    const author = number => "m_" + String(number).padStart(43, "A");
+    const updated = Array.from({ length: 100 }, (_, i) => row(i + 1, { authorId: author(i + 1), editedAt: later }));
+    const messages = Array.from({ length: 50 }, (_, i) => row(i + 101, { authorId: author(i + 101) }));
+    const all = [...updated, ...messages].map(message => message.authorId);
+    const most = page(messages, { authors: all, change: "2.0a", updated });
+    assert.equal(parseMessagePage(most, undefined, "1.0a").authors.length, 150);
+    const one = page(messages, { authors: [all[0], ...all.slice(100)], change: "2.0a", updated: updated.slice(0, 1) });
+    assert.equal(parseMessagePage(one, undefined, "1.0a").authors.length, 51);
+    // Not one more than the messages have.
+    for (const extra of [{ ...most, authors: [...all, author(151)] }, page(messages, { authors: [...all.slice(100), author(151)] })])
+        assert.throws(() => parseMessagePage(extra, undefined, extra.updated.length ? "1.0a" : undefined));
+});
+
 // One socket at a time, as liveBridge opens them.
 function liveFixture(t) {
     t.mock.timers.enable({ apis: ["setTimeout"] });

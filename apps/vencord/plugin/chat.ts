@@ -465,8 +465,9 @@ export function parseHistoryPage(doc: unknown, before?: bigint, allowAttachments
 
 function historyRows(doc: Record<string, unknown>, before: bigint | undefined, parse: (item: unknown) => Message,
     updated: Message[]): HistoryPage {
+    // The authors of changed messages outside the page count as well.
     if (!Array.isArray(doc.messages) || !Array.isArray(doc.authors) ||
-        doc.messages.length > 50 || doc.authors.length > 50) throw new Error("Invalid member history page");
+        doc.messages.length > 50 || doc.authors.length > 50 + updated.length) throw new Error("Invalid member history page");
     if (before !== undefined && (typeof before !== "bigint" || before < 1n || before > maxSequence)) {
         throw new Error("Invalid member history cursor");
     }
