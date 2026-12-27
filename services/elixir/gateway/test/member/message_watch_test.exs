@@ -258,6 +258,62 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     refute_received {:frames, _, _}
   end
 
+  test "a change of rights during a check leads to one more check" do
+    session = sha(random())
+    member = "m_" <> random()
+    pid = socket(session, member)
+    say(pid, %{op: "watch", channel: "general"})
+    check(session, "general", %{})
+    assert_receive {:frames, ^pid, [%{"op" => "watching"}]}, 10_000
+    Process.sleep(600)
+    publish("general", :create)
+    # The worker has read the old rights, and its answer is on the way.
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+    assert Jason.decode!(bytes)["op"] == "channel_read"
+    LiveFeed.publish_catalog(@origin, id())
+    {auth, %{"op" => "auth"}} = command()
+    respond(auth, %{active(member) | sign_in: sign_in(session)})
+    assert_receive {:frames, ^pid, [%{"op" => "event"}]}, 5_000
+    respond(from, %{})
+    check(session, "general", %{ok: false, error: "denied"})
+    # The old answer let nothing through.
+    assert_receive {:frames, ^pid, frames}, 5_000
+    assert frames == [%{"op" => "unwatched", "channel" => "general"}]
+    refute_receive {:"$gen_call", _, _}, 700
+  end
+
+  test "a member has at most 20 sockets, and the next one is asked to come back later" do
+    member = "m_" <> random()
+    [first | _] = for _ <- 1..20, do: socket(sha(random()), member)
+    refused = sha(random())
+    parent = self()
+    open = fn -> spawn_link(fn -> send(parent, {:init, ChannelLiveSocket.init({@origin, id(), refused, nil})}) end) end
+    open.()
+    answer(%{"op" => "auth", "session" => refused}, active(member))
+    # Not 1008, which would sign the client out.
+    assert_receive {:init, {:stop, :normal, 1013, nil}}, 5_000
+    # Others are not concerned, and a closed socket makes room.
+    socket(sha(random()))
+    send(first, {:client, "bye"})
+    assert_receive {:closed, ^first, 1008}, 5_000
+    :sys.get_state(LiveFeed)
+    socket(refused, member)
+  end
+
+  test "a bearer that was used twice closes the sockets of its sign-in" do
+    [old, new] = for _ <- 1..2, do: random()
+    member = "m_" <> random()
+    pid = socket(sha(old), member)
+    other = socket(sha(random()))
+    LiveFeed.renew_session(@origin, id(), sha(old), sha(new))
+    next = sha(random())
+    task = Task.async(fn -> post(auth(old), community() <> "/membership/session/renew", Jason.encode!(%{next: next})) end)
+    answer(%{"op" => "renew", "session" => sha(old), "next" => next}, %{ok: false, error: "reused"})
+    assert Task.await(task).status == 401
+    assert_receive {:closed, ^pid, 1008}, 5_000
+    refute_receive {:closed, ^other, _}, 100
+  end
+
   test "signing out closes that session's sockets at once and no others" do
     token = random()
     mine = watching(sha(token))
@@ -323,10 +379,10 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     turns
   end
 
-  defp asker(turns, kind, channel) do
+  defp asker(turns, kind, channel, member \\ "member") do
     pid = spawn(fn -> Process.sleep(:infinity) end)
     on_exit(fn -> Process.exit(pid, :kill) end)
-    GenServer.cast(turns, {:ask, kind, pid, {"session", channel}})
+    GenServer.cast(turns, {:ask, pid, kind, {member, member}, channel})
     pid
   end
 
@@ -348,6 +404,56 @@ defmodule Intercord.Gateway.Member.MessageWatchTest do
     respond(from, %{})
     assert for(_ <- 1..4, do: checked_next()) == ["answer-1", "notice-1", "answer-2", "notice-3"]
     refute_receive {:"$gen_call", _, _}, 60
+  end
+
+  # Who is checked, in order, until `stop` had its turn.
+  defp until_checked(stop, seen \\ []) do
+    assert_receive {:"$gen_call", from, {_, bytes, _}}, 5_000
+    respond(from, %{})
+    %{"channel" => channel, "session" => member} = Jason.decode!(bytes)
+    if {channel, member} == stop, do: Enum.reverse(seen), else: until_checked(stop, [{channel, member} | seen])
+  end
+
+  test "one member with many sockets makes nobody else wait for them" do
+    for kind <- [:notice, :answer] do
+      turns = turns()
+      for _ <- 1..100, do: asker(turns, kind, "general", "greedy")
+      for member <- ["bob", "carol"], do: asker(turns, kind, "general", member)
+      asker(turns, kind, "news", "dave")
+      # The first check had begun before the others came.
+      assert length(until_checked({"news", "dave"})) <= 2
+      assert length(until_checked({"general", "carol"})) <= 2
+      # The greedy member's own sockets go on, one after the other.
+      assert for(_ <- 1..3, do: checked_next()) == ["general", "general", "general"]
+      GenServer.stop(turns)
+    end
+  end
+
+  test "a busy channel costs another one a check, whoever watches it" do
+    turns = turns()
+    for n <- 1..40, do: asker(turns, :notice, "hidden", "staff-#{n}")
+    asker(turns, :notice, "general", "bob")
+    assert length(until_checked({"general", "bob"})) <= 2
+
+    # Also when both go on: the turn goes round the channels.
+    for n <- 1..5, do: asker(turns, :notice, "general", "member-#{n}")
+    channels = Enum.map(until_checked({"general", "member-5"}), &elem(&1, 0))
+    assert Enum.count(channels, &(&1 == "hidden")) in 4..6
+    # Nobody in the busy channel is passed over.
+    rest = for _ <- 1..30, do: checked_next()
+    assert Enum.uniq(rest) == ["hidden"]
+    GenServer.stop(turns)
+  end
+
+  test "a new answer goes ahead of a round of notices only every second time" do
+    turns = turns()
+    asker(turns, :notice, "first")
+    assert_receive {:"$gen_call", from, _}, 5_000
+    for n <- 1..20, do: asker(turns, :answer, "answer", "greedy-#{n}")
+    for n <- 1..3, do: asker(turns, :notice, "notice", "member-#{n}")
+    respond(from, %{})
+    assert for(_ <- 1..6, do: checked_next()) == ["answer", "notice", "answer", "notice", "answer", "notice"]
+    GenServer.stop(turns)
   end
 
   test "a turn that nobody needs any more costs no pause" do
