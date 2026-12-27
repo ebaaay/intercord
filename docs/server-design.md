@@ -123,8 +123,11 @@ times a second. All sockets of a gateway share one queue for these checks, about
 30 a second, so that they never crowd out reads and posts. The price is delay on a busy
 host. Measured with everyone in one channel on a 4-core machine: with 240
 sockets the last client heard of a change after 8 to 10 seconds, with 1,000
-after 35 to 40, while reads and posts of others were answered as usual. Only the
-sockets that watch the changed channel take a turn. A client also reads its
+after 35 to 40, while reads and posts of others were answered as usual. After a
+message only the sockets that watch its channel take a turn. After a change of
+roles, channels or members every socket that watches a channel takes one, and
+notices about messages wait behind them. A busy channel holds up quiet ones for
+the same reason. A client also reads its
 channel once a minute, in case a notice was lost or came to another gateway.
 After a notice or a reconnect the client asks with `since`, so nothing is lost,
 only late. When a member signs out, that session's sockets close at once. The older `/v1/channels/{channel}/messages` routes keep their exact
