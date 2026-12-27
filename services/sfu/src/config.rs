@@ -127,6 +127,24 @@ impl Config {
             limits,
         })
     }
+
+    /// Whether the service may run as `uid`. It handles packets from strangers,
+    /// so whoever takes it over must not get the gateway's secrets with it.
+    pub fn check_user(&self, uid: u32, testing: bool) -> Result<(), &'static str> {
+        if uid == 0 {
+            return Err(
+                "refusing to run as root, because this service handles packets from \
+                 strangers. Give it a user of its own",
+            );
+        }
+        if uid == self.gateway_uid && !testing {
+            return Err(
+                "refusing to run as the gateway's user, because this service could then \
+                 read the gateway's secrets. Give it a user of its own",
+            );
+        }
+        Ok(())
+    }
 }
 
 fn is_name(text: &str) -> bool {
@@ -185,6 +203,20 @@ mod tests {
         let mut config = good();
         config.as_object_mut().unwrap().remove("gateway_uid");
         assert!(check(&config).is_err());
+    }
+
+    #[test]
+    fn runs_as_neither_root_nor_the_gateway() {
+        let config = check(&good()).unwrap();
+        for testing in [false, true] {
+            assert!(config.check_user(997, testing).is_ok());
+            assert!(config.check_user(0, testing).unwrap_err().contains("root"));
+            assert_eq!(config.check_user(998, testing).is_ok(), testing);
+        }
+        // Not even when the gateway itself runs as root.
+        let mut root = good();
+        root["gateway_uid"] = json!(0);
+        assert!(check(&root).unwrap().check_user(0, true).is_err());
     }
 
     #[test]

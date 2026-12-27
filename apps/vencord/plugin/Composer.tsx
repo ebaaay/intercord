@@ -12,6 +12,7 @@ import { DEFAULT_ATTACHMENT_LIMITS } from "./attachment";
 import { ReplyBar } from "./replyBar";
 import { escapeFirst, handleSubmitKey } from "./messageKeys";
 import { changeDraft, changeDraftAttachments, deliverDraft, type Draft, type DraftChange, type SendDraft } from "./draft";
+import { draftAttachment } from "./imageMetadata";
 import { limitRules } from "./rateLimit";
 import { RateLimitNotice, useSecondsLeft } from "./RateLimitNotice";
 import type { Room } from "./room";
@@ -273,7 +274,7 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
             Couldn’t confirm delivery. <Button size="small" onClick={submit} disabled={!ready}>Retry</Button>
         </div>}
         {attachmentLimits && <div className="ic-attachment-controls">
-            <input hidden type="file" multiple ref={picker} onChange={event => {
+            <input hidden type="file" multiple ref={picker} onChange={async event => {
                 const selected = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = "";
                 if (busy.current || !selected.length) return;
@@ -283,8 +284,14 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                     return;
                 }
                 setFileError(false);
-                const additions = selected.map(file => ({ file, nonce: crypto.randomUUID() }));
-                update(current => changeDraftAttachments(current, [...(current.attachments ?? []), ...additions]));
+                // Nothing can be sent or added until these are ready.
+                busy.current = true;
+                try {
+                    const additions = await Promise.all(selected.map(draftAttachment));
+                    update(current => changeDraftAttachments(current, [...(current.attachments ?? []), ...additions]));
+                } finally {
+                    busy.current = false;
+                }
             }} />
             <Button size="small" variant="secondary" disabled={sending || files.length >= attachmentLimits.maxFilesPerMessage}
                 onClick={() => picker.current?.click()}>Attach files</Button>
@@ -293,6 +300,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                 Choose up to {attachmentLimits.maxFilesPerMessage} nonempty {attachmentLimits.maxFilesPerMessage === 1 ? "file" : "files"},
                 each no larger than {fileSizeLabel}.
             </span>}
+            {files.filter(entry => entry.mayHoldLocation).map(({ file, nonce }) => <span key={nonce} role="alert">
+                <bdi>{file.name}</bdi> may contain the place where it was recorded. Intercord can’t remove that from this file.
+            </span>)}
             {files.length > 0 && <ul className="ic-attachment-list" aria-label="Selected attachments">
                 {files.map(({ file, nonce }) => <li key={nonce}>
                     <bdi>{file.name}</bdi>
