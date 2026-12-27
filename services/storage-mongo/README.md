@@ -353,7 +353,7 @@ Members create, list and revoke invites through the gateway:
 - **Joining** spends one use in the same transaction as the membership. A wrong, expired, used up or revoked code gets the same 403, and there is no route that tells a stranger about a code.
 - **Leaving and kicks** end the invites that the member made, so nobody lets themselves back in. Any other valid invite still lets them join again, as in Discord. A timeout keeps applying.
 - **Roles.** An invite keeps working when its creator loses the permission. Revoke it if it should not.
-- **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked. `remaining` must be an `Int32` and `expires` a `Long`. `mongosh` writes other numbers by default, and such a row admits nobody and is not listed.
+- **By hand.** Invites that an operator added to the collection appear in the list without a creator and can be revoked. `remaining` must be an `Int32` and `expires` a `Long`. `mongosh` writes other numbers by default, and such a row admits nobody and is not listed. The same goes for an invite that a member made, if someone raises its `remaining` above `maxUses`: the list and a join accept the same rows.
 - **Rollback.** An older worker does not end a member's invites when it kicks them, and cannot read the invites that members made.
 - **Backups.** A restored backup brings back invites that were revoked or used up since. Revoke all of them after a restore.
 

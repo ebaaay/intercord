@@ -8,7 +8,7 @@ use super::{
     chat::{exact_key, RateLimit},
     corrupt,
     dispatch::{member, Context, Feature, MemberCommand},
-    pairwise, rows,
+    rows,
     schema::collection,
     valid_id,
     wire::{request, Digest},
@@ -31,7 +31,6 @@ use sha2::{Digest as _, Sha256};
 const CREATED: &str = "invite_created";
 const REVOKED: &str = "invite_revoked";
 const MIN_AGE_SECONDS: i64 = 60;
-const MAX_USES: i32 = 1_000;
 /// Invites that still work, in the community and from one member.
 const MAX_LIVE: usize = 100;
 const MAX_LIVE_PER_MEMBER: usize = 20;
@@ -167,15 +166,6 @@ fn public_id(parts: &[&[u8]]) -> String {
     format!("inv-{}", &hex::encode(hash.finalize())[..32])
 }
 
-fn valid_invite_id(value: &str) -> bool {
-    value.strip_prefix("inv-").is_some_and(|id| {
-        id.len() == 32
-            && id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
-}
-
 fn at(now: i64) -> DateTime {
     DateTime::from_millis(now)
 }
@@ -187,13 +177,13 @@ impl Store<'_> {
             .and_then(|key| key.get_binary_generic("digest"))
             .map_err(|_| corrupt())?;
         let digest = InviteDigest(digest.as_slice().try_into().map_err(|_| corrupt())?);
-        // The shared parser checks the fields that a join relies on.
+        // The same checks as for a join.
         rows::invite(self.scope, digest, row).map_err(Error::custom)?;
         exact_key(row, rows::invite_key(self.scope, digest))?;
         let expires = row.get_i64("expires").map_err(|_| corrupt())?;
         let remaining = row.get_i32("remaining").map_err(|_| corrupt())?;
-        if !row.contains_key("id") {
-            return Ok(Stored {
+        Ok(match rows::invite_origin(row).map_err(Error::custom)? {
+            None => Stored {
                 id: public_id(&[b"operator", &digest.0]),
                 digest,
                 inviter: None,
@@ -201,27 +191,16 @@ impl Store<'_> {
                 expires,
                 remaining,
                 max_uses: None,
-            });
-        }
-        let id = row.get_str("id").map_err(|_| corrupt())?;
-        let inviter = row.get_str("inviter").map_err(|_| corrupt())?;
-        let created = row.get_datetime("createdAt").map_err(|_| corrupt())?;
-        let max_uses = row.get_i32("maxUses").map_err(|_| corrupt())?;
-        if !valid_invite_id(id)
-            || !pairwise(inviter)
-            || !(1..=MAX_USES).contains(&max_uses)
-            || remaining > max_uses
-        {
-            return Err(corrupt());
-        }
-        Ok(Stored {
-            digest,
-            id: id.to_owned(),
-            inviter: Some(inviter.to_owned()),
-            created: Some(created.timestamp_millis()),
-            expires,
-            remaining,
-            max_uses: Some(max_uses),
+            },
+            Some(origin) => Stored {
+                digest,
+                id: origin.id,
+                inviter: Some(origin.inviter),
+                created: Some(origin.created),
+                expires,
+                remaining,
+                max_uses: Some(origin.max_uses),
+            },
         })
     }
 
@@ -313,7 +292,7 @@ impl MemberCommand for InviteCreate {
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !(MIN_AGE_SECONDS..=MAX_INVITE_MS / 1_000).contains(&self.max_age)
-            || !(1..=MAX_USES).contains(&self.max_uses)
+            || !(1..=rows::MAX_INVITE_USES).contains(&self.max_uses)
             || !valid_id(&self.request_id)
         {
             return Err(Failure::Invalid);
@@ -488,7 +467,7 @@ impl MemberCommand for InviteRevoke {
     type Policy = InviteAccess;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
-        if !valid_invite_id(&self.invite) || !valid_id(&self.request_id) {
+        if !rows::valid_invite_id(&self.invite) || !valid_id(&self.request_id) {
             return Err(Failure::Invalid);
         }
         Ok((self.session, self))
@@ -561,7 +540,7 @@ mod tests {
     #[test]
     fn public_ids_are_stable_and_separate_their_parts() {
         let id = public_id(&[b"a", b"bc"]);
-        assert!(valid_invite_id(&id));
+        assert!(rows::valid_invite_id(&id));
         assert_eq!(id, public_id(&[b"a", b"bc"]));
         assert_ne!(id, public_id(&[b"ab", b"c"]));
         for bad in [
@@ -572,7 +551,7 @@ mod tests {
             &format!("{id}0"),
             &format!("{}g", &id[..35]),
         ] {
-            assert!(!valid_invite_id(bad), "{bad}");
+            assert!(!rows::valid_invite_id(bad), "{bad}");
         }
     }
 }

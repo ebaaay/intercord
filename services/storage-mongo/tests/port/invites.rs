@@ -903,3 +903,53 @@ fn a_malformed_row_does_not_block_the_others() {
     assert_eq!(port.send(revoke("owner", &good, "r"))["ok"], true);
     port.reject(join(&newcomer('e'), "e", 0, "good"), "denied");
 }
+
+/// An invite that admits someone must also be one that can be seen and revoked.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn a_join_refuses_an_edited_row_that_the_list_hides() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let id = made(&mut port, "owner", "edited", 5, "one");
+    let rows = fixture.database().collection::<Document>("invites");
+    let edit = |remaining: i32| {
+        rows.update_one(doc! {}, doc! {"$set":{"remaining":remaining}})
+            .run()
+            .checked();
+    };
+    edit(50);
+    assert!(ids(&port.send(list("owner"))).is_empty());
+    port.reject(revoke("owner", &id, "r"), "not_found");
+    port.reject(join(&newcomer('e'), "e", 0, "edited"), "unavailable");
+    // Within the limit an edit works everywhere.
+    edit(4);
+    assert_eq!(ids(&port.send(list("owner"))), [id]);
+    assert_eq!(
+        port.send(join(&newcomer('e'), "again", 0, "edited"))["active"],
+        true
+    );
+}
+
+/// The last write of a departure fails. The member stays, so the invites that
+/// they made must stay too.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn invites_end_only_together_with_the_membership() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture);
+    let id = made(&mut port, "inviter", "code", 5, "one");
+    for departure in [
+        json!({"op":"leave","session":hash("inviter")}),
+        kick("owner", INVITER, 1, "k"),
+    ] {
+        fixture.fail_commands(
+            doc! {"times": 1},
+            doc! {"failCommands": ["insert"], "namespace": "intercord.audit", "errorCode": 8000},
+        );
+        port.reject(departure, "unavailable");
+        assert_eq!(ids(&port.send(list("inviter"))), std::slice::from_ref(&id));
+    }
+    assert_eq!(port.send(kick("owner", INVITER, 1, "k"))["ok"], true);
+    assert!(ids(&port.send(list("owner"))).is_empty());
+    port.reject(join(&newcomer('e'), "e", 0, "code"), "denied");
+}
