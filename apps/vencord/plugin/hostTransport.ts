@@ -52,9 +52,8 @@ export const publicLookup: LookupFunction = (hostname, options, callback) => {
     });
 };
 
-// A refused write says how long to wait. Read no more than that needs.
-async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
-    let doc: unknown;
+// What a refusal says beyond its status. Read no more than that needs.
+async function smallAnswer(response: AsyncIterable<Buffer>): Promise<unknown> {
     try {
         const chunks: Buffer[] = [];
         let size = 0;
@@ -63,10 +62,24 @@ async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "r
             if (size > 1024) throw new Error();
             chunks.push(chunk);
         }
-        doc = JSON.parse(Buffer.concat(chunks).toString());
+        return JSON.parse(Buffer.concat(chunks).toString());
     } catch {
-        // The header alone may still answer.
+        return undefined;
     }
+}
+
+// Only two fixed words count. Nothing that the host writes is ever shown.
+async function refusedResponse(response: AsyncIterable<Buffer> & { statusCode?: number; }) {
+    const doc = await smallAnswer(response);
+    const code = record(doc) ? doc.code : undefined;
+    const Refused = response.statusCode === 401 ? UnauthorizedResponse : ForbiddenResponse;
+    return new Refused(`Unexpected HTTP status ${response.statusCode}`,
+        code === "banned" || code === "kicked" && response.statusCode === 401 ? code : undefined);
+}
+
+async function limitedResponse(response: AsyncIterable<Buffer> & { headers: { "retry-after"?: string; }; }) {
+    // Without a body the header alone may still answer.
+    const doc = await smallAnswer(response);
     const limit = parseRateLimit(doc, response.headers["retry-after"]);
     if (limit) return new RateLimitedResponse(limit);
     // A refusal that names no wait at all.
@@ -107,6 +120,11 @@ export function requestJson(options: https.RequestOptions, signal: AbortSignal, 
             // no credential, and counts as unavailable below.
             if (member && token && response.statusCode === 429) {
                 void limitedResponse(response).then(reject);
+                return;
+            }
+            // After the bearer or the proof of this person.
+            if (member && (response.statusCode === 401 && token || response.statusCode === 403)) {
+                void refusedResponse(response).then(reject);
                 return;
             }
             if (response.statusCode !== 200) {

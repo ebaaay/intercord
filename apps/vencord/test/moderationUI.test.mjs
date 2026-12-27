@@ -80,7 +80,7 @@ test("a timeout offers Discord's durations and sends the chosen one with the exa
     assert.deepEqual(screen.ui.all(({ type }) => type === "label").map(node => screen.ui.text(node)).slice(0, 6),
         ["60 seconds", "5 minutes", "10 minutes", "1 hour", "1 day", "1 week"]);
     assert.deepEqual(choices().map(node => node.props.checked), [true, false, false, false, false, false]);
-    assert.match(screen.ui.text(), /Time out Member BBBBBBBB.*signed out and can neither read nor write/);
+    assert.match(screen.ui.text(), /Time out Member BBBBBBBB.*can still read, but can’t write/);
     choices()[3].props.onChange();
     await screen.reason("Spam");
     await screen.press("Time out");

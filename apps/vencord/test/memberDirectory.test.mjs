@@ -109,6 +109,17 @@ test("keeps the right to attach files, also when an older host does not name it"
     }
 });
 
+test("a timed-out member learns until when, and only a real time counts", async () => {
+    const { host, read } = sample();
+    const until = async value => {
+        host.head = { ...host.head, timedOutUntil: value };
+        return (await read()).directory.timedOutUntil;
+    };
+    assert.equal(await until(1_800_000_000_000), 1_800_000_000_000);
+    assert.equal(await until(undefined), undefined);
+    for (const bad of [null, 0, -1, 1.5, "1800000000000", 8_640_000_000_000_001, true]) await assert.rejects(until(bad));
+});
+
 test("rejects every malformed or repeated part", async () => {
     const { host, read } = sample();
     const good = host.answer();

@@ -5,7 +5,7 @@
 //! transaction. What the policy read and proved reaches the handler as
 //! `Granted`, a value that nothing else creates.
 use super::{dispatch::Context, Failure};
-use intercord_storage::roles::{self, Config, MemberAction, MemberDecision};
+use intercord_storage::roles::{self, MemberAction, MemberDecision};
 use mongodb::error::Result as MongoResult;
 
 /// The kinds of access, for the tests that walk over every command.
@@ -17,7 +17,7 @@ pub enum Access {
     Proof,
     /// Ends the session that it names, if there is one.
     SignOut,
-    /// Any active member who is not timed out.
+    /// Any active member.
     Member,
     /// A member who holds a permission or role for this action.
     Permission,
@@ -98,11 +98,7 @@ pub(super) struct ActOnMember {
     pub(super) target_generation: Option<i64>,
 }
 
-/// The decision, with the roles and owner that it was made from.
 pub(super) struct Moderator {
-    pub(super) config: Config,
-    pub(super) owner: String,
-    pub(super) owner_generation: i64,
     pub(super) decision: MemberDecision,
 }
 
@@ -131,11 +127,6 @@ impl Policy for ActOnMember {
         if decision == MemberDecision::Denied {
             return Ok(Err(Failure::Denied));
         }
-        Ok(Ok(Moderator {
-            config,
-            owner,
-            owner_generation,
-            decision,
-        }))
+        Ok(Ok(Moderator { decision }))
     }
 }

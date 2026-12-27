@@ -271,6 +271,7 @@ impl MemberCommand for Channels {
     type Policy = AnyMember;
     const NEEDS_SETTLED: bool = false;
     const MAY_TAKE_RIGHTS: bool = false;
+    const DURING_TIMEOUT: bool = true;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         Ok((self.session, self))
@@ -325,7 +326,7 @@ impl MemberCommand for ReplaceChannels {
 
 fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
     let grant = ctx.actor;
-    let config = ctx.store.roles(ctx.session)?;
+    let config = ctx.roles()?;
     let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
     let owner = owner.as_str();
     let can_moderate = roles::can_moderate(

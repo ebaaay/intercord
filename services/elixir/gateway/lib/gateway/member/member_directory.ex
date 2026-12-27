@@ -148,6 +148,10 @@ defmodule Intercord.Gateway.Member.MemberDirectory do
 
   defp valid_latest?(_), do: false
 
+  # Only a member who is timed out has this. A head may hold no other extra field.
+  defp valid_head?(%{"timedOutUntil" => until} = head),
+    do: is_integer(until) and until in 1..@max_revision and valid_head?(Map.delete(head, "timedOutUntil"))
+
   defp valid_head?(%{"owner" => owner, "can" => can, "roles" => roles, "channels" => channels} = head)
        when is_list(roles) and length(roles) in 1..250 and is_list(channels) and
               length(channels) <= 200 do
