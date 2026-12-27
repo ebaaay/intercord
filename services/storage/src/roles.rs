@@ -4,6 +4,8 @@
 //! adapter serialize the same bounded aggregate and must validate it before
 //! committing a replacement.
 
+use std::collections::HashSet;
+
 pub const MAX_ROLES: usize = 250;
 pub const MAX_ASSIGNMENTS: usize = 256;
 pub const MAX_OVERWRITES: usize = 1000;
@@ -173,23 +175,33 @@ pub fn validate(
     {
         return Err("invalid role configuration bounds");
     }
+    let ids = validate_roles(&config.roles)?;
+    validate_assignments(config, &ids, &mut active_generations)?;
+    if !config
+        .channels
+        .iter()
+        .any(|channel| channel.id == "general" && channel.kind == "text")
+    {
+        return Err("general channel is required");
+    }
+    crate::channels::validate_metadata(&config.channels)?;
+    for channel in &config.channels {
+        validate_overwrites(channel, &ids, &mut active_generations)?;
+    }
+    Ok(())
+}
 
-    let Some(everyone) = config.roles.iter().find(|role| role.id == "everyone") else {
+/// Check the roles and return their IDs.
+fn validate_roles(roles: &[Role]) -> Result<HashSet<&str>, &'static str> {
+    let Some(everyone) = roles.iter().find(|role| role.id == "everyone") else {
         return Err("missing everyone role");
     };
-    if everyone.position != 0
-        || config
-            .roles
-            .iter()
-            .filter(|role| role.position == 0)
-            .count()
-            != 1
-    {
+    if everyone.position != 0 || roles.iter().filter(|role| role.position == 0).count() != 1 {
         return Err("everyone must be the only role at position zero");
     }
-    let mut ids = std::collections::HashSet::new();
-    let mut positions = std::collections::HashSet::new();
-    for role in &config.roles {
+    let mut ids = HashSet::new();
+    let mut positions = HashSet::new();
+    for role in roles {
         if !valid_id(&role.id)
             || !valid_name(&role.name)
             || role.position as usize >= MAX_ROLES
@@ -201,7 +213,15 @@ pub fn validate(
             return Err("invalid role");
         }
     }
-    let mut assignment_members = std::collections::HashSet::new();
+    Ok(ids)
+}
+
+fn validate_assignments(
+    config: &Config,
+    ids: &HashSet<&str>,
+    active_generations: &mut impl FnMut(&str) -> Option<i64>,
+) -> Result<(), &'static str> {
+    let mut assignment_members = HashSet::new();
     for assignment in &config.assignments {
         if !valid_member(&assignment.member)
             || active_generations(&assignment.member) != Some(assignment.generation)
@@ -210,7 +230,7 @@ pub fn validate(
         {
             return Err("invalid assignment");
         }
-        let mut assigned = std::collections::HashSet::new();
+        let mut assigned = HashSet::new();
         for role in &assignment.role_ids {
             if role == "everyone" || !ids.contains(role.as_str()) || !assigned.insert(role.as_str())
             {
@@ -218,42 +238,217 @@ pub fn validate(
             }
         }
     }
-    if !config
-        .channels
-        .iter()
-        .any(|channel| channel.id == "general" && channel.kind == "text")
-    {
-        return Err("general channel is required");
+    Ok(())
+}
+
+fn validate_overwrites(
+    channel: &Channel,
+    ids: &HashSet<&str>,
+    active_generations: &mut impl FnMut(&str) -> Option<i64>,
+) -> Result<(), &'static str> {
+    if channel.overwrites.len() > MAX_OVERWRITES {
+        return Err("invalid channel overwrite bounds");
     }
-    crate::channels::validate_metadata(&config.channels)?;
-    for channel in &config.channels {
-        if channel.overwrites.len() > MAX_OVERWRITES {
-            return Err("invalid channel overwrite bounds");
-        }
-        if channel.permissions_mode == "category" && !channel.overwrites.is_empty() {
-            return Err("synchronized channel has custom overwrites");
-        }
-        let mut overwrite_ids = std::collections::HashSet::new();
-        for overwrite in &channel.overwrites {
-            let valid_target = match overwrite.kind.as_str() {
-                "role" => overwrite.generation.is_none() && ids.contains(overwrite.id.as_str()),
-                "member" => {
-                    valid_member(&overwrite.id)
-                        && overwrite.generation.is_some()
-                        && active_generations(&overwrite.id) == overwrite.generation
-                }
-                _ => false,
-            };
-            if !valid_target
-                || overwrite.allow & overwrite.deny != 0
-                || overwrite.allow & ADMINISTRATOR != 0
-                || !overwrite_ids.insert((overwrite.kind.as_str(), overwrite.id.as_str()))
-            {
-                return Err("invalid channel overwrite");
+    if channel.permissions_mode == "category" && !channel.overwrites.is_empty() {
+        return Err("synchronized channel has custom overwrites");
+    }
+    let mut overwrite_ids = HashSet::new();
+    for overwrite in &channel.overwrites {
+        let valid_target = match overwrite.kind.as_str() {
+            "role" => overwrite.generation.is_none() && ids.contains(overwrite.id.as_str()),
+            "member" => {
+                valid_member(&overwrite.id)
+                    && overwrite.generation.is_some()
+                    && active_generations(&overwrite.id) == overwrite.generation
             }
+            _ => false,
+        };
+        if !valid_target
+            || overwrite.allow & overwrite.deny != 0
+            || overwrite.allow & ADMINISTRATOR != 0
+            || !overwrite_ids.insert((overwrite.kind.as_str(), overwrite.id.as_str()))
+        {
+            return Err("invalid channel overwrite");
         }
     }
     Ok(())
+}
+
+/// What decides the rights of one active member, in the whole community and in
+/// one channel. It holds nothing about other members, so it cannot answer a
+/// question about them.
+///
+/// Every answer comes from the same functions that work on a whole [`Config`].
+#[derive(Clone, Debug)]
+pub struct MemberRights {
+    /// All roles, this member's assignment, and the channel with its category.
+    part: Config,
+    member: String,
+    generation: i64,
+    owner: String,
+    owner_generation: i64,
+    channel: Option<String>,
+}
+
+impl MemberRights {
+    /// `part` is what [`part_of`] returns for this member and channel. An
+    /// adapter may let its database select it. The generations are the current
+    /// ones. A malformed part, or one with more in it, is refused.
+    pub fn new(
+        part: Config,
+        (member, generation): (&str, i64),
+        (owner, owner_generation): (&str, i64),
+        channel: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        if !(0..=MAX_REVISION).contains(&part.revision) || part.roles.len() > MAX_ROLES {
+            return Err("invalid role configuration bounds");
+        }
+        let ids = validate_roles(&part.roles)?;
+        // Nobody else is active as far as this part is concerned.
+        let mut active = |id: &str| (id == member).then_some(generation);
+        validate_assignments(&part, &ids, &mut active)?;
+        let asked = part
+            .channels
+            .iter()
+            .find(|entry| Some(entry.id.as_str()) == channel);
+        let parent = asked.and_then(|entry| entry.parent_id.as_deref());
+        for entry in &part.channels {
+            crate::channels::validate_channel(entry)?;
+            validate_overwrites(entry, &ids, &mut active)?;
+        }
+        let expected = usize::from(asked.is_some()) + usize::from(parent.is_some());
+        if part.channels.len() != expected
+            || parent.is_some_and(|parent| {
+                !part
+                    .channels
+                    .iter()
+                    .any(|entry| entry.id == parent && entry.kind == "category")
+            })
+        {
+            return Err("unknown channel category");
+        }
+        Ok(Self {
+            member: member.to_owned(),
+            generation,
+            owner: owner.to_owned(),
+            owner_generation,
+            channel: channel.map(str::to_owned),
+            part,
+        })
+    }
+
+    fn member(&self) -> (&str, i64) {
+        (&self.member, self.generation)
+    }
+
+    fn owner(&self) -> (&str, i64) {
+        (&self.owner, self.owner_generation)
+    }
+
+    fn channel_id(&self) -> &str {
+        self.channel.as_deref().unwrap_or_default()
+    }
+
+    /// The channel that was asked for, if it exists. It may be hidden from
+    /// this member.
+    pub fn channel(&self) -> Option<&Channel> {
+        self.part
+            .channels
+            .iter()
+            .find(|entry| Some(&entry.id) == self.channel.as_ref())
+    }
+
+    /// Whether this member owns the community at the exact generation.
+    pub fn owns(&self) -> bool {
+        self.member() == self.owner()
+    }
+
+    /// Whether the ownership names this member, at any generation.
+    pub fn names_owner(&self) -> bool {
+        self.member == self.owner
+    }
+
+    /// See [`permissions`].
+    pub fn permissions(&self, action: Action) -> Result<u64, &'static str> {
+        permissions(
+            &self.part,
+            Some(self.member()),
+            Some(&self.owner),
+            self.channel_id(),
+            action,
+        )
+    }
+
+    /// See [`can_post`].
+    pub fn can_post(&self) -> Result<bool, &'static str> {
+        can_post(
+            &self.part,
+            Some(self.member()),
+            Some(&self.owner),
+            self.channel_id(),
+        )
+    }
+
+    /// See [`skips_slowmode`].
+    pub fn skips_slowmode(&self) -> Result<bool, &'static str> {
+        skips_slowmode(&self.part, self.member(), &self.owner, self.channel_id())
+    }
+
+    /// See [`voice_permissions`].
+    pub fn voice_permissions(&self, seat: VoiceSeat) -> Result<u64, &'static str> {
+        voice_permissions(
+            &self.part,
+            Some(self.member()),
+            Some(&self.owner),
+            self.channel_id(),
+            seat,
+        )
+    }
+
+    /// See [`can_moderate`]. This says nothing about any target.
+    pub fn can_moderate(&self) -> bool {
+        can_moderate(&self.part, Some(self.member()), Some(self.owner()))
+    }
+
+    /// See [`exempt_from_timeouts`].
+    pub fn exempt_from_timeouts(&self) -> bool {
+        exempt_from_timeouts(&self.part, self.member(), self.owner())
+    }
+}
+
+/// The part of a configuration that [`MemberRights`] needs. Entries that name
+/// nobody clearly stay in it, so that they are refused.
+pub fn part_of(config: &Config, member: &str, channel: Option<&str>) -> Config {
+    let parents = config
+        .channels
+        .iter()
+        .filter(|entry| Some(entry.id.as_str()) == channel)
+        .filter_map(|entry| entry.parent_id.as_deref())
+        .collect::<Vec<_>>();
+    Config {
+        revision: config.revision,
+        roles: config.roles.clone(),
+        assignments: config
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.member == member)
+            .cloned()
+            .collect(),
+        channels: config
+            .channels
+            .iter()
+            .filter(|entry| {
+                Some(entry.id.as_str()) == channel || parents.contains(&entry.id.as_str())
+            })
+            .cloned()
+            .map(|mut entry| {
+                entry
+                    .overwrites
+                    .retain(|overwrite| overwrite.kind != "member" || overwrite.id == member);
+                entry
+            })
+            .collect(),
+    }
 }
 
 /// Remove every role assignment and member overwrite for one member.
@@ -591,6 +786,9 @@ pub fn decide_member_action(
         MemberAction::Kick | MemberAction::TimeOut => MemberDecision::Allowed,
     }
 }
+
+#[cfg(test)]
+mod rights_tests;
 
 #[cfg(test)]
 mod tests {

@@ -57,26 +57,16 @@ impl Policy for Seat {
             VoiceSeat::Listen => roles::VIEW_CHANNEL | roles::CONNECT,
             VoiceSeat::Publish => roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK,
         };
-        let config = ctx.store.roles(ctx.session)?;
-        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        if owner == grant.member && owner_generation != grant.revision {
+        let actor = (grant.member.as_str(), grant.revision);
+        let rights = ctx.store.rights(ctx.session, actor, Some(&self.channel))?;
+        // A former membership of the owner owns nothing.
+        if rights.names_owner() && !rights.owns() {
             return Ok(Err(Failure::Denied));
         }
-        if !config
-            .channels
-            .iter()
-            .any(|entry| entry.id == self.channel && entry.kind == "voice")
-        {
+        if rights.channel().is_none_or(|entry| entry.kind != "voice") {
             return Ok(Err(Failure::Denied));
         }
-        let permissions = roles::voice_permissions(
-            &config,
-            Some((&grant.member, grant.revision)),
-            Some(&owner),
-            &self.channel,
-            self.seat,
-        )
-        .map_err(|_| corrupt())?;
+        let permissions = rights.voice_permissions(self.seat).map_err(|_| corrupt())?;
         if permissions & required != required {
             return Ok(Err(Failure::Denied));
         }

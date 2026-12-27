@@ -51,6 +51,56 @@ pub fn valid_forum(forum: &ForumConfig) -> bool {
     })
 }
 
+/// What one channel must be by itself. Its place among the others is checked by
+/// [`validate_metadata`].
+pub(crate) fn validate_channel(channel: &Channel) -> Result<(), &'static str> {
+    if !valid_id(&channel.id)
+        || !valid_text(&channel.name, MAX_NAME_CHARS)
+        || channel.slowmode_seconds > MAX_SLOWMODE_SECONDS
+    {
+        return Err("invalid channel");
+    }
+    match channel.kind.as_str() {
+        "category" => {
+            if channel.parent_id.is_some()
+                || channel.topic.is_some()
+                || channel.slowmode_seconds != 0
+                || channel.permissions_mode != "custom"
+                || channel.forum.is_some()
+            {
+                return Err("invalid category");
+            }
+        }
+        "text" | "announcement" | "voice" => {
+            if channel.forum.is_some()
+                || channel
+                    .topic
+                    .as_ref()
+                    .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
+                || channel.kind == "voice" && channel.slowmode_seconds != 0
+                || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
+                || channel.permissions_mode == "category" && channel.parent_id.is_none()
+            {
+                return Err("invalid channel metadata");
+            }
+        }
+        "forum" => {
+            if !channel.forum.as_ref().is_some_and(valid_forum)
+                || channel
+                    .topic
+                    .as_ref()
+                    .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
+                || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
+                || channel.permissions_mode == "category" && channel.parent_id.is_none()
+            {
+                return Err("invalid forum metadata");
+            }
+        }
+        _ => return Err("invalid channel type"),
+    }
+    Ok(())
+}
+
 pub fn validate_metadata(channels: &[Channel]) -> Result<(), &'static str> {
     if channels.is_empty() || channels.len() > MAX_CHANNELS {
         return Err("invalid channel catalog bounds");
@@ -59,53 +109,15 @@ pub fn validate_metadata(channels: &[Channel]) -> Result<(), &'static str> {
     let mut positions = std::collections::HashSet::new();
     let mut categories = std::collections::HashSet::new();
     for channel in channels {
-        if !valid_id(&channel.id)
-            || !valid_text(&channel.name, MAX_NAME_CHARS)
-            || !ids.insert(channel.id.as_str())
+        if !ids.insert(channel.id.as_str())
             || !positions.insert(channel.position)
             || channel.position as usize >= channels.len()
-            || channel.slowmode_seconds > MAX_SLOWMODE_SECONDS
         {
             return Err("invalid channel");
         }
-        match channel.kind.as_str() {
-            "category" => {
-                if channel.parent_id.is_some()
-                    || channel.topic.is_some()
-                    || channel.slowmode_seconds != 0
-                    || channel.permissions_mode != "custom"
-                    || channel.forum.is_some()
-                {
-                    return Err("invalid category");
-                }
-                categories.insert(channel.id.as_str());
-            }
-            "text" | "announcement" | "voice" => {
-                if channel.forum.is_some()
-                    || channel
-                        .topic
-                        .as_ref()
-                        .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
-                    || channel.kind == "voice" && channel.slowmode_seconds != 0
-                    || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
-                    || channel.permissions_mode == "category" && channel.parent_id.is_none()
-                {
-                    return Err("invalid channel metadata");
-                }
-            }
-            "forum" => {
-                if !channel.forum.as_ref().is_some_and(valid_forum)
-                    || channel
-                        .topic
-                        .as_ref()
-                        .is_some_and(|topic| !valid_text(topic, MAX_TOPIC_CHARS))
-                    || !matches!(channel.permissions_mode.as_str(), "custom" | "category")
-                    || channel.permissions_mode == "category" && channel.parent_id.is_none()
-                {
-                    return Err("invalid forum metadata");
-                }
-            }
-            _ => return Err("invalid channel type"),
+        validate_channel(channel)?;
+        if channel.kind == "category" {
+            categories.insert(channel.id.as_str());
         }
     }
     if positions.len() != channels.len() {

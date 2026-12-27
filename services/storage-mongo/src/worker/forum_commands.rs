@@ -10,7 +10,7 @@ use super::{
     wire::{optional_non_null, request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{Channel, Config};
+use intercord_storage::roles::{Channel, MemberRights};
 use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
@@ -173,22 +173,27 @@ pub(super) struct ForumPostAccess {
 }
 
 pub(super) struct ForumGrant {
-    config: Config,
-    owner: String,
-    owner_generation: i64,
+    rights: MemberRights,
     channel: Channel,
 }
 
 impl ForumGrant {
     fn access<'a>(&'a self, ctx: &Context<'a>) -> forum::Access<'a> {
-        forum::Access {
-            config: &self.config,
-            owner: &self.owner,
-            owner_generation: self.owner_generation,
-            member: &ctx.actor.member,
-            generation: ctx.actor.revision,
-        }
+        access(&self.rights, ctx)
     }
+}
+
+fn access<'a>(rights: &'a MemberRights, ctx: &Context<'a>) -> forum::Access<'a> {
+    forum::Access {
+        rights,
+        member: &ctx.actor.member,
+        generation: ctx.actor.revision,
+    }
+}
+
+fn rights(ctx: &mut Context<'_>, channel: &str) -> MongoResult<MemberRights> {
+    let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+    ctx.store.rights(ctx.session, actor, Some(channel))
 }
 
 impl Policy for ForumChannel {
@@ -196,31 +201,15 @@ impl Policy for ForumChannel {
     type Granted = ForumGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<ForumGrant, Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
-        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        let access = forum::Access {
-            config: &config,
-            owner: &owner,
-            owner_generation,
-            member: &ctx.actor.member,
-            generation: ctx.actor.revision,
-        };
-        let channel = match ctx
-            .store
-            .found_channel(&config, &self.channel, &access, self.write)?
-        {
+        let rights = rights(ctx, &self.channel)?;
+        let channel = match forum::found_channel(&rights, self.write)? {
             Ok(channel) => channel.clone(),
             Err(error) => return Ok(Err(error)),
         };
-        if self.archived && !access.is_moderator() {
+        if self.archived && !rights.can_moderate() {
             return Ok(Err(Failure::Denied));
         }
-        Ok(Ok(ForumGrant {
-            config,
-            owner,
-            owner_generation,
-            channel,
-        }))
+        Ok(Ok(ForumGrant { rights, channel }))
     }
 }
 
@@ -232,42 +221,22 @@ impl Policy for ForumPostAccess {
         &self,
         ctx: &mut Context<'_>,
     ) -> MongoResult<Result<(ForumGrant, forum::ThreadRow), Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
-        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        let access = forum::Access {
-            config: &config,
-            owner: &owner,
-            owner_generation,
-            member: &ctx.actor.member,
-            generation: ctx.actor.revision,
+        // The thread names the channel whose rights count.
+        let Some(thread) = ctx.store.load_thread(ctx.session, &self.thread)? else {
+            return Ok(Err(Failure::NotFound));
         };
-        let thread = match ctx
-            .store
-            .visible_thread(ctx.session, &access, &self.thread)?
-        {
-            Ok(thread) => thread,
+        let rights = rights(ctx, &thread.channel)?;
+        if !thread.visible_to(&access(&rights, ctx)) {
+            return Ok(Err(Failure::NotFound));
+        }
+        let channel = match forum::found_channel(&rights, self.write)? {
+            Ok(channel) => channel.clone(),
             Err(error) => return Ok(Err(error)),
         };
-        let channel =
-            match ctx
-                .store
-                .found_channel(&config, &thread.channel, &access, self.write)?
-            {
-                Ok(channel) => channel.clone(),
-                Err(error) => return Ok(Err(error)),
-            };
-        if self.moderate && !access.is_moderator() {
+        if self.moderate && !rights.can_moderate() {
             return Ok(Err(Failure::Denied));
         }
-        Ok(Ok((
-            ForumGrant {
-                config,
-                owner,
-                owner_generation,
-                channel,
-            },
-            thread,
-        )))
+        Ok(Ok((ForumGrant { rights, channel }, thread)))
     }
 }
 

@@ -8,7 +8,7 @@ use super::{
     wire::{request, Digest},
     Failure, Reply,
 };
-use intercord_storage::roles::{self, Action, Config};
+use intercord_storage::roles::{self, Action, MemberRights};
 use mongodb::error::Result as MongoResult;
 use serde::{de::Error as _, Deserialize, Deserializer};
 
@@ -117,8 +117,7 @@ pub(super) struct TextChannel {
 }
 
 pub(super) struct TextGrant {
-    config: Config,
-    owner: String,
+    rights: MemberRights,
     slowmode_seconds: u32,
 }
 
@@ -127,24 +126,17 @@ impl Policy for TextChannel {
     type Granted = TextGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TextGrant, Failure>> {
-        let config = ctx.store.roles(ctx.session)?;
-        let owner = ctx.store.ownership_state(ctx.session)?.owner;
-        let Some(entry) = config
-            .channels
-            .iter()
-            .find(|entry| entry.id == self.channel)
-        else {
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let rights = ctx.store.rights(ctx.session, actor, Some(&self.channel))?;
+        let Some(entry) = rights.channel() else {
             return Ok(Err(Failure::Denied));
         };
-        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
         let allowed = if self.write {
-            roles::can_post(&config, actor, Some(&owner), &self.channel).map_err(|_| corrupt())?
+            rights.can_post().map_err(|_| corrupt())?
         } else {
             let required = roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY;
             !matches!(entry.kind.as_str(), "category" | "forum" | "voice")
-                && roles::permissions(&config, actor, Some(&owner), &self.channel, Action::History)
-                    .map_err(|_| corrupt())?
-                    & required
+                && rights.permissions(Action::History).map_err(|_| corrupt())? & required
                     == required
         };
         if !allowed {
@@ -152,8 +144,7 @@ impl Policy for TextChannel {
         }
         let slowmode_seconds = entry.slowmode_seconds;
         Ok(Ok(TextGrant {
-            config,
-            owner,
+            rights,
             slowmode_seconds,
         }))
     }
@@ -193,13 +184,7 @@ impl MemberCommand for Post {
                 attachments: &input.attachments,
                 max_files: ctx.attachment_limits.max_files_per_message,
                 slowmode_seconds: granted.slowmode_seconds,
-                bypass_slowmode: roles::skips_slowmode(
-                    &granted.config,
-                    (member, ctx.actor.revision),
-                    &granted.owner,
-                    &input.channel,
-                )
-                .map_err(|_| corrupt())?,
+                bypass_slowmode: granted.rights.skips_slowmode().map_err(|_| corrupt())?,
             },
         )
     }

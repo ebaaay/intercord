@@ -367,13 +367,8 @@ impl Store<'_> {
         member: &str,
         generation: i64,
     ) -> MongoResult<bool> {
-        let (owner, owner_generation) = self.ownership_binding(session)?;
-        let config = self.roles(session)?;
-        Ok(roles::exempt_from_timeouts(
-            &config,
-            (member, generation),
-            (&owner, owner_generation),
-        ))
+        let rights = self.rights(session, (member, generation), None)?;
+        Ok(rights.exempt_from_timeouts())
     }
 
     /// Authoritative observation for a moderator, whom the policy has checked.

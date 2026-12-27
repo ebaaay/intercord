@@ -392,6 +392,43 @@ pub(super) fn role_config(scope: Scope, row: &Document) -> Result<Config, StoreE
     })
 }
 
+/// Selects what [`intercord_storage::roles::part_of`] describes, in the shape
+/// that `role_config` parses. An entry that is not clearly somebody else's is
+/// kept, so that a malformed one is refused.
+pub(super) fn role_config_part(member: &str, channel: Option<&str>) -> Document {
+    // An ID is data, never an expression.
+    let member = doc! { "$literal": member };
+    let channel = doc! { "$literal": channel };
+    let channels = |condition: Document| {
+        doc! { "$filter": { "input": "$channels", "as": "channel", "cond": condition } }
+    };
+    let own = doc! { "$filter": { "input": "$$channel.overwrites", "as": "overwrite", "cond": {
+        "$or": [
+            { "$ne": ["$$overwrite.type", "member"] },
+            { "$eq": ["$$overwrite.id", &member] }
+        ]
+    } } };
+    doc! {
+        "revision": 1,
+        "roles": 1,
+        "assignments": { "$filter": {
+            "input": "$assignments", "as": "assignment",
+            "cond": { "$eq": ["$$assignment.member", &member] }
+        } },
+        "channels": { "$let": {
+            "vars": { "asked": channels(doc! { "$eq": ["$$channel.id", &channel] }) },
+            "in": { "$map": {
+                "input": channels(doc! { "$or": [
+                    { "$eq": ["$$channel.id", &channel] },
+                    { "$in": ["$$channel.id", "$$asked.parentId"] }
+                ] }),
+                "as": "channel",
+                "in": { "$mergeObjects": ["$$channel", { "overwrites": own }] }
+            } }
+        } }
+    }
+}
+
 pub(super) fn role_config_row(scope: Scope, config: &Config) -> Document {
     doc! { "_id": key(scope), "revision": config.revision,
     "roles": config.roles.iter().map(role_doc).collect::<Vec<_>>(),

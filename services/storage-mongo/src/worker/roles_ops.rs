@@ -13,7 +13,7 @@ use super::{
 use crate::{changed, Store, StoreError};
 use intercord_storage::{
     admission::{Member, Membership},
-    roles::{self, Action, Assignment, Channel, Config, Overwrite, Role},
+    roles::{self, Action, Assignment, Channel, Config, MemberRights, Overwrite, Role},
 };
 use mongodb::{
     bson::{doc, Document},
@@ -170,6 +170,40 @@ impl Store<'_> {
         self.validate_roles(session, &config)?
             .map_err(|_| corrupt())?;
         Ok(config)
+    }
+
+    /// What decides one active member's rights, in the community and in one
+    /// channel. MongoDB selects it, so this neither reads other members nor
+    /// receives their entries. `generation` must be the member's current one,
+    /// which dispatch has checked in the same transaction.
+    ///
+    /// Nothing here is kept for later: every command reads it again, so a right
+    /// that was taken away is gone with the commit that took it.
+    pub(super) fn rights(
+        &self,
+        session: &mut ClientSession,
+        (member, generation): (&str, i64),
+        channel: Option<&str>,
+    ) -> MongoResult<MemberRights> {
+        let (owner, owner_generation) = self.ownership_binding(session)?;
+        self.still_wanted()?;
+        let key = rows::key(self.scope);
+        let row = self
+            .db
+            .collection::<Document>("role_config")
+            .find_one(doc! {"_id": &key})
+            .projection(rows::role_config_part(member, channel))
+            .session(&mut *session)
+            .run()?
+            .ok_or_else(corrupt)?;
+        let part = rows::role_config(self.scope, &row).map_err(Error::custom)?;
+        MemberRights::new(
+            part,
+            (member, generation),
+            (&owner, owner_generation),
+            channel,
+        )
+        .map_err(|_| corrupt())
     }
 
     pub(super) fn replace_roles(

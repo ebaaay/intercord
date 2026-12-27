@@ -1,7 +1,7 @@
 //! Private, synthetic, authenticated replica set. The caller supplies only the
 //! pinned mongod executable, never a URI, existing data directory, or account.
 use mongodb::{
-    bson::{doc, Bson, Document},
+    bson::{doc, Bson, DateTime, Document},
     options::ClientOptions,
     sync::{Client, Database},
 };
@@ -385,6 +385,27 @@ impl Fixture {
             .checked()
             .map(|entry| entry.checked())
             .collect()
+    }
+
+    /// Every read that the profiler recorded from this moment on.
+    pub fn profiled_since(&self, since: DateTime) -> Vec<Document> {
+        client(&fs::read_to_string(self.dir.join("watcher")).unwrap())
+            .database("intercord")
+            .collection::<Document>("system.profile")
+            .find(doc! {"ts": {"$gte": since}, "op": {"$in": ["query", "getmore"]}})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
+    }
+
+    /// The server's own counters. The worker never sees this account.
+    pub fn server_status(&self) -> Document {
+        client(&self.faults)
+            .database("admin")
+            .run_command(doc! {"serverStatus": 1})
+            .run()
+            .checked()
     }
 
     /// Rename a collection, which keeps its rows and indexes.

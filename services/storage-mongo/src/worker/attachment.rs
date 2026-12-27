@@ -181,38 +181,26 @@ fn nonce_receipt(row: &Document) -> super::MongoResult<(String, String)> {
 
 /// Uploading needs the same right as posting in the channel.
 pub(super) fn can_upload(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
-    let config = ctx.store.roles(ctx.session)?;
-    let owner = ctx.store.ownership_state(ctx.session)?.owner;
-    if !config.channels.iter().any(|entry| entry.id == channel) {
+    let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+    let rights = ctx.store.rights(ctx.session, actor, Some(channel))?;
+    if rights.channel().is_none() {
         return Ok(false);
     }
-    intercord_storage::roles::can_post(
-        &config,
-        Some((&ctx.actor.member, ctx.actor.revision)),
-        Some(&owner),
-        channel,
-    )
-    .map_err(|_| corrupt())
+    rights.can_post().map_err(|_| corrupt())
 }
 
 pub(super) fn can_read(ctx: &mut Context<'_>, channel: &str) -> super::MongoResult<bool> {
-    let grant = ctx.actor;
-    let config = ctx.store.roles(ctx.session)?;
-    let owner = ctx.store.ownership_state(ctx.session)?.owner;
-    let Some(entry) = config.channels.iter().find(|entry| entry.id == channel) else {
+    let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+    let rights = ctx.store.rights(ctx.session, actor, Some(channel))?;
+    let Some(entry) = rights.channel() else {
         return Ok(false);
     };
     if entry.kind == "category" {
         return Ok(false);
     }
-    let permissions = intercord_storage::roles::permissions(
-        &config,
-        Some((&grant.member, grant.revision)),
-        Some(&owner),
-        channel,
-        intercord_storage::roles::Action::History,
-    )
-    .map_err(|_| super::corrupt())?;
+    let permissions = rights
+        .permissions(intercord_storage::roles::Action::History)
+        .map_err(|_| super::corrupt())?;
     let required =
         intercord_storage::roles::VIEW_CHANNEL | intercord_storage::roles::READ_MESSAGE_HISTORY;
     Ok(permissions & required == required)

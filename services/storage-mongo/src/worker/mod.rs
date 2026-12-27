@@ -36,7 +36,7 @@ pub use owner_invite::run_owner_invite;
 
 use super::{changed, rows, Store, StoreError};
 use intercord_storage::admission::{valid_member, Member, Membership, Scope};
-use intercord_storage::roles::{Channel, Config};
+use intercord_storage::roles::Channel;
 use mongodb::{
     bson::{DateTime, Document},
     error::{Error, ErrorKind, Result as MongoResult, WriteFailure},

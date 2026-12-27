@@ -3,10 +3,10 @@
 //! never advance the scope counter. All forum IDs are host-local strings.
 use super::chat::{self, valid_content};
 use super::{
-    changed, corrupt, pairwise, rows, Channel, ClientSession, Config, DateTime, Document, Failure,
+    changed, corrupt, pairwise, rows, Channel, ClientSession, DateTime, Document, Failure,
     MongoResult, Reply, Store,
 };
-use intercord_storage::roles::{self, Action};
+use intercord_storage::roles::{self, Action, MemberRights};
 use mongodb::bson::{doc, Bson};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -92,26 +92,19 @@ impl Sort {
 }
 
 pub(super) struct Access<'a> {
-    pub(super) config: &'a Config,
-    pub(super) owner: &'a str,
-    pub(super) owner_generation: i64,
+    pub(super) rights: &'a MemberRights,
     pub(super) member: &'a str,
     pub(super) generation: i64,
 }
 
 impl Access<'_> {
     pub(super) fn is_moderator(&self) -> bool {
-        roles::can_moderate(
-            self.config,
-            Some((self.member, self.generation)),
-            Some((self.owner, self.owner_generation)),
-        )
+        self.rights.can_moderate()
     }
 
     /// The same rule as in text channels.
-    fn bypasses_slowmode(&self, channel: &str) -> MongoResult<bool> {
-        let member = (self.member, self.generation);
-        roles::skips_slowmode(self.config, member, self.owner, channel).map_err(|_| corrupt())
+    fn bypasses_slowmode(&self) -> MongoResult<bool> {
+        self.rights.skips_slowmode().map_err(|_| corrupt())
     }
 }
 
@@ -195,34 +188,37 @@ fn canonical_tags(tags: &[String]) -> Vec<String> {
     canonical
 }
 
-fn channel_entry<'a>(config: &'a Config, id: &str) -> Option<&'a Channel> {
-    config.channels.iter().find(|entry| entry.id == id)
-}
-
-fn permissions(
-    config: &Config,
-    access: &Access<'_>,
-    channel: &str,
-    action: Action,
-) -> MongoResult<u64> {
-    roles::permissions(
-        config,
-        Some((access.member, access.generation)),
-        Some(access.owner),
-        channel,
-        action,
-    )
-    .map_err(|_| corrupt())
-}
-
-fn can_read(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoResult<bool> {
-    let bits = permissions(config, access, &channel.id, Action::History)?;
+fn can_read(rights: &MemberRights) -> MongoResult<bool> {
+    let bits = rights.permissions(Action::History).map_err(|_| corrupt())?;
     Ok(bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY)
         == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY))
 }
 
-fn can_send(config: &Config, access: &Access<'_>, channel: &Channel) -> MongoResult<bool> {
-    let bits = permissions(config, access, &channel.id, Action::Send)?;
+/// The forum that the rights were read for, if the member may use it.
+pub(super) fn found_channel(
+    rights: &MemberRights,
+    send: bool,
+) -> MongoResult<Result<&Channel, Failure>> {
+    let Some(entry) = rights.channel() else {
+        return Ok(Err(Failure::Denied));
+    };
+    if entry.kind != "forum" || entry.forum.is_none() {
+        return Ok(Err(Failure::Denied));
+    }
+    let permitted = if send {
+        can_send(rights)?
+    } else {
+        can_read(rights)?
+    };
+    Ok(if permitted {
+        Ok(entry)
+    } else {
+        Err(Failure::Denied)
+    })
+}
+
+fn can_send(rights: &MemberRights) -> MongoResult<bool> {
+    let bits = rights.permissions(Action::Send).map_err(|_| corrupt())?;
     Ok(
         bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
             == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES),
@@ -245,6 +241,14 @@ pub(super) struct ThreadRow {
     created_at: DateTime,
     activity_at: DateTime,
     revision: i64,
+}
+
+impl ThreadRow {
+    pub(super) fn visible_to(&self, access: &Access<'_>) -> bool {
+        self.visibility == Visibility::Public
+            || self.author == access.member
+            || access.is_moderator()
+    }
 }
 
 struct MessageRow {
@@ -701,7 +705,8 @@ impl Store<'_> {
         }))
     }
 
-    fn load_thread(
+    /// The stored thread, whether or not the caller may see it.
+    pub(super) fn load_thread(
         &self,
         session: &mut ClientSession,
         thread: &str,
@@ -713,24 +718,6 @@ impl Store<'_> {
             return Ok(None);
         };
         Ok(Some(self.parse_thread(&row, thread)?))
-    }
-
-    pub(super) fn visible_thread(
-        &self,
-        session: &mut ClientSession,
-        access: &Access<'_>,
-        thread: &str,
-    ) -> MongoResult<Result<ThreadRow, Failure>> {
-        let Some(thread) = self.load_thread(session, thread)? else {
-            return Ok(Err(Failure::NotFound));
-        };
-        if thread.visibility == Visibility::Private
-            && thread.author != access.member
-            && !access.is_moderator()
-        {
-            return Ok(Err(Failure::NotFound));
-        }
-        Ok(Ok(thread))
     }
 
     fn load_forum_message(
@@ -769,31 +756,6 @@ impl Store<'_> {
             "content": starter.content,
             "createdAt": timestamp(starter.created_at)?
         }))
-    }
-
-    pub(super) fn found_channel<'a>(
-        &self,
-        config: &'a Config,
-        channel: &str,
-        access: &Access<'_>,
-        send: bool,
-    ) -> MongoResult<Result<&'a Channel, Failure>> {
-        let Some(entry) = channel_entry(config, channel) else {
-            return Ok(Err(Failure::Denied));
-        };
-        if entry.kind != "forum" || entry.forum.is_none() {
-            return Ok(Err(Failure::Denied));
-        }
-        let permitted = if send {
-            can_send(config, access, entry)?
-        } else {
-            can_read(config, access, entry)?
-        };
-        Ok(if permitted {
-            Ok(entry)
-        } else {
-            Err(Failure::Denied)
-        })
     }
 
     fn read_receipt(
@@ -923,7 +885,7 @@ impl Store<'_> {
             "actor": access.member,
             "event": {"$in": [POST_CREATED, REPLY_CREATED]}
         };
-        let slowmode_seconds = if access.bypasses_slowmode(&entry.id)? {
+        let slowmode_seconds = if access.bypasses_slowmode()? {
             0
         } else {
             entry.slowmode_seconds

@@ -75,11 +75,9 @@ impl Policy for Moderators {
     type Granted = ();
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<(), Failure>> {
-        let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
-        let config = ctx.store.roles(ctx.session)?;
-        let actor = Some((ctx.actor.member.as_str(), ctx.actor.revision));
-        let owner = Some((owner.as_str(), owner_generation));
-        Ok(if roles::can_moderate(&config, actor, owner) {
+        let actor = (ctx.actor.member.as_str(), ctx.actor.revision);
+        let rights = ctx.store.rights(ctx.session, actor, None)?;
+        Ok(if rights.can_moderate() {
             Ok(())
         } else {
             Err(Failure::Denied)
