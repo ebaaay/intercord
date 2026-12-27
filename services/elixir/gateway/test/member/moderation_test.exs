@@ -221,6 +221,8 @@ defmodule Intercord.Gateway.Member.ModerationTest do
       {from, _command} = command()
       respond(from, response)
       assert Task.await(task).status == 503
+      # It may have been saved, so live connections check their rights again.
+      assert_receive {:live, %{kind: "update"}}
     end
 
     refute_receive {:live, _}
@@ -353,7 +355,7 @@ defmodule Intercord.Gateway.Member.ModerationTest do
     refute_received {:"$gen_call", _, _}
   end
 
-  test "moderation kick failures and malformed worker replies do not publish" do
+  test "a refused kick does not publish, and an unclear one does" do
     token = encode(:crypto.strong_rand_bytes(32))
     target = "m_" <> random()
     path = community() <> "/moderation/kicks"
@@ -378,6 +380,7 @@ defmodule Intercord.Gateway.Member.ModerationTest do
       {from, _command} = command()
       respond(from, response)
       assert Task.await(task).status == status
+      if status == 503, do: assert_receive({:live, %{kind: "update"}}), else: refute_receive({:live, _}, 20)
     end
 
     refute_receive {:live, _}

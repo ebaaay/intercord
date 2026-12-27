@@ -578,11 +578,13 @@ The worker answers by that deadline, even if MongoDB does not. It keeps running,
 | --- | --- |
 | not sent | The worker never received the command. |
 | `unavailable` | The worker gave up before the commit. Nothing was changed, and nothing will be. The one exception is a sign-in: its proof is spent, so it needs a new one. |
-| `unknown` | The commit was under way. Repeat the exact request to learn the result. |
+| `unknown` | The commit was under way, or its answer was lost. Repeat the exact request to learn the result. |
+
+If the answer to a commit is lost, the transaction may run again and meet its own change. The worker then never answers with a refusal such as `conflict` or `denied`, only with success or `unknown`.
 
 A command past its deadline may still wait for the server, but it can no longer commit. While four such commands wait, new ones answer `unavailable`. Signing out still works then.
 
-After an `unknown` answer, that commit may stay open for a while. If it belongs to a kick, a timeout, a departure, an ownership transfer or a change of roles or channels, it may take a right away. The gateway then ends every running call. The worker gives and renews no seat until that commit has ended, or for 60 seconds if it never learns the result. After that time MongoDB gives up a transaction by default (`transactionLifetimeLimitSeconds`). Any other command, such as a post, blocks no seat, and running calls go on.
+After an `unknown` answer, that commit may stay open for a while. If it belongs to a kick, a timeout, a departure, an ownership transfer or a change of roles or channels, it may take a right away. The gateway then ends every running call and tells the live connections to check their rights again. The worker gives and renews no seat until that commit has ended, or for 60 seconds if it never learns the result. After that time MongoDB gives up a transaction by default (`transactionLifetimeLimitSeconds`). Any other command, such as a post, blocks no seat, and running calls go on.
 
 ## Changing the worker
 

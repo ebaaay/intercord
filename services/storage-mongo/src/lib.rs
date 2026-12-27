@@ -192,7 +192,11 @@ fn run_transaction<T>(
                         }
                     }
                     Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
-                        if !uncertain {
+                        // The transaction runs again. Only now can it find what
+                        // an unclear commit has saved, and refuse its own change.
+                        if uncertain {
+                            deadline.commit_unclear();
+                        } else {
                             deadline.commit_failed();
                         }
                         break error;
@@ -244,7 +248,7 @@ impl<'a> Store<'a> {
     /// deadline would end in "unknown", as if something might be stored.
     pub(crate) fn stored_nothing(&self) {
         if let Some(attempt) = &self.attempt {
-            attempt.commit_failed();
+            attempt.stored_nothing();
         }
     }
 
