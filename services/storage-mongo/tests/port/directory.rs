@@ -636,6 +636,7 @@ fn members_who_may_act_on_others_receive_generations() {
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn a_large_list_arrives_in_pages_and_one_member_too_many_is_refused() {
     let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members by hand");
     let db = fixture.database();
     let mut port = Port::start(&fixture);
     join(&mut port, &id("a"), "dir-owner");
@@ -682,6 +683,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 fn cost_with_many_members_and_channels() {
     for count in [256, 2_000] {
         let fixture = Fixture::create();
+    fixture.skip_final_check("it adds members and messages by hand");
         let db = fixture.database();
         let (owner, member) = (id("a"), id("b"));
         let mut port = Port::start(&fixture);
