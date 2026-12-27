@@ -3,10 +3,11 @@ import {
     parseAttachmentUpload, validAttachmentDigest, validAttachmentId, verifyAttachmentDigest
 } from "./attachment";
 import { resolveCommunity } from "./discover";
+import { type Category, DIRECTORY_LIMIT, type DirectoryRights, type DirectoryState, readMemberDirectory } from "./memberDirectory";
 import { parseAddress } from "./protocol";
 import { maxSequence, parseSequenceCursor } from "./sequenceCursor";
 import { normalizeSnapshot } from "./snapshot";
-import { color, identifier, label, record, snowflake } from "./validation";
+import { color, identifier, label, nameColor, record, snowflake } from "./validation";
 import {
     forumListQuery, parseForumConfig, parseForumList, parseForumListOptions, parseForumPostAck,
     parseForumPostBody, parseForumReplyAck, parseForumReplyBody, parseForumThreadDetail,
@@ -20,7 +21,8 @@ export interface Role {
     position: number;
     color: string | null;
     hoist: boolean;
-    permissions: string;
+    // A member receives these only if they may manage roles.
+    permissions?: string;
 }
 
 export interface PermissionOverwrite {
@@ -59,14 +61,19 @@ export interface Member {
     roleIds?: string[];
     roles?: Role[];
     roleId?: string;
+    // Only for members who may act on this exact membership.
+    generation?: number;
 }
 
-interface Directory {
+export interface Directory {
     channels: Channel[];
     members: Member[];
     catalogRevision?: number;
     roles?: Role[];
     ownerId?: string;
+    // Set for signed-in members. Includes categories without channels.
+    categories?: Category[];
+    can?: DirectoryRights;
 }
 
 export interface Message {
@@ -202,7 +209,7 @@ function parseMember(doc: unknown, index?: Map<string, Role>): Member {
     return {
         ...identity, roles, roleIds: roles.map(role => role.id),
         roleId: group?.id ?? "everyone", role: group?.name ?? "Members",
-        color: roles.find(role => role.color)?.color ?? "#C0C5CE"
+        color: nameColor(roles) ?? "#C0C5CE"
     };
 }
 
@@ -552,8 +559,13 @@ function messageTargets() {
 // Bind channel access to the verified directory, never to URLs supplied by IPC.
 // Message bodies stay out of the cache. Each operation gets a fresh deadline.
 export function createChat(connect: (address: string) => Connection) {
-    const cache = new Map<string, { data: Community; expires: number; targets: ReturnType<typeof messageTargets>; }>();
+    const cache = new Map<string, {
+        data: Community; expires: number; targets: ReturnType<typeof messageTargets>; directory?: DirectoryState;
+    }>();
     const directoryReads = new Map<string, DirectoryOrder>();
+    // The pages of a member directory that arrived before a read ran out of time.
+    // The next read goes on from them, so a large one also loads on a slow line.
+    const unfinished = new Map<string, { info: CommunityInfo; state: DirectoryState; }>();
     let nextRevision = 0;
 
     function open(address: string) {
@@ -635,19 +647,28 @@ export function createChat(connect: (address: string) => Connection) {
             const { member } = connection;
             if (!member && info.membership) throw new Error("Membership required");
             const host = new URL(info.origin).hostname;
-            const directory = info.guildSnapshot
+            const current = cache.get(key);
+            const partial = unfinished.get(key);
+            const held = partial && !identityChanged(partial.info, info) ? partial.state
+                : current && !identityChanged(current.data, info) ? current.directory : undefined;
+            const read = member && info.memberDirectory ? await readMemberDirectory(held, query =>
+                connection.request(host, `/v1/communities/${info.id}/directory${query}`, DIRECTORY_LIMIT), state => {
+                if (state) unfinished.set(key, { info, state });
+                else unfinished.delete(key);
+            }) : undefined;
+            const directory = read ? undefined : info.guildSnapshot
                 ? normalizeSnapshot(await connection.request(host, `/api/v10/guilds/${info.guildSnapshot.id}`, 1024 * 1024),
                     info.guildSnapshot, info.id, info.name)
                 : await connection.request(host, `/v1/communities/${info.id}/channels`, 1024 * 1024);
-            const data = { ...info, ...parseChannels(directory) };
+            const data = { ...info, ...read ? read.directory : parseChannels(directory) };
             if (data.catalogRevision !== undefined && order.catalogRevision !== undefined &&
                 data.catalogRevision < order.catalogRevision) throw new Error("Stale channel directory");
             if (data.catalogRevision !== undefined) order.catalogRevision = data.catalogRevision;
-            if (member && (!data.members.some(item => item.id === member.memberId) ||
+            if (member && (!data.members.some(item => item.id === member.memberId) || !read && (
                 data.members.some(item => item.discordId || !/^m_[A-Za-z0-9_-]{43}$/.test(item.id) ||
                     item.name !== "Member " + item.id.slice(2, 10) || item.role !== "Members") ||
                 data.channels.length > 0 && !data.channels.some(channel => channel.type !== "category") ||
-                data.channels.some(channel => channel.discordId) || data.roles)) {
+                data.channels.some(channel => channel.discordId) || data.roles))) {
                 if (revision >= order.applied) member.invalidate();
                 throw new Error("Invalid member directory");
             }
@@ -660,7 +681,7 @@ export function createChat(connect: (address: string) => Connection) {
             const targets = prior && !identityChanged(prior.data, info) ? prior.targets : messageTargets();
             cache.delete(key);
             if (cache.size >= MAX_COMMUNITIES) cache.delete(cache.keys().next().value!);
-            cache.set(key, { data, expires: Date.now() + CACHE_MS, targets });
+            cache.set(key, { data, expires: Date.now() + CACHE_MS, targets, directory: read?.state });
             order.applied = revision;
             return data;
         });
