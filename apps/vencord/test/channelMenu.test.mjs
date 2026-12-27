@@ -42,10 +42,11 @@ function fixture(preferences = {}) {
     }
     const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
     menuModule.bindChannelMenu(groups => groups["mark-as-read-or-favorite"]);
-    const list = load("GuildChannels.tsx", { "./ChannelMenu": menuModule, "./viewIds": load("viewIds.ts") });
+    const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./viewIds": load("viewIds.ts") });
     list.bindList(function () { return row => this.renderRow({ section: 0, row }); });
+    const ids = { category: stub };
     async function open(read, channels, index) {
-        const row = list.GuildChannels({ channels, read, selected: "general" })(index);
+        const row = list.GuildChannels({ channels, read, selected: "general", ids }).children[0](index);
         row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
         const [child] = (await menu).children;
         return { row, item: child.type(child) };
@@ -79,7 +80,7 @@ function fixture(preferences = {}) {
         visit(await menu);
         return found;
     }
-    return { createReadTracker, observeReadTail, open, saves, toggles, entries, channels: list.GuildChannels };
+    return { createReadTracker, observeReadTail, open, saves, toggles, entries, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
 
 test("the server menu offers the community's settings only to who may change them", async () => {
