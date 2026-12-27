@@ -83,6 +83,7 @@ attempt("read the kernel", lambda: open("/proc/meminfo").read())
 attempt("read process 1", lambda: open("/proc/1/cmdline").read())
 if report["uid"] != 0:
     report["oom"] = open("/proc/self/oom_score_adj").read().strip()
+    report["dump"] = open("/proc/self/coredump_filter").read()
     names = os.listdir("/proc")
     report["proc"] = [name for name in names if name != str(os.getpid())]
     report["sys read-only"] = bool(os.statvfs("/sys").f_flag & os.ST_RDONLY)
@@ -272,6 +273,8 @@ def check_sandbox():
     assert inside["uid"] != 0
     assert inside["done"] == []
     assert inside["oom"] == "1000"
+    # What a crash may write to disk: no memory at all.
+    assert int(inside["dump"], 16) == 0 and int(outside["dump"], 16) != 0
     assert set(inside["proc"]) <= {"self", "thread-self"}
     # /sys stays readable, but it does not show the network of the host.
     assert inside["sys read-only"] and inside["interfaces"] == ["lo"]

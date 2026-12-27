@@ -39,6 +39,8 @@ TasksMax=4
 LimitNOFILE=16
 LimitFSIZE=0
 LimitCORE=0
+# apport and systemd-coredump ignore the limit, so leave memory out of a dump.
+CoredumpFilter=0
 OOMPolicy=kill
 OOMScoreAdjust=1000
 

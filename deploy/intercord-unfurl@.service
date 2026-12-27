@@ -35,6 +35,8 @@ LimitCPU=5
 LimitNOFILE=32
 LimitFSIZE=0
 LimitCORE=0
+# apport and systemd-coredump ignore the limit, so leave memory out of a dump.
+CoredumpFilter=0
 OOMPolicy=kill
 
 CapabilityBoundingSet=

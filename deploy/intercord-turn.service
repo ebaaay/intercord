@@ -61,8 +61,10 @@ TasksMax=64
 # it could be killed on a host without swap, and every call would end.
 LimitNOFILE=8192
 MemoryMax=1G
-# A crash must not write the shared secret to disk.
+# A crash must not write the shared secret to disk. Ubuntu's apport and
+# systemd-coredump ignore the limit, so leave memory out of a dump too.
 LimitCORE=0
+CoredumpFilter=0
 
 [Install]
 WantedBy=multi-user.target
