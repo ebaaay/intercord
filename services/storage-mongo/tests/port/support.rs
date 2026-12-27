@@ -416,16 +416,11 @@ pub fn assert_counts(db: &Database, expected: &[(&str, u64)]) {
 }
 
 pub fn persisted(db: &Database, posts: u64) {
-    persisted_after(db, posts, 0);
-}
-
-/// As `persisted`, after a number of saved role or channel changes.
-pub fn persisted_after(db: &Database, posts: u64, changes: u64) {
     for (name, n) in [
         ("messages", posts),
         ("nonces", posts),
         ("members", 2),
-        ("audit", 2 + changes),
+        ("audit", 2),
     ] {
         assert_eq!(
             db.collection::<Document>(name)

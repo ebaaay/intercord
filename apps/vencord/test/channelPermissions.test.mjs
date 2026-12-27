@@ -5,6 +5,7 @@ import test from "node:test";
 import "./desktopFixture.mjs";
 const { createRuntime } = await import("./componentRuntime.mjs");
 const { inherits, mergeRules, rulesAfterLost, validRuleChanges, withSetting, settingOf } = await import("../plugin/channelRules.ts");
+const { channelPermissions } = await import("../plugin/roleCatalog.ts");
 
 const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, CONNECT = 1n << 20n, STRANGE = 1n | 1n << 53n | 1n << 63n;
 const text = (...bits) => String(bits.reduce((all, bit) => all | bit, 0n));
@@ -12,6 +13,12 @@ const rule = (id, allow = [], deny = [], type = "role") => ({ type, id, allow: t
 const alice = "m_" + "a".repeat(43), bob = "m_" + "b".repeat(43);
 const everything = String((1n << 64n) - 1n);
 const plain = value => JSON.parse(JSON.stringify(value));
+
+test("each switch changes the permission that Discord gives that number", () => {
+    assert.deepEqual(Object.fromEntries(channelPermissions.map(({ name, bit }) => [name, Number(bit)])), {
+        "View Channels": 10, "Send Messages": 11, "Read Message History": 16, "Manage Messages": 13, "Bypass Slowmode": 52, Connect: 20, Speak: 21
+    });
+});
 
 test("what someone may do without a rule follows the host's order", () => {
     const roles = [{ id: "everyone", permissions: text(VIEW, SEND) }, { id: "vip", permissions: text(CONNECT) },

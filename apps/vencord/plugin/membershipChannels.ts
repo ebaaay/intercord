@@ -8,11 +8,8 @@ export type ChannelReplacementResult =
     | { state: "conflict"; }
     | { state: "denied" | "invalid" | "unauthorized" | "unavailable" | "indeterminate"; };
 
-// Roles and channels are one record on the host, with one revision. The role
-// settings in membershipRoles.ts share this table, so that reading it has one owner.
 export const channelRequests = requestTable(
     route("GET", "/roles", noBody),
-    route("PUT", "/roles", fields("revision", "roles", "assignments", "channels")),
     route("PUT", "/channels", fields("revision", "channels"))
 );
 

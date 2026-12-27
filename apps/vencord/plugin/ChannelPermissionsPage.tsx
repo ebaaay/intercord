@@ -7,7 +7,7 @@ import {
     allows, applyRules, bitsFor, type ChannelPermissions, inherits, MAX_RULE_CHANGES, mergeRules, type Rule, ruleChanges, type RuleChange, ruleKey,
     rulesAfterLost, type RuleTarget, type Setting, settingOf, withBits, withSetting
 } from "./channelRules";
-import { hasPermission, rolePermissions } from "./roleCatalog";
+import { channelPermissions, hasPermission } from "./roleCatalog";
 import { SettingsForm, useSettingsStatus } from "./SettingsParts";
 
 const everyone: RuleTarget = { type: "role", id: "everyone" };
@@ -21,7 +21,7 @@ const gone = "This is gone, or you can no longer change its permissions.";
 // What this kind of channel can use. A category passes everything on.
 export function permissionsFor(type: string) {
     const other = type === "category" ? [] : type === "voice" ? textOnly : type === "announcement" ? voiceOnly : [...voiceOnly, 13n];
-    return rolePermissions.filter(({ bit, channel }) => channel && !other.includes(bit));
+    return channelPermissions.filter(({ bit }) => !other.includes(bit));
 }
 
 export function ChannelPermissionsPage({ session, server, guard, onSaved, id, said: first, back }: StepProps & { id: string; said?: string; }) {

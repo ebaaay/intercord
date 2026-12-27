@@ -113,8 +113,6 @@ async function client(native, slot, expectedMember) {
             channel: name => native.readChannel(event, visit, name),
             permissions: name => native.readChannelPermissions(event, visit, name),
             change: (action, request = randomUUID()) => native.changeChannel(event, visit, action, request),
-            roles: () => native.ownerRoles(event, visit),
-            saveRoles: (revision, edits) => native.replaceRoles(event, visit, revision, edits),
             signOut: () => native.signOut(event, visit)
         };
     } catch {
@@ -146,32 +144,6 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
 
     async function checkHistories() {
         for (const c of clients) assert.deepEqual(await c.history(), messages);
-    }
-
-    const helpers = { id: "helpers", name: "Helpers", color: "#3498db", hoist: true, permissions: "2" };
-    function checkHelper({ members: people, roles }) {
-        const [alice, bob] = members.map(member => people.find(person => person.id === member));
-        assert.deepEqual([alice.role, bob.role, bob.color], ["Members", "Helpers", "#3498db"]);
-        assert.deepEqual(roles.map(role => role.id), ["helpers", "everyone"]);
-    }
-
-    // The owner makes a role and gives it to Bob while Bob is connected.
-    async function changeRoles(directory) {
-        const [alice, bob] = clients;
-        assert.equal(await bob.roles(), undefined);
-        const { revision, roles } = await alice.roles();
-        const { id: member, generation } = directory.members.find(person => person.id === members[1]);
-        const edits = { roles: [helpers, ...roles], assignments: [{ member, generation, roleIds: ["helpers"] }] };
-        assert.deepEqual(await bob.saveRoles(revision, edits), { state: "denied" });
-        const changed = bob.watch(({ roles: current }) => current.length === 2);
-        changed.catch(() => {});
-        // A membership that Bob does not have must not get the role.
-        const wrong = { ...edits, assignments: [{ member, generation: generation + 2, roleIds: ["helpers"] }] };
-        assert.deepEqual(await alice.saveRoles(revision, wrong), { state: "invalid" });
-        assert.deepEqual(await alice.saveRoles(revision, edits), { state: "saved", revision: revision + 1 });
-        assert.deepEqual(await alice.saveRoles(revision, edits), { state: "conflict" });
-        checkHelper(await changed);
-        checkHelper(await alice.directory());
     }
 
     return {
@@ -209,7 +181,6 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             }
             // Only the owner may change roles, so only the owner receives what they permit.
             assert.deepEqual([seen, other].map(({ can, roles }) => [can.manageRoles, "permissions" in roles[0]]), [[true, true], [false, false]]);
-            await changeRoles(seen);
             assert.notEqual(messages[0].id, messages[1].id);
             await checkHistories();
             return { users: 2, messages: 2, joined: 2, retried: true, conflict: 409 };
@@ -225,7 +196,6 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             close();
             for (const [slot, native] of bridges.entries()) clients.push(await client(native, slot, members[slot]));
             await checkHistories();
-            for (const c of clients) checkHelper(await c.directory());
 
             // Alice joined first, so she owns the community. Both members are
             // connected when she renames it. They hear of it and stay signed in.
@@ -268,18 +238,18 @@ export async function createDesktopAcceptance({ gatewayCA, gatewayPort, network,
             assert.equal((await owner.change(rename)).state, "saved");
             await renamed;
             assert.deepEqual(await owner.change({ ...rename, changes: { name: { from: "news", to: "late" } } }), { state: "conflict" });
-            // Hidden from everyone, then shown to Bob's role again.
+            // Hidden from everyone, then shown to Bob again.
             const [none, view] = [{ allow: "0", deny: "0" }, "1024"];
-            const permit = (id, to) => owner.change({ action: "permissions", id: made.channel, changes: [{ type: "role", id, from: none, to }] });
+            const permit = (type, id, to) => owner.change({ action: "permissions", id: made.channel, changes: [{ type, id, from: none, to }] });
             assert.equal(await member.permissions(made.channel), undefined);
             const hidden = member.watch(seen => !listed("updates")(seen));
-            assert.equal((await permit("everyone", { allow: "0", deny: view })).state, "saved");
+            assert.equal((await permit("role", "everyone", { allow: "0", deny: view })).state, "saved");
             await hidden;
             const shown = member.watch(listed("updates"));
-            assert.equal((await permit("helpers", { allow: view, deny: "0" })).state, "saved");
+            assert.equal((await permit("member", members[1], { allow: view, deny: "0" })).state, "saved");
             await shown;
             const { rules, synced } = await owner.permissions(made.channel);
-            assert.deepEqual([synced, rules], [false, [{ type: "role", id: "everyone", allow: "0", deny: view }, { type: "role", id: "helpers", allow: view, deny: "0" }]]);
+            assert.deepEqual([synced, rules], [false, [{ type: "role", id: "everyone", allow: "0", deny: view }, { type: "member", id: members[1], allow: view, deny: "0" }]]);
             const gone = member.watch(seen => !listed("updates")(seen));
             assert.equal((await owner.change({ action: "delete", id: made.channel, name: "updates" })).state, "saved");
             await gone;

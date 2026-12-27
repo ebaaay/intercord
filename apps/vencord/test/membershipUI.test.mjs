@@ -567,8 +567,6 @@ test("a new name reaches the leave dialog and the screen after signing out", asy
     assert.equal(ui.screen.destination.name, "Arcade");
     assert.equal((await session.saveSettings(0, {}, "r")).state, "unauthorized");
     await assert.rejects(session.readSettings(), /No member session/);
-    assert.equal((await session.replaceRoles(0, {})).state, "unauthorized");
-    await assert.rejects(session.ownerRoles(), /No member session/);
 });
 
 for (const failed of [false, true]) {
@@ -1292,7 +1290,7 @@ test("member visit validates kick results and reconciles revoked sessions", asyn
     }
 });
 
-test("an ended session is shown after a refused read or save of the settings or roles", async t => {
+test("an ended session is shown after a refused read or save of the settings", async t => {
     for (const [status, title] of [
         [{ state: "disconnected" }, "Disconnected on this device"],
         [{ state: "expired" }, "Session expired"]
@@ -1307,12 +1305,6 @@ test("an ended session is shown after a refused read or save of the settings or 
         await setImmediate();
         assert.equal(saving.screen.title, title);
         saving.close();
-
-        const roles = await activeVisit(t, { replaceRoles: () => ({ state: "unauthorized" }), status: () => status });
-        assert.equal((await roles.screen.session.replaceRoles(0, {})).state, "unauthorized");
-        await setImmediate();
-        assert.equal(roles.screen.title, title);
-        roles.close();
     }
     const offline = await activeVisit(t, { readSettings: () => { throw new Error("offline"); } });
     await assert.rejects(offline.screen.session.readSettings(), /offline/);

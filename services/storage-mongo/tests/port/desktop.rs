@@ -1,6 +1,6 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted_after, Checked, Fixture, ORIGIN};
+use super::{persisted, Checked, Fixture, ORIGIN};
 use mongodb::{
     bson::{doc, Document},
     sync::Database,
@@ -232,11 +232,9 @@ fn renamed(db: &Database) {
         .checked()
         .unwrap();
     assert_eq!(row.get_str("actor"), owner.get_str("member"));
-    // One channel, created, renamed, hidden, shown to a role and deleted. Each
-    // step has a row with the member and one for the new revision. The first
-    // revision is the role from the first phase.
-    let changes = doc! {"$or":[{"event":"channel_changed"},
-    {"event":"roles","_id.revision":{"$gt":1_i64}}]};
+    // One channel, created, renamed, hidden, shown to one member and deleted. Each
+    // step has a row with the member and one for the new revision.
+    let changes = doc! {"event":{"$in":["channel_changed","roles"]}};
     let actor = doc! {"event":"channel_changed","actor":owner.get_str("member").unwrap()};
     assert_eq!(audit.count_documents(actor).run().checked(), 5);
     assert_eq!(audit.delete_many(changes).run().checked().deleted_count, 10);
@@ -253,13 +251,13 @@ fn two_members() {
     let mut desktop = Service::start(cmd, &host.dir);
     desktop.expect("issuer\n", 20);
     phase(&host, &mut desktop, "before");
-    persisted_after(&host.database(), 2, 1);
+    persisted(&host.database(), 2);
     host.stop();
     host.start();
-    persisted_after(&host.database(), 2, 1); // waits for writable primary and checks recovery
+    persisted(&host.database(), 2); // waits for writable primary and checks recovery
     phase(&host, &mut desktop, "after");
     renamed(&host.database());
     // Bob posts once more after Alice signs out. Neither member rejoins.
-    persisted_after(&host.database(), 3, 1);
+    persisted(&host.database(), 3);
     desktop.finish();
 }
