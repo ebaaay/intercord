@@ -115,7 +115,7 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
     const duplicate = settings.store.pins.some(p => p.address === address && address !== pin?.address);
     const error = pasted.code === null ? "The invite is incomplete. Copy all of it again."
         : duplicate ? "This server is already in your sidebar." + (pasted.code ? " Open it and paste the invite there." : "")
-        : pasted.address.trim() && !address ? "Use a domain with an optional lowercase community slug, like games.example/retro."
+        : pasted.address.trim() && !address ? "Use a domain with an optional lowercase community slug, like community.example/my-community."
         : !/^\d{1,4}$/.test(position) ? "Choose a whole number from 0 to 9999."
         : name.trim().length > MAX_SHORTCUT ? `Use at most ${MAX_SHORTCUT} characters.`
         : undefined;
@@ -145,11 +145,11 @@ function Editor({ modal, pin }: { modal: RenderModalProps; pin?: Pin; }) {
             <Flex flexDirection="column" gap={12}>
                 <section>
                     <Paragraph weight="medium">Server name</Paragraph>
-                    <TextInput aria-label="Server name" value={name} onChange={setName} placeholder="Retro Games" />
+                    <TextInput aria-label="Server name" value={name} onChange={setName} placeholder="My community" />
                 </section>
                 <section>
                     <Paragraph weight="medium">Address or invite</Paragraph>
-                    <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="games.example/retro" />
+                    <TextInput aria-label="Address" value={input} onChange={setInput} placeholder="community.example" />
                     <div role="status">
                         {address && (pasted.code || address.includes("xn--")) && <Paragraph>{pasted.code ? "Invite for " : "Address: "}<bdi>{address}</bdi></Paragraph>}
                         {address.includes("xn--") && <Paragraph>This name has letters that can look like others. Check that you trust where it came from.</Paragraph>}
