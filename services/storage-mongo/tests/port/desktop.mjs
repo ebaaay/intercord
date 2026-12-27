@@ -89,8 +89,10 @@ async function ready(route) {
         membership: { version: 1, direct: true },
         signIn: { version: 1, issuer: "https://id.intercord.test" },
         historyPagination: { version: 1 },
+        invites: { version: 1 },
         messageAttachments: { version: 1 },
         forumPagination: { version: 1 },
+        memberDirectory: { version: 1 },
         attachmentLimits: { version: 1, maxFileBytes: 1048576, maxFilesPerMessage: 2 }
     });
 }
@@ -102,6 +104,7 @@ async function run() {
     const tls = ephemeralTls(host);
     let issuer, desktop;
     const server = createServer(tls, traffic.handler);
+    server.on("upgrade", traffic.upgrade);
     try {
         issuer = await startDiscordIssuer();
         const options = { flag: "wx", mode: 0o400 };
@@ -121,8 +124,10 @@ async function run() {
             assert.ok(traffic.backend <= 65535);
             await ready(route);
             process.stdout.write("discovery\n");
-            if (phase === "before") await desktop.beforeRestart();
-            else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
+            if (phase === "before") {
+                await desktop.beforeRestart();
+                assert.ok(traffic.liveSockets > 0);
+            } else await desktop.afterRestart({ ...route, checkSessions: () => checkSessions(route) });
             checkTraffic(issuer.secrets);
             traffic.backend = undefined;
             process.stdout.write(phase + "\n");

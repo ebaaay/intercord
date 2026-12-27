@@ -17,6 +17,8 @@ export interface RateLimited {
 // The host may lift or change its rules before then. `rules` says which it had.
 export interface ActiveLimit extends RateLimit {
     until: number;
+    // The host takes a few uploads at once, also from other members.
+    uploading?: boolean;
     rules?: LimitRules;
 }
 
@@ -42,9 +44,9 @@ function sameRules(made: LimitRules | undefined, now: LimitRules) {
 
 export class RateLimitedResponse extends Error {
     limited: ActiveLimit;
-    constructor({ retryAfterMs, slowmode }: RateLimit) {
+    constructor({ retryAfterMs, slowmode }: RateLimit, uploading = false) {
         super("Rate limited");
-        this.limited = { retryAfterMs, slowmode, until: performance.now() + retryAfterMs };
+        this.limited = { retryAfterMs, slowmode, until: performance.now() + retryAfterMs, ...uploading && { uploading } };
     }
 }
 
@@ -77,8 +79,8 @@ export async function reportLimit<T>(request: Promise<T>): Promise<T | RateLimit
     }
 }
 
-export function unlessLimited<T>(result: T | RateLimited): T {
-    if (typeof result === "object" && result !== null && "rateLimited" in result) throw new RateLimitedResponse(result.rateLimited);
+export function unlessLimited<T>(result: T | RateLimited, uploading?: boolean): T {
+    if (typeof result === "object" && result !== null && "rateLimited" in result) throw new RateLimitedResponse(result.rateLimited, uploading);
     return result as T;
 }
 

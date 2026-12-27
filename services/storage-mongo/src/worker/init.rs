@@ -9,7 +9,7 @@ use super::{
     configured,
     owner_invite::{needs_terminal, Fresh},
     rows::{self, OwnerInvite},
-    schema::{Collection, Index, IndexState, COLLECTIONS},
+    schema::{collections, Collection, Index, IndexState},
 };
 use crate::Store;
 use intercord_storage::{
@@ -36,7 +36,7 @@ const USAGE: &str = "Usage: intercord-mongo --init --name <text> --join open|inv
 
 --join applies once the owner has joined with the invite that --init shows:
   --join open    anyone can join
-  --join invite  nobody else can join until a later version can create invites";
+  --join invite  people need an invite, which the owner can create through the host";
 const MAX_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 160;
 
@@ -385,7 +385,7 @@ impl Store<'_> {
             existing.insert(name.to_owned(), problem);
         }
         let mut steps = Vec::new();
-        for collection in COLLECTIONS {
+        for collection in collections() {
             let (create, indexes) = match existing.get(collection.name) {
                 None => (true, collection.indexes.iter().collect()),
                 Some(None) => (false, self.missing_indexes(collection)?),
@@ -394,7 +394,7 @@ impl Store<'_> {
             steps.push((collection, create, indexes));
         }
         let mut session = self.client.start_session().run()?;
-        for collection in COLLECTIONS {
+        for collection in collections() {
             self.check_vacant(&mut session, collection)?;
         }
 
@@ -418,7 +418,7 @@ impl Store<'_> {
             .write_concern(WriteConcern::majority())
             .and_run(|session| {
                 // Look again: the first look was not part of this snapshot.
-                for collection in COLLECTIONS {
+                for collection in collections() {
                     self.check_vacant(session, collection)?;
                 }
                 for (name, row) in community.rows(self.scope, invite) {
@@ -534,16 +534,16 @@ pub fn run_init(
         let community = Community::parse(args)?;
         needs_terminal(&output)?;
         let invite = Fresh::new()?;
-        configured(|worker| {
-            if !served(worker.store.scope.community_id) {
+        configured(|host| {
+            if !served(host.store.scope.community_id) {
                 return Err(Refusal::Config("INTERCORD_COMMUNITY_ID"));
             }
-            if let Some(objects) = &worker.attachment_objects {
+            if let Some(objects) = &host.attachment_objects {
                 if objects.any().map_err(|_| Refusal::Unavailable)? {
                     return Err(Refusal::ObjectsExist);
                 }
             }
-            worker.store.create_community(&community, invite.stored)
+            host.store.create_community(&community, invite.stored)
         })??;
         writeln!(output, "Created the community {}.\n", community.name)
             .map_err(|_| Refusal::NotShown)?;
@@ -552,8 +552,9 @@ pub fn run_init(
             // The invite is out, so a failure here is no reason for a new one.
             let _ = writeln!(
                 output,
-                "\nWith --join invite, nobody else can join after the owner until a later \
-                 version can create invites."
+                "\nWith --join invite, people need an invite to join after the owner. The owner \
+                 can create invites through the host. The desktop client has no screen for it \
+                 yet."
             );
         }
         Ok(())

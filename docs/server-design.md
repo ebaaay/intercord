@@ -67,7 +67,8 @@ role and permission aggregate. Categories, text channels and announcement
 channels have stable IDs, explicit positions, optional category parents,
  bounded topics, slowmode and explicit permission mode. Owner-only replacement
 uses the same Mongo transaction fence as role changes. Member history and post
-commands now resolve this aggregate by channel ID. The directory is filtered by
+commands now resolve this aggregate by channel ID. Posting in an announcement
+channel needs `MANAGE_MESSAGES` as well as `SEND_MESSAGES`. The directory is filtered by
 permission, catalog changes are announced live, and the worker enforces
 slowmode for text messages, forum posts and forum replies inside the write
 transaction.
@@ -127,5 +128,12 @@ names what is left. `reason` is `slowmode` or `burst`, whichever ends later.
 `Retry-After` has the same wait in whole seconds, rounded up. Nothing is stored,
 and the same nonce may be sent again after the wait. Hosts from before this send
 only `error`.
+
+An upload answers the same 429, with `burst` and two seconds, while its member
+already has two uploads in progress or the community has four. The gateway
+decides this before it reads the file, because each upload takes several times
+its size in memory. A client may stop sending when it gets the answer. The file
+has to arrive within 15 seconds. A body without a length is cut off after a
+minute.
 
 Start with direct domain joins, login, text, roles and forum posts. Prove one complete end-to-end path on MongoDB, then run the same tests on ScyllaDB. Add media previews, directory handles and voice after the core permissions and recovery tests pass.

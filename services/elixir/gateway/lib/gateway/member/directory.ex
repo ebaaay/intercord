@@ -49,8 +49,16 @@ defmodule Intercord.Gateway.Member.Directory do
           else: metadata
 
       metadata =
+        if policy.invites, do: Map.put(metadata, :invites, %{version: 1}), else: metadata
+
+      metadata =
         if policy.message_attachments,
           do: Map.put(metadata, :messageAttachments, %{version: 1}),
+          else: metadata
+
+      metadata =
+        if policy.member_directory,
+          do: Map.put(metadata, :memberDirectory, %{version: 1}),
           else: metadata
 
       metadata =
@@ -130,17 +138,23 @@ defmodule Intercord.Gateway.Member.Directory do
       when origin == config.origin and id == config.community and is_boolean(direct) ->
         pagination = Map.get(reply, "historyPagination", 0)
         attachments = Map.get(reply, "messageAttachments", 0)
+        directory = Map.get(reply, "memberDirectory", 0)
 
-        with true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
+        with true <- Map.get(reply, "invites", 1) === 1,
+             true <- not Map.has_key?(reply, "historyPagination") or pagination === 1,
              true <- not Map.has_key?(reply, "messageAttachments") or (attachments === 1 and pagination === 1),
              true <- not Map.has_key?(reply, "forumPagination") or reply["forumPagination"] === 1,
+             # Departed authors are only in the pages, not in this directory.
+             true <- not Map.has_key?(reply, "memberDirectory") or (directory === 1 and pagination === 1),
              {:ok, limits} <- attachment_limits(reply, attachments === 1) do
           {:ok,
            %{
              direct: direct,
              history_pagination: pagination === 1,
              message_attachments: attachments === 1,
+             invites: Map.has_key?(reply, "invites"),
              forum_pagination: Map.has_key?(reply, "forumPagination"),
+             member_directory: directory === 1,
              attachment_limits: limits
            }}
         else
@@ -308,10 +322,11 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp valid_catalog_forum?(channel, _type, _mode), do: not Map.has_key?(channel, "forum")
 
-  defp valid_forum?(%{"guidelines" => guidelines, "tags" => tags} = forum) when map_size(forum) == 2,
+  @doc "Whether stored forum settings are complete and within their limits."
+  def valid_forum?(%{"guidelines" => guidelines, "tags" => tags} = forum) when map_size(forum) == 2,
     do: valid_forum_text?(guidelines, 2000) and valid_forum_tags?(tags)
 
-  defp valid_forum?(_), do: false
+  def valid_forum?(_), do: false
 
   defp valid_forum_text?(value, max) when is_binary(value) do
     trimmed = String.trim(value)

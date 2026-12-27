@@ -380,7 +380,7 @@ export async function attachmentUpload(event: Event, address: string, origin: st
     if (visit !== undefined && (typeof visit !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(visit))) {
         throw new Error("Invalid attachment upload request");
     }
-    return client(event, visit, address).attachmentUpload(address, origin, id, channelId, input);
+    return reportLimit(client(event, visit, address).attachmentUpload(address, origin, id, channelId, input));
 }
 
 export async function attachmentGet(event: Event, address: string, origin: string, id: string, attachment: string, visit?: string) {

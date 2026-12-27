@@ -4,7 +4,7 @@ use super::fixture::OnTerminal;
 use super::{
     check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
 };
-use intercord_storage_mongo::schema::COLLECTIONS;
+use intercord_storage_mongo::schema::collections;
 use mongodb::{
     bson::{doc, Bson, Document},
     sync::Database,
@@ -100,7 +100,7 @@ const REFUSALS: &[(&str, &str)] = &[
          [--description <text>]\n       intercord-mongo --owner-invite\n\n\
          --join applies once the owner has joined with the invite that --init shows:\n  \
          --join open    anyone can join\n  \
-         --join invite  nobody else can join until a later version can create invites",
+         --join invite  people need an invite, which the owner can create through the host",
     ),
     (
         "",
@@ -209,7 +209,7 @@ fn clear(db: &Database) {
 
 /// The collections that hold a row of the fixture's community.
 fn seeded(db: &Database) -> Vec<&'static str> {
-    COLLECTIONS
+    collections()
         .iter()
         .map(|collection| collection.name)
         .filter(|name| {
@@ -341,7 +341,7 @@ fn creates_what_the_worker_needs() {
     assert!(output.status.success());
     let shown = String::from_utf8(output.stdout).unwrap();
     assert!(
-        shown.contains("nobody else can join after the owner"),
+        shown.contains("people need an invite to join after the owner"),
         "{shown}"
     );
     let mut port = Port::start(&fixture);
@@ -570,10 +570,10 @@ fn interrupted_at_every_step() {
             admin = fixture.admin();
         }
     }
-    let indexes: usize = COLLECTIONS.iter().map(|entry| entry.indexes.len()).sum();
+    let indexes: usize = collections().iter().map(|entry| entry.indexes.len()).sum();
     assert_eq!(
         steps as usize,
-        COLLECTIONS.len() + indexes + SEEDED.len() + 1
+        collections().len() + indexes + SEEDED.len() + 1
     );
 }
 

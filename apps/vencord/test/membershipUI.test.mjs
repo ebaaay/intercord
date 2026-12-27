@@ -557,7 +557,7 @@ test("a public sign-in names the service and says who learns what, in either pai
 test("a failed sign-in says what happened and what to do next", async () => {
     const issuer = "https://signin.unregisteredzone", titles = new Set();
     for (const [reason, next] of [
-        ["cancelled", /start over/], ["timeout", /new code/], ["unreachable", /internet connection/], ["browser", /default browser/],
+        ["cancelled", /start over/], ["timeout", /question in the app wasn't answered.*new code/], ["unreachable", /already approved.*internet connection/], ["browser", /default browser/],
         ["refused", /doesn't say which/], ["unlisted", /operator/], ["account", /sign in to Discord with the account/],
         ["community", /didn't give a clear reason/], [undefined, /can't tell what/]
     ]) {
@@ -985,7 +985,7 @@ test("member history UI renders departed page authors without adding them to the
     const people = Array.from(transcript.people, person => ({ ...person }));
     assert.deepEqual(people.map(({ id }) => id), [alice, departed]);
     assert.deepEqual(people.find(({ id }) => id === departed), {
-        id: departed, name: "Member " + departed.slice(2, 10), role: "Members", color: "#C0C5CE"
+        id: departed, name: "Member " + departed.slice(2, 10), role: "Members", color: ""
     });
     const composer = view.chat.children.find(child => child?.room);
     assert.deepEqual(Array.from(composer.people, ({ id }) => id), [alice, departed]);

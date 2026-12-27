@@ -2,11 +2,13 @@
 //! database and scope, verifies identity, eligibility and consent, and hashes
 //! encoded invites. No Store result is itself proof of authorization.
 
+mod attempt;
 mod rows;
 mod worker;
 
-pub use worker::{run_init, run_owner_invite, run_port, schema};
+pub use worker::{commands, run_init, run_owner_invite, run_port, schema, Access, Command};
 
+use attempt::Attempt;
 use intercord_storage::admission::{
     plan, valid_member, Invite, Member, Membership, Method, Plan, Policy, Request, Scope,
 };
@@ -16,12 +18,17 @@ use intercord_storage::ownership::{
 use mongodb::{
     bson::{doc, DateTime, Document},
     error::{
-        Error, ErrorKind, Result as MongoResult, WriteFailure, UNKNOWN_TRANSACTION_COMMIT_RESULT,
+        Error, ErrorKind, Result as MongoResult, WriteFailure, TRANSIENT_TRANSACTION_ERROR,
+        UNKNOWN_TRANSACTION_COMMIT_RESULT,
     },
     options::{ReadConcern, ReadPreference, SelectionCriteria, WriteConcern},
     results::UpdateResult,
     sync::{Client, ClientSession, Database},
 };
+use std::{thread, time::Duration};
+
+/// How long a caller without its own deadline waits, retries included.
+const DEFAULT_TIME: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -50,6 +57,8 @@ pub struct Store<'a> {
     client: Client,
     db: Database,
     scope: Scope<'a>,
+    /// The deadline of the command that uses this store.
+    attempt: Option<Attempt>,
 }
 
 struct Snapshot<'a> {
@@ -77,6 +86,16 @@ struct OwnershipState {
     owner_generation: i64,
     revision: i64,
     candidates: Vec<(String, i64)>,
+}
+
+/// The rows that decided who may transfer, for the write that follows.
+pub(crate) enum TransferGrant {
+    /// The exact transfer is already durable and made this revision.
+    Completed(i64),
+    Proceed {
+        owner_row: Document,
+        target_row: Option<Document>,
+    },
 }
 
 pub(crate) enum TransferOutcome {
@@ -131,6 +150,71 @@ fn classify(error: Error) -> StoreError {
     }
 }
 
+/// Run and commit one transaction, with the driver's own retry rules but our
+/// deadline. The driver's version may retry for two minutes, long after the
+/// caller has gone.
+fn run_transaction<T>(
+    session: &mut ClientSession,
+    deadline: &Attempt,
+    mut operation: impl FnMut(&mut ClientSession) -> MongoResult<T>,
+) -> MongoResult<T> {
+    let mut pause = Duration::from_millis(2);
+    // Set once the server may have committed without telling us.
+    let mut uncertain = false;
+    'transaction: loop {
+        session
+            .start_transaction()
+            .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
+            .read_concern(ReadConcern::snapshot())
+            .write_concern(WriteConcern::majority())
+            .run()?;
+        let error = match operation(session) {
+            Ok(value) if deadline.begin_commit() => loop {
+                match session.commit_transaction().run() {
+                    Ok(()) => return Ok(value),
+                    Err(error) if error.contains_label(UNKNOWN_TRANSACTION_COMMIT_RESULT) => {
+                        uncertain = true;
+                        if !deadline.live() {
+                            return Err(error);
+                        }
+                    }
+                    Err(error) if error.contains_label(TRANSIENT_TRANSACTION_ERROR) => {
+                        if !uncertain {
+                            deadline.commit_failed();
+                        }
+                        break error;
+                    }
+                    // Any other error answers only the last attempt. An earlier
+                    // one, also one that the driver repeated by itself, may
+                    // have committed.
+                    Err(_) => return Err(Error::custom(StoreError::CommitUnknown)),
+                }
+            },
+            Ok(_) => {
+                session.abort_transaction().run()?;
+                return Err(Error::custom(StoreError::Unavailable));
+            }
+            Err(error) => {
+                session.abort_transaction().run()?;
+                if !error.contains_label(TRANSIENT_TRANSACTION_ERROR) {
+                    return Err(error);
+                }
+                error
+            }
+        };
+        if deadline.remaining() <= pause || !deadline.live() {
+            return Err(if uncertain {
+                Error::custom(StoreError::CommitUnknown)
+            } else {
+                error
+            });
+        }
+        thread::sleep(pause);
+        pause = (pause * 3 / 2).min(Duration::from_millis(250));
+        continue 'transaction;
+    }
+}
+
 impl<'a> Store<'a> {
     /// Bind a configured scope independently of the member named by a request.
     pub fn new(client: &Client, database: &str, scope: Scope<'a>) -> Self {
@@ -138,6 +222,26 @@ impl<'a> Store<'a> {
             client: client.clone(),
             db: client.database(database),
             scope,
+            attempt: None,
+        }
+    }
+
+    /// The same store for one command with a deadline.
+    pub(crate) fn during(&self, attempt: &Attempt) -> Self {
+        Self {
+            client: self.client.clone(),
+            db: self.db.clone(),
+            scope: self.scope,
+            attempt: Some(attempt.clone()),
+        }
+    }
+
+    /// Refuse to start more work for a command that nobody waits for.
+    pub(crate) fn still_wanted(&self) -> MongoResult<()> {
+        if self.attempt.as_ref().is_none_or(Attempt::live) {
+            Ok(())
+        } else {
+            Err(Error::custom(StoreError::Unavailable))
         }
     }
 
@@ -218,7 +322,9 @@ impl<'a> Store<'a> {
             .find(doc! {
                 "_id.origin": self.scope.origin,
                 "_id.community": self.scope.community_id,
-                "discord_id": discord_id,
+                // The index covers only rows where this is a string. MongoDB
+                // uses it only for a query that says so too.
+                "discord_id": {"$eq": discord_id, "$type": "string"},
             })
             .limit(2)
             .session(&mut *session)
@@ -478,24 +584,22 @@ impl<'a> Store<'a> {
         Ok(consent.revision)
     }
 
-    /// Atomically consume consent and transfer the scoped owner after
-    /// rechecking both active membership generations and the ownership
-    /// revision. The original request is retained on an exact retry, so a lost
-    /// response cannot write a second audit event. A non-retry attempt that
-    /// consumes consent commits even when stale or otherwise denied, so that
-    /// consent cannot be reused.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn transfer_in_transaction(
+    /// Decide who may transfer: the current owner, or the former owner who
+    /// repeats an exact completed transfer. `None` denies.
+    pub(crate) fn transfer_grant(
         &self,
         session: &mut ClientSession,
-        state: Snapshot<'_>,
-        actor: Member<'_>,
-        actor_generation: i64,
-        target: Member<'_>,
-        target_generation: i64,
-        expected_revision: i64,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
         allow_retry: bool,
-    ) -> MongoResult<TransferOutcome> {
+    ) -> MongoResult<Option<TransferGrant>> {
+        let OwnershipRequest {
+            actor,
+            actor_generation,
+            target,
+            target_generation,
+            expected_revision,
+        } = request;
         let owner_row = self
             .read(session, "ownership", rows::key(self.scope))?
             .ok_or_else(|| Error::custom(StoreError::Denied))?;
@@ -504,14 +608,6 @@ impl<'a> Store<'a> {
         let target_membership =
             rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
         let target_timed_out = self.timeout_is_running(session, target, target_membership)?;
-        let actor_membership = state.membership;
-        let request = OwnershipRequest {
-            actor,
-            actor_generation,
-            target,
-            target_generation,
-            expected_revision,
-        };
         // A retry is successful only when the exact target and next
         // revision are already durable. It still requires the actor's
         // active membership, preserving the owner-only authorization.
@@ -537,25 +633,57 @@ impl<'a> Store<'a> {
                 .run()?
                 .is_some()
         {
-            return Ok(TransferOutcome::Committed {
-                revision: current.revision,
-                retry: true,
-            });
+            return Ok(Some(TransferGrant::Completed(current.revision)));
         }
 
         // An active timeout for the target prevents a new transfer, even while
         // the target is exempt from it as an administrator. Check it before
         // consuming consent, so that a denied attempt cannot spend it.
         if target_timed_out {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
 
         // Only the current owner can spend a recipient's consent. Otherwise a
         // different active member could consume it without authorization.
         if current.member != actor || current.generation != actor_generation {
-            return Ok(TransferOutcome::Denied);
+            return Ok(None);
         }
+        Ok(Some(TransferGrant::Proceed {
+            owner_row,
+            target_row,
+        }))
+    }
 
+    /// Atomically consume consent and transfer the scoped owner after
+    /// rechecking both active membership generations and the ownership
+    /// revision. The original request is retained on an exact retry, so a lost
+    /// response cannot write a second audit event. A non-retry attempt that
+    /// consumes consent commits even when stale or otherwise denied, so that
+    /// consent cannot be reused.
+    pub(crate) fn transfer_in_transaction(
+        &self,
+        session: &mut ClientSession,
+        actor_membership: Membership<'_>,
+        request: OwnershipRequest<'_>,
+        request_id: Option<&str>,
+        granted: &TransferGrant,
+    ) -> MongoResult<TransferOutcome> {
+        let (owner_row, target_row) = match granted {
+            TransferGrant::Completed(revision) => {
+                return Ok(TransferOutcome::Committed {
+                    revision: *revision,
+                    retry: true,
+                })
+            }
+            TransferGrant::Proceed {
+                owner_row,
+                target_row,
+            } => (owner_row, target_row),
+        };
+        let target = request.target;
+        let current = rows::ownership(self.scope, owner_row).map_err(Error::custom)?;
+        let target_membership =
+            rows::membership(target, target_row.as_ref()).map_err(Error::custom)?;
         let consent_row = self
             .db
             .collection::<Document>("ownership_consents")
@@ -602,6 +730,22 @@ impl<'a> Store<'a> {
                 })
                 .session(&mut *session)
                 .run()?;
+            if let Some(request_id) = request_id {
+                let receipt = rows::TransferReceipt {
+                    actor: request.actor.id.to_owned(),
+                    actor_generation: request.actor_generation,
+                    target: target.id.to_owned(),
+                    target_generation: request.target_generation,
+                    expected_revision: request.expected_revision,
+                };
+                // Two identical requests also compete for the ownership row,
+                // so the loser runs again and finds this receipt.
+                self.db
+                    .collection::<Document>("audit")
+                    .insert_one(rows::transfer_receipt_row(self.scope, request_id, &receipt))
+                    .session(&mut *session)
+                    .run()?;
+            }
             return Ok(TransferOutcome::Committed {
                 revision: plan.after.revision,
                 retry: false,
@@ -674,6 +818,7 @@ impl<'a> Store<'a> {
         collection: &str,
         id: Document,
     ) -> MongoResult<Option<Document>> {
+        self.still_wanted()?;
         let row = self
             .db
             .collection::<Document>(collection)
@@ -701,77 +846,74 @@ impl<'a> Store<'a> {
             return Err(StoreError::Denied);
         }
         let mut session = self.client.start_session().run().map_err(classify)?;
+        let deadline = match &self.attempt {
+            Some(attempt) => attempt.clone(),
+            None => Attempt::within(DEFAULT_TIME),
+        };
         let mut attempt = || {
-            session
-                .start_transaction()
-                .selection_criteria(SelectionCriteria::ReadPreference(ReadPreference::Primary))
-                .read_concern(ReadConcern::snapshot())
-                .write_concern(WriteConcern::majority())
-                .and_run(|session| {
-                    let scope = self
-                        .read(session, "policies", rows::key(self.scope))?
-                        .ok_or_else(|| Error::custom(StoreError::Denied))?;
-                    let (policy, joins) =
-                        rows::policy(self.scope, &scope).map_err(Error::custom)?;
-                    let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
-                    let row = self.read(session, "members", rows::member_key(member))?;
-                    let membership =
-                        rows::membership(member, row.as_ref()).map_err(Error::custom)?;
-                    let discord_id = row
-                        .as_ref()
-                        .map(rows::discord_id)
-                        .transpose()
-                        .map_err(Error::custom)?
-                        .flatten();
-                    let timeout_row = self.read(
-                        session,
-                        "member_timeouts",
-                        rows::timeout_key(self.scope, member.id),
-                    )?;
-                    let timeout = timeout_row
-                        .as_ref()
-                        .map(|row| rows::timeout(self.scope, member.id, row))
-                        .transpose()
-                        .map_err(Error::custom)?;
-                    let current_generation = match &membership {
-                        Membership::Active { generation, .. }
-                        | Membership::Inactive { generation, .. } => *generation,
-                    };
-                    if timeout
-                        .as_ref()
-                        .is_some_and(|entry| entry.generation > current_generation)
+            run_transaction(&mut session, &deadline, |session| {
+                let scope = self
+                    .read(session, "policies", rows::key(self.scope))?
+                    .ok_or_else(|| Error::custom(StoreError::Denied))?;
+                let (policy, joins) = rows::policy(self.scope, &scope).map_err(Error::custom)?;
+                let owner_invite = rows::owner_invite(&scope).map_err(Error::custom)?;
+                let row = self.read(session, "members", rows::member_key(member))?;
+                let membership = rows::membership(member, row.as_ref()).map_err(Error::custom)?;
+                let discord_id = row
+                    .as_ref()
+                    .map(rows::discord_id)
+                    .transpose()
+                    .map_err(Error::custom)?
+                    .flatten();
+                let timeout_row = self.read(
+                    session,
+                    "member_timeouts",
+                    rows::timeout_key(self.scope, member.id),
+                )?;
+                let timeout = timeout_row
+                    .as_ref()
+                    .map(|row| rows::timeout(self.scope, member.id, row))
+                    .transpose()
+                    .map_err(Error::custom)?;
+                let current_generation = match &membership {
+                    Membership::Active { generation, .. }
+                    | Membership::Inactive { generation, .. } => *generation,
+                };
+                if timeout
+                    .as_ref()
+                    .is_some_and(|entry| entry.generation > current_generation)
+                {
+                    return Err(Error::custom(StoreError::Corrupt));
+                }
+                // As in Discord, a running timeout has no effect while the
+                // member owns the community or is an administrator.
+                let timeout = match membership {
+                    Membership::Active { generation, .. }
+                        if active_timeout(&timeout, DateTime::now().timestamp_millis())
+                            && self.exempt_from_timeouts(session, member.id, generation)? =>
                     {
-                        return Err(Error::custom(StoreError::Corrupt));
+                        None
                     }
-                    // As in Discord, a running timeout has no effect while the
-                    // member owns the community or is an administrator.
-                    let timeout = match membership {
-                        Membership::Active { generation, .. }
-                            if active_timeout(&timeout, DateTime::now().timestamp_millis())
-                                && self.exempt_from_timeouts(session, member.id, generation)? =>
-                        {
-                            None
-                        }
-                        _ => timeout,
-                    };
-                    operation(
-                        session,
-                        Snapshot {
-                            policy,
-                            direct: scope.get_bool("direct") == Ok(true),
-                            owner_invite,
-                            joins,
-                            membership,
-                            persisted: row.is_some(),
-                            discord_id,
-                            timeout,
-                        },
-                    )
-                })
+                    _ => timeout,
+                };
+                operation(
+                    session,
+                    Snapshot {
+                        policy,
+                        direct: scope.get_bool("direct") == Ok(true),
+                        owner_invite,
+                        joins,
+                        membership,
+                        persisted: row.is_some(),
+                        discord_id,
+                        timeout,
+                    },
+                )
+            })
         };
 
-        // The driver separately retries transient transactions and unknown
-        // commits. Only a failed comparison gets one fresh application attempt.
+        // Transient transactions and unknown commits are retried separately.
+        // Only a failed comparison gets one fresh application attempt.
         match attempt() {
             Err(error) if error.get_custom::<CompareMiss>().is_some() => attempt(),
             other => other,

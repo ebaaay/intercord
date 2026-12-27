@@ -1,6 +1,14 @@
 //! The channel catalog: what each member may see and the owner's changes.
 use super::{
-    corrupt, roles_ops::OverwriteInput, rows, session::Grant, wire::Digest, Failure, Reply, Worker,
+    access::{AnyMember, OwnerOnly},
+    corrupt,
+    dispatch::{member, Context, Feature, MemberCommand},
+    roles_ops::OverwriteInput,
+    rows,
+    schema::collection,
+    session::Grant,
+    wire::{request, Digest},
+    Failure, Reply,
 };
 use crate::{Store, StoreError};
 use intercord_storage::roles::{self, Action, Channel, Config, ForumConfig, ForumTag, Overwrite};
@@ -18,6 +26,13 @@ pub(super) struct Channels {
     pub session: Digest,
 }
 
+request!(
+    Channels,
+    "channels",
+    optional: [],
+    example: { "session": "b".repeat(64) }
+);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplaceChannels {
@@ -25,6 +40,17 @@ pub(super) struct ReplaceChannels {
     pub revision: i64,
     pub channels: Vec<ChannelInput>,
 }
+
+request!(
+    ReplaceChannels,
+    "replace_channels",
+    optional: ["channels.name", "channels.type", "channels.parentId", "channels.position", "channels.topic", "channels.slowmode", "channels.permissionsMode", "channels.overwrites", "channels.overwrites.generation", "channels.forum"],
+    example: { "session": "b".repeat(64), "revision": 0, "channels": [{"id":"help","name":"Help","type":"forum","parentId":"top","position":1,
+            "topic":"Questions","slowmode":5,"permissionsMode":"custom",
+            "overwrites":[{"type":"member","id":"m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":1,"allow":"1024","deny":"0"}],
+            "forum":{"guidelines":"Be kind.",
+                "tags":[{"id":"bug","name":"Bug","required":true,"restricted":false}]}}] }
+);
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,7 +120,7 @@ fn visible_id(config: &Config, grant: &Grant, owner: &str, channel: &str) -> boo
 
 /// Whether the directory lists a channel. Voice has no history to read, so
 /// seeing the channel is enough.
-fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+pub(super) fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
     if channel.kind != "voice" {
         return visible_id(config, grant, owner, &channel.id);
     }
@@ -108,7 +134,8 @@ fn listed(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> boo
     .is_ok_and(|bits| bits & roles::VIEW_CHANNEL != 0)
 }
 
-fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
+/// Whether a member may write in a forum.
+pub(super) fn can_post_forum(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool {
     roles::permissions(
         config,
         Some((&grant.member, grant.revision)),
@@ -120,6 +147,38 @@ fn can_send(config: &Config, grant: &Grant, owner: &str, channel: &str) -> bool 
         bits & (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
             == (roles::VIEW_CHANNEL | roles::READ_MESSAGE_HISTORY | roles::SEND_MESSAGES)
     })
+}
+
+/// Whether a member may post messages in a channel. Both directories use this,
+/// and it must say what the `post` command does.
+pub(super) fn posts(config: &Config, grant: &Grant, owner: &str, channel: &Channel) -> bool {
+    let member = Some((&*grant.member, grant.revision));
+    roles::can_post(config, member, Some(owner), &channel.id).unwrap_or(false)
+}
+
+/// Whether a voice seat may listen, and whether it may also speak.
+pub(super) fn voice_seats(
+    config: &Config,
+    grant: &Grant,
+    owner: &str,
+    channel: &str,
+) -> Option<(bool, bool)> {
+    let allowed = |seat, required| {
+        roles::voice_permissions(
+            config,
+            Some((&grant.member, grant.revision)),
+            Some(owner),
+            channel,
+            seat,
+        )
+        .ok()
+        .map(|bits| bits & required == required)
+    };
+    let connect = roles::VIEW_CHANNEL | roles::CONNECT;
+    Some((
+        allowed(roles::VoiceSeat::Listen, connect)?,
+        allowed(roles::VoiceSeat::Publish, connect | roles::SPEAK)?,
+    ))
 }
 
 pub(super) fn forum_from_wire(input: ForumInput) -> ForumConfig {
@@ -195,206 +254,201 @@ impl Store<'_> {
     }
 }
 
-impl Worker<'_> {
-    pub(super) fn channels(&self, Channels { session }: Channels) -> Reply {
-        self.authorized(session, |s, grant| {
-            Ok(Ok(self.channels_response(s, grant)?))
-        })
+pub(super) const FEATURE: Feature = Feature {
+    commands: &[member::<Channels>(), member::<ReplaceChannels>()],
+    collections: &[collection("channel_tombstones")],
+};
+
+impl MemberCommand for Channels {
+    type Input = Self;
+    type Policy = AnyMember;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        Ok((self.session, self))
     }
 
-    pub(super) fn replace_channels(
-        &self,
-        ReplaceChannels {
-            session,
-            revision,
-            channels,
-        }: ReplaceChannels,
-    ) -> Reply {
-        if !(0..=roles::MAX_REVISION).contains(&revision)
-            || channels.len() > intercord_storage::channels::MAX_CHANNELS
+    fn policy(_: &Self) -> AnyMember {
+        AnyMember
+    }
+
+    fn run(_: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        Ok(Ok(channels_response(ctx)?))
+    }
+}
+
+impl MemberCommand for ReplaceChannels {
+    type Input = Self;
+    type Policy = OwnerOnly;
+
+    fn prepare(self) -> Result<(Digest, Self), Failure> {
+        if !(0..=roles::MAX_REVISION).contains(&self.revision)
+            || self.channels.len() > intercord_storage::channels::MAX_CHANNELS
         {
             return Err(Failure::Invalid);
         }
-        self.owner_authorized(session, |s, _state, grant| {
-            let (owner, owner_generation) = self.store.ownership_binding(s)?;
-            if owner != grant.member || owner_generation != grant.revision {
-                return Ok(Err(Failure::Denied));
-            }
-            let current = self.store.roles(s)?;
-            if current.revision != revision {
-                return Ok(Err(Failure::Conflict));
-            }
-            let channels = match self.channels_from_wire(channels.clone(), &current) {
-                Ok(channels) => channels,
-                Err(error) => return Ok(Err(error)),
-            };
-            let next = Config {
-                revision,
-                roles: current.roles.clone(),
-                assignments: current.assignments.clone(),
-                channels,
-            };
-            self.store.replace_channels(s, &current, &next)?;
-            Ok(Ok(json!({"ok": true, "revision": revision + 1})))
-        })
+        Ok((self.session, self))
     }
 
-    fn channels_response(&self, session: &mut ClientSession, grant: &Grant) -> MongoResult<Value> {
-        let config = self.store.roles(session)?;
-        let ownership = self.store.ownership_state(session)?;
-        let owner = ownership.owner.as_str();
-        let can_moderate = roles::can_moderate(
-            &config,
-            Some((&grant.member, grant.revision)),
-            Some((&ownership.owner, ownership.owner_generation)),
-        );
-        let visible = config
-            .channels
-            .iter()
-            .filter(|channel| channel.kind == "category" || listed(&config, grant, owner, channel))
-            .filter(|channel| {
-                channel.kind != "category"
-                    || config.channels.iter().any(|child| {
-                        child.parent_id.as_deref() == Some(channel.id.as_str())
-                            && listed(&config, grant, owner, child)
-                    })
-            })
-            .collect::<Vec<_>>();
-        let channel_values = visible
-            .iter()
-            .map(|channel| {
-                let mut value = json!({
-                    "id": channel.id,
-                    "name": channel.name,
-                    "type": channel.kind,
-                    "parentId": channel.parent_id,
-                    "position": channel.position,
-                    "topic": channel.topic,
-                    "slowmode": channel.slowmode_seconds,
-                    "canSend": channel.kind == "text" && can_send(&config, grant, owner, &channel.id)
-                });
-                if channel.kind == "voice" {
-                    let connect = roles::voice_permissions(
-                        &config,
-                        Some((&grant.member, grant.revision)),
-                        Some(owner),
-                        &channel.id,
-                        roles::VoiceSeat::Listen,
-                    )
-                    .map_err(|_| corrupt())?;
-                    let speak = roles::voice_permissions(
-                        &config,
-                        Some((&grant.member, grant.revision)),
-                        Some(owner),
-                        &channel.id,
-                        roles::VoiceSeat::Publish,
-                    )
-                    .map_err(|_| corrupt())?;
-                    value["canConnect"] = json!(
-                        connect & (roles::VIEW_CHANNEL | roles::CONNECT)
-                            == (roles::VIEW_CHANNEL | roles::CONNECT)
-                    );
-                    value["canSpeak"] = json!(
-                        speak & (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
-                            == (roles::VIEW_CHANNEL | roles::CONNECT | roles::SPEAK)
-                    );
-                } else if channel.kind != "forum" {
-                    value["latestMessageId"] =
-                        json!(self.store.latest_message_id(session, &channel.id)?);
-                } else {
-                    value["canPost"] = json!(can_send(&config, grant, owner, &channel.id));
-                    value["canModerate"] = json!(can_moderate);
-                }
-                if let Some(forum) = &channel.forum {
-                    value["forum"] = forum_value(forum);
-                }
-                Ok(value)
-            })
-            .collect::<MongoResult<Vec<_>>>()?;
-        Ok(json!({
-            "ok": true,
-            "revision": config.revision,
-            "members": self.store.members_for_channels(session, &visible)?,
-            "channels": channel_values
-        }))
+    fn policy(_: &Self) -> OwnerOnly {
+        OwnerOnly
     }
 
-    fn channels_from_wire(
-        &self,
-        inputs: Vec<ChannelInput>,
-        current: &Config,
-    ) -> Result<Vec<Channel>, Failure> {
-        inputs
-            .into_iter()
-            .enumerate()
-            .map(|(index, channel)| {
-                let existing = current.channels.iter().find(|entry| entry.id == channel.id);
-                let id = channel.id;
-                let name = channel
-                    .name
-                    .or_else(|| existing.map(|entry| entry.name.clone()))
-                    .unwrap_or_else(|| id.clone());
-                let kind = channel
-                    .kind
-                    .or_else(|| existing.map(|entry| entry.kind.clone()))
-                    .unwrap_or_else(|| "text".into());
-                let parent_id = channel
-                    .parent_id
-                    .unwrap_or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
-                let topic = channel
-                    .topic
-                    .unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
-                let slowmode_seconds = channel
-                    .slowmode
-                    .or_else(|| existing.map(|entry| entry.slowmode_seconds))
-                    .unwrap_or(0);
-                let permissions_mode = channel
-                    .permissions_mode
-                    .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
-                    .unwrap_or_else(|| {
-                        if parent_id.is_some() {
-                            "category".into()
-                        } else {
-                            "custom".into()
-                        }
-                    });
-                let overwrites = if channel.overwrites.is_none() {
-                    existing
-                        .map(|entry| entry.overwrites.clone())
-                        .unwrap_or_default()
-                } else {
-                    channel
-                        .overwrites
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|overwrite| {
-                            Ok(Overwrite {
-                                kind: overwrite.kind,
-                                id: overwrite.id,
-                                generation: overwrite.generation,
-                                allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
-                                deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, Failure>>()?
-                };
-                let forum = match channel.forum {
-                    Some(forum) => forum.map(forum_from_wire),
-                    None => existing.and_then(|entry| entry.forum.clone()),
-                };
-                Ok(Channel {
-                    id,
-                    name,
-                    kind,
-                    parent_id,
-                    position: channel.position.unwrap_or(index as u16),
-                    topic,
-                    slowmode_seconds,
-                    permissions_mode,
-                    overwrites,
-                    forum,
+    fn run(input: &Self, ctx: &mut Context<'_>, (): ()) -> MongoResult<Reply> {
+        let current = ctx.store.roles(ctx.session)?;
+        if current.revision != input.revision {
+            return Ok(Err(Failure::Conflict));
+        }
+        let channels = match channels_from_wire(input.channels.clone(), &current) {
+            Ok(channels) => channels,
+            Err(error) => return Ok(Err(error)),
+        };
+        let next = Config {
+            revision: input.revision,
+            roles: current.roles.clone(),
+            assignments: current.assignments.clone(),
+            channels,
+        };
+        ctx.store.replace_channels(ctx.session, &current, &next)?;
+        Ok(Ok(json!({"ok": true, "revision": input.revision + 1})))
+    }
+}
+
+fn channels_response(ctx: &mut Context<'_>) -> MongoResult<Value> {
+    let grant = ctx.actor;
+    let config = ctx.store.roles(ctx.session)?;
+    let (owner, owner_generation) = ctx.store.ownership_binding(ctx.session)?;
+    let owner = owner.as_str();
+    let can_moderate = roles::can_moderate(
+        &config,
+        Some((&grant.member, grant.revision)),
+        Some((owner, owner_generation)),
+    );
+    let visible = config
+        .channels
+        .iter()
+        .filter(|channel| channel.kind == "category" || listed(&config, grant, owner, channel))
+        .filter(|channel| {
+            channel.kind != "category"
+                || config.channels.iter().any(|child| {
+                    child.parent_id.as_deref() == Some(channel.id.as_str())
+                        && listed(&config, grant, owner, child)
                 })
+        })
+        .collect::<Vec<_>>();
+    let channel_values = visible
+        .iter()
+        .map(|channel| {
+            let mut value = json!({
+                "id": channel.id,
+                "name": channel.name,
+                "type": channel.kind,
+                "parentId": channel.parent_id,
+                "position": channel.position,
+                "topic": channel.topic,
+                "slowmode": channel.slowmode_seconds,
+                "canSend": posts(&config, grant, owner, channel)
+            });
+            if channel.kind == "voice" {
+                let (connect, speak) =
+                    voice_seats(&config, grant, owner, &channel.id).ok_or_else(corrupt)?;
+                value["canConnect"] = json!(connect);
+                value["canSpeak"] = json!(speak);
+            } else if channel.kind != "forum" {
+                value["latestMessageId"] =
+                    json!(ctx.store.latest_message_id(ctx.session, &channel.id)?);
+            } else {
+                value["canPost"] = json!(can_post_forum(&config, grant, owner, &channel.id));
+                value["canModerate"] = json!(can_moderate);
+            }
+            if let Some(forum) = &channel.forum {
+                value["forum"] = forum_value(forum);
+            }
+            Ok(value)
+        })
+        .collect::<MongoResult<Vec<_>>>()?;
+    Ok(json!({
+        "ok": true,
+        "revision": config.revision,
+        // Departed authors come with the history page that shows them.
+        "members": ctx.store.active_members(ctx.session)?,
+        "channels": channel_values
+    }))
+}
+
+fn channels_from_wire(
+    inputs: Vec<ChannelInput>,
+    current: &Config,
+) -> Result<Vec<Channel>, Failure> {
+    inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, channel)| {
+            let existing = current.channels.iter().find(|entry| entry.id == channel.id);
+            let id = channel.id;
+            let name = channel
+                .name
+                .or_else(|| existing.map(|entry| entry.name.clone()))
+                .unwrap_or_else(|| id.clone());
+            let kind = channel
+                .kind
+                .or_else(|| existing.map(|entry| entry.kind.clone()))
+                .unwrap_or_else(|| "text".into());
+            let parent_id = channel
+                .parent_id
+                .unwrap_or_else(|| existing.and_then(|entry| entry.parent_id.clone()));
+            let topic = channel
+                .topic
+                .unwrap_or_else(|| existing.and_then(|entry| entry.topic.clone()));
+            let slowmode_seconds = channel
+                .slowmode
+                .or_else(|| existing.map(|entry| entry.slowmode_seconds))
+                .unwrap_or(0);
+            let permissions_mode = channel
+                .permissions_mode
+                .or_else(|| existing.map(|entry| entry.permissions_mode.clone()))
+                .unwrap_or_else(|| {
+                    if parent_id.is_some() {
+                        "category".into()
+                    } else {
+                        "custom".into()
+                    }
+                });
+            let overwrites = if channel.overwrites.is_none() {
+                existing
+                    .map(|entry| entry.overwrites.clone())
+                    .unwrap_or_default()
+            } else {
+                channel
+                    .overwrites
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|overwrite| {
+                        Ok(Overwrite {
+                            kind: overwrite.kind,
+                            id: overwrite.id,
+                            generation: overwrite.generation,
+                            allow: overwrite.allow.parse().map_err(|_| Failure::Invalid)?,
+                            deny: overwrite.deny.parse().map_err(|_| Failure::Invalid)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, Failure>>()?
+            };
+            let forum = match channel.forum {
+                Some(forum) => forum.map(forum_from_wire),
+                None => existing.and_then(|entry| entry.forum.clone()),
+            };
+            Ok(Channel {
+                id,
+                name,
+                kind,
+                parent_id,
+                position: channel.position.unwrap_or(index as u16),
+                topic,
+                slowmode_seconds,
+                permissions_mode,
+                overwrites,
+                forum,
             })
-            .collect()
-    }
+        })
+        .collect()
 }
