@@ -233,9 +233,20 @@ fn invited(mut join: Value, code: &str) -> Value {
     join
 }
 
-fn settings(seed: &str, revision: i64, name: &str, direct: bool, request: &str) -> Value {
-    json!({"op":"update_settings","session":hash(seed),"revision":revision,"name":name,
-        "description":null,"direct":direct,"request_id":request})
+const DESCRIPTION: &str = "A community for classic games, hardware and high scores.";
+
+/// The first save of a community that starts with this name.
+fn settings(seed: &str, from: &str, name: &str, request: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":0,
+        "from":{"name":from,"description":DESCRIPTION,"direct":true},
+        "name":name,"description":null,"direct":false,"request_id":request})
+}
+
+/// Back to what every worker of this community expects at its start.
+fn restored(seed: &str, from: &str, name: &str) -> Value {
+    json!({"op":"update_settings","session":hash(seed),"revision":1,
+        "from":{"name":from,"description":null,"direct":false},
+        "name":name,"description":DESCRIPTION,"direct":true,"request_id":"request-2"})
 }
 
 /// The same channel IDs for both communities.
@@ -293,7 +304,7 @@ fn not_owner(
         kick(seed, target, 1, "not-owner"),
         owned("timeouts", seed),
         owned("editable_settings", seed),
-        settings(seed, 0, "Not owner", true, "not-owner"),
+        settings(seed, "Retro Games", "Not owner", "not-owner"),
     ] {
         let op = request["op"].clone();
         assert_eq!(
@@ -623,11 +634,8 @@ fn communities_sharing_a_database_stay_separate() {
         forum_update("bob-1", &thread, &u1, Some(true), Some(true), None),
         apply_timeout("bob-1", &dan, 1, 60, "request"),
         kick("bob-1", &dan, 1, "request"),
-        settings("bob-1", 0, "First", false, "request"),
-        // Back to what every worker of this community expects at its start.
-        json!({"op":"update_settings","session":hash("bob-1"),"revision":1,"name":"Retro Games",
-            "description":"A community for classic games, hardware and high scores.",
-            "direct":true,"request_id":"request-2"}),
+        settings("bob-1", "Retro Games", "First", "request"),
+        restored("bob-1", "First", "Retro Games"),
     ] {
         let reply = one.send(request);
         assert_eq!(reply["ok"], true, "{reply}");
@@ -704,9 +712,8 @@ fn communities_sharing_a_database_stay_separate() {
     for request in [
         apply_timeout("ann-4", &eve, 1, 60, "eve"),
         kick("ann-4", &eve, 1, "request"),
-        settings("ann-4", 0, "Second again", false, "request"),
-        // Back to the name that every worker of this community expects.
-        settings("ann-4", 1, "Second", true, "request-2"),
+        settings("ann-4", "Second", "Second again", "request"),
+        restored("ann-4", "Second again", "Second"),
     ] {
         let reply = two.send(request);
         assert_eq!(reply["ok"], true, "{reply}");
