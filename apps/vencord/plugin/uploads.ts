@@ -18,15 +18,21 @@ export interface Transfer {
 export function createUploads() {
     const running = new Map<string, UploadProgress & { stop: () => void; }>();
     return {
-        async run<T>(nonce: string, send: (transfer: Transfer) => Promise<T>): Promise<T> {
+        // `hold` waits until the session can last for an upload, and returns what to
+        // call after it.
+        async run<T>(nonce: string, hold: () => Promise<() => void>, send: (transfer: Transfer) => Promise<T>): Promise<T> {
             if (running.has(nonce)) throw new Error("This file is being uploaded already");
             const controller = new AbortController();
             const abort = () => controller.abort();
-            let stopped = false, pause = setTimeout(abort, UPLOAD_PAUSE_MS);
-            const limit = setTimeout(abort, UPLOAD_MAX_MS);
+            let stopped = false, pause: ReturnType<typeof setTimeout> | undefined, limit: ReturnType<typeof setTimeout> | undefined;
+            let release: (() => void) | undefined;
             const entry = { nonce, sent: 0, total: 0, stop() { stopped = true; abort(); } };
             running.set(nonce, entry);
             try {
+                release = await hold();
+                controller.signal.throwIfAborted();
+                pause = setTimeout(abort, UPLOAD_PAUSE_MS);
+                limit = setTimeout(abort, UPLOAD_MAX_MS);
                 return await send({
                     signal: controller.signal,
                     moved(sent, total) {
@@ -44,6 +50,7 @@ export function createUploads() {
                 running.delete(nonce);
                 // The host may have answered before it had the whole file.
                 abort();
+                release?.();
             }
         },
         // The first of these files that is on its way.

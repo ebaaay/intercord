@@ -242,7 +242,6 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                         }, session.visit), true);
                         return uploaded.id;
                     });
-                    if (!viewOpen.current) throw new Error("Channel view is closed");
                     saved = unlessLimited(await api.send(address, origin, id, channel.id, text.trim() ? text : "", nonce,
                         undefined, undefined, session.visit, files));
                 } else {

@@ -3,7 +3,7 @@ defmodule Intercord.Gateway.UploadSlotsTest do
   # on its way. The test process stands in for the storage worker.
   use ExUnit.Case, async: false
   import Intercord.Gateway.MemberCase
-  alias Intercord.Gateway.{Retro, UploadSlots}
+  alias Intercord.Gateway.{MemberGateway, RequestBody, Retro, UploadSlots}
 
   @upload_size 6 * 1024 * 1024
   @busy ~s({"error":"Too Many Requests","reason":"burst","retryAfterMs":2000})
@@ -191,6 +191,35 @@ defmodule Intercord.Gateway.UploadSlotsTest do
 
     await(fn -> used() == 0 end)
     assert {:error, _} = Task.await(trickle)
+  end
+
+  test "a slow line has time for a whole file, and its slot lasts longer" do
+    # 8 MiB as base64 at 2 Mbit/s, then two answers of the worker and the reply.
+    assert MemberGateway.attachment_ms() >= 8 * 1024 * 1024 * 4 / 3 * 8 / 2_000
+    assert :sys.get_state(UploadSlots).max_ms >= MemberGateway.attachment_ms() + 2 * 5_500 + 30_000
+  end
+
+  defmodule Recorder do
+    @moduledoc "Stands for a connection, and says how its body is read."
+    def read_req_body({test, [piece | rest]}, opts) do
+      send(test, {:read, opts})
+      {if(rest == [], do: :ok, else: :more), piece, {test, rest}}
+    end
+  end
+
+  test "only a file is read in pieces and with more time" do
+    conn = put_in(auth(random()).adapter, {Recorder, {self(), [~s({"a":), ~s("b"), "}"]}})
+    assert MemberGateway.attachment_body(RequestBody.start(conn)) == {:ok, %{"a" => "b"}}
+
+    for _ <- 1..3 do
+      assert_received {:read, opts}
+      assert opts[:length] == 524_288 and opts[:read_timeout] == 15_000
+    end
+
+    conn = put_in(auth(random()).adapter, {Recorder, {self(), ["{}"]}})
+    assert MemberGateway.body(RequestBody.start(conn)) == {:ok, %{}}
+    assert_received {:read, opts}
+    assert opts[:length] == 262_144 and opts[:read_timeout] == nil
   end
 
   test "without the process that counts nothing is accepted", %{port: port} do

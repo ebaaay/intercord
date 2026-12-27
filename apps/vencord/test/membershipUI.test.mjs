@@ -20,7 +20,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     const calls = [];
     const client = Object.fromEntries(Object.entries({
         observe: () => destination, signIn: () => inactive, join: () => active,
-        status: () => active, close() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
+        status: () => active, close() {}, hide() {}, cancel() {}, signOut: () => true, ownership: () => undefined,
         consentOwnership: () => { throw new Error("No ownership consent"); },
         transfer: () => { throw new Error("No ownership transfer"); },
         timeouts: () => ({ members: [], timeouts: [] }),
@@ -442,6 +442,33 @@ test("a public sign-in names the service and says who learns what, in either pai
         assert.match(ui.screen.detail, /before or after you sign in there/);
         ui.close();
     }
+});
+
+test("leaving the view keeps a working session, and coming back opens the community at once", async () => {
+    const states = [];
+    const ui = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });
+    await setImmediate();
+    assert.equal(ui.screen.state, "active");
+    assert.equal(ui.screen.session.memberId, alice);
+    states.push(...ui.calls.map(([name]) => name));
+    ui.close();
+    assert.deepEqual([...states, ...ui.calls.slice(states.length).map(([name]) => name)], ["observe", "hide"]);
+
+    // A session that failed is ended, not kept.
+    const failed = fixture({ observe: () => ({ ...destination, state: "active", memberId: alice }), status: () => active });
+    await setImmediate();
+    failed.screen.session.disconnect();
+    assert.equal(failed.screen.title, "Disconnected on this device");
+    failed.close();
+    assert.deepEqual(failed.calls.map(([name]) => name), ["observe", "close"]);
+
+    // Nor is a sign-in that has not finished.
+    const early = fixture({ signIn: () => ({ state: "pending" }) });
+    await setImmediate();
+    early.action("Sign in to join")();
+    await setImmediate();
+    early.close();
+    assert.equal(early.calls.at(-1)[0], "close");
 });
 
 test("a failed sign-in says what happened and what to do next", async () => {

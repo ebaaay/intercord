@@ -9,9 +9,12 @@ export async function run({client, operators: [operator]}) {
   await client.open();
   await client.composer.waitFor();
 
-  for (const [name, text] of [["announcements", "Saturday's arcade meetup"], ["high-scores", "Posted while it was allowed"]]) {
+  for (const [name, text, notice] of [
+    ["announcements", "Saturday's arcade meetup", "You don’t have permission to post announcements here."],
+    ["high-scores", "Posted while it was allowed", "You don’t have permission to send messages in this channel."]
+  ]) {
     await client.openRoom(name);
-    await client.page.getByText("You don’t have permission to send messages in this channel.").waitFor();
+    await client.page.getByText(notice).waitFor();
     assert.equal(await client.composer.count(), 0, "No text box may be offered");
     const row = client.row(text);
     await row.getByRole("article").hover();

@@ -185,7 +185,10 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
 
   test "a late renewal never shortens a lease" do
     lease = admit(@scope, "session-a", 1_000)
-    {:ok, %{expires_at: 61_040}} = VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_040)
+
+    {:ok, %{expires_at: 61_040}} =
+      VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_040)
+
     # An earlier renewal arrives second. A grant may already say 61_040.
     assert {:ok, %{expires_at: 61_040}} =
              VoiceLeases.renew(@scope, lease.token, "session-a", 900_000, 1_020)
@@ -291,5 +294,57 @@ defmodule Intercord.Gateway.VoiceLeasesTest do
     start_supervised!(VoiceLeases)
     assert {:ok, %{seats: []}, _} = VoiceLeases.subscribe(@scope)
     assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "session-a", 1_001)
+  end
+
+  test "leases, reservations and limits follow a session through its renewals" do
+    lease = admit(@scope, "one", 0)
+    {:ok, waiting} = VoiceLeases.reserve(@scope, "one", 0)
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "two", "three", 0)
+
+    # Another community and another session are not affected.
+    assert {:error, :expired} = VoiceLeases.lookup(@other, lease.token, "three", 1)
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "four", 1)
+    assert {:ok, _} = VoiceLeases.renew(@scope, lease.token, "three", 900_000, 1)
+
+    # The places of one session are counted together, whichever digest it uses.
+    for name <- ["two", "three", "one"],
+        do: assert({:ok, _} = VoiceLeases.reserve(@scope, name, 1))
+
+    assert {:error, :busy} = VoiceLeases.reserve(@scope, "three", 1)
+
+    assert :ok = VoiceLeases.revoke_session(@scope, "three", 1)
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "one", 1)
+    assert {:error, :revoked} = VoiceLeases.admit(waiting, seat(), 1)
+  end
+
+  test "a replaced digest means nothing once the worker has forgotten it" do
+    minute = 60_000
+    lease = admit(@scope, "one", 0)
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    keep = fn name, at -> VoiceLeases.renew(@scope, lease.token, name, 100 * minute, at) end
+    for at <- 1..14, do: assert({:ok, _} = keep.("two", at * 59_000))
+    assert :ok = VoiceLeases.follow(@scope, "two", "three", 14 * minute)
+    assert {:ok, _} = keep.("one", 14 * minute + 1)
+
+    now = 15 * minute
+    assert {:error, :expired} = keep.("one", now)
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "one", now)
+    assert :ok = VoiceLeases.revoke_session(@scope, "one", now)
+    # Not even as somebody else's first digest.
+    assert :ok = VoiceLeases.follow(@scope, "one", "thief", now)
+    assert {:error, :expired} = VoiceLeases.lookup(@scope, lease.token, "thief", now)
+
+    # The sign-in itself goes on, and its next to last digest still counts.
+    assert {:ok, _} = keep.("three", now)
+    assert :ok = VoiceLeases.revoke_session(@scope, "two", now)
+    assert {:error, :expired} = keep.("three", now)
+  end
+
+  test "an old link between two digests is forgotten" do
+    assert :ok = VoiceLeases.follow(@scope, "one", "two", 0)
+    assert :ok = VoiceLeases.follow(@scope, "other", "next", 16 * 60_000)
+    refute Map.has_key?(:sys.get_state(VoiceLeases).first, {@scope, "two"})
   end
 end

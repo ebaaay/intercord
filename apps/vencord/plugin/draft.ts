@@ -6,6 +6,8 @@ export interface DraftAttachment {
     nonce: string;
 }
 
+export type Unsent = "stopped" | "left" | "failed";
+
 export interface Draft {
     text: string;
     reply?: Message;
@@ -14,8 +16,8 @@ export interface Draft {
     failedNonce?: string;
     // The host refused the last attempt. Editing does not shorten the wait.
     limited?: ActiveLimit;
-    // The last attempt ended before the message was sent.
-    unsent?: boolean;
+    // Why the last attempt ended before the message was posted.
+    unsent?: Unsent;
     attachments?: DraftAttachment[];
 }
 
@@ -73,6 +75,8 @@ export function changeDraftAttachments(draft: Draft, attachments: DraftAttachmen
 }
 
 const stopped = new WeakSet<DraftAttachment>();
+// Errors that came before the post of the message.
+const unposted = new WeakMap<object, Unsent>();
 
 // Also stops between two files, when nothing is on its way.
 export function stopUploads(files: DraftAttachment[]) {
@@ -91,17 +95,23 @@ export async function uploadDraftAttachments(
         if (!open()) throw new Error("Channel view is closed");
         if (files.some(file => stopped.has(file))) throw new Error("Upload stopped");
     }
-    for (const file of files) {
-        check();
-        let id = receipts.get(file);
-        if (id === undefined) {
-            id = await upload(file, check);
-            receipts.set(file, id);
+    try {
+        for (const file of files) {
+            check();
+            let id = receipts.get(file);
+            if (id === undefined) {
+                id = await upload(file, check);
+                receipts.set(file, id);
+            }
+            ids.push(id);
         }
-        ids.push(id);
+        check();
+        return ids;
+    } catch (error) {
+        const failure = error instanceof Error ? error : new Error("Upload failed");
+        unposted.set(failure, !open() ? "left" : files.some(file => stopped.has(file)) ? "stopped" : "failed");
+        throw failure;
     }
-    check();
-    return ids;
 }
 
 // A failed native editor must keep its working textarea, not its sent payload.
@@ -126,8 +136,9 @@ export async function deliverDraft(draft: Draft, update: (change: DraftChange) =
         await send(draft, attempt.nonce);
     } catch (error) {
         const { limited } = error as Partial<RateLimitedResponse>;
-        // Only the text of an error survives desktop IPC. Both come before the post.
-        const unsent = error instanceof Error && /\b(?:Upload stopped|Channel view is closed)$/.test(error.message);
+        // An earlier try with this nonce may have been posted without our knowing.
+        const unclear = draft.failedNonce && !draft.unsent;
+        const unsent = unclear ? undefined : unposted.get(error as object);
         update(current => current.sending === attempt
             ? { ...current, sending: undefined, failedNonce: attempt.nonce, ...unsent && { unsent }, ...limited && { limited: { ...limited, rules } } } : current);
         return false;
