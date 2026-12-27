@@ -197,12 +197,20 @@ for name in $id $community; do
     install -d -m 755 "/etc/letsencrypt/live/$name"
     certificate "$name" "/etc/letsencrypt/live/$name/privkey.pem" "/etc/letsencrypt/live/$name/fullchain.pem"
 done
-ss -Hltnp 'sport = :443'
 occupied=$(ss -Hltnp 'sport = :443')
+public=1
 if [[ -n $occupied ]]; then
     owner=$(sed -n 's/.*users:(("\([^" ]*\)".*/\1/p' <<<"$occupied" | sort -u | tr '\n' ' ')
-    fail "wrong machine, run it again: port 443 is used by ${owner:-another program}"
+    if [[ ${INTERCORD_WEB_CONTAINER:-} == 1 ]]; then
+        fail "wrong machine, run it again: port 443 is used by ${owner:-another program} in the container"
+    elif [[ $owner == outbound-proxy ]]; then
+        echo "port 443 belongs to this machine's outbound-proxy: the public part runs in the container step"
+        public=0
+    else
+        fail "wrong machine, run it again: port 443 is used by ${owner:-another program}"
+    fi
 fi
+if ((public)); then
 # A program that has the port already.
 python3 -m http.server --bind 127.0.0.1 443 >/dev/null 2>&1 &
 other=$!
@@ -253,6 +261,8 @@ echo "memory of nginx: $peak MB at most"
 [[ $(show NRestarts) == 0 ]] || fail 'idle clients ended the web server'
 answers() { [[ $(get $community 127.0.0.1 /.well-known/communities) == 503 ]]; }
 settle answers || fail 'no answer after many clients'
+[[ -z ${INTERCORD_WEB_PUBLIC_MARKER:-} ]] || printf '%s\n' "${INTERCORD_WEB_CONTAINER:-machine}" >>"$INTERCORD_WEB_PUBLIC_MARKER"
+fi
 
 echo '== remove'
 mkdir -p /etc/systemd/system/intercord-web.service.d
