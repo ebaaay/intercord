@@ -59,4 +59,6 @@ jobs:
             deploy/lib/test/container.sh env INTERCORD_WEB_CONTAINER=1 \
               deploy/web/test/units.sh "$node/bin/node" "$mix/bin/mix"
       - name: Verify public checks ran
-        run: sudo lxc-attach -n intercord -- cat /root/.web-public-ran | grep -Fx container
+        run: |
+          ran=$(sudo lxc-attach -n intercord -- cat /root/.web-public-ran)
+          [[ $ran == container ]]
