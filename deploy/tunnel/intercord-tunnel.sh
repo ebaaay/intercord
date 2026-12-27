@@ -19,6 +19,24 @@ usage() {
 [[ $EUID == 0 ]] || fail 'Run this as root.'
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 
+# The unit keeps the tunnel away from private addresses, but the name server of
+# this machine often has one.
+name_servers() {
+    local word address rest allowed=''
+    [[ -r /etc/resolv.conf ]] || return 0
+    while read -r word address rest; do
+        address=${address%%%*}
+        [[ $word == nameserver && $address =~ ^[0-9a-fA-F:.]+$ ]] || continue
+        case $address in
+        169.254.* | 168.63.129.16)
+            echo "The tunnel does not use the name server $address, because cloud providers hand out credentials of the machine there. Set another one if the tunnel does not open." >&2
+            ;;
+        *) allowed+=" $address" ;;
+        esac
+    done </etc/resolv.conf
+    printf '[Service]\nIPAddressAllow=%s\n' "${allowed# }"
+}
+
 case ${1:-} in
 install)
     (($# == 2 || $# == 3)) || usage
@@ -38,6 +56,8 @@ install)
     install -m 755 "$here/check.sh" "$opt/"
     if [[ -n ${3:-} && -e $unit ]]; then systemctl disable --quiet intercord-tunnel 2>/dev/null || true; fi
     install -m 644 "$here/../intercord-tunnel.service" "$unit"
+    # An empty value would take back the addresses of the unit itself.
+    name_servers | sed '/=$/d' >"$unit.d/name-servers.conf"
     rm -f -- "$unit.d/limit.conf"
     if [[ -n ${3:-} ]]; then
         # systemd counts the end of the time as a failure, so a restart would

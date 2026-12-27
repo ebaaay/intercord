@@ -9,7 +9,7 @@ The tunnel leads only to the [web server with its limits](../web/README.md#behin
 ## Set up
 
 1. Set up the web server first, with `intercord-web.sh behind CF-Connecting-IP` and your names, and start it.
-2. Create a tunnel in your Cloudflare account, only for this. Give it one public hostname for each name, all with the service `http://127.0.0.1:418`. Do not add any other address. Whoever can change these routes can reach every service that listens on this machine.
+2. Create a tunnel in your Cloudflare account, only for this. Give it one public hostname for each name, all with the service `http://127.0.0.1:418`. Do not add any other address. Whoever can change these routes can reach every service that listens on `127.0.0.1` of this machine. The unit keeps them away from everything else around it, see [below](#what-the-tunnel-can-reach).
 3. Download [cloudflared](https://github.com/cloudflare/cloudflared/releases) and install it. With a number of minutes, the tunnel closes by itself that long after each start:
 
    ```sh
@@ -32,6 +32,14 @@ With a limit, the tunnel does not open again after its time, after a crash or af
 Without a limit, it opens again after a crash. A tunnel that could not open at all stays closed, unless you enabled it.
 
 `cloudflared` does not update itself here. For a new version or another limit, stop the tunnel and run `install` again.
+
+## What the tunnel can reach
+
+The unit lets `cloudflared` talk to public addresses, to `127.0.0.1` and to the name servers in `/etc/resolv.conf`. It cannot reach other addresses in your network or the ones where cloud providers hand out credentials of the machine. `install` reads the name servers, so run it again when they change.
+
+**In an unprivileged container, such as one from Proxmox, this rule has no effect,** because the kernel ignores it there. The firewall outside has to do it. In Proxmox that is the firewall of the container. Set its output policy to `DROP` and allow only outgoing DNS to your name server, and TCP 443 and TCP and UDP 7844 to addresses that are not private. It works only when the firewall is on for the datacenter, the container and its network device, so read [Proxmox's guide](https://pve.proxmox.com/wiki/Firewall) first: turning it on for the datacenter also limits access to Proxmox itself.
+
+Before each start, the unit checks that the web server itself listens on port 418 and that ordinary users may not take that port. Otherwise the tunnel stays closed.
 
 ## Remove it
 

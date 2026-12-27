@@ -69,7 +69,24 @@ if systemctl start intercord-tunnel 2>/dev/null; then fail 'it opened although c
 rm /opt/intercord-tunnel/test-refused
 closed_for 13 || fail 'it opened by itself after cloudflared was repaired'
 
+echo '== it stays closed while every user may take the port'
+start=$(</proc/sys/net/ipv4/ip_unprivileged_port_start)
+for lowest in 0 418; do
+    sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$lowest"
+    since=$(now)
+    if systemctl start intercord-tunnel 2>/dev/null; then fail "it opened although users may take ports from $lowest"; fi
+    written "$since" | grep 'every user of this machine may use port 418' >/dev/null || fail 'another reason'
+    systemctl stop intercord-tunnel
+done
+sysctl -q -w "net.ipv4.ip_unprivileged_port_start=$start"
+
 echo '== open'
+# Files that it must not see.
+hidden=(/etc/intercord-id /etc/intercord-host /var/lib/intercord-host /run/intercord-host /var/log /etc/ssh)
+for folder in "${hidden[@]}"; do
+    mkdir -p "$folder"
+    touch "$folder/probe"
+done
 [[ $(stat -c '%a %U' /etc/intercord-tunnel/token) == '400 root' ]] || fail 'the token is not private'
 since=$(now)
 systemctl start intercord-tunnel
@@ -85,6 +102,10 @@ done
 systemd-analyze security --no-pager --threshold=25 intercord-tunnel >/dev/null || fail 'the sandbox is weaker than it was'
 [[ $(stat -c %u "/proc/$pid") != 0 ]] || fail 'it runs as root'
 grep -E '^CapEff:\s+0+$' "/proc/$pid/status" >/dev/null || fail 'it has capabilities'
+for folder in "${hidden[@]}"; do
+    [[ -e $folder/probe && ! -e /proc/$pid/root$folder/probe ]] || fail "it sees $folder"
+done
+[[ -e /run/dbus/system_bus_socket && ! -e /proc/$pid/root/run/dbus/system_bus_socket ]] || fail 'it sees the system bus'
 if journalctl --no-pager | grep -F -- "$token" >/dev/null; then fail 'the token is in the journal'; fi
 if systemctl show intercord-tunnel | grep -F -- "$token" >/dev/null; then fail 'the token is in the unit'; fi
 # The status shows the routes. The port is there, but nobody gets an answer.
@@ -99,6 +120,59 @@ for minutes in '' 180; do
     refused 'The tunnel is open' "${tool[@]}" install "$work/cloudflared" $minutes
 done
 [[ $(show RuntimeMaxUSec) == infinity ]] || fail 'a refused run changed the limit'
+
+echo '== it reaches nothing in the network around it'
+systemctl stop intercord-tunnel
+private=(10.77.7.7 100.64.7.7 127.0.0.2 169.254.7.7 172.16.7.7 192.168.77.7 fd00:77::7)
+server=10.77.7.8
+for address in "${private[@]}" $server; do
+    [[ $address == 127.* ]] || ip address add "$address/$([[ $address == *:* ]] && echo 128 || echo 32)" dev lo
+done
+python3 -c '
+import socket
+for family, address in ((socket.AF_INET, "0.0.0.0"), (socket.AF_INET6, "::")):
+    server = socket.socket(family)
+    if family == socket.AF_INET6:
+        server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    server.bind((address, 4445))
+    server.listen(99)
+    globals()[address] = server
+import time
+time.sleep(600)' &
+listener=$!
+# The name servers of this machine, one of them where credentials are.
+printf 'nameserver %s\nnameserver 169.254.169.254\nnameserver fe80::7%%eth0\nsearch example\n' $server >"$work/resolv.conf"
+mount --bind "$work/resolv.conf" "$(readlink -f /etc/resolv.conf)"
+"${tool[@]}" install "$work/cloudflared" 2>"$work/said"
+umount "$(readlink -f /etc/resolv.conf)"
+grep -F 'does not use the name server 169.254.169.254' "$work/said" >/dev/null || fail 'it does not say that a name server is left out'
+[[ $(show IPAddressAllow | tr ' ' '\n' | sort | xargs) == '10.77.7.8/32 127.0.0.1/32 127.0.0.53/32 fe80::7/128' ]] || fail "other addresses are allowed: $(show IPAddressAllow)"
+for address in "${private[@]}" $server; do
+    python3 -c 'import socket, sys; socket.create_connection((sys.argv[1], 4445), 2)' "$address" || fail "$address does not answer at all"
+done
+echo "127.0.0.1 $server ${private[*]}" >/opt/intercord-tunnel/test-reach
+since=$(now)
+systemctl start intercord-tunnel
+reached() { written "$since" | sed -n 's/^reach //p'; }
+all_tried() { [[ $(reached | wc -l) == $((${#private[@]} + 2)) ]]; }
+settle all_tried || settle all_tried || fail "it did not try all: $(reached)"
+# An unprivileged container cannot filter addresses.
+wanted=no
+[[ $(systemd-detect-virt --container || true) == none ]] || wanted=yes
+[[ $(reached | sort) == "$({ printf '%s yes\n' 127.0.0.1 $server; printf "%s $wanted\n" "${private[@]}"; } | sort)" ]] || fail "it reaches: $(reached)"
+reached
+answers || settle answers || fail 'the web server does not answer it'
+kill "$listener"
+systemctl stop intercord-tunnel
+rm /opt/intercord-tunnel/test-reach
+# A machine without a name server in the file.
+: >"$work/resolv.conf"
+mount --bind "$work/resolv.conf" "$(readlink -f /etc/resolv.conf)"
+"${tool[@]}" install "$work/cloudflared"
+umount "$(readlink -f /etc/resolv.conf)"
+[[ $(show IPAddressAllow | tr ' ' '\n' | sort | xargs) == '127.0.0.1/32 127.0.0.53/32' ]] || fail 'the web server is not allowed'
+systemctl start intercord-tunnel
+pid=$(show MainPID)
 
 echo '== without a time limit it comes back'
 kill -KILL "$pid"

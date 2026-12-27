@@ -19,6 +19,11 @@ again)
     fi
     ;;
 web)
+    # Somebody can have changed this since the web server was set up.
+    if (($(</proc/sys/net/ipv4/ip_unprivileged_port_start) <= 418)); then
+        echo 'The tunnel stays closed, because every user of this machine may use port 418 and could take the place of the web server. Set net.ipv4.ip_unprivileged_port_start to 1024 first.' >&2
+        exit 1
+    fi
     # The program that listens must be the web server of the unit itself.
     for _ in {1..20}; do
         pid=$(systemctl show -p MainPID --value intercord-web)

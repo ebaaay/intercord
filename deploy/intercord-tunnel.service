@@ -55,6 +55,14 @@ RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# It talks to Cloudflare and to the web server on this machine, never to the
+# network around it or to the places where cloud providers hand out credentials
+# of the machine. Whoever changes its routes could otherwise reach those.
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 168.63.129.16 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16
+IPAddressDeny=::1 fc00::/7 fe80::/10
+# The web server and the name server of systemd. intercord-tunnel.sh adds the
+# name servers of this machine.
+IPAddressAllow=127.0.0.1 127.0.0.53
 InaccessiblePaths=-/run/dbus -/var/log -/etc/ssh -/etc/intercord-id -/etc/intercord-host -/var/lib/intercord-host -/run/intercord-host
 SystemCallArchitectures=native
 SystemCallFilter=@system-service

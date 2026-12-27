@@ -33,6 +33,15 @@ address, port = sys.argv[6].split(":")
 status = http.server.ThreadingHTTPServer((address, int(port)), http.server.BaseHTTPRequestHandler)
 threading.Thread(target=status.serve_forever, daemon=True).start()
 print("status", status.server_port, flush=True)
+# Which of these addresses it reaches.
+if behaves("reach"):
+    with open("/opt/intercord-tunnel/test-reach") as file:
+        for target in file.read().split():
+            try:
+                socket.create_connection((target, 4445), 1).close()
+                print("reach", target, "yes", flush=True)
+            except OSError:
+                print("reach", target, "no", flush=True)
 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notify:
     address = os.environ["NOTIFY_SOCKET"]
     notify.connect("\0" + address[1:] if address[0] == "@" else address)
