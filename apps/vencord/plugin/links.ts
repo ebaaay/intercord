@@ -7,7 +7,7 @@ const OTHER_LINKS = /https?:\/\/\S+|\b(?:discord|steam|mailto|tel|sms):(?=\S)|\b
 const CHANNEL_LINKS = /https?:(?=\/\/(?:[^\s/]*\.)?discord(?:app)?\.com\/channels\/)/gi;
 
 export function plainMarkup(content: string, links: boolean) {
-    return content.replace(/<(?=[@#:/at]|sms:|(?!https?:)[^\s<>]*@)/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
+    return content.replace(/<(?=[@#:/at])/g, "<" + HIDDEN).replace(OTHER_LINKS, found =>
         /^http/i.test(found) ? found.replace(links ? CHANNEL_LINKS : /https?:/gi, "$&" + HIDDEN) : found + HIDDEN);
 }
 
