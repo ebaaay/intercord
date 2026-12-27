@@ -215,10 +215,10 @@ To restore it, on this machine or a new one, do steps 1 and 2. If there is still
 deploy/host/intercord-host.sh install /home/you/intercord-build /root/programs/mongodb-linux-x86_64-debian12-8.0.40/bin/mongod
 tar -C / -xpf /root/community.tar
 systemctl enable --now intercord-db intercord-host
-curl --unix-socket /run/intercord-gateway/web.sock http://localhost/health
+curl -f --retry 30 --retry-delay 1 --retry-all-errors --unix-socket /run/intercord-gateway/web.sock http://localhost/health
 ```
 
-The last line answers when the community is back. On a new machine, continue with [step 5](#5-open-it). On the same one, run `systemctl restart intercord-web`. Everything that happened after the backup is gone, and people have to sign in again.
+The last line waits up to half a minute and answers when the community is back. On a new machine, continue with [step 5](#5-open-it). On the same one, run `systemctl restart intercord-web`. Everything that happened after the backup is gone, and people have to sign in again.
 
 If you run the sign-in service, [back up its keys](../deploy/identity/README.md#back-up-and-restore-the-keys) too. Without its `member-key`, nobody gets back into any community.
 
