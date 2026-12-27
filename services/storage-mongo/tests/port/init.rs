@@ -2,7 +2,8 @@
 //! refuses, and what is left when it is stopped or runs twice.
 use super::fixture::OnTerminal;
 use super::{
-    check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port, COMMUNITY,
+    advice, check, history, post, proof, two_communities::WORKER_RIGHTS, Checked, Fixture, Port,
+    COMMUNITY,
 };
 use intercord_storage_mongo::schema::collections;
 use mongodb::{
@@ -384,7 +385,32 @@ fn the_worker_requires_all_but_five_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, ["messages", "nonces", "bans"].contains(&name));
+            if ["messages", "nonces", "bans"].contains(&name) {
+                let advice = advice(&fixture);
+                assert_eq!(advice.lines().count(), 1, "{advice}");
+                // The printed command makes the index that was missing.
+                let keys = model.keys.iter();
+                let keys = keys.map(|(field, order)| format!("\"{field}\": {order}"));
+                let keys = keys.collect::<Vec<_>>().join(", ");
+                let command = format!("db.{name}.createIndex({{ {keys} }}");
+                let (_, options) = advice.split_once(&command).expect(&advice);
+                let wanted = model.options.as_ref().unwrap();
+                let partial = wanted.partial_filter_expression.as_ref();
+                let partial = partial.map(|filter| {
+                    let (field, rule) = filter.iter().next().unwrap();
+                    let (rule, value) = rule.as_document().unwrap().iter().next().unwrap();
+                    format!("partialFilterExpression: {{ \"{field}\": {{ {rule}: {value} }} }}")
+                });
+                let options_wanted = match (wanted.unique, partial) {
+                    (Some(true), Some(partial)) => format!(", {{ unique: true, {partial} }})\n"),
+                    (None, Some(partial)) => format!(", {{ {partial} }})\n"),
+                    (None, None) => ")\n".to_owned(),
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(options, options_wanted, "{advice}");
+            } else {
+                check(&fixture, false);
+            }
             rows.create_index(model).run().checked();
         }
     }
@@ -476,7 +502,10 @@ fn refuses_collections_the_worker_cannot_use() {
     let before = contents(&db)["messages"].clone();
     assert!(fixture.init(COMMUNITY, "A").status.success());
     assert_eq!(contents(&db)["messages"], before);
-    check(&fixture, true);
+    // The operator is told how to add the four that `messages` lacks.
+    let advice = advice(&fixture);
+    let commands = advice.matches("db.messages.createIndex(").count();
+    assert_eq!((commands, advice.lines().count()), (4, 4), "{advice}");
 }
 
 /// Hold the matching commands at the server after letting `skip` pass.

@@ -19,7 +19,12 @@ fn main() -> ExitCode {
                 (Some(flag), None) if flag == "--check" => true,
                 _ => return ExitCode::FAILURE,
             };
-            intercord_storage_mongo::run_port(check, io::stdin().lock(), io::stdout().lock())
+            intercord_storage_mongo::run_port(
+                check,
+                io::stdin().lock(),
+                io::stdout().lock(),
+                io::stderr().lock(),
+            )
         }
     };
     if done {

@@ -23,12 +23,15 @@ defmodule Intercord.Gateway.Member.AttachmentsTest do
         )
       end)
 
-    answer(%{"op" => "auth", "session" => session}, active("m_" <> random()))
+    # The file is stored for the sign-in, because its bearer may be replaced
+    # while the file arrives.
+    member = "m_" <> random()
+    answer(%{"op" => "auth", "session" => session}, active(member))
 
     answer(
       %{
         "op" => "attachment_upload",
-        "session" => session,
+        "session" => sha(member),
         "channel" => "general",
         "nonce" => "large-upload",
         "filename" => "large.bin",
