@@ -355,6 +355,10 @@ defmodule Intercord.Gateway.Member.ChangesTest do
       # The worker never received the command.
       assert outcome(method, route, body, :not_sent) == {503, 1, :not_told}
 
+      # The worker gave up before its commit.
+      unchanged = %{ok: false, error: "unavailable"}
+      assert outcome(method, route, body, unchanged) == {503, 1, :not_told}
+
       # The gateway refused the body and asked nobody.
       if body, do: assert(outcome(method, route, %{}, []) == {422, 1, :not_told})
     end
