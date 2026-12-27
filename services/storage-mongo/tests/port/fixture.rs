@@ -358,11 +358,13 @@ impl Fixture {
     /// Configure the server's `failCommand` fail point. The worker never sees
     /// this account.
     pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        self.fail_point("failCommand", mode, data);
+    }
+
+    pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")
-            .run_command(doc! {
-                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
-            })
+            .run_command(doc! {"configureFailPoint": name, "mode": mode.into(), "data": data})
             .run()
             .checked();
     }

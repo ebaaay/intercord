@@ -113,6 +113,8 @@ impl Store<'_> {
                     .run()?,
             )?;
         }
+        // Nobody lets themselves back in with an invite of their own.
+        self.end_invites_of(session, member.id)?;
         // A departure revokes any pending offer to receive ownership.
         self.db
             .collection::<Document>("ownership_consents")
@@ -155,7 +157,8 @@ impl MemberCommand for Leave {
             },
             grant.revision,
         )?;
-        ctx.after = After::EndMember(grant.member.clone());
+        // A late answer must not end the sessions of a quick rejoin.
+        ctx.after = After::EndGeneration(grant.member.clone(), grant.revision);
         Ok(Ok(json!({"ok":true})))
     }
 }

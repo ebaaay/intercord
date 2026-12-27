@@ -556,7 +556,8 @@ fn communities_sharing_a_database_stay_separate() {
     }
 
     // Bob changes messages of the same channel, number and nonce in both.
-    let edited = change("message_edit", "bob-2", "news", "msg-2", "edit");
+    let [edit, delete, last]: [String; 3] = std::array::from_fn(|_| test_nonce());
+    let edited = change("message_edit", "bob-2", "news", "msg-2", &edit);
     assert_eq!(two.send(edited)["ok"], true);
 
     keep_proofs(&db);
@@ -597,9 +598,9 @@ fn communities_sharing_a_database_stay_separate() {
     );
 
     for (op, message, nonce) in [
-        ("message_edit", "msg-2", "edit"),
-        ("message_delete", "msg-2", "delete"),
-        ("message_delete", "msg-10", "last"),
+        ("message_edit", "msg-2", &edit),
+        ("message_delete", "msg-2", &delete),
+        ("message_delete", "msg-10", &last),
     ] {
         let reply = one.send(change(op, "bob-1", "news", message, nonce));
         assert_eq!(

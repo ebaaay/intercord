@@ -3,14 +3,15 @@ use super::{
     access::{Access, AnyMember, Policy},
     denied,
     dispatch::{member, After, Context, Feature, MemberCommand},
-    pairwise,
+    pairwise, rows,
     schema::{collection, Collection},
-    wire::{request, Digest},
+    valid_id,
+    wire::{optional_non_null, request, Digest},
     Failure, Reply, MAX_GENERATION,
 };
 use crate::{TransferGrant, TransferOutcome};
 use intercord_storage::{admission::Member, ownership::Request};
-use mongodb::error::Result as MongoResult;
+use mongodb::error::{Error, Result as MongoResult};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -48,16 +49,20 @@ pub(super) struct TransferOwnership {
     pub target: String,
     pub target_generation: i64,
     pub revision: i64,
+    /// Finds this transfer again after a lost reply. Older gateways omit it.
+    #[serde(default, deserialize_with = "optional_non_null")]
+    pub request_id: Option<String>,
 }
 
 request!(
     TransferOwnership,
     "transfer_ownership",
-    optional: [],
+    optional: ["request_id"],
     example: { "session": "b".repeat(64), "target": "m_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "target_generation": 1, "revision": 0 }
+        "target_generation": 1, "revision": 0, "request_id": "req-1" }
 );
 
+/// A transfer without a request ID, which only its own session may repeat.
 #[derive(Clone)]
 pub(super) struct TransferReceipt {
     target: String,
@@ -85,12 +90,49 @@ pub(super) const FEATURE: Feature = Feature {
     ],
 };
 
-/// The current owner, or the former owner who repeats the exact transfer that
-/// this session completed.
+/// The current owner, or the former owner who repeats an exact completed
+/// transfer. With a request ID its receipt is durable, so the repeat works
+/// after a restart and from any session of the same membership.
 pub(super) struct TransferFrom {
     target: String,
     target_generation: i64,
     revision: i64,
+    request_id: Option<String>,
+}
+
+impl TransferFrom {
+    /// `None` if this request ID has not completed a transfer.
+    fn receipt(
+        &self,
+        ctx: &mut Context<'_>,
+        request_id: &str,
+    ) -> MongoResult<Option<Result<TransferGrant, Failure>>> {
+        let scope = ctx.store.scope;
+        let key = rows::transfer_receipt_key(scope, request_id);
+        let Some(row) = ctx.store.read(ctx.session, "audit", key)? else {
+            return Ok(None);
+        };
+        let receipt = rows::transfer_receipt(scope, request_id, &row).map_err(Error::custom)?;
+        if receipt.actor == ctx.actor.member
+            && receipt.actor_generation == ctx.actor.revision
+            && receipt.target == self.target
+            && receipt.target_generation == self.target_generation
+            && receipt.expected_revision == self.revision
+        {
+            return Ok(Some(Ok(TransferGrant::Completed(
+                receipt.expected_revision + 1,
+            ))));
+        }
+        // Only the owner learns that another transfer used this request ID.
+        let owner = ctx.store.ownership_binding(ctx.session)?;
+        Ok(Some(Err(
+            if owner == (ctx.actor.member.clone(), ctx.actor.revision) {
+                Failure::Conflict
+            } else {
+                Failure::Denied
+            },
+        )))
+    }
 }
 
 impl Policy for TransferFrom {
@@ -99,6 +141,11 @@ impl Policy for TransferFrom {
     type Granted = TransferGrant;
 
     fn check(&self, ctx: &mut Context<'_>) -> MongoResult<Result<TransferGrant, Failure>> {
+        if let Some(request_id) = &self.request_id {
+            if let Some(decided) = self.receipt(ctx, request_id)? {
+                return Ok(decided);
+            }
+        }
         let allow_retry = ctx.completed_transfer.is_some_and(|receipt| {
             receipt.target == self.target
                 && receipt.target_generation == self.target_generation
@@ -213,6 +260,7 @@ impl MemberCommand for TransferOwnership {
         if !pairwise(&self.target)
             || !(1..=MAX_GENERATION - 1).contains(&self.target_generation)
             || !(0..=MAX_GENERATION).contains(&self.revision)
+            || self.request_id.as_deref().is_some_and(|id| !valid_id(id))
         {
             return Err(Failure::Invalid);
         }
@@ -224,6 +272,7 @@ impl MemberCommand for TransferOwnership {
             target: input.target.clone(),
             target_generation: input.target_generation,
             revision: input.revision,
+            request_id: input.request_id.clone(),
         }
     }
 
@@ -232,11 +281,12 @@ impl MemberCommand for TransferOwnership {
             ctx.session,
             ctx.membership,
             transfer(ctx, &input.target, input.target_generation, input.revision),
+            input.request_id.as_deref(),
             &granted,
         )?;
         Ok(match outcome {
             TransferOutcome::Committed { revision, retry } => {
-                if !retry {
+                if !retry && input.request_id.is_none() {
                     ctx.after = After::Transferred(TransferReceipt {
                         target: input.target.clone(),
                         target_generation: input.target_generation,
@@ -252,5 +302,35 @@ impl MemberCommand for TransferOwnership {
             }
             TransferOutcome::Denied => Err(Failure::Denied),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn a_transfer_refuses_a_request_id_that_is_not_one() {
+        use super::super::wire::Request as _;
+        let accepts = |request_id: Option<Value>| {
+            let mut request = TransferOwnership::example();
+            request.as_object_mut().unwrap().remove("request_id");
+            if let Some(request_id) = request_id {
+                request["request_id"] = request_id;
+            }
+            TransferOwnership::parse(request.to_string().as_bytes())
+                .is_some_and(|request| request.prepare().is_ok())
+        };
+        assert!(accepts(None));
+        for good in ["a", "Move_1-b", &"x".repeat(128)] {
+            assert!(accepts(Some(json!(good))), "{good}");
+        }
+        for bad in ["", "a b", "a/b", "a\n", "\u{e9}", &"x".repeat(129)] {
+            assert!(!accepts(Some(json!(bad))), "{bad}");
+        }
+        for bad in [Value::Null, json!(1), json!(true), json!(["a"])] {
+            assert!(!accepts(Some(bad)));
+        }
     }
 }

@@ -42,10 +42,11 @@ function fixture(preferences = {}) {
     }
     const menuModule = load("ChannelMenu.tsx", { "./menuLoader": load("menuLoader.ts") });
     menuModule.bindChannelMenu(groups => groups["mark-as-read-or-favorite"]);
-    const list = load("GuildChannels.tsx", { "./ChannelMenu": menuModule, "./viewIds": load("viewIds.ts") });
+    const list = load("GuildChannels.tsx", { "./listNavigator": { useRowNavigator: () => ({ containerProps: { ref: {} } }), useKeptFocus: stub }, "./ChannelMenu": menuModule, "./viewIds": load("viewIds.ts") });
     list.bindList(function () { return row => this.renderRow({ section: 0, row }); });
+    const ids = { category: stub };
     async function open(read, channels, index) {
-        const row = list.GuildChannels({ channels, read, selected: "general" })(index);
+        const row = list.GuildChannels({ channels, read, selected: "general", ids }).children[0](index);
         row.onContextMenu({ preventDefault: stub, stopPropagation: stub });
         const [child] = (await menu).children;
         return { row, item: child.type(child) };
@@ -66,7 +67,7 @@ function fixture(preferences = {}) {
         return find(await menu);
     }
     const { createReadTracker, observeReadTail } = load("readState.ts", { "@api/DataStore": store });
-    return { createReadTracker, observeReadTail, open, saves, toggles, channels: list.GuildChannels };
+    return { createReadTracker, observeReadTail, open, saves, toggles, channels: props => list.GuildChannels({ ...props, ids }).children[0] };
 }
 
 test("the active channel can be marked read even with its unread badge hidden", async t => {

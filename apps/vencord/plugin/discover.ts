@@ -45,6 +45,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
+    // A version this client does not know means the older directory, which the
+    // host still has. Failing instead would sign every member out. Departed
+    // authors come only with history pages, so both are needed.
+    let memberDirectory: { version: 1; } | undefined;
+    if (record(metadata) && record(metadata.memberDirectory) && metadata.memberDirectory.version === 1 &&
+        Object.keys(metadata.memberDirectory).length === 1 && historyPagination) {
+        memberDirectory = { version: 1 };
+    }
     let attachmentLimits: ReturnType<typeof parseAttachmentLimits> | undefined;
     if (record(metadata) && "attachmentLimits" in metadata) {
         if (!messageAttachments) throw new Error("Unsupported attachment limits");
@@ -63,7 +71,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
         ...forumPagination && { forumPagination },
-        ...voiceChat && { voiceChat },
+        ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }
     };
 }
