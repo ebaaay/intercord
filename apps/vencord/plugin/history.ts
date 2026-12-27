@@ -237,9 +237,9 @@ export function useHistory({ address, server: { origin, id, liveDelivery, member
                     const files = await uploadDraftAttachments(attachments, attachmentReceipts, () => viewOpen.current, async ({ file, nonce: uploadNonce }) => {
                         const data = await readAttachmentFile(file);
                         if (!viewOpen.current) throw new Error("Channel view is closed");
-                        const uploaded = await api.attachmentUpload(address, origin, id, channel.id, {
+                        const uploaded = unlessLimited(await api.attachmentUpload(address, origin, id, channel.id, {
                             data, nonce: uploadNonce, filename: uploadName(file.name), contentType: file.type || "application/octet-stream"
-                        }, session.visit);
+                        }, session.visit), true);
                         return uploaded.id;
                     });
                     if (!viewOpen.current) throw new Error("Channel view is closed");

@@ -18,6 +18,7 @@ mod forum_listing;
 mod forum_paging;
 mod hierarchy;
 mod init;
+mod invites;
 mod member_lookup;
 mod messages;
 mod moderation;
@@ -31,6 +32,7 @@ mod support;
 mod transfers;
 mod two_communities;
 mod upgrade;
+mod upload_flood;
 mod voice;
 
 use fixture::{key, Checked, Fixture, COMMUNITY, ORIGIN};
