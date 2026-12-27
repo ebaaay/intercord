@@ -80,7 +80,7 @@ export async function operatorData(operator) {
 export function findLeaks({operators, data, sessions, assets}) {
   const secrets = [...new Map([...data, ...names.map(name => ["pin name", name])].map(entry => [entry.join("\0"), entry])).values()];
   return [
-    ...operators.flatMap(({host, received}) => search(received, [
+    ...operators.flatMap(({host, received, connections}) => search([...received, ...connections], [
       ["Discord token", account.token], ["Discord cookie", account.cookie], ["Discord user ID", account.id],
       ["Discord email", account.email], ["Discord username", account.username]
     ], "Discord data at " + host)),

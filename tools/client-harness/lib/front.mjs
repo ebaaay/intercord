@@ -108,7 +108,7 @@ export async function openFront({path, tls, assets, operators, faults, via, sess
     const operator = operatorOf(host);
     const accept = use => sockets.handleUpgrade(incoming, socket, head, use);
     if (operator) {
-      const upstream = operator.socket(incoming.url);
+      const upstream = operator.socket(incoming.url, {via, headers: incoming.headers});
       upstream.onerror = () => socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       upstream.onopen = () => accept(client => {
         upstream.onmessage = ({data}) => client.send(data);

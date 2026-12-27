@@ -99,17 +99,26 @@ export async function startOperator(host) {
   }
 
   const sockets = [];
+  // What clients sent to open and use each live connection. The gateway itself gets only the path.
+  const connections = [];
   const events = [];
   const read = async path => (await request("check", path)).json();
   const community = async () => (await read("/.well-known/communities")).communities.retro;
   return {
-    host, token, received, sockets, events, stop, request, community, address: host + "/retro",
+    host, token, received, sockets, connections, events, stop, request, community, address: host + "/retro",
     state: async () => ({log, text: running ? `its process runs and its port ${port} ${await probe()}` : "its process has stopped"}),
     guild: async () => read("/api/v10/guilds/" + (await read("/v1/communities/" + await community())).guildSnapshot.id),
-    socket(path) {
+    socket(path, {via = "desktop", headers = {}} = {}) {
+      const messages = [];
+      connections.push({via, path, headers, messages});
       const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
       sockets.push(socket);
       socket.addEventListener("message", ({data}) => events.push({at: Date.now(), ...JSON.parse(data)}));
+      const send = socket.send.bind(socket);
+      socket.send = data => {
+        messages.push(data);
+        send(data);
+      };
       return socket;
     },
     // Newest first, with both the wire IDs and the operator's own.

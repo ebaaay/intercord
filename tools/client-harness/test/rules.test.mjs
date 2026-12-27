@@ -79,7 +79,7 @@ function fakeOperator() {
     channels: [{id: "73", type: 4, name: "Platforms", topic: null}, {id: "74", type: 0, name: "sega", intercord_id: "sega_id", topic: "Dreamcast and older"}]
   };
   const history = {74: [{id: "76", intercord_id: "sega-2", content: 'He said "hi" now'}, {id: "75", intercord_id: "sega-1", content: "An older message"}]};
-  return {host: "intercord.test", token: "guest-token", received: [], community: async () => "community-1", guild: async () => guild, history: async id => history[id]};
+  return {host: "intercord.test", token: "guest-token", received: [], connections: [], community: async () => "community-1", guild: async () => guild, history: async id => history[id]};
 }
 
 test("everything an operator stores is searched for in Discord's traffic", async () => {
@@ -115,6 +115,22 @@ test("a deleted message and a Discord credential are still found", async () => {
   const found = findLeaks({operators: [operator], data: await operatorData(operator), sessions: [session], assets: {requests: []}}).join("\n");
   assert.match(found, /Discord data at intercord\.test: Discord token/);
   assert.match(found, /Gateway frame: message "Deleted since"/);
+});
+
+test("a Discord credential on a live connection is found, wherever it is", async () => {
+  const operator = fakeOperator();
+  const data = await operatorData(operator);
+  const clean = {via: "desktop", path: "/v1/channels/sega/live", headers: {host: "intercord.test"}, messages: ['{"op":"ping"}']};
+  const leaks = connection => {
+    operator.connections = [{...clean, ...connection}];
+    return findLeaks({operators: [operator], data, sessions: [], assets: {requests: []}}).join("\n");
+  };
+  assert.equal(leaks({}), "");
+  assert.match(leaks({headers: {cookie: "harness=" + account.cookie}}), /Discord cookie/);
+  for (const connection of [
+    {headers: {authorization: account.token}}, {headers: {"sec-websocket-protocol": "v1, " + account.token}},
+    {path: clean.path + "?token=" + encodeURIComponent(account.token)}, {messages: [JSON.stringify({token: account.token})]}
+  ]) assert.match(leaks(connection), /Discord token/);
 });
 
 test("only uncaught errors from the plugin's bundle count", () => {
