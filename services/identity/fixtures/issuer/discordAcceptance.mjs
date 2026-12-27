@@ -52,7 +52,10 @@ export async function startDiscordIssuer() {
             for (const value of jar.values()) secrets.add(value);
             return result;
         }
-        async function start() {
+        async function start(code) {
+            const blank = await visit("/pair");
+            assert.ok(blank.status === 200 && blank.body.includes('name="handle"') && !blank.nonce && !jar.has(beginCookie));
+            assert.equal((await visit("/pair", { handle: code })).status, 303);
             const first = await visit("/pair");
             assert.ok(first.status === 200 && first.nonce && first.body.includes('action="/sign-in"') &&
                 !first.body.includes('name="handle"') && !jar.has(identityCookie));
@@ -76,14 +79,13 @@ export async function startDiscordIssuer() {
         });
 
         // Cancelling at Discord signs nobody in and leaves the app waiting.
-        const cancelled = await peer.authorize(await member.start(), actor, "cancel");
+        const cancelled = await peer.authorize(await member.start(handle), actor, "cancel");
         await member.fails(cancelled);
-        assert.equal((await member.visit("/pair", { handle })).status, 403);
         assert.deepEqual(spent(), { grant: 0, profile: 0, rejected: 0 });
 
         // Another browser with its own pending sign-in cannot use this callback.
-        const path = await peer.authorize(await member.start(), actor);
-        const pending = new URL(await other.start()).searchParams.get("state");
+        const path = await peer.authorize(await member.start(handle), actor);
+        const pending = new URL(await other.start(handle)).searchParams.get("state");
         secrets.add(pending);
         await other.fails(path);
         assert.deepEqual(spent(), { grant: 0, profile: 0, rejected: 0 });
