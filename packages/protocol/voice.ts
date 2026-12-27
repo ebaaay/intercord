@@ -47,7 +47,7 @@ export interface VoiceParticipant {
 type Signal<Type extends string, Fields = unknown> = { version: 1; seq: number; type: Type; } & Fields;
 
 export type ClientVoiceSignal =
-    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; }>
+    | Signal<"join", { channel_id: string; seat: VoiceSeat; muted: boolean; deafened: boolean; takeover: boolean; resume: boolean; }>
     | Signal<"offer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"mute", { muted: boolean; }>
@@ -56,7 +56,7 @@ export type ClientVoiceSignal =
     | Signal<"leave">;
 
 export type GatewayVoiceSignal =
-    | Signal<"ready", { expires_in_ms: number; turn: VoiceTurn; }>
+    | Signal<"ready", { expires_in_ms: number; resumed: boolean; turn: VoiceTurn; }>
     | Signal<"answer", { sdp: string; }>
     | Signal<"candidate", { candidate: string; sdp_mid?: string; sdp_mline_index?: number; }>
     | Signal<"participants", { set: VoiceParticipant[]; left: string[]; }>
@@ -153,9 +153,10 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
     if (typeof value.type !== "string") return false;
     switch (`${from} ${value.type}`) {
         case "client join":
-            return fields("channel_id", "seat", "muted", "deafened", "takeover") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
+            return fields("channel_id", "seat", "muted", "deafened", "takeover", "resume") && matches(value.channel_id, /^[A-Za-z0-9_-]{1,128}$/) &&
                 (value.seat === "listen" || value.seat === "publish") &&
-                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean";
+                typeof value.muted === "boolean" && typeof value.deafened === "boolean" && typeof value.takeover === "boolean" &&
+                typeof value.resume === "boolean" && !(value.takeover && value.resume);
         case "client offer":
         case "gateway answer":
             return fields("sdp") && boundedText(value.sdp, MAX_VOICE_SDP_BYTES);
@@ -170,7 +171,8 @@ function validBody(value: Record<string, unknown>, from: keyof VoiceSignals): bo
         case "client leave":
             return fields();
         case "gateway ready":
-            return fields("expires_in_ms", "turn") && integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
+            return fields("expires_in_ms", "resumed", "turn") && typeof value.resumed === "boolean" &&
+                integer(value.expires_in_ms, 1, MAX_LEASE_MS) && validTurn(value.turn, value.expires_in_ms);
         case "gateway participants":
             return fields("set", "left") && validParticipants(value.set, value.left);
         case "gateway speaking":

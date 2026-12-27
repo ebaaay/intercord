@@ -42,10 +42,10 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             this.send(text);
         }
 
-        ready() {
+        ready(resumed) {
             const username = `${Math.floor((Date.now() + LEASE_MS) / 1000)}:${id(16)}`;
             const credential = createHmac("sha1", turnSecret).update(username).digest("base64");
-            this.emit("ready", { expires_in_ms: LEASE_MS, turn: { urls: turnUrls, username, credential, expires_in_ms: LEASE_MS } });
+            this.emit("ready", { expires_in_ms: LEASE_MS, resumed, turn: { urls: turnUrls, username, credential, expires_in_ms: LEASE_MS } });
         }
 
         entryFor(receiver) {
@@ -85,7 +85,8 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
             await calls.get(this.user)?.end("replaced");
             calls.set(this.user, this);
             Object.assign(this, { muted, deafened });
-            this.ready();
+            // This stub holds no seat after a lost connection, so every join gets a new one.
+            this.ready(false);
         }
 
         async on_offer({ sdp }) {
@@ -102,7 +103,7 @@ export default function createSignaling({ turnSecret, turnUrls }, sfu) {
         async on_candidate() {}
         async on_mute({ muted }) { this.muted = muted; this.announce(); }
         async on_deafen({ deafened }) { this.deafened = deafened; this.announce(); }
-        async on_renew() { this.ready(); }
+        async on_renew() { this.ready(true); }
         async on_leave() { await this.end("leave"); }
     }
 
