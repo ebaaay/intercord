@@ -384,6 +384,29 @@ fn an_upload_keeps_the_file_that_it_found() {
     accepted(&mut two, attachment_get("second", &new));
 }
 
+/// The file is written before the transaction. A clean-up in between, which
+/// cannot see the new row yet, must not take the file.
+#[test]
+#[ignore = "supply a pinned local mongod for the private temporary server"]
+fn an_upload_keeps_its_file_until_its_row_is_stored() {
+    let fixture = Fixture::create();
+    let (mut one, files) = start(&fixture);
+    let mut two = Port::start(&fixture);
+    resume(&mut two, &member('c'), "second");
+    let old = upload(&mut one, "author", "old", "c2FtZQ==");
+    files.set(
+        &old,
+        doc! {"$set": {"revoked": true, "removeAfter": DateTime::now()}},
+    );
+    // The first insert is in the upload's transaction, after its write.
+    let request = upload_to("second", "general", "new", "c2FtZQ==");
+    let new = fixture.during("insert", || two.send(request), || clean(&mut one, 0, 0, 1));
+    assert_eq!(new["ok"], true, "{}", new["error"]);
+    clean(&mut one, 0, 1, 0);
+    assert!(files.row(&old).is_none());
+    accepted(&mut two, attachment_get("second", &file_id(&new)));
+}
+
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn posting_and_cleaning_at_once_never_lose_a_file() {
