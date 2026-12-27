@@ -18,6 +18,7 @@ mod forum;
 mod forum_commands;
 mod host;
 mod init;
+mod invites;
 mod moderation;
 mod moderation_commands;
 mod owner_invite;
@@ -30,7 +31,7 @@ mod wire;
 
 pub use access::Access;
 pub use dispatch::{commands, Command};
-use dispatch::{Feature, Worker};
+use dispatch::{Feature, Runner, Worker};
 pub use init::run_init;
 pub use owner_invite::run_owner_invite;
 
@@ -59,6 +60,8 @@ enum Failure {
     /// Has more to say than its name. See `Failure::reply`.
     #[serde(skip)]
     RateLimited(chat::RateLimit),
+    /// A limit on how many may exist. Waiting alone does not help.
+    TooMany,
     Invalid,
     Unavailable,
     Unknown,
@@ -131,6 +134,7 @@ const FEATURES: &[Feature] = &[
     directory::FEATURE,
     forum_commands::FEATURE,
     host::FEATURE,
+    invites::FEATURE,
     moderation_commands::FEATURE,
     ownership::FEATURE,
     roles_ops::FEATURE,
@@ -142,9 +146,16 @@ const FEATURES: &[Feature] = &[
 /// Returning false is fatal. Startup and --check never create missing data.
 pub fn run_port(check: bool, input: impl io::Read, output: impl io::Write) -> bool {
     configured(|host| {
-        let mut worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
-        worker.ready()
-            && (check || wire::serve(input, output, |op, body| worker.dispatch(op, body)).is_ok())
+        let worker = Worker::new(host.store, host.attachment_limits, host.attachment_objects);
+        if !worker.ready() {
+            return false;
+        }
+        let runner = Runner::new(worker);
+        check
+            || wire::serve(input, output, |within, op, body| {
+                runner.run(within, op, body)
+            })
+            .is_ok()
     })
     .unwrap_or(false)
 }
@@ -159,14 +170,15 @@ struct Configured<'a> {
 
 /// Run with the operator's configuration, or say what is wrong with it. Nothing
 /// is sent to the database before every setting is valid.
-fn configured<T>(run: impl FnOnce(Configured<'_>) -> T) -> Result<T, config::Problem> {
+fn configured<T>(run: impl FnOnce(Configured<'static>) -> T) -> Result<T, config::Problem> {
     use config::Problem::Setting;
     let origin = env::var("INTERCORD_ORIGIN").map_err(|_| Setting("INTERCORD_ORIGIN"))?;
     let community =
         env::var("INTERCORD_COMMUNITY_ID").map_err(|_| Setting("INTERCORD_COMMUNITY_ID"))?;
+    // Command threads need the scope for as long as the process lives.
     let scope = Scope {
-        origin: &origin,
-        community_id: &community,
+        origin: origin.leak(),
+        community_id: community.leak(),
     };
     if !valid_member(Member { scope, id: "check" }) {
         return Err(Setting("INTERCORD_ORIGIN or INTERCORD_COMMUNITY_ID"));

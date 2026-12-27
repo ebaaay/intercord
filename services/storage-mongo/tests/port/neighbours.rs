@@ -96,6 +96,11 @@ fn no_command_reads_the_rows_of_other_communities() {
     ok(post("b", "Hello"));
     ok(apply_timeout("a", &id('d'), 1, 600, "timeout-1"));
     ok(json!({"op":"consent_ownership","session":hash("c"),"revision":0}));
+    let invite = |code: &str| {
+        json!({"op":"invite_create","session":hash("a"),"digest":hash(code),"max_age":3600,
+        "max_uses":1,"request_id":code})
+    };
+    let made = ok(invite("i-1"))["invite"]["id"].clone();
     add_neighbours(&db);
 
     let by = |op: &str, seed: &str| json!({"op":op,"session":hash(seed)});
@@ -110,6 +115,9 @@ fn no_command_reads_the_rows_of_other_communities() {
     transfer["target"] = json!(id('b'));
     transfer["target_generation"] = json!(1);
     transfer["revision"] = json!(0);
+    let mut revoke = by("invite_revoke", "a");
+    revoke["invite"] = made;
+    revoke["request_id"] = json!("i-3");
     let requests = [
         json!({"op":"ping"}),
         json!({"op":"settings"}),
@@ -131,6 +139,9 @@ fn no_command_reads_the_rows_of_other_communities() {
         forum_update("a", &thread, "u-1", Some(true), None, None),
         observe_timeouts("a"),
         admit,
+        invite("i-2"),
+        by("invites", "a"),
+        revoke,
         role_replace("a", 1, json!([]), json!([])),
         replace_channels("a", 2, channels),
         proof(&id('f'), "f", Some(0)),

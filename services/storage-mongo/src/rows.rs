@@ -909,6 +909,52 @@ pub(super) fn active_bound(receipt: Request, generation: i64, discord_id: &str) 
     }
 }
 
+/// What the invite commands store beside the fields that every invite has.
+pub(super) struct InviteOrigin {
+    pub id: String,
+    pub inviter: String,
+    pub created: i64,
+    pub max_uses: i32,
+}
+
+pub(super) const MAX_INVITE_USES: i32 = 1_000;
+
+pub(super) fn valid_invite_id(value: &str) -> bool {
+    value.strip_prefix("inv-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// `None` for an invite that an operator inserted by hand.
+pub(super) fn invite_origin(row: &Document) -> Result<Option<InviteOrigin>, StoreError> {
+    if !row.contains_key("id") {
+        return Ok(None);
+    }
+    let id = row.get_str("id").map_err(|_| Corrupt)?;
+    let inviter = row.get_str("inviter").map_err(|_| Corrupt)?;
+    let created = row.get_datetime("createdAt").map_err(|_| Corrupt)?;
+    let max_uses = row.get_i32("maxUses").map_err(|_| Corrupt)?;
+    let remaining = row.get_i32("remaining").map_err(|_| Corrupt)?;
+    if !valid_invite_id(id)
+        || !valid_pairwise_member(inviter)
+        || !(1..=MAX_INVITE_USES).contains(&max_uses)
+        || remaining > max_uses
+    {
+        return Err(Corrupt);
+    }
+    Ok(Some(InviteOrigin {
+        id: id.to_owned(),
+        inviter: inviter.to_owned(),
+        created: created.timestamp_millis(),
+        max_uses,
+    }))
+}
+
+/// A join and the list of invites both use this, so an invite that admits
+/// someone can also be seen and revoked.
 pub(super) fn invite<'a>(
     scope: Scope<'a>,
     digest: InviteDigest,
@@ -916,7 +962,10 @@ pub(super) fn invite<'a>(
 ) -> Result<Option<Invite<'a>>, StoreError> {
     let remaining = row.get_i32("remaining").map_err(|_| Corrupt)?;
     let expires_at_unix_ms = row.get_i64("expires").map_err(|_| Corrupt)?;
-    if row.len() != 4 || !(0..=1000).contains(&remaining) || expires_at_unix_ms < 0 {
+    // Four fields from an operator, eight from the invite commands.
+    let fields = if invite_origin(row)?.is_some() { 8 } else { 4 };
+    if row.len() != fields || !(0..=MAX_INVITE_USES).contains(&remaining) || expires_at_unix_ms < 0
+    {
         return Err(Corrupt);
     }
     if row.get_bool("revoked").map_err(|_| Corrupt)? {
