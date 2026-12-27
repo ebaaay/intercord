@@ -497,6 +497,7 @@ fn valid_forum(forum: &ForumConfig) -> bool {
 impl MemberCommand for ChannelSettings {
     type Input = Self;
     type Policy = ManageChannels;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) {
@@ -531,6 +532,7 @@ impl MemberCommand for ChannelSettings {
 impl MemberCommand for CreateChannel {
     type Input = Self;
     type Policy = ManageChannels;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         let forum = self.forum.clone().map(forum_from_wire);
@@ -701,6 +703,7 @@ impl Edits {
 impl MemberCommand for UpdateChannel {
     type Input = Self;
     type Policy = ManageChannels;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         if !valid_id(&self.channel) || !self.changes.valid() || !valid_id(&self.request_id) {
@@ -749,6 +752,7 @@ impl MemberCommand for UpdateChannel {
 impl MemberCommand for MoveChannel {
     type Input = Self;
     type Policy = ManageChannels;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         let ids = [
@@ -835,6 +839,7 @@ impl MemberCommand for MoveChannel {
 impl MemberCommand for DeleteChannel {
     type Input = Self;
     type Policy = ManageChannels;
+    const NEEDS_SETTLED: bool = false;
 
     fn prepare(self) -> Result<(Digest, Self), Failure> {
         // Several features rely on this one.
