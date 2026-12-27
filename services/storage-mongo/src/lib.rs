@@ -3,6 +3,7 @@
 //! encoded invites. No Store result is itself proof of authorization.
 
 mod attempt;
+mod display;
 mod rows;
 mod worker;
 

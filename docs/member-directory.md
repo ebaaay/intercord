@@ -15,7 +15,7 @@ A host offers it with `"memberDirectory": {"version": 1}` in the community metad
 | `generation` of each membership, needed to act on it | The owner, and members who may kick or time out |
 | Channels and forum settings | Members who may see the channel |
 | Categories | Members who see a channel in it. Also empty ones for the owner, `ADMINISTRATOR` and `MANAGE_CHANNELS`, if they may see the category |
-| `revision` of roles and channels | Only the owner, because it also counts hidden changes |
+| `revision` of roles and channels | Only a member who may manage roles. Today that is the owner, because it also counts hidden changes |
 
 The Discord user ID is the one in the signed proof at sign-in. A member who joined before proofs carried it has none until they sign in again. The proof has no user name or avatar, so the host knows neither. The Discord ID is never used to decide what someone may do.
 
@@ -39,7 +39,7 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
   "digests": "…1,056 characters…",
   "head": {
     "owner": "m_…",
-    "can": {"manageRoles": false, "manageChannels": false, "moderate": false, "kick": false},
+    "can": {"manageCommunity": false, "manageRoles": false, "manageChannels": false, "editChannels": false, "managePermissions": false, "moderate": false, "kick": false},
     "roles": [{"id": "mods", "name": "Mods", "position": 1, "color": "#ff0000", "hoist": true}],
     "channels": [
       {"id": "games", "name": "Games", "type": "category"},
@@ -56,6 +56,8 @@ The client sends the 66 digests that it holds, without separators, as `?known=`.
 - The client shows the directory only when all 66 digests match one answer, so it never mixes two versions. It gives up after 16 requests and keeps the last complete directory.
 
 `can` says what the host accepts from this member today. It helps a client decide which controls to show. The host checks every change again.
+
+`editChannels` allows changing single channels, and `manageChannels` replacing the whole list, which only the owner may do. A client from before `editChannels` expects a `revision` with `manageChannels` and refuses the directory without it, so the two stay apart.
 
 ## Adding to version 1
 

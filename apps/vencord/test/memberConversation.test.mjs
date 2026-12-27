@@ -10,11 +10,13 @@ const text = (id, more) => ({ id, name: id, category: "Text channels", topic: ""
 // The real community view, conversation and history hook of a signed-in member.
 // The native bridge answers, and the transcript shows which controls it was given.
 async function open({ general, older } = {}) {
-    const ui = createRuntime(), calls = [], notices = [], messages = [], visit = { ended: 0, checks: 0 };
+    const timers = [];
+    const ui = createRuntime({ globals: { setTimeout: (call, wait) => timers.push({ call, wait }) } });
+    const calls = [], notices = [], messages = [], visit = { ended: 0, checks: 0 };
     const state = { canManage: false, channels: [text("general", general), text("other")], lost: undefined, actions: undefined };
     const session = {
         visit: "visit", memberId: alice, id: "retro", origin: "https://host.test", domain: "host.test",
-        disconnect() { visit.ended++; }, check() { visit.checks++; }
+        disconnect() { visit.ended++; }, check() { visit.checks++; }, renamed() {}
     };
     const wait = queue => new Promise(resolve => queue.push(resolve));
     const { Session } = ui.load("Community.tsx", "Session", {
@@ -61,7 +63,7 @@ async function open({ general, older } = {}) {
         await ui.settle();
     };
     return {
-        state, calls, visit, settle: ui.settle,
+        state, calls, visit, timers, settle: ui.settle,
         directory: notice => answer(notices, notice), messages: notice => answer(messages, notice),
         of: kind => calls.filter(call => call[0] === kind)
     };
@@ -85,6 +87,20 @@ test("the open channel gets its notices on the directory's socket, and stops whe
     assert.deepEqual(view.of("watch").at(-1), ["watch", key, "other"]);
     assert.equal(view.visit.ended, 0);
     assert.ok(view.visit.checks > 0);
+});
+
+test("the open channel asks for its notices again when the directory's socket opens again", async () => {
+    const view = await open();
+    const [[, key]] = view.of("directory");
+    // As after sleep: the native side has ended both.
+    await view.messages("closed");
+    await view.directory("closed");
+    assert.equal(view.of("watch").length, 1);
+    view.timers.find(({ wait }) => wait === 2000).call();
+    await view.settle();
+    assert.equal(view.of("directory").length, 2);
+    assert.deepEqual(view.of("watch"), [["watch", key, "general"], ["watch", key, "general"]]);
+    assert.equal(view.visit.ended, 0);
 });
 
 test("a change of rights reads the open channel again, and the controls follow both ways", async () => {

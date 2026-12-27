@@ -19,7 +19,7 @@ const hooks = registerHooks({
 });
 const { createDesktopMembership } = await import("../plugin/desktopMembership.ts");
 const { createDesktopMembership: createCaptured } = await import("../plugin/desktopMembership.ts?capture");
-const { ForbiddenResponse, InvalidResponse, NonceConflict, NotFoundResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
+const { ForbiddenResponse, FullResponse, InvalidResponse, NonceConflict, NotFoundResponse, TooLargeResponse, UnauthorizedResponse } = await import("../plugin/chat.ts");
 const { RateLimitedResponse, UntimedLimitResponse } = await import("../plugin/rateLimit.ts");
 hooks.deregister();
 
@@ -79,6 +79,156 @@ test("owner channels are read, then replaced at the revision that was read", asy
     assert.equal(body.channels[0].name, "lobby");
     assert.equal(limit, 1_048_576);
     assert.equal(state(), "active");
+});
+
+const storedChannel = {
+    id: "help", name: " Help", type: "forum", parent: "games", topic: null, slowmode: 5, synced: true,
+    forum: { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug ", required: false, restricted: false }] }
+};
+const rename = { action: "update", id: "help", changes: { name: { from: " Help", to: "Questions" } } };
+
+test("a channel is read exactly as stored, and each action is one request", async () => {
+    const { requests, call, state } = await signedIn(({ method }) => method === "GET" ? storedChannel : { channel: "help", retry: false });
+    assert.deepEqual(await call("readChannel", "help"), storedChannel);
+    const forum = { guidelines: "Be kind.", tags: [{ id: "bug", name: "Bug", required: true, restricted: false }] };
+    const place = { parent: null, after: null }, to = { parent: "games", after: "chess" };
+    for (const action of [
+        { action: "create", channel: { name: "Ask", type: "forum", parent: "games", forum } },
+        { action: "create", channel: { name: "Desk", type: "text", parent: null, private: true } }, rename,
+        { action: "move", id: "help", from: place, to }, { action: "delete", id: "help", name: " Help" }
+    ]) assert.deepEqual(await call("changeChannel", action, "r"), { state: "saved", channel: "help" });
+    const at = base + "/channel-settings";
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]), [
+        ["GET", at + "/help", undefined],
+        ["POST", at, { name: "Ask", type: "forum", parent: "games", forum, request_id: "r" }],
+        ["POST", at, { name: "Desk", type: "text", parent: null, private: true, request_id: "r" }],
+        ["PATCH", at + "/help", { changes: rename.changes, request_id: "r" }],
+        ["POST", at + "/help/move", { from: place, to, request_id: "r" }],
+        ["POST", at + "/help/delete", { name: " Help", request_id: "r" }]
+    ]);
+    assert.equal(state(), "active");
+});
+
+test("permissions of a channel are read and changed by their own routes", async () => {
+    const rule = { type: "role", id: "vip", allow: "1024", deny: "0" };
+    const permissions = {
+        id: "help", name: "Help", type: "text", parent: null, synced: false, rules: [rule],
+        roles: [{ id: "everyone", permissions: "68608" }], own: "18446744073709551615"
+    };
+    const { requests, call } = await signedIn(({ method }) => method === "GET" ? permissions : { channel: "help", retry: false });
+    assert.deepEqual(await call("readChannelPermissions", "help"), permissions);
+    const changes = [{ type: "role", id: "vip", from: { allow: "1024", deny: "0" }, to: { allow: "0", deny: "0" } }];
+    for (const action of [{ action: "permissions", id: "help", changes }, { action: "sync", id: "help", from: [rule] }]) {
+        assert.deepEqual(await call("changeChannel", action, "r"), { state: "saved", channel: "help" });
+    }
+    const at = base + "/channel-permissions/help";
+    assert.deepEqual(requests.map(([method, path, body]) => [method, path, body]),
+        [["GET", at, undefined], ["PATCH", at, { changes, request_id: "r" }], ["POST", at + "/sync", { from: [rule], request_id: "r" }]]);
+    for (const bad of [{ action: "permissions", id: "help", changes: [] }, { action: "sync", id: "help" }, { action: "sync", id: "help", from: [rule, rule] }]) {
+        assert.deepEqual(await call("changeChannel", bad, "r"), { state: "invalid" });
+    }
+    assert.equal(requests.length, 3);
+    for (const bad of [{ ...permissions, id: "other" }, { ...permissions, own: 1 }, { ...permissions, rules: [rule, rule] }, { ...permissions, extra: 1 }, { ...permissions, roles: [{ id: "vip" }] }]) {
+        const { call } = await signedIn(() => bad);
+        await assert.rejects(call("readChannelPermissions", "help"), /Invalid channel permissions/);
+    }
+});
+
+test("a channel action that the host would refuse is not sent", async () => {
+    const { requests, call } = await signedIn(() => assert.fail("sent"));
+    const change = (key, from, to) => ({ action: "update", id: "help", changes: { [key]: { from, to } } });
+    const create = channel => ({ action: "create", channel: { name: "Ask", type: "text", parent: null, ...channel } });
+    const place = { parent: null, after: null };
+    for (const bad of [
+        null, {}, { action: "rename", id: "help" }, { ...rename, id: "../roles" }, { ...rename, changes: {} },
+        change("position", 1, 2), change("name", "a", "b "), change("name", "a", "\u3164"), change("type", "forum", "voice"),
+        change("topic", null, ""), change("slowmode", 0, 21_601), change("tags", [], []), change("guidelines", "a", ""),
+        { action: "update", id: "help", changes: { name: { to: "b" } } }, { action: "update", id: "help", changes: { __proto__: null, constructor: { from: 1, to: 2 } } },
+        create({ type: "thread" }), create({ type: "category", parent: "games" }), create({ type: "forum" }), create({ forum: storedChannel.forum }),
+        create({ topic: "x" }), create({ private: false }), { action: "move", id: "help", from: place, to: { parent: null, after: "help" } },
+        { action: "move", id: "help", to: place }, { action: "delete", id: "general", name: "general" }, { action: "delete", id: "help" }
+    ]) assert.deepEqual(await call("changeChannel", bad, "r"), { state: "invalid" }, JSON.stringify(bad));
+    assert.deepEqual(await call("changeChannel", rename, "a b"), { state: "invalid" });
+    await assert.rejects(call("readChannel", "../roles"), /Invalid channel/);
+    assert.deepEqual(requests, []);
+});
+
+test("channel actions map each failure to one result, and only a revoked session signs out", async () => {
+    for (const [reply, result, after] of [
+        [fail(new ForbiddenResponse()), "denied", "active"], [fail(new NotFoundResponse()), "missing", "active"],
+        [fail(new NonceConflict()), "conflict", "active"], [fail(new InvalidResponse()), "invalid", "active"],
+        [fail(new TooLargeResponse()), "invalid", "active"], [fail(new FullResponse()), "full", "active"],
+        [fail(new Error("offline")), "indeterminate", "active"], [() => ({ channel: "help" }), "indeterminate", "active"],
+        [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(reply);
+        assert.deepEqual(await call("changeChannel", rename, "r"), { state: result });
+        assert.equal(state(), after);
+    }
+    const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
+    assert.deepEqual(await limited.call("changeChannel", rename, "r"), { state: "limited", seconds: 2 });
+    for (const error of [new ForbiddenResponse(), new NotFoundResponse()]) {
+        const { call, state } = await signedIn(fail(error));
+        assert.equal(await call("readChannel", "help"), undefined);
+        assert.equal(state(), "active");
+    }
+    for (const bad of [{ ...storedChannel, id: "other" }, { ...storedChannel, forum: null }, { ...storedChannel, type: "text" }, { ...storedChannel, extra: 1 }, { ...storedChannel, synced: 1 }]) {
+        const { call } = await signedIn(() => bad);
+        await assert.rejects(call("readChannel", "help"), /Invalid channel settings/);
+    }
+});
+
+const values = { name: "Arcade", description: null, direct: false };
+const stored = { revision: 3, name: "Re\u202etro", description: "Games", direct: true };
+
+test("community settings are read and saved with exactly the shown values", async () => {
+    const { requests, call, state } = await signedIn(({ method }) => method === "GET" ? stored : { revision: 4, retry: false });
+    // The editor must see a bad stored name to be able to replace it.
+    assert.deepEqual(await call("readSettings"), stored);
+    assert.deepEqual(await call("saveSettings", stored, values, "r-1"), { state: "saved", revision: 4 });
+    const { revision: _revision, ...from } = stored;
+    assert.deepEqual(requests, [
+        ["GET", base + "/settings", undefined, 16_384],
+        ["PUT", base + "/settings", { revision: 3, from, ...values, request_id: "r-1" }, 16_384]
+    ]);
+    for (const bad of [
+        [3, values, "r"], [{ ...stored, revision: -1 }, values, "r"], [{ ...stored, revision: "3" }, values, "r"],
+        [{ ...stored, icon: null }, values, "r"], [{ ...stored, description: undefined }, values, "r"], [stored, values, "a b"], [stored, null, "r"], [stored, { ...values, icon: "x" }, "r"],
+        [stored, { ...values, name: "Arcade " }, "r"], [stored, { ...values, name: "A\u202e" }, "r"], [stored, { ...values, name: "x".repeat(101) }, "r"],
+        [stored, { ...values, description: "" }, "r"], [stored, { ...values, description: undefined }, "r"], [stored, { ...values, direct: 1 }, "r"]
+    ]) assert.deepEqual(await call("saveSettings", ...bad), { state: "invalid" });
+    assert.equal(requests.length, 2);
+    assert.equal(state(), "active");
+});
+
+test("settings failures map to one result and only a revoked session signs out", async () => {
+    for (const [write, result, after] of [
+        [fail(new ForbiddenResponse()), "denied", "active"],
+        [fail(new NonceConflict()), "conflict", "active"],
+        [fail(new InvalidResponse()), "invalid", "active"],
+        [fail(new Error("offline")), "indeterminate", "active"],
+        [() => ({ revision: 9, retry: false }), "indeterminate", "active"],
+        [() => ({ revision: 4 }), "indeterminate", "active"],
+        [fail(new UnauthorizedResponse()), "unauthorized", "disconnected"]
+    ]) {
+        const { call, state } = await signedIn(write);
+        assert.deepEqual(await call("saveSettings", stored, values, "r"), { state: result });
+        assert.equal(state(), after);
+    }
+    const limited = await signedIn(fail(new RateLimitedResponse({ retryAfterMs: 1500, slowmode: false })));
+    assert.deepEqual(await limited.call("saveSettings", stored, values, "r"), { state: "limited", seconds: 2 });
+    const denied = await signedIn(fail(new ForbiddenResponse()));
+    assert.equal(await denied.call("readSettings"), undefined);
+    assert.equal(denied.state(), "active");
+    const revoked = await signedIn(fail(new UnauthorizedResponse()));
+    await assert.rejects(revoked.call("readSettings"));
+    assert.equal(revoked.state(), "disconnected");
+    for (const reply of [{}, null, { revision: 1, name: "A", description: 1, direct: true }, { revision: 1, name: "A", direct: true },
+        { revision: 1, name: "A", description: null, direct: true, owner: alice }]) {
+        const { call, state } = await signedIn(() => reply);
+        await assert.rejects(call("readSettings"), /Invalid community settings/);
+        assert.equal(state(), "active");
+    }
 });
 
 test("a stale, invalid or overlapping channel edit is not sent", async () => {

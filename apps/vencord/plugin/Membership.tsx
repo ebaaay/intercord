@@ -15,6 +15,9 @@ import { pastedInvite } from "./inviteTarget";
 import { failureText } from "./signInFailure";
 import { record } from "./validation";
 import type { EditableChannel, OwnerChannelSnapshot } from "./channelCatalog";
+import type { ChannelPermissions } from "./channelRules";
+import type { ChannelAction, ChannelResult, StoredChannel } from "./membershipChannelEditor";
+import type { CommunitySettings, SettingsResult, SettingsValues } from "./membershipSettings";
 
 type Destination = Omit<Extract<MembershipObservation, { state: "ready"; }>, "state">;
 type CommunityLocation = Pick<Destination, "name" | "domain" | "origin" | "id"> & { issuer?: string; };
@@ -113,6 +116,13 @@ export interface MemberVisit {
     timeouts: () => Promise<TimeoutState | undefined>;
     applyTimeout: (target: string, durationSeconds: number, requestId: string) => Promise<TimeoutResult>;
     kickMember: (target: string, requestId: string) => Promise<KickResult>;
+    // The community's name changed while this visit is open.
+    renamed: (name: string) => void;
+    readChannel: (id: string) => Promise<StoredChannel | undefined>;
+    readChannelPermissions: (id: string) => Promise<ChannelPermissions | undefined>;
+    changeChannel: (action: ChannelAction, requestId: string) => Promise<ChannelResult>;
+    readSettings: () => Promise<CommunitySettings | undefined>;
+    saveSettings: (before: CommunitySettings, values: SettingsValues, requestId: string) => Promise<SettingsResult>;
     // Unset if the host has no invites that members can manage.
     invites?: InviteActions;
     ownerChannels: () => Promise<OwnerChannelSnapshot | undefined>;
@@ -352,7 +362,7 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
                         const left = await bridge.leave(visit).catch(() => false);
                         if (left === true) {
                             dropHere();
-                            try { onLeft?.(host); } catch { /* Bookmark persistence must not block departure. */ }
+                            try { onLeft?.({ ...host, name: destination?.name ?? host.name }); } catch { /* Bookmark persistence must not block departure. */ }
                             if (current !== waiting) return;
                             ended("Left community", "Your sidebar shortcut is still available.");
                         }
@@ -426,6 +436,36 @@ function openVisit(bridge: Bridge, { accountId, address, onClose, onJoined, onLe
             timeouts: readTimeouts,
             applyTimeout: submitTimeout,
             kickMember: submitKick,
+            renamed(name: string) {
+                if (current !== screen || !destination || destination.name === name) return;
+                destination = { ...destination, name };
+                try { onJoined?.({ ...host, name }); } catch { /* As above. */ }
+            },
+            readChannel(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannel(visit, id).catch(reconcileSession);
+            },
+            readChannelPermissions(id: string) {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readChannelPermissions(visit, id).catch(reconcileSession);
+            },
+            async changeChannel(action: ChannelAction, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.changeChannel(visit, action, requestId);
+                if (result.state === "unauthorized") check();
+                return result;
+            },
+            readSettings() {
+                if (current !== screen) return Promise.reject(new Error("No member session"));
+                return bridge.readSettings(visit).catch(reconcileSession);
+            },
+            async saveSettings(before: CommunitySettings, values: SettingsValues, requestId: string) {
+                if (current !== screen) return { state: "unauthorized" } as const;
+                const result = await bridge.saveSettings(visit, before, values, requestId);
+                // The host may have ended the session. Show that now.
+                if (result.state === "unauthorized") check();
+                return result;
+            },
             ...host.invites && { invites: inviteActions(bridge, visit, memberId, () => current === screen) },
             ownerChannels() {
                 if (current !== screen) return Promise.reject(new Error("No member session"));

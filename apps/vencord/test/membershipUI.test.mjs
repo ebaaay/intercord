@@ -85,9 +85,9 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
         screen = next?.state === "active" && next.confirmation
             ? { ...next.confirmation, session: next.session } : next;
     }
-    const required = { current: false };
+    const required = { current: false }, left = [];
     function start() {
-        close = openVisit(client, { accountId, address, onClose: () => display(undefined) }, display, start, required);
+        close = openVisit(client, { accountId, address, onClose: () => display(undefined), onLeft: host => left.push(host.name) }, display, start, required);
     }
     start();
     function find(node, match) {
@@ -99,7 +99,7 @@ function fixture(overrides = {}, api = {}, accountId = "123", room = {}) {
     }
     return {
         get screen() { return screen; },
-        calls, apiCalls, chat, timers, states, ownershipSummary, ownershipView,
+        calls, apiCalls, left, chat, timers, states, ownershipSummary, ownershipView,
         close() { close(); display(undefined); cleanup.splice(0).forEach(fn => fn?.()); },
         directory: () => loadDirectory(address, screen.session),
         // The list of names and values above the text, as shown.
@@ -714,6 +714,32 @@ test("leaving is confirmed, cancellable, and ignores stale completion", async ()
     delayed.resolve(true);
     await setImmediate();
     assert.equal(ui.screen, undefined);
+});
+
+test("a new name reaches the leave dialog and the screen after signing out", async () => {
+    const ui = fixture();
+    await setImmediate();
+    ui.action("Sign in to join")();
+    await setImmediate();
+    ui.action("Join community")();
+    await setImmediate();
+    const { session } = ui.screen;
+    session.leave();
+    assert.equal(ui.screen.destination.name, destination.name);
+    ui.action("Cancel")();
+    session.renamed("Arcade");
+    session.leave();
+    assert.deepEqual({ ...ui.screen.destination }, { ...destination, name: "Arcade" });
+    ui.action("Cancel")();
+    session.signOut();
+    await setImmediate();
+    assert.match(ui.screen.title, /Signed out/);
+    assert.equal(ui.screen.destination.name, "Arcade");
+    // The old visit has no say any more.
+    session.renamed("Late");
+    assert.equal(ui.screen.destination.name, "Arcade");
+    assert.equal((await session.saveSettings(0, {}, "r")).state, "unauthorized");
+    await assert.rejects(session.readSettings(), /No member session/);
 });
 
 for (const failed of [false, true]) {
@@ -1435,6 +1461,37 @@ test("member visit validates kick results and reconciles revoked sessions", asyn
         assert.equal(ui.screen.title, title);
         ui.close();
     }
+});
+
+test("an ended session is shown after a refused read or save of the settings", async t => {
+    for (const [status, title] of [
+        [{ state: "disconnected" }, "Disconnected on this device"],
+        [{ state: "expired" }, "Session expired"]
+    ]) {
+        const reading = await activeVisit(t, { readSettings: () => { throw new Error("Member access revoked"); }, status: () => status });
+        await assert.rejects(reading.screen.session.readSettings(), /Member access revoked/);
+        assert.equal(reading.screen.title, title);
+        reading.close();
+
+        const saving = await activeVisit(t, { saveSettings: () => ({ state: "unauthorized" }), status: () => status });
+        assert.equal((await saving.screen.session.saveSettings(0, {}, "r")).state, "unauthorized");
+        await setImmediate();
+        assert.equal(saving.screen.title, title);
+        saving.close();
+    }
+    const offline = await activeVisit(t, { readSettings: () => { throw new Error("offline"); } });
+    await assert.rejects(offline.screen.session.readSettings(), /offline/);
+    assert.equal(offline.screen.state, "active");
+    offline.close();
+});
+
+test("leaving is remembered under the community's newest name", async t => {
+    const ui = await activeVisit(t, { leave: () => true });
+    ui.screen.session.renamed("Arcade");
+    ui.screen.session.leave();
+    ui.action("Confirm leave")();
+    await setImmediate();
+    assert.deepEqual(ui.left, ["Arcade"]);
 });
 
 test("loading older member history right after a send leaves no gap", async () => {

@@ -5,7 +5,7 @@ defmodule Intercord.Gateway.Member.Directory do
 
   alias Intercord.Gateway
   alias Intercord.Gateway.{LiveSocket, MemberGateway, MemberProof, MemberStore}
-  alias Intercord.Gateway.Member.{Fields, Messages}
+  alias Intercord.Gateway.Member.{CommunityText, Fields, Messages}
   import Intercord.Gateway.Member.Fields, only: [valid_id?: 1]
   import MemberGateway, only: [bearer: 1, body: 1]
 
@@ -190,59 +190,31 @@ defmodule Intercord.Gateway.Member.Directory do
 
   defp settings(_config) do
     case MemberStore.request(%{op: "settings"}) do
-      {:ok, %{"name" => name, "branding" => branding}}
-      when is_binary(name) and is_map(branding) ->
-        with true <- valid_name?(name),
-             {:ok, branding} <- valid_branding(branding) do
-          {:ok, %{"name" => name, "branding" => branding}}
-        else
-          _ -> {:error, 503}
-        end
+      {:ok, %{"name" => name, "branding" => %{"version" => 1} = branding}} ->
+        if CommunityText.showable?(name, CommunityText.max_name()),
+          do: {:ok, %{"name" => name, "branding" => showable_branding(branding)}},
+          else: {:error, 503}
 
       _ ->
         {:error, 503}
     end
   end
 
-  defp valid_name?(name) do
-    trimmed = String.trim(name)
-    String.length(trimmed) in 1..100 and not String.match?(name, ~r/[\x00-\x1F\x7F]/)
+  # A community works without a description or icon, so a stored one that clients
+  # refuse is left out instead of closing the community to everyone.
+  defp showable_branding(branding) do
+    description = Map.get(branding, "description")
+    icon = Map.get(branding, "icon")
+
+    shown = %{"version" => 1}
+
+    shown =
+      if CommunityText.showable?(description, CommunityText.max_description()),
+        do: Map.put(shown, "description", description),
+        else: shown
+
+    if CommunityText.icon?(icon), do: Map.put(shown, "icon", icon), else: shown
   end
-
-  defp valid_branding(%{"version" => 1} = branding) do
-    with true <- map_size(branding) in 1..3,
-         true <- Map.keys(branding) -- ["version", "description", "icon"] == [],
-         true <- valid_description?(Map.get(branding, "description")),
-         true <- valid_optional_icon?(Map.get(branding, "icon")) do
-      {:ok, Map.reject(branding, fn {_key, value} -> is_nil(value) end)}
-    else
-      _ -> {:error, 503}
-    end
-  end
-
-  defp valid_branding(_), do: {:error, 503}
-
-  defp valid_description?(nil), do: true
-
-  defp valid_description?(description) when is_binary(description),
-    do: String.length(String.trim(description)) in 1..160
-
-  defp valid_description?(_), do: false
-
-  defp valid_optional_icon?(nil), do: true
-  defp valid_optional_icon?(icon), do: valid_icon?(icon)
-
-  defp valid_icon?(icon) when is_binary(icon) do
-    case URI.parse(icon) do
-      %URI{scheme: "https", host: host, userinfo: nil, fragment: nil} when is_binary(host) ->
-        String.length(icon) <= 2048 and not String.match?(icon, ~r/[\s\x00-\x1F\x7F]/)
-
-      _ ->
-        false
-    end
-  end
-
-  defp valid_icon?(_), do: false
 
   defp channels_command(%{"revision" => revision, "channels" => channels} = fields, session)
        when map_size(fields) == 2 and is_integer(revision) and revision in 0..@max_revision and

@@ -103,6 +103,16 @@ transaction. The adapter needs a replacement, such as a conditional update on
 one row per partition, so that two concurrent writes cannot both pass. An exact
 retry must still return its receipt without counting.
 
+## Settings and channel changes
+
+Each change of the community's settings or of one channel writes one audit row,
+keyed by scope, event and request ID. It is also the receipt: an exact retry by
+the same membership returns it, and anything else under that ID conflicts. Look
+it up by its full key. The limit of ten changes in ten seconds counts the rows of
+one actor and event, so it needs a table like the one for forum writes. MongoDB
+saves the change, the receipt and the shared write fence in one transaction. An
+adapter must not confirm a change whose receipt may be missing.
+
 ## Durable events
 
 Every committed message, channel, role, membership and moderation change gets

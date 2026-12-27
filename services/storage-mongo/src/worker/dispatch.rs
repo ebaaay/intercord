@@ -300,6 +300,10 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    pub(super) fn sound(&self) -> bool {
+        self.store.settings_are_sound()
+    }
+
     /// For `--check` only: it reads every ban and its receipts.
     pub(super) fn bans_are_kept(&self) -> bool {
         self.store.bans_are_kept().unwrap_or(false)
@@ -638,11 +642,16 @@ mod tests {
             [
                 "apply_timeout",
                 "ban",
+                "delete_channel",
                 "kick",
                 "leave",
+                "move_channel",
                 "replace_channels",
                 "replace_roles",
-                "transfer_ownership"
+                "sync_channel_permissions",
+                "transfer_ownership",
+                "update_channel",
+                "update_channel_permissions"
             ]
         );
     }
@@ -693,7 +702,12 @@ mod tests {
                 "attachment_upload",
                 "ban",
                 "bans",
+                "channel_permissions",
                 "channel_read",
+                "channel_settings",
+                "create_channel",
+                "delete_channel",
+                "editable_settings",
                 "forum_list",
                 "forum_post",
                 "forum_reply",
@@ -709,10 +723,15 @@ mod tests {
                 "message_delete",
                 "message_edit",
                 "message_page",
+                "move_channel",
                 "post",
                 "remove_timeout",
+                "sync_channel_permissions",
                 "timeouts",
                 "unban",
+                "update_channel",
+                "update_channel_permissions",
+                "update_settings",
                 "voice_admit"
             ]
         );

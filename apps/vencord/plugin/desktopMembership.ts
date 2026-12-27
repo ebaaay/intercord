@@ -7,6 +7,7 @@ import { RateLimitedResponse } from "./rateLimit";
 import { record, snowflake } from "./validation";
 import type { EditableChannel } from "./channelCatalog";
 import { parseMemberForumRequest } from "./forum";
+import { type ChannelAction, createChannelEditor } from "./membershipChannelEditor";
 import { createChannels } from "./membershipChannels";
 import type { FeatureRequest, FeatureSession } from "./membershipFeature";
 import { validInviteCode } from "./inviteCodes";
@@ -15,6 +16,7 @@ import { createModeration } from "./membershipModeration";
 import { createOwnership } from "./membershipOwnership";
 import { createRenewal } from "./membershipRenewal";
 import { allowedLivePath, allowedMemberRequest, allowedRequest, memberRequests } from "./membershipRequests";
+import { type CommunitySettings, createSettings, type SettingsValues } from "./membershipSettings";
 import { type FailureReason, SignInFailure } from "./signInFailure";
 import { createVoice, type VoiceLease } from "./membershipVoice";
 import { createUploads } from "./uploads";
@@ -342,10 +344,12 @@ function session(driver: Driver, owner: Owner, target: Destination) {
     }
 
     return {
+        ...createChannelEditor(feature("channelEditor")),
         ...createChannels(feature("channels")),
         ...createInvites(feature("invites")),
         ...createModeration(feature("moderation")),
         ...createOwnership(feature("ownership")),
+        ...createSettings(feature("settings")),
         ...createVoice(feature("voice")),
         target, start, status, stop, revoke, watch, uploads, chat: () => {
             const current = status();
@@ -630,6 +634,36 @@ export function createDesktopMembership(driver: Driver) {
             const status = session?.status();
             if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
             return session.replaceChannels(status.memberId, expectedRevision, edits);
+        },
+        readChannel(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannel(status.memberId, id);
+        },
+        readChannelPermissions(sender: Sender, visit: string, id: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readChannelPermissions(status.memberId, id);
+        },
+        changeChannel(sender: Sender, visit: string, action: ChannelAction, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.changeChannel(status.memberId, action, requestId);
+        },
+        readSettings(sender: Sender, visit: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.reject(new Error("No member session"));
+            return session.readSettings(status.memberId);
+        },
+        saveSettings(sender: Sender, visit: string, before: CommunitySettings, values: SettingsValues, requestId: string) {
+            const session = find(sender, visit)?.session;
+            const status = session?.status();
+            if (!session || status?.state !== "active") return Promise.resolve({ state: "unauthorized" } as const);
+            return session.saveSettings(status.memberId, before, values, requestId);
         },
         uploads(sender: Sender, visit: string) {
             return find(sender, visit)?.session?.uploads;

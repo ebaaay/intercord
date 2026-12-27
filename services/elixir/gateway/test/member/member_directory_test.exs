@@ -30,7 +30,15 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   defp head(owner) do
     %{
       "owner" => owner,
-      "can" => %{"manageRoles" => false, "manageChannels" => false, "moderate" => false, "kick" => false},
+      "can" => %{
+        "manageCommunity" => false,
+        "manageRoles" => false,
+        "manageChannels" => false,
+        "editChannels" => false,
+        "managePermissions" => false,
+        "moderate" => false,
+        "kick" => false
+      },
       "roles" => [
         %{"id" => "everyone", "name" => "@everyone", "position" => 0, "color" => nil, "hoist" => false},
         %{"id" => "mods", "name" => "Mods", "position" => 1, "color" => "#ff0000", "hoist" => true}
@@ -130,7 +138,15 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
   test "the owner's view carries permissions and the revision, and only together" do
     owner = member()
     reply = full(owner)
-    can = %{"manageRoles" => true, "manageChannels" => true, "moderate" => true, "kick" => true}
+    can = %{
+      "manageCommunity" => true,
+      "manageRoles" => true,
+      "manageChannels" => true,
+      "editChannels" => true,
+      "managePermissions" => true,
+      "moderate" => true,
+      "kick" => true
+    }
     roles = Enum.map(reply["head"]["roles"], &Map.put(&1, "permissions", "68608"))
     managed = Map.merge(reply["head"], %{"can" => can, "roles" => roles, "revision" => 4})
     assert read(random(), nil, %{reply | "head" => managed}).status == 200
@@ -186,6 +202,12 @@ defmodule Intercord.Gateway.Member.MemberDirectoryTest do
       with_head.(%{"owner" => "guest"}),
       with_head.(%{"extra" => 1}),
       with_head.(%{"can" => Map.delete(head["can"], "kick")}),
+      with_head.(%{"can" => Map.delete(head["can"], "managePermissions")}),
+      with_head.(%{"can" => %{head["can"] | "managePermissions" => 1}}),
+      with_head.(%{"can" => Map.delete(head["can"], "editChannels")}),
+      with_head.(%{"can" => %{head["can"] | "editChannels" => 1}}),
+      with_head.(%{"can" => Map.delete(head["can"], "manageCommunity")}),
+      with_head.(%{"can" => Map.put(head["can"], "manageCommunity", 1)}),
       with_head.(%{"roles" => [mods]}),
       with_head.(%{"roles" => [everyone, everyone]}),
       with_head.(%{"roles" => [everyone, %{mods | "color" => "red"}]}),

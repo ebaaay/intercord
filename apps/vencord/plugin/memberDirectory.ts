@@ -24,8 +24,10 @@ export interface Category {
 }
 
 export interface DirectoryRights {
+    manageCommunity: boolean;
     manageRoles: boolean;
     manageChannels: boolean;
+    managePermissions: boolean;
     moderate: boolean;
     kick: boolean;
 }
@@ -158,11 +160,14 @@ function parseHead(value: unknown): Head {
     const doc = object(value);
     const rights = object(doc.can);
     const can = {
-        manageRoles: flag(rights.manageRoles), manageChannels: flag(rights.manageChannels),
+        // Older hosts do not send these three. The host's own `manageChannels` is
+        // only for clients from before `editChannels`.
+        manageCommunity: rights.manageCommunity === undefined ? false : flag(rights.manageCommunity),
+        managePermissions: rights.managePermissions === undefined ? false : flag(rights.managePermissions),
+        manageChannels: rights.editChannels === undefined ? false : flag(rights.editChannels),
+        manageRoles: flag(rights.manageRoles),
         moderate: flag(rights.moderate), kick: flag(rights.kick)
     };
-    // Needed to save a change.
-    const managed = can.manageRoles || can.manageChannels;
     const roles = rows(doc.roles, 250).map(role => parseRole(role, can.manageRoles)).sort((a, b) => b.position - a.position);
     unique(roles, role => role.id);
     unique(roles, role => role.position);
@@ -175,7 +180,8 @@ function parseHead(value: unknown): Head {
     const names = new Map(categories.map(({ id, name }) => [id, name]));
     return {
         ownerId: memberId(doc.owner), can, roles, categories,
-        ...managed && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
+        // Needed to save roles.
+        ...can.manageRoles && { catalogRevision: whole(doc.revision, 0, Number.MAX_SAFE_INTEGER) },
         channels: listed.filter(item => item.type !== "category" && kinds.has(item.type)).map(item => parseChannel(item, names))
     };
 }
