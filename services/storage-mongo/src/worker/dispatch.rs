@@ -215,6 +215,11 @@ impl Worker<'_> {
         self.store.ready().is_ok()
     }
 
+    /// For `--check` only: it reads every ban and its receipts.
+    pub(super) fn bans_are_kept(&self) -> bool {
+        self.store.bans_are_kept().unwrap_or(false)
+    }
+
     pub(super) fn dispatch(&mut self, op: &str, body: &[u8]) -> Reply {
         let command = commands().find(|command| command.op == op);
         (command.ok_or(Failure::Invalid)?.run)(self, body)

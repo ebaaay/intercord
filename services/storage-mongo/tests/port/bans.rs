@@ -339,7 +339,16 @@ fn a_role_change_that_is_being_saved_stops_a_ban() {
         right.send(proof(&member("banner"), "banner-2", None))["active"],
         true
     );
-    for target in ["here", "gone"] {
+    // Lifting a ban needs the same right, up to the same moment.
+    let lifted = member("lifted");
+    assert_eq!(left.send(proof(&lifted, "lifted", Some(0)))["revision"], 1);
+    let request = ban("owner", &lifted, &test_nonce());
+    assert_eq!(left.send(request), done(&lifted, false));
+    for request in [
+        ban("banner-2", &member("here"), &test_nonce()),
+        ban("banner-2", &member("gone"), &test_nonce()),
+        unban("banner-2", &lifted, &test_nonce()),
+    ] {
         assign(&mut left, &[("banner", "banner")]);
         let current = left.send(json!({"op":"roles","session":hash("owner")}));
         let demote = json!({"op":"replace_roles","session":hash("owner"),
@@ -347,15 +356,22 @@ fn a_role_change_that_is_being_saved_stops_a_ban() {
             "roles":[{"id":"everyone","name":"@everyone","position":0,"color":null,
                 "hoist":false,"permissions":"68608"}],
             "assignments":[],"channels":[{"id":"general","overwrites":[]}]});
-        let (demoted, reply, met) = while_committing(
-            &admin,
-            (&mut left, demote),
-            (&mut right, ban("banner-2", &member(target), &test_nonce())),
-        );
+        let (demoted, reply, met) =
+            while_committing(&admin, (&mut left, demote), (&mut right, request.clone()));
         assert_eq!(demoted["ok"], true, "{demoted}");
-        assert_eq!((reply, met), (refused("denied"), true), "{target}");
+        assert_eq!((reply, met), (refused("denied"), true), "{request}");
     }
-    assert_eq!(count(&db, "bans", doc! {}), 0);
+    // Nor does a moderator lift one while they are being banned themselves.
+    assign(&mut left, &[("banner", "banner")]);
+    let banner = member("banner");
+    let (first, second, met) = while_committing(
+        &admin,
+        (&mut left, ban("owner", &banner, &test_nonce())),
+        (&mut right, unban("banner-2", &lifted, &test_nonce())),
+    );
+    assert_eq!(first, done(&banner, false));
+    assert_eq!((second, met), (refused("unauthorized"), true));
+    assert_eq!(count(&db, "bans", doc! {}), 2);
 }
 
 #[test]
@@ -410,6 +426,28 @@ fn bans_are_listed_in_pages_and_stay_in_their_community() {
         let mut request = bans("owner");
         request["after"] = bad;
         port.reject(request, "invalid");
+    }
+
+    // A sign-in reads one ban at most, however many there are.
+    let reads = fixture.profiled_reads("bans", || {
+        let banned = proof_with_discord(&member("other-key"), "other", Some(0), "1100");
+        port.reject(banned, "banned");
+        let reply = port.send(proof(&member("free"), "free", Some(0)));
+        assert_eq!(reply["revision"], 1);
+    });
+    let by_discord_id = |read: &&Document| {
+        let command = read.get_document("command").unwrap();
+        let filter = command.get_document("filter").unwrap();
+        filter.contains_key("discord_id")
+    };
+    assert_eq!(reads.iter().filter(by_discord_id).count(), 2);
+    for read in &reads {
+        let docs = read.get("docsExamined").unwrap();
+        let docs = docs
+            .as_i64()
+            .or_else(|| docs.as_i32().map(i64::from))
+            .unwrap();
+        assert!(docs <= 1, "read {docs} rows: {:?}", read.get("planSummary"));
     }
 
     // A damaged row stops the list and the sign-in, and never reads as no ban.
@@ -473,4 +511,96 @@ fn a_database_from_before_bans_needs_no_preparation() {
         left.send(proof(&member("plain"), "plain-2", None))["active"],
         true
     );
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn a_timeout_outlasts_a_ban_and_its_removal() {
+    let fixture = Fixture::create();
+    let mut port = start(&fixture, &["owner", "target"]);
+    let db = fixture.database();
+    let target = member("target");
+    let timeout = || {
+        db.collection::<Document>("member_timeouts")
+            .find_one(doc! {})
+            .run()
+            .checked()
+            .expect("a timeout")
+    };
+    let applied = port.send(apply_timeout("owner", &target, 1, 3_600, "timeout"));
+    assert_eq!(applied["ok"], true, "{applied}");
+    let stored = timeout();
+
+    assert_eq!(
+        port.send(ban("owner", &target, "ban")),
+        done(&target, false)
+    );
+    assert_eq!(timeout(), stored);
+    assert_eq!(
+        port.send(unban("owner", &target, "unban")),
+        done(&target, false)
+    );
+    assert_eq!(timeout(), stored);
+    // They join again and still have to wait. Then a moderator ends it.
+    assert_eq!(port.send(proof(&target, "back", Some(2)))["revision"], 3);
+    port.reject(history("back"), "unauthorized");
+    port.reject(proof(&target, "waiting", None), "denied");
+    let end = json!({"op":"remove_timeout","session":hash("owner"),"target":target,
+        "target_generation":3,"request_id":"end"});
+    let ended = port.send(end);
+    assert_eq!(ended["ok"], true, "{ended}");
+    assert_eq!(port.send(history("back"))["ok"], true);
+}
+
+#[test]
+#[ignore = "requires pinned MongoDB"]
+fn check_reports_bans_that_were_lost() {
+    let fixture = Fixture::create();
+    let names = ["owner", "one", "two", "free"];
+    let mut port = start(&fixture, &names);
+    let db = fixture.database();
+    let [one, two, free] = ["one", "two", "free"].map(member);
+    for (request, target) in [
+        (ban("owner", &one, "1"), &one),
+        (ban("owner", &two, "2"), &two),
+        (unban("owner", &two, "3"), &two),
+        (ban("owner", &two, "4"), &two),
+        (ban("owner", &free, "5"), &free),
+        (unban("owner", &free, "6"), &free),
+    ] {
+        assert_eq!(port.send(request), done(target, false));
+    }
+    drop(port);
+    check(&fixture, true);
+
+    // One lost row is enough, and so is the whole collection, which the worker
+    // itself takes for a community without bans.
+    let bans = db.collection::<Document>("bans");
+    for target in [&one, &two] {
+        let id = doc! {"_id": member_key(target)};
+        let row = bans.find_one_and_delete(id).run().checked().unwrap();
+        check(&fixture, false);
+        bans.insert_one(row).run().checked();
+        check(&fixture, true);
+    }
+    fixture.rename("bans", "elsewhere");
+    check(&fixture, false);
+    // Another community's bans explain nothing here.
+    let mut foreign = member_key(&one);
+    foreign.insert("community", "0194ad36-298f-7b7a-aee5-a860e50fef24");
+    let elsewhere = db.collection::<Document>("elsewhere");
+    let mut row = elsewhere.find_one(doc! {}).run().checked().unwrap();
+    row.insert("_id", foreign);
+    bans.insert_one(row).run().checked();
+    check(&fixture, false);
+    bans.drop().run().checked();
+    fixture.rename("elsewhere", "bans");
+    check(&fixture, true);
+
+    // Damage counts as well.
+    let one = doc! {"_id": member_key(&one)};
+    bans.update_one(one, doc! {"$set": {"extra": true}})
+        .run()
+        .checked();
+    check(&fixture, false);
 }
