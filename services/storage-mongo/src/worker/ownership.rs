@@ -304,3 +304,33 @@ impl MemberCommand for TransferOwnership {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    #[test]
+    fn a_transfer_refuses_a_request_id_that_is_not_one() {
+        use super::super::wire::Request as _;
+        let accepts = |request_id: Option<Value>| {
+            let mut request = TransferOwnership::example();
+            request.as_object_mut().unwrap().remove("request_id");
+            if let Some(request_id) = request_id {
+                request["request_id"] = request_id;
+            }
+            TransferOwnership::parse(request.to_string().as_bytes())
+                .is_some_and(|request| request.prepare().is_ok())
+        };
+        assert!(accepts(None));
+        for good in ["a", "Move_1-b", &"x".repeat(128)] {
+            assert!(accepts(Some(json!(good))), "{good}");
+        }
+        for bad in ["", "a b", "a/b", "a\n", "\u{e9}", &"x".repeat(129)] {
+            assert!(!accepts(Some(json!(bad))), "{bad}");
+        }
+        for bad in [Value::Null, json!(1), json!(true), json!(["a"])] {
+            assert!(!accepts(Some(bad)));
+        }
+    }
+}

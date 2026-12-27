@@ -64,7 +64,7 @@ defmodule Intercord.Gateway.Member.Ownership do
   @impl true
   def changes do
     [
-      {"POST", {:community, "/ownership/transfer"}, :ends_voice},
+      {"POST", {:community, "/ownership/transfer"}, :transfers},
       {"POST", {:community, "/ownership/consent"}, :keeps_voice}
     ]
   end
