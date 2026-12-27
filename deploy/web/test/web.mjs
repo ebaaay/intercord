@@ -156,6 +156,23 @@ const steps = {
             assert.equal(await reaches(community, line), "community", line);
             assert.equal(await reaches(signIn, line), 404, line);
         }
+        const reactions = "/v1/communities/" + id + "/channels/general/messages/msg-1/reactions";
+        const thumb = "%F0%9F%91%8D";
+        const target = "m_" + "a".repeat(43);
+        for (const [method, path] of [
+            ["PUT", reactions + "/" + thumb + "/@me"],
+            ["DELETE", reactions + "/%23%EF%B8%8F%E2%83%A3/@me"],
+            ["DELETE", reactions + "/" + thumb + "/" + target],
+            ["DELETE", reactions + "/" + thumb],
+            ["DELETE", reactions],
+            ["GET", reactions + "/" + thumb + "?after=" + target]
+        ]) {
+            const line = method + " " + path;
+            assert.equal(await reaches(community, line), "community", line);
+            assert.equal(s.seen.at(-1), "community " + line);
+            assert.equal(await reaches(signIn, line), 404, line);
+        }
+        assert.equal(await reaches(community, "PUT " + reactions + "/" + thumb + "/@them"), 404);
         console.log(routes.length + " gateway routes");
         const before = s.seen.length;
         for (const path of ["/health", "/v1/communities", "/v1/communities/" + id + "/../../../health", "/v1/communities/" + id + "/%2e%2e/health",

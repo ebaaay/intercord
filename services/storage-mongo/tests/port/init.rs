@@ -367,12 +367,13 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn the_worker_requires_all_but_a_few_entries() {
+fn the_worker_requires_all_but_five_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
         // The first join creates the ownership collection, the first ban its own,
-        // and the first edit or deletion the two about messages.
+        // the first edit or deletion the two about messages, and reactions
+        // create the two reaction collections on existing databases.
         let later = [
             "bans",
             "message_changes",

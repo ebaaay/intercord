@@ -40,7 +40,7 @@ defmodule Intercord.Gateway.Member.Reactions do
     end
   end
 
-  def dispatch(conn, config, method, {:community, "/channels/" <> path}) when method in ["PUT", "DELETE"] do
+  def dispatch(conn, config, method, {:community, "/channels/" <> path}) when method in ~w(PUT DELETE) do
     with [channel, "messages", id, "reactions" | rest] <- String.split(path, "/"),
          {:ok, target} <- target(conn, channel, id),
          {:ok, command} <- command(conn, method, rest) do
