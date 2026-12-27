@@ -45,6 +45,14 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         }
         messageAttachments = { version: 1 };
     }
+    let memberMessageActions: { version: 1; } | undefined;
+    if (record(metadata) && "memberMessageActions" in metadata) {
+        const capability = metadata.memberMessageActions;
+        if (!record(capability) || capability.version !== 1 || Object.keys(capability).length !== 1 || !historyPagination) {
+            throw new Error("Unsupported member message actions");
+        }
+        memberMessageActions = { version: 1 };
+    }
     // A version this client does not know means the older directory, which the
     // host still has. Failing instead would sign every member out. Departed
     // authors come only with history pages, so both are needed.
@@ -76,7 +84,7 @@ export async function resolveCommunity(address: string, getJson: GetJson) {
         domain, origin, id, name, ...branding && { branding }, ...membership && { membership }, ...signIn && { signIn }, ...guildSnapshot && { guildSnapshot },
         ...messageActions && { messageActions }, ...liveDelivery && { liveDelivery },
         ...historyPagination && { historyPagination }, ...messageAttachments && { messageAttachments },
-        ...forumPagination && { forumPagination },
+        ...memberMessageActions && { memberMessageActions }, ...forumPagination && { forumPagination },
         ...invites && { invites },
         ...memberDirectory && { memberDirectory }, ...voiceChat && { voiceChat },
         ...attachmentLimits && { attachmentLimits }

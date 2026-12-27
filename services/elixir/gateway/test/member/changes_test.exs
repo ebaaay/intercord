@@ -35,6 +35,9 @@ defmodule Intercord.Gateway.Member.ChangesTest do
     {"POST", {:community, "/threads/:id/messages"}, :keeps_voice},
     {"PATCH", {:community, "/threads/:id"}, :keeps_voice},
     {"POST", "/v1/channels/:id/messages", :keeps_voice},
+    {"POST", {:community, "/channels/:id/messages"}, :keeps_voice},
+    {"PATCH", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
+    {"DELETE", {:community, "/channels/:id/messages/:id"}, :keeps_voice},
     {"POST", {:community, "/voice/admit"}, :keeps_voice},
     {"POST", {:community, "/voice/grant"}, :keeps_voice},
     {"POST", {:community, "/voice/renew"}, :keeps_voice},
@@ -54,7 +57,7 @@ defmodule Intercord.Gateway.Member.ChangesTest do
   end
 
   defp url({:community, path}), do: community() <> url(path)
-  defp url(path), do: String.replace(path, ":id", "thread-1")
+  defp url(path), do: path |> String.replace("/messages/:id", "/messages/msg-1") |> String.replace(":id", "thread-1")
 
   defp send_empty(conn, method, route),
     do: dispatch(conn, @endpoint, method, url(route), if(method == "DELETE", do: nil, else: "{}"))
@@ -188,6 +191,12 @@ defmodule Intercord.Gateway.Member.ChangesTest do
        :not_told},
       {"POST", {:community, "/attachments"}, upload, asked ++ [%{attachment: stored, replay: false}], :not_told},
       {"POST", "/v1/channels/:id/messages", %{nonce: "n", content: "Hi"}, asked ++ [%{message: text, replay: false}],
+       :not_told},
+      {"POST", {:community, "/channels/:id/messages"}, %{nonce: "n", content: "Hi"},
+       asked ++ [%{message: text, replay: false}], :not_told},
+      {"PATCH", {:community, "/channels/:id/messages/:id"}, %{nonce: "n", content: "Hi"},
+       asked ++ [%{message: Map.put(text, :editedAt, time), replay: false}], :not_told},
+      {"DELETE", {:community, "/channels/:id/messages/:id"}, %{nonce: "n"}, asked ++ [%{id: "msg-1", replay: false}],
        :not_told},
       {"POST", {:community, "/forums/:id/threads"}, %{nonce: "n", title: "A bug", tags: [], content: "Hi"},
        asked ++ [%{thread: thread, starter: starter, replay: false}], :not_told},

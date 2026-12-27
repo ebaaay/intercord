@@ -284,9 +284,10 @@ function subscribe(address: string, origin: string, id: string, channel: string)
     });
 }
 
-type Watch = ReturnType<typeof liveBridge> & { key: string; };
+type Bridge = ReturnType<typeof liveBridge>;
+type Watch = Pick<Bridge, "wait" | "stop"> & { key: string; };
 const watches = new WeakMap<Sender, Watch>();
-const directoryWatches = new WeakMap<Sender, Map<string, Watch>>();
+const directoryWatches = new WeakMap<Sender, Map<string, Watch & Bridge>>();
 
 export function watch({ sender }: { sender: Sender; }, key: string, address: string, origin: string, id: string, channel: string) {
     if (typeof key !== "string" || !/^[a-f0-9-]{36}$/.test(key)) throw new Error("Invalid subscription");
@@ -346,7 +347,7 @@ export function watchDirectory({ sender }: { sender: Sender; }, key: string, vis
     let current = directoryWatches.get(sender);
     if (!current) directoryWatches.set(sender, current = new Map());
     current.get(key)?.stop();
-    current.set(key, { key, wait, stop });
+    current.set(key, { ...bridge, key, wait, stop });
     sender.once("destroyed", stop);
     return wait();
 }
@@ -359,6 +360,20 @@ export function unwatchDirectory({ sender }: { sender: Sender; }, key: string) {
     directoryWatches.get(sender)?.get(key)?.stop();
 }
 
+// Notices about the messages of the open channel, on the directory's live socket.
+export function watchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    if (typeof channel !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(channel)) throw new Error("Invalid message subscription");
+    return directoryWatches.get(sender)?.get(key)?.watchMessages(channel) ?? Promise.resolve("closed" as const);
+}
+
+export async function nextMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    return directoryWatches.get(sender)?.get(key)?.nextMessages(channel) ?? "closed" as const;
+}
+
+export function unwatchMessages({ sender }: { sender: Sender; }, key: string, channel: string) {
+    directoryWatches.get(sender)?.get(key)?.unwatchMessages(channel);
+}
+
 export async function discover(_event: unknown, address: string) {
     return chat.discover(address);
 }
@@ -367,13 +382,13 @@ export async function community(event: Event, address: string, visit?: string) {
     return client(event, visit, address).community(address);
 }
 
-export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, cursor?: string) {
-    return client(event, visit, address).history(address, origin, id, channelId, cursor);
+export async function history(event: Event, address: string, origin: string, id: string, channelId: string, visit?: string, cursor?: string, since?: string) {
+    return client(event, visit, address).history(address, origin, id, channelId, cursor, since);
 }
 
 export async function send(event: Event, address: string, origin: string, id: string, channelId: string, content: string, nonce: string,
     replyTo?: string, replyDiscordId?: string, visit?: string, attachmentIds?: unknown) {
-    if (visit !== undefined && (replyTo !== undefined || replyDiscordId !== undefined)) throw new Error("Unsupported reply");
+    if (visit !== undefined && replyDiscordId !== undefined) throw new Error("Unsupported reply");
     if (visit === undefined && attachmentIds !== undefined) throw new Error("Member visit required");
     return reportLimit(client(event, visit, address).send(address, origin, id, channelId, content, nonce, replyTo, replyDiscordId, attachmentIds));
 }
@@ -440,12 +455,14 @@ export async function attachmentGet(event: Event, address: string, origin: strin
     return client(event, visit, address).attachmentGet(address, origin, id, attachment);
 }
 
-export async function edit(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string) {
-    if (visit !== undefined) throw new Error("Unsupported member action");
-    return chat.edit(address, origin, id, channelId, messageId, content, messageDiscordId);
+// A member's host must know these actions. Without them chat.ts has no nonce to
+// send and refuses before any request.
+export async function edit(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, content: string, messageDiscordId?: string, visit?: string, nonce?: string) {
+    if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
+    return client(event, visit, address).edit(address, origin, id, channelId, messageId, content, messageDiscordId, nonce);
 }
 
-export async function remove(_event: unknown, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string) {
-    if (visit !== undefined) throw new Error("Unsupported member action");
-    return chat.remove(address, origin, id, channelId, messageId, messageDiscordId);
+export async function remove(event: Event, address: string, origin: string, id: string, channelId: string, messageId: string, messageDiscordId?: string, visit?: string, nonce?: string) {
+    if (visit !== undefined && messageDiscordId !== undefined) throw new Error("Unsupported member action");
+    return client(event, visit, address).remove(address, origin, id, channelId, messageId, messageDiscordId, nonce);
 }

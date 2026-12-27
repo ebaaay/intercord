@@ -61,6 +61,7 @@ pub(super) enum Refusal {
     Usage(&'static str),
     Config(&'static str),
     NoSocket(PathBuf),
+    OtherUser,
     /// Rows of this community exist in the named collection.
     Exists(&'static str),
     ObjectsExist,
@@ -98,6 +99,11 @@ impl fmt::Display for Refusal {
                 "MongoDB does not seem to be running: its socket {} does not exist. Nothing was \
                  changed. Start MongoDB, or correct INTERCORD_MONGO_URI_FILE.",
                 path.display()
+            ),
+            Self::OtherUser => write!(
+                out,
+                "MongoDB runs as another system user, so this user cannot open its socket. Run \
+                 MongoDB, the gateway and this command as the same user. Nothing was changed."
             ),
             Self::Exists(collection) => write!(
                 out,
@@ -174,6 +180,7 @@ impl From<Problem> for Refusal {
         match problem {
             Problem::Setting(name) => Self::Config(name),
             Problem::NoSocket(path) => Self::NoSocket(path),
+            Problem::OtherUser => Self::OtherUser,
         }
     }
 }

@@ -1,6 +1,6 @@
 import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { createServer } from "node:https";
 import { isIP } from "node:net";
 import { isAbsolute, posix } from "node:path";
@@ -152,6 +152,7 @@ export async function startIdentity(config, keys) {
         });
         // Any user of the machine can take a free port and receive what was meant
         // for this service. Nobody else can create a socket in its own folder.
+        if (socket && statSync(posix.dirname(socket)).mode & 0o022) reject("socket");
         server.listen(socket ? { path: socket } : { host: "127.0.0.1", port, exclusive: true });
         await once(server, "listening");
         // For the web server, whose user is in this one's group.
