@@ -491,7 +491,17 @@ defmodule Intercord.Gateway.ChatTest do
         if type == "role" do
           refute room
           assert json_response(get(build_conn(), @path), 403)
-          assert json_response(get(build_conn(), discord), 403)
+          cursor = "before=" <> Path.basename(wire_target)
+
+          for query <- [
+                "",
+                "?limit=4",
+                "?" <> cursor,
+                "?limit=4&" <> cursor,
+                "?#{cursor}&limit=4"
+              ],
+              do: assert(json_response(get(build_conn(), discord <> query), 403))
+
           refute latest()
           directory = json_response(get(build_conn(), @directory), 200)
           refute Enum.any?(directory["channels"], &(&1["id"] == "general"))

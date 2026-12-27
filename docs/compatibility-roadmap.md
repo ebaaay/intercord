@@ -109,9 +109,27 @@ node tools/check-serein.mjs /path/to/clean/Serein "$page"
 rm "$page"
 ```
 
-The [checker](../tools/check-serein.mjs) requires Git, Node, Cargo, a linker and the clean revision linked above. The first run permits Cargo dependency downloads. Subsequent runs default to offline mode. The [Rust check](../tools/check-serein.rs) deserializes the page using Serein's own `MessageDto`, converts each row into its model and verifies IDs, content, edits and reply metadata. No Discord credentials are needed. Keep real history files out of source control.
+The [checker](../tools/check-serein.mjs) requires Git, Node, a linker, the clean revision linked above and Cargo from the Rust version in its `rust-toolchain.toml`. The first run permits Cargo dependency downloads. Subsequent runs default to offline mode. The [Rust check](../tools/check-serein.rs) deserializes the page using Serein's own `MessageDto`, converts each row into its model and verifies IDs, content, edits and reply metadata. No Discord credentials are needed. Keep real history files out of source control.
 
 The first lab run compared both history endpoints across all 12 channels. Serein decoded a four-message sample with an edited reply and a deleted parent. Vesktop displayed the updated history. Desktop and web builds compiled, with live client verification limited to Vesktop.
+
+One command repeats the comparison for all 12 channels and for the guild snapshot below. On Linux, with the setup from [message actions](#verify-message-actions):
+
+```sh
+node tools/check-discord-api.mjs /path/to/clean/Serein --fetch
+```
+
+The [check](../tools/check-discord-api.mjs) compiles the gateway, starts disposable lab hosts and writes an edited message, replies and a reply to a deleted message through both APIs. The [Discord API workflow](../.github/workflows/discord-api.yml) runs it when the gateway changes.
+
+- **Every field.** Every channel must read the same through both APIs, whole and in steps of four. The check builds the complete expected JSON from v1 and compares all of it, so a wrong, missing or additional field fails, also one that nobody has thought of. It proves that on three real answers, where each single change must be noticed.
+- **IDs.** The value of an ID for a message, role, category or the community cannot come from v1. The check looks at its form, the time in a message ID, and that every ID has one meaning everywhere on a host, also across channels.
+- **Visibility and rights.** One host restarts with an operator's role file. Order, role headings, role colors and visibility must match. Hidden channels must be refused by both APIs, also with `limit` and `before`, and missing from both directories. Refusals are compared as a whole. Two channels are writable only through a role, one for the guest and one for somebody else, and the effective permissions must follow.
+- **Two hosts.** A second host with the same local names must share no community, role, member or channel ID with the first and show nothing written there. Message IDs only count within a host and repeat in this sample. A third host answers with exactly the first one's Discord IDs but other roles and channels. The plugin's own client reads both by turns and must keep members, colors, channels and messages apart. A [client test](../apps/vencord/test/hostRows.test.mjs) draws two such hosts and checks that Discord's components never get an ID from a host.
+- **Serein** decodes both snapshots and 21 history answers, each a whole channel read without `limit` or `before`, and checks what its own types read. The pages of four messages and those asked for with `before` are compared by this command itself, not decoded by Serein.
+
+What it does not show: both APIs read the same data, so an error in the data itself would look like agreement. The check therefore holds these values itself: the owner, the five roles with their order, colors and permissions, who has which role, the channels with their number of messages, and the time of an edit. A wrong name, topic or sample text that both APIs share would not be noticed. Creation time, the author of a sample message, a channel's category or type, its latest message ID, and a field present only in v1 could also be wrong in both answers. Effective rights are not compared for two disagreeing roles, and the check does not send a refused v1 write or a refused v10 edit or delete. No channel in it is longer than one page, and HTTP headers are not compared: [the gateway tests](../services/elixir/gateway/test/chat_test.exs) cover both. It covers the shared-guest lab only, because hosts with signed-in members serve no Discord-shaped API.
+
+Milestones 1 and 2 still need the acceptance run in Vesktop, including opening the history and switching channels, and the same checks with signed-in members rather than the shared guest. This command proves the API comparison and Serein decoding only.
 
 ## Verify a guild snapshot
 
