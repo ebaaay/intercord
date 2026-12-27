@@ -62,7 +62,11 @@ TasksMax=64
 LimitNOFILE=8192
 MemoryMax=1G
 # A crash must not write the shared secret to disk.
-LimitCORE=0
+# With exactly 1 the kernel makes no dump at all, also not for Ubuntu's apport and
+# systemd-coredump, which ignore every other limit. If one was made anyway, the
+# filter leaves the memory out.
+LimitCORE=1
+CoredumpFilter=0
 
 [Install]
 WantedBy=multi-user.target
