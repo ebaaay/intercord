@@ -1,6 +1,7 @@
 //! Opt-in Linux integration. Only checked control messages cross the pipes.
 //! In particular, Node never receives the Mongo URI or worker environment.
-use super::{persisted, Fixture, ORIGIN};
+use super::{key, persisted, Checked, Fixture, ORIGIN};
+use mongodb::bson::{doc, DateTime, Document};
 use std::{
     env,
     io::{Read, Write},
@@ -197,9 +198,20 @@ fn phase(host: &Fixture, desktop: &mut Service, name: &str) {
 }
 
 fn phase_at(host: &Fixture, desktop: &mut Service, name: &str, origin: &str, issuer: &str) {
+    phase_with(host, desktop, name, (origin, issuer), |_| {});
+}
+
+fn phase_with(
+    host: &Fixture,
+    desktop: &mut Service,
+    name: &str,
+    (origin, issuer): (&str, &str),
+    during: impl FnOnce(&mut Service),
+) {
     let (gateway, port) = gateway_at(host, origin, issuer);
     desktop.send(&format!("{name} {port}"));
     desktop.expect("discovery\n", 30);
+    during(desktop);
     desktop.expect(&format!("{name}\n"), 150);
     gateway.finish();
 }
@@ -222,5 +234,83 @@ fn two_members() {
     phase(&host, &mut desktop, "after");
     // Bob posts once more after Alice signs out. Neither member rejoins.
     persisted(&host.database(), 3);
+    desktop.finish();
+}
+
+/// Two members reply, edit and delete in the client's own channel view, through
+/// a lost connection, a role change and a kick. Then everything restarts.
+#[test]
+#[ignore = "requires pinned mongod, precompiled Phoenix and Node desktop fixtures"]
+fn message_actions() {
+    let mut host = Fixture::create();
+    let mut cmd = Command::new("node");
+    cmd.env_clear()
+        .current_dir(&host.dir)
+        .arg(Path::new(TESTS).join("desktop.mjs"))
+        .arg("messages");
+    let mut desktop = Service::start(cmd, &host.dir);
+    desktop.expect("issuer\n", 20);
+    let place = (ORIGIN, "https://id.intercord.test");
+    phase_with(&host, &mut desktop, "before", place, |desktop| {
+        desktop.expect("joined\n", 60);
+        let db = host.database();
+        let owner = db
+            .collection::<Document>("ownership")
+            .find_one(doc! {"_id":key()})
+            .run()
+            .checked()
+            .unwrap();
+        let author = owner.get_str("member").unwrap();
+        let start = DateTime::now().timestamp_millis() - 3_600_000;
+        let rows = (1_i64..=70).map(|seq| {
+            let mut id = key();
+            id.insert("channel", "general");
+            id.insert("seq", seq);
+            doc! {"_id":id, "author":author, "content":format!("seeded {seq}"),
+            "createdAt":DateTime::from_millis(start + seq)}
+        });
+        db.collection::<Document>("messages")
+            .insert_many(rows)
+            .run()
+            .checked();
+        desktop.send("seeded");
+    });
+
+    // Nothing of a deleted message is left in the database but its number.
+    // Bob removed one of Alice's messages, and Alice the one that Bob wrote.
+    let check = |host: &Fixture, audited: usize| {
+        let db = host.database();
+        let mut deleted = 0;
+        for name in db.list_collection_names().run().checked() {
+            for row in db
+                .collection::<Document>(&name)
+                .find(doc! {})
+                .run()
+                .checked()
+            {
+                let row = row.checked();
+                deleted += usize::from(row.contains_key("deletedAt"));
+                let text = row.to_string();
+                for gone in [
+                    "better question",
+                    "remove me",
+                    "last words",
+                    "seeded 5\"",
+                    "answer",
+                ] {
+                    assert!(!text.contains(gone), "{name} still has a deleted text");
+                }
+            }
+        }
+        assert_eq!(deleted, 4);
+        let audit = db.collection::<Document>("audit");
+        let events = audit.count_documents(doc! {"event":"message_deleted"});
+        assert_eq!(events.run().checked(), audited as u64);
+    };
+    check(&host, 2);
+    host.stop();
+    host.start();
+    check(&host, 2);
+    phase(&host, &mut desktop, "after");
     desktop.finish();
 }

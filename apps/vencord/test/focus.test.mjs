@@ -119,7 +119,7 @@ test("a held key acts only where it was pressed", async () => {
         return !!event.prevented && !!event.stopped;
     };
     assert.equal(press("Enter", true), false);
-    for (const key of ["Enter", " "]) {
+    for (const key of ["Enter", " ", "e", "R"]) {
         view.labelled("open news").focus();
         assert.equal(press(key), false);
         assert.equal(press(key, true), false); // Still on the channel.

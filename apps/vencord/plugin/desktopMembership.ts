@@ -172,9 +172,10 @@ function session(driver: Driver, owner: Owner, target: Destination) {
                         if (error instanceof Error && error.message === "Upload stopped") throw error;
                         // Attachment denial can mean a missing file or a channel
                         // permission change. A message or forum write can race
-                        // with a lock or a role change. Session failures use HTTP 401.
+                        // with a lock or a role change, and one channel can be
+                        // hidden. Session failures use HTTP 401.
                         if (error instanceof ForbiddenResponse &&
-                            (path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
+                            (path.startsWith(base + "/channels/") || path === base + "/attachments" || path.startsWith(base + "/attachments/") ||
                                 write && (/^\/v1\/channels\/[^/]+\/messages$/.test(path) ||
                                     parseMemberForumRequest(id, write.method, path, write.body)))) throw error;
                         if (error instanceof ForbiddenResponse || error instanceof UnauthorizedResponse) {

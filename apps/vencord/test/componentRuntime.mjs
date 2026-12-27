@@ -111,7 +111,7 @@ export function createRuntime({ commit = () => {}, globals: extra } = {}) {
     const cloneElement = (element, props) => ({ ...element, props: { ...element.props, ...props } });
 
     return {
-        text, all,
+        text, all, element: createElement,
         find: name => all(({ props }) => props["aria-label"] === name)[0],
         button: label => all(({ type }) => type === "button").find(node => text(node).trim() === label),
         render(type, props) {

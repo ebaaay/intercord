@@ -693,6 +693,7 @@ mod tests {
                 "attachment_upload",
                 "ban",
                 "bans",
+                "channel_read",
                 "forum_list",
                 "forum_post",
                 "forum_reply",

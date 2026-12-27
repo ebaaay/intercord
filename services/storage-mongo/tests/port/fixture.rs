@@ -268,6 +268,16 @@ impl Fixture {
     fn initialize(&mut self) {
         let socket = self.socket().to_str().unwrap().replace('/', "%2F");
         let admin = client(&format!("mongodb://{socket}/?directConnection=true")).database("admin");
+        // The socket exists before a busy machine lets the server answer.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while admin.run_command(doc! {"hello":1}).run().is_err() {
+            assert!(
+                self.server.as_mut().unwrap().try_wait().unwrap().is_none(),
+                "mongod exited"
+            );
+            assert!(Instant::now() < deadline, "mongod does not answer");
+            thread::sleep(Duration::from_millis(100));
+        }
         admin.run_command(doc!{"replSetInitiate":{"_id":"intercord","members":[{"_id":0,"host":format!("localhost:{}",self.port)}]}}).run().checked();
         wait_primary(&admin);
         // The localhost exception only allows the initial administrator

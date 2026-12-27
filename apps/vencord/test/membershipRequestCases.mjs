@@ -2,6 +2,8 @@
 // from it in one way. Add an example here for every new rule.
 const base = "/v1/communities/retro", member = "m_" + "A".repeat(43), lease = { lease: "a".repeat(43) };
 const file = "att-" + "a".repeat(64), messages = "/v1/channels/general/messages";
+const scoped = base + "/channels/general/messages";
+const cursor = "mhc1." + "A".repeat(10) + "E." + "A".repeat(43);
 const upload = { channel: "general", nonce: "n", data: "aGVsbG8=", filename: "a.txt", contentType: "text/plain" };
 
 export const communityId = "retro";
@@ -17,6 +19,14 @@ export const requests = [
     ["chat", "GET", messages + "?limit=50&attachments=1"],
     ["chat", "POST", messages, { content: "hi", nonce: "n" }],
     ["chat", "POST", messages, { content: "", nonce: "n", attachments: [file] }],
+    ["chat", "GET", scoped],
+    ["chat", "GET", scoped + "?since=0"],
+    ["chat", "GET", scoped + "?cursor=" + cursor],
+    ["chat", "GET", scoped + "?cursor=" + cursor + "&since=12.0a"],
+    ["chat", "POST", scoped, { content: "hi", nonce: "n" }],
+    ["chat", "POST", scoped, { content: "", nonce: "n", attachments: [file], replyTo: "msg-1" }],
+    ["chat", "PATCH", scoped + "/msg-1", { content: "hi", nonce: "n" }],
+    ["chat", "DELETE", scoped + "/msg-1", { nonce: "n" }],
     ["attachments", "POST", base + "/attachments", upload],
     ["attachments", "POST", base + "/attachments", { ...upload, scoped: true }],
     ["attachments", "GET", base + "/attachments/" + file],
@@ -104,8 +114,9 @@ export function* nearMisses([, method, path, body]) {
     for (const name of Object.keys(body)) {
         if (name === "scoped") continue;
         const { [name]: _removed, ...rest } = body;
-        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments"];
-        yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] }, loose || name === "attachments"];
+        yield ["missing " + name, communityId, method, path, rest, loose || name === "attachments" || name === "replyTo"];
+        yield ["renamed " + name, communityId, method, path, { ...rest, [name + "_"]: body[name] },
+            loose || name === "attachments" && path === messages];
     }
     for (const value of [undefined, null, [], "body", [body]]) yield ["body is not an object", communityId, method, path, value, false];
 }

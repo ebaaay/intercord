@@ -51,6 +51,7 @@ defmodule Intercord.Gateway.MemberGateway do
   alias Intercord.Gateway.Member.{
     Attachments,
     Bans,
+    ChannelMessages,
     Directory,
     Fields,
     Forum,
@@ -127,7 +128,8 @@ defmodule Intercord.Gateway.MemberGateway do
             try do
               WebSockAdapter.upgrade(conn, ChannelLiveSocket, socket_state,
                 timeout: 45_000,
-                max_frame_size: 256
+                max_frame_size: 256,
+                max_fragmented_message_size: 256
               )
             rescue
               WebSockAdapter.UpgradeError ->
@@ -192,7 +194,8 @@ defmodule Intercord.Gateway.MemberGateway do
 
   defp feature({:community, path}) do
     case String.split(path, "/", parts: 3) do
-      ["", "channels" | _] -> {:ok, Directory}
+      ["", "channels", rest] -> {:ok, if(rest =~ "/", do: ChannelMessages, else: Directory)}
+      ["", "channels"] -> {:ok, Directory}
       ["", "directory" | _] -> {:ok, MemberDirectory}
       ["", name | _] when name in ["forums", "threads"] -> {:ok, Forum}
       ["", "invites" | _] -> {:ok, Invites}
@@ -362,6 +365,7 @@ defmodule Intercord.Gateway.MemberGateway do
           with true <- MemberProof.member?(member),
                {:ok, metadata} <- metadata(config, member, expires),
                :ok <- VoiceLeases.follow(scope, session, next) do
+            LiveFeed.renew_session(config.origin, config.community, session, next)
             {:ok, %{metadata: metadata}}
           else
             _ -> {:error, 503}
@@ -371,6 +375,7 @@ defmodule Intercord.Gateway.MemberGateway do
         # 401 can come from a bearer that was forgotten long ago, and may not end
         # the call of whoever holds the sign-in now.
         {:error, :reused} ->
+          LiveFeed.end_session(config.origin, config.community, session)
           with :ok <- VoiceLeases.revoke_session(scope, session), do: {:error, 401}
 
         {:error, 401} = error ->
@@ -407,6 +412,9 @@ defmodule Intercord.Gateway.MemberGateway do
           {"revoke", {:ok, reply}} when reply == %{} -> VoiceLeases.revoke_unknown(scope, session)
           _ -> VoiceLeases.revoke_session(scope, session)
         end
+
+      # The same for its live sockets, which would otherwise find out later.
+      if result != {:error, 403}, do: LiveFeed.end_session(config.origin, config.community, session)
 
       case result do
         # Leaving ends every seat in the community, so `serve/5` reports a
@@ -536,6 +544,10 @@ defmodule Intercord.Gateway.MemberGateway do
   defp normalize_error_code(code) when is_integer(code), do: code
   defp normalize_error_code(:bad_request), do: 400
   defp normalize_error_code(_), do: 503
+
+  @doc "Whether an error means that the worker changed nothing."
+  def refusal?({:rate_limited, _, _}), do: true
+  def refusal?(code), do: code in @refusals
 
   @doc "The digest of the session token, never the token itself."
   def bearer(conn) do
