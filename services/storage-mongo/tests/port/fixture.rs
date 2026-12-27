@@ -258,6 +258,11 @@ impl Fixture {
             );
             thread::sleep(Duration::from_millis(50));
         }
+        // After a restart the server elects itself again. A worker that starts
+        // before that refuses to run.
+        if !self.setup.is_empty() {
+            wait_primary(&client(&self.setup).database("admin"));
+        }
     }
 
     fn initialize(&mut self) {
@@ -358,11 +363,13 @@ impl Fixture {
     /// Configure the server's `failCommand` fail point. The worker never sees
     /// this account.
     pub fn fail_commands(&self, mode: impl Into<Bson>, data: Document) {
+        self.fail_point("failCommand", mode, data);
+    }
+
+    pub fn fail_point(&self, name: &str, mode: impl Into<Bson>, data: Document) {
         client(&self.faults)
             .database("admin")
-            .run_command(doc! {
-                "configureFailPoint": "failCommand", "mode": mode.into(), "data": data
-            })
+            .run_command(doc! {"configureFailPoint": name, "mode": mode.into(), "data": data})
             .run()
             .checked();
     }
@@ -381,6 +388,18 @@ impl Fixture {
         db.run_command(doc! {"profile": 0}).run().checked();
         db.collection::<Document>("system.profile")
             .find(doc! {"op": "query", "ns": format!("intercord.{collection}")})
+            .run()
+            .checked()
+            .map(|entry| entry.checked())
+            .collect()
+    }
+
+    /// The updates that the last `profiled_reads` recorded as well.
+    pub fn profiled_updates(&self, collection: &str) -> Vec<Document> {
+        client(&fs::read_to_string(self.dir.join("watcher")).unwrap())
+            .database("intercord")
+            .collection::<Document>("system.profile")
+            .find(doc! {"op": "update", "ns": format!("intercord.{collection}")})
             .run()
             .checked()
             .map(|entry| entry.checked())

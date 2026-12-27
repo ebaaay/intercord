@@ -1,6 +1,7 @@
 import { attachmentRequests, chatRequests, forumRequests } from "./membershipChat";
 import { channelRequests } from "./membershipChannels";
 import type { MemberRequest, RequestRule } from "./membershipFeature";
+import { inviteRequests } from "./membershipInvites";
 import { moderationRequests } from "./membershipModeration";
 import { ownershipRequests } from "./membershipOwnership";
 import { voiceRequests } from "./membershipVoice";
@@ -12,6 +13,7 @@ export const memberRequests = Object.freeze({
     channels: channelRequests,
     chat: chatRequests,
     forum: forumRequests,
+    invites: inviteRequests,
     moderation: moderationRequests,
     ownership: ownershipRequests,
     voice: voiceRequests

@@ -29,12 +29,16 @@ const SEEDED: [&str; 4] = [
 /// Every collection and index that a community needs, by the server's names.
 /// Written out by hand on purpose. The table in schema.rs drives `--init`, the
 /// checks and the other tests, so an entry lost there would go unnoticed.
-const EXPECTED: [(&str, &[&str]); 20] = [
+const EXPECTED: [(&str, &[&str]); 23] = [
     ("attachment_nonces", &[]),
     ("attachments", &[]),
     (
         "audit",
         &["_id.origin_1__id.community_1_channel_1_actor_1_event_1_createdAt_-1"],
+    ),
+    (
+        "bans",
+        &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
     ("channel_tombstones", &[]),
     ("chat_counters", &[]),
@@ -48,14 +52,21 @@ const EXPECTED: [(&str, &[&str]); 20] = [
         "members",
         &["_id.origin_1__id.community_1_discord_id_1 unique partial"],
     ),
+    ("message_changes", &[]),
+    ("message_limits", &[]),
     (
         "messages",
         &[
+            "_id.origin_1__id.community_1__id.channel_1__id.seq_-1 partial",
+            "_id.origin_1__id.community_1__id.channel_1_attachments.id_1 partial",
             "_id.origin_1__id.community_1__id.channel_1_author_1_createdAt_-1",
             "_id.origin_1__id.community_1__id.channel_1_bucket_1_messageId_-1",
         ],
     ),
-    ("nonces", &[]),
+    (
+        "nonces",
+        &["_id.origin_1__id.community_1__id.channel_1__id.author_1_seq_1"],
+    ),
     ("outbox", &[]),
     ("ownership", &[]),
     ("ownership_consents", &[]),
@@ -351,15 +362,17 @@ fn creates_what_the_worker_needs() {
 
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
-fn the_worker_requires_all_but_three_entries() {
+fn the_worker_requires_all_but_five_entries() {
     let fixture = Fixture::create();
     let db = fixture.database();
     for (name, indexes) in EXPECTED {
-        // The first join creates the ownership collection.
+        // The first join creates the ownership collection, the first ban its own,
+        // and the first edit or deletion the two about messages.
+        let later = ["bans", "message_changes", "message_limits", "ownership"];
         fixture.rename(name, "elsewhere");
-        check(&fixture, name == "ownership");
+        check(&fixture, later.contains(&name));
         fixture.rename("elsewhere", name);
-        // Without the two on messages, queries are only slower.
+        // Without those on messages, their receipts and bans, queries are only slower.
         for index in indexes {
             let index = index.split(' ').next().unwrap();
             let rows = db.collection::<Document>(name);
@@ -371,7 +384,7 @@ fn the_worker_requires_all_but_three_entries() {
                 .find(|found| found.options.as_ref().unwrap().name.as_deref() == Some(index))
                 .unwrap();
             rows.drop_index(index).run().checked();
-            check(&fixture, name == "messages");
+            check(&fixture, ["messages", "nonces", "bans"].contains(&name));
             rows.create_index(model).run().checked();
         }
     }
