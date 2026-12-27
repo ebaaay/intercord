@@ -70,6 +70,8 @@ cleanup without Mongo or Phoenix, use the same Cargo command with
 
 ## Create a community
 
+[deploy/host](../../deploy/host/README.md) has a script and units that do all of this for one community on one machine. The steps below are for doing it by hand.
+
 `intercord-mongo --init` creates a community in an empty database, or beside other communities in one database. It needs a running MongoDB, the `intercord_app` user and a private file with its address. If you have none of these yet, set them up first.
 
 ### Prepare MongoDB
@@ -187,7 +189,7 @@ intercord.createRole({ role: "intercord_worker", roles: [], privileges: [{
 intercord.updateUser("intercord_app", { roles: ["intercord_worker"] })
 ```
 
-`--owner-invite` needs no more than the worker. Before the next `--init`, or before you create an index for an upgrade, give the user `readWrite` again. Afterwards repeat only the last line above.
+`--owner-invite` needs no more than the worker. A second community in the same database needs no more either. The user needs `readWrite` again only to create an index: when `--init` says that it lacks a right, or when an upgrade asks for one. Afterwards repeat only the last line above.
 
 ```js
 db.getSiblingDB("intercord").updateUser("intercord_app", { roles: ["readWrite"] })

@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { createRevoker } from "../src/discordRevocation.mjs";
 import { reportRevocations, startIdentity } from "../src/startIdentity.mjs";
-import { browser, challenge, discord, host, local, materials, provider, random, scope } from "./productPeer.mjs";
+import { browser, challenge, discord, enterCode, host, local, materials, pairingCode, provider, random, scope } from "./productPeer.mjs";
 
 const identityCookie = "__Host-IntercordIdentity";
 const profile = discord + "/api/v10/users/@me";
@@ -27,7 +27,7 @@ async function setup(t) {
 
     async function prompt() {
         const b = browser(client);
-        const first = await b.page("/pair");
+        const first = await enterCode(b, await pairingCode(client));
         const redirect = await b.page("/sign-in", { nonce: first.nonce });
         return { ...b, path: await peer.authorize(redirect.location, "alice") };
     }
