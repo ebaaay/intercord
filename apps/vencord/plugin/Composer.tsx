@@ -78,6 +78,25 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
     }, [reply]);
     const editor = useRef<HTMLTextAreaElement>(null);
     const footer = useRef<HTMLElement>(null);
+    const panel = consentPanel ? "consent" : transferOpen ? "transfer" : undefined;
+    const opener = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+        const { activeElement, body } = document;
+        if (panel) {
+            // Each step disables or replaces the button that had focus.
+            const inside = footer.current?.querySelector('[role="dialog"]');
+            if (inside?.contains(activeElement)) return;
+            if (activeElement !== body) opener.current = activeElement as HTMLElement;
+            inside?.querySelector<HTMLElement>("select:enabled,button:enabled")?.focus();
+        } else if (opener.current) {
+            const target = opener.current;
+            opener.current = null;
+            if (activeElement !== body) return;
+            // Consent hides its own button once it is recorded.
+            if (target.isConnected && !target.matches(":disabled")) target.focus();
+            else footer.current?.querySelector<HTMLElement>("[contenteditable=true],textarea")?.focus();
+        }
+    }, [panel, consentState, transferState]);
     const [sentCount, setSentCount] = useState(0);
     const [fileError, setFileError] = useState(false);
     const picker = useRef<HTMLInputElement>(null);
@@ -306,7 +325,9 @@ export function Composer({ room, people, draft, update, send, sent, clearSearch 
                             <SendIcon color="currentColor" aria-hidden />
                         </Button>}
                     </Tooltip>
-                </> : <span>{server.canSend ? "You don’t have permission to send messages in this channel." : "This community is read-only."}</span>}
+                </> : <span>{!server.canSend ? "This community is read-only."
+                    : channel.type === "announcement" ? "You don’t have permission to post announcements here."
+                        : "You don’t have permission to send messages in this channel."}</span>}
             </div>
         </div>}
         {consentAvailable && consentPanel && <div className="ic-consent" role="dialog" aria-label="Ownership consent">
