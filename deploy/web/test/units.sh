@@ -15,7 +15,11 @@ node=${1:?usage: units.sh NODE MIX}
 mix=${2:?usage: units.sh NODE MIX}
 here=$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")
 root=$(readlink -f -- "$here/../../..")
-public_marker=${INTERCORD_WEB_PUBLIC_MARKER:-$root/.web-public-ran}
+if [[ ${INTERCORD_WEB_CONTAINER:-} == 1 ]]; then
+    public_marker=/root/.web-public-ran
+else
+    public_marker=${INTERCORD_WEB_PUBLIC_MARKER:-$root/.web-public-ran}
+fi
 work=$(mktemp -d)
 chmod 711 "$work"
 ulimit -n 32768
