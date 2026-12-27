@@ -1,4 +1,5 @@
-.ic-message [role="article"] a {
+.ic-message [role="article"] a:not([href^="https://"], [href^="http://"]),
+.ic-quote a {
     pointer-events: none;
 }
 
