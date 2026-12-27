@@ -278,7 +278,7 @@ impl Store<'_> {
 
     /// The marks that name a stored message. Anything else would move the
     /// position past messages that nobody has written yet.
-    fn existing<'a>(
+    fn stored_marks<'a>(
         &self,
         session: &mut ClientSession,
         marks: Vec<&'a Mark>,
@@ -424,7 +424,7 @@ impl MemberCommand for MarkRead {
             .iter()
             .filter(|mark| readable.contains(&mark.channel))
             .collect();
-        let marks = store.existing(ctx.session, marks)?;
+        let marks = store.stored_marks(ctx.session, marks)?;
         let changed = reads.apply(&marks, input.revision);
         if changed {
             // Deleted channels never come back. Hidden ones may.
