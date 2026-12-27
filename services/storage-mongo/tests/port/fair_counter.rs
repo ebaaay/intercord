@@ -118,7 +118,9 @@ fn posts_and_timeouts_without_pause_both_go_on() {
 #[test]
 #[ignore = "supply a pinned local mongod for the private temporary server"]
 fn posts_and_role_changes_without_pause_both_go_on() {
-    both_go_on(|n| role_replace("owner-2", n as i64, json!([]), json!([])));
+    // This role configuration lets only those with an overwrite post.
+    let may_post = others_may_post();
+    both_go_on(|n| role_replace("owner-2", n as i64, json!([]), may_post.clone()));
 }
 
 /// An overwrite for every poster except the target, who needs a role.
